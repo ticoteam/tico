@@ -1,8 +1,8 @@
 # General Manager
 
 The General Manager is a built-in bot that keeps tasks moving without anyone having to look. It reports to the
-owner, and the other built-ins (Agent Ops, the [Librarian](librarian.md), the Strategy Owner and the Rules, Design,
-Updates, Automations and Tools Owners) are its team, the General group on the chart. It runs on Haiku 5.5 at low
+owner, and the other built-ins (Agent Ops, the [Librarian](librarian.md), the Rules and Tools Owners, the Loop Agent,
+and the Design, Updates and Automations Owners when the team hires them) are its team, the General group on the chart. It runs on Haiku 5.5 at low
 effort. Every team has it: it is added when a team is set up, and an existing team gets it on upgrade. It is **on by
 default**. The owner can pause it (`POST /api/v2/general-manager/turn-off`, `tico general-manager bot off`); pausing keeps its
 history and `turn-on` wakes it again.

@@ -13,7 +13,8 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { VirtualList } from '@/kit/VirtualList';
-import { FilterRow, List, type PageState, type PageTab, ReadFault, RecordPanel, Section } from '@/pagekinds';
+import { ContactFields } from '@/features/settings/exports';
+import { FilterRow, List, PageMore, type PageState, type PageTab, ReadFault, RecordPanel, Section } from '@/pagekinds';
 import { ContactRules, PlaceFacts, PlaceSections, useUs } from './ContactPlace';
 import { Face, Find, Foot, press, useGo, Who } from './parts';
 import {
@@ -32,6 +33,7 @@ import {
 } from './queries';
 import type { ContactsSearch } from './search';
 import './library.css';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* Contacts (records.js contactsPage, contactRec): people, organizations and places in one table, one kind at a time.
    A contact opens beside the list; each fact saves as soon as it is changed, and a refused change is taken back. */
@@ -75,7 +77,7 @@ const SOURCES: Record<string, string> = {
   meeting: 'Meetings',
   finance_book: 'Finance',
   note_me: 'My note',
-  market: 'Market',
+  market: 'Listening',
   hub: 'Tico',
   system: 'Tico',
   counsel: 'Rules Owner',
@@ -105,6 +107,7 @@ export function ContactsPage({ search }: { search: ContactsSearch }) {
 
   const listed = (to: { type?: string; q?: string; link?: string }) => void press('contacts.list', to);
   const [adding, setAdding] = useState(false);
+  const [fieldsOpen, setFieldsOpen] = useState(false);
   const add = (
     <Button variant="primary" onClick={() => setAdding(true)} data-target="contacts:add">
       Add
@@ -141,7 +144,15 @@ export function ContactsPage({ search }: { search: ContactsSearch }) {
           )}
           {state !== 'empty' && add}
           {adding && <AddContact type={type} kind={kind?.name ?? 'contact'} onClose={() => setAdding(false)} />}
+          <Dialog open={fieldsOpen} onOpenChange={setFieldsOpen} title="Contact fields">
+            <ContactFields initial={type} />
+          </Dialog>
         </>
+      }
+      more={
+        <PageMore>
+          <MenuItem label="Fields" icon="list" onSelect={() => setFieldsOpen(true)} />
+        </PageMore>
       }
       filter={search.link && <FilterRow filters={[{ label: relation(search.link), onClear: () => listed({ type: search.type, q: search.q }) }]} />}
       state={state}
@@ -294,6 +305,7 @@ function Fact({ label, value, onSave, onHistory }: { label: string; value: strin
 function FactLine({ label, value, onSave }: { label: string; value: string; onSave?: (value: string) => void }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+  const { hold, release } = useKeyboardHold();
   if (!onSave || !editing)
     return (
       <LabelValue
@@ -320,8 +332,9 @@ function FactLine({ label, value, onSave }: { label: string; value: string; onSa
         e.preventDefault();
         done();
       }}
+      onFocus={release}
       onBlur={(e: FocusEvent<HTMLFormElement>) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) done();
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !hold(done)) done();
       }}
       onKeyDown={(e: KeyboardEvent) => {
         if (e.key === 'Escape') setEditing(false);

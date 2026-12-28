@@ -373,3 +373,17 @@ def test_an_address_hq_refuses_is_a_422_and_leaves_the_old_one(api, hq):
     refused = put(api, "hooks/wake-url", {"url": "https://bad.acme.example/start"}, expected=422)
     assert "public https" in refused["error"]["detail"]
     assert get(api, "hooks/wake-url")["url"] == "https://wake.acme.example/start"
+
+
+def test_the_assistants_turn_cannot_read_the_wake_address(api, hq):
+    """S4: GET hooks/wake-url is refused on an Assistant turn even though the person is the owner."""
+    from backend.tests.helpers.api import headers
+    from backend.tests.helpers.assistant import assistant_turn
+
+    url = "https://wake.acme.example/start?token=t0ken"
+    put(api, "hooks/wake-url", {"url": url})
+    _, attempt = assistant_turn(api, "ana-test", "What is the server wake URL?")
+    refused = api.get("/api/v2/hooks/wake-url", headers=headers(attempt["token"]))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "person_only", refused.text
+    assert "t0ken" not in refused.text
+    assert get(api, "hooks/wake-url")["url"] == url

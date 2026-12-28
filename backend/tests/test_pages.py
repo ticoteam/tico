@@ -9,9 +9,11 @@ kept, as them), and publishing and document-link edits that keep page versions a
 import base64
 import hashlib
 import json
+import sqlite3
 
 import pytest
 import time_machine
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from backend import blobs as B, file_library, page_history, pages as P
@@ -167,18 +169,6 @@ def test_a_page_filed_on_a_task_lists_on_it_once_and_is_pinned_nowhere(api):
     shown = read(api, fid, "ben-test").json()
     assert shown["page"]["version"] == 2 and shown["pinned"] == []
     assert read(api, fid, "cara-test").status_code == 404  # a private task's page
-
-
-def test_latest_pages_lists_current_pages_only(api):
-    _, attempt = turn(api)
-    old = page(api, attempt).json()["page"]["file_id"]
-    new = page(api, attempt, name="weekly-2.html", data=HTML + b"<p>v2</p>", replaces=old).json()["page"]["file_id"]
-    publish(api, attempt, name="notes.html", text="<p>not a page</p>")  # an HTML file, never published as a page
-    card = api.post("/api/v2/cards", json={"template": "latest_pages", "place": "bot:ops"}, headers=headers())
-    assert card.status_code == 200, card.text
-    shown = api.get("/api/v2/cards?ids=" + card.json()["card"]["id"], headers=headers("ben-test")).json()
-    latest = shown["cards"][0]["data"]
-    assert [p["file_id"] for p in latest["pages"]] == [new]
 
 
 def test_archiving_hides_a_page_from_lists_and_search_until_its_bot_publishes_a_change(api):
@@ -350,12 +340,12 @@ def share_task_file(api, attempt, data):
     return lambda: api.get(f"/api/v2/files/{made['file_id']}", headers=headers("ana-test")).content == data
 
 
-def share_market_evidence(api, attempt, data):
+def share_registered_blob(api, attempt, data):
     from types import SimpleNamespace
 
     with api.app.state.store.transaction() as c:
         digest = api.app.state.blobs.put(data, "text/plain")
-        bid = B.register(c, SimpleNamespace(actor="seed"), digest, len(data), "evidence.txt", "text/plain")["id"]
+        bid = B.register(c, SimpleNamespace(actor="seed"), digest, len(data), "note.txt", "text/plain")["id"]
     return lambda: api.app.state.blobs.get(hashlib.sha256(data).hexdigest()) == data and bid
 
 
@@ -393,7 +383,7 @@ def test_bytes_another_kind_of_row_still_names_survive_a_hard_delete(api):
     for share in [
         share_another_file,
         share_task_file,
-        share_market_evidence,
+        share_registered_blob,
         share_meeting_media,
         share_team_icon,
         share_retired_icon,
@@ -823,9 +813,9 @@ def test_only_the_goals_owner_for_a_person_who_just_wrote_from_goals_gets_a_card
     # Goals moves to another owner: ops' card is refused at once.
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('general-manager','general-manager','General Manager','active')"
         )
-    put(api, 'page-owners/goals', {'bot': 'strategy-owner'})
+    put(api, 'page-owners/goals', {'bot': 'general-manager'})
     post(api, 'page-chat/cards', body, turn['token'], expected=403)
     # A person cannot make a card for themselves, and only Goals takes cards.
     post(api, 'page-chat/cards', body, 'cara-test', expected=403)
@@ -858,10 +848,10 @@ def test_a_bot_that_does_not_own_goals_gets_no_card_even_while_the_person_writes
     turn = claim(api, machine)
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('general-manager','general-manager','General Manager','active')"
         )
-    put(api, 'page-owners/goals', {'bot': 'strategy-owner'})
-    dm = post(api, 'threads/dm', {'members': ['bot:strategy-owner']}, 'cara-test')
+    put(api, 'page-owners/goals', {'bot': 'general-manager'})
+    dm = post(api, 'threads/dm', {'members': ['bot:general-manager']}, 'cara-test')
     post(
         api, f"threads/{dm['id']}/messages", {'text': 'Add these goals', 'refs': {'from_page': FROM_GOALS}}, 'cara-test'
     )
@@ -923,6 +913,29 @@ def publish_page(api, token="ana-test", text="<p>Report</p>", **fields):
 def page_of(response):
     assert response.status_code == 200, response.text
     return response.json()["page"]
+
+
+def test_a_pages_words_are_read_while_others_can_write(api, monkeypatch):
+    """A large page takes seconds to read for search; every other save would wait behind it."""
+    real, path = file_library.extract, api.app.state.store.settings.db_path
+    read = []
+
+    def extract(mime, data, full=False):
+        with closing(sqlite3.connect(path, timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")  # refused at once while the publish holds the write lock
+            other.rollback()
+        read.append(mime)
+        return real(mime, data, full)
+
+    monkeypatch.setattr(file_library, "extract", extract)
+    made = page_of(publish_page(api, text="<title>Harbour plan</title><p>Seaway</p>"))
+    assert read == ["text/html"]
+    with api.app.state.store.read() as c:
+        words = c.execute(
+            "SELECT t.text FROM file_text t JOIN file_text_state s ON s.doc=t.rowid WHERE s.file_id=?",
+            (made["file_id"],),
+        ).fetchone()[0]
+    assert "Seaway" in words
 
 
 def report_task(api, title="Report"):

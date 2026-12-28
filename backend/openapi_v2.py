@@ -3,7 +3,7 @@
 FastAPI would describe every route, runner and bot endpoint included. A frontend team needs the
 resources a person's app is built from, so this module keeps only those, named and grouped by resource where each route
 is declared (`**api_v2(...)` on its decorator, backend/api_contract.py), and describes the answers a person gets. A path
-lists its methods in the order the app registers them. Handlers return plain dictionaries, which orjson encodes; their
+lists its methods in the order the app registers them. Handlers return plain dictionaries, which backend/fast_json.py encodes; their
 shapes are TypedDicts in backend/api_answers/, one module per tag, whose schemas FastAPI writes. Tags not moved there yet
 keep hand-written JSON Schema in backend/api_schemas/. A test (backend/tests/test_openapi_v2.py) checks both against
 live responses. The document is generated, not committed:
@@ -19,6 +19,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import fast_json
 from .api_answers._base import HAND_WRITTEN
 from .api_contract import MARK, error, ref
 from .api_schemas import SCHEMAS
@@ -33,7 +34,7 @@ TAGS = {
     "Subscriptions": "Provider logins and usage for a computer's own sign-in.",
     "Team chart": "Humans and bots, and who reports to whom.",
     "Bots": "The bots a person can see, and their live status.",
-    "Computers": "The computers that run bots: what each one runs at once.",
+    "Computers": "The computers that run bots: what each one runs at once, and the commands agents run on their Pool.",
     "Conversations": "Chats with bots: send, list, and stream replies.",
     "Tasks": "Work assigned to people and bots.",
     "Pipelines": "The stages a task goes through and what it takes to leave each one.",
@@ -42,6 +43,8 @@ TAGS = {
     "Needs you": "What is waiting on the signed-in person: approvals, tasks and what holds them up.",
     "Inbox": "Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with "
     "something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules.",
+    "Availability": "Availability endpoints (docs/availability.md): pools of hosts whose open slots a site or a bot reads "
+    "and books, with plain-English rules a decision model applies.",
     "Meetings": "Recorded meetings.",
     "Calls": "Calls in a thread (docs/meet.md): a Google Meet, or a Tico Meet call with audio and screen share, a live "
     "transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for "
@@ -51,13 +54,12 @@ TAGS = {
     "Docs": "The team's docs (docs/docs.md): internal docs written or imported in Tico, with history and locks; external sources, including indexed public GitHub docs; and search across them.",
     "Assistant": "The signed-in person's own private Assistant chat (docs/assistant.md): ask, and confirm what it proposes.",
     "Goals": "What every person and bot is for (docs/goals-and-kpis.md): "
-    "goals with a colour the Strategy Owner works out from their KPIs, "
-    "unless a person set one; check-ins in the owner's words; proposals the owner confirms.",
-    "KPIs": "Measures that stand on their own: a goal links to them and carries the target. Readings are facts with a period, "
-    "evidence and a quality, never edited; a correction supersedes the old one.",
+    "goals with a colour Tico works out, unless a person set one; check-ins in the owner's words; "
+    "proposals the owner confirms.",
     "Usage": "Estimated model spend per bot (docs/usage.md): tokens counted by each run's computer, priced at list price.",
     "Limits": "Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view.",
     "Health": "Whether the installation is working.",
+    "Monitor": "Read-only activity, people, and refusal debugging for owners and admins (backend/debug_monitor.py).",
     "Live events": "One server-sent event stream for a person's pages (docs/custom-frontend.md, Live events): tasks, "
     "messages, runs, bots and Needs you as they change, resumable from a change number.",
     # Tags add rich display data beside the existing task label keys.
@@ -69,7 +71,7 @@ TAGS = {
     # Automations (backend/automations.py).
     'Automations': "A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; "
     "one permission rule for UI, CLI and MCP.",
-    'Roadmaps': "The Roadmap's ranked Product tasks and internal requesters (docs/roadmaps.md).",
+    'Requesters': "Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments (docs/tasks.md).",
     'Support': 'Reports to Tico support (docs/support.md).',
     'Improve': "Improve (docs/improve.md): the changes the Loop Agent and the daily pre-pass propose for the company and each "
     "shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path.",
@@ -86,7 +88,6 @@ TAGS = {
     # Company › Products (backend/products.py): Contacts Product records our company owns.
     'Products': "Our products: kind, status, tax kind, owner, code, the agreement each is sold under and the vendors it "
     "depends on. Each is a Contacts Product record company/self owns.",
-    'Strategy': "The team's strategy: what the owner saves is live at once as the next numbered version; the bets goals serve.",
     'Inbound': 'Shared company inbound email and SMS for people and agents; reads never consume messages.',
     'Triggers': 'Webhook triggers: an address any sender can post to, how its calls are verified, kept and run again.',
     'Tools': 'Every way the company reaches the outside world in one list, and API tools: their keys per level, who can use each, its checks and calls.',
@@ -97,9 +98,9 @@ TAGS = {
     'Outbound actions': "The outbound gate (docs/outbound-actions.md): one queue for sends and outside writes, each "
     "decided by the company's policy per channel and audience, approved once where it asks first, and settled from the "
     "provider's answer.",
+    'Social': 'Connected accounts, posts, media uploads, comments, reviews, direct messages, mentions, analytics and weekly scheduling through the Tico Gateway (docs/outbound-actions.md).',
     'Webhooks': "Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log (docs/webhooks.md).",
-    'Cards and pins': "Tico's built-in cards and the pages and cards pinned to a bot's sidebar (docs/overview.md). A "
-    "card shows each reader only what they may see, and a pin widens nobody's read.",
+    'Pins': "Library pages pinned to a bot's sidebar (docs/overview.md). A pin widens nobody's read.",
     # Settings > Providers: saved plans, keys and agent payment choices (backend/model_subscriptions.py).
     'Model subscriptions': "Saved plans and keys in people's pools, and each agent's Paid by per runtime. People can "
     "add their own plans and API keys. Owners and admins can add for a teammate. The provider's owner or an admin "
@@ -118,7 +119,7 @@ TAGS = {
     'Mailboxes': "Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows).",
     'Email': "Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids.",
     'Letters out': "Physical letters sent through the Gateway; approvals bind the saved proof and price.",
-    'Physical mail': "Company letters, explicit Read grants and legal mail routing (docs/physical-mail.md).",
+    'Physical mail': "Company letters, explicit Read grants and legal mail routing (docs/dev/physical-mail.md).",
     'Email sending': "One sending policy and durable undo queue for bots, automations and people acting through Tico.",
     'Alerts': "Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert.",
     # The company skills directory (backend/skills.py): the web's reads and proposal answers are declared
@@ -165,7 +166,7 @@ DESCRIPTION = (
     "The stable API for building your own frontend on Tico. Everything here keeps its shape within v2: fields are added, "
     "never removed or renamed, and a breaking change is a new /api/v3. Routes not listed are internal. "
     "Granola connection and sync writes do not require an idempotency key, nor does POST /api/v2/inbound/tasks, whose "
-    "own `key` is its idempotency. Inbox company connection actions reconcile the same short-lived code under current grant checks. "
+    "own `key` is its idempotency, nor do an availability endpoint's bookings, whose `request_id` is. Inbox company connection actions reconcile the same short-lived code under current grant checks. "
     "Other writes need an `Idempotency-Key` header (1-200 characters; a retry with the same "
     "key and body returns the first answer). Errors are `{\"error\": {code, detail, retryable}}`. See docs/custom-frontend.md."
 )
@@ -218,29 +219,150 @@ def operations(app):
     return found
 
 
+def _stable_path_entries(app):
+    """Per-path regex specs for every stable path except the event stream."""
+    path_params = {
+        (route.path_format, name)
+        for route in app.routes
+        if MARK in (getattr(route, "openapi_extra", None) or {})
+        for name in re.findall(r"\{([^}:]+):path\}", getattr(route, "path", ""))
+    }
+
+    def _pattern_for(path):
+        def _repl(match):
+            name = match.group(1)
+            return ".+" if (path, name) in path_params else "[^/]+"
+
+        return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(path))
+
+    seen = set()
+    entries = []
+    for path, *_ in operations(app):
+        if path == "/api/v2/events" or path in seen:
+            continue
+        seen.add(path)
+        has_path = any(p == path for p, _ in path_params)
+        entries.append((path, has_path, path.split("/"), _pattern_for(path)))
+    return entries
+
+
 def stable_path(app):
     """The pattern of every stable path but the event stream: the answers that carry display names (app.py). Built once
     per app, on first use."""
     pattern = getattr(app.state, "stable_path", None)
     if pattern is None:
-        path_params = {
-            (route.path_format, name)
-            for route in app.routes
-            if MARK in (getattr(route, "openapi_extra", None) or {})
-            for name in re.findall(r"\{([^}:]+):path\}", getattr(route, "path", ""))
-        }
-
-        def _pattern_for(path):
-            def _repl(match):
-                name = match.group(1)
-                return ".+" if (path, name) in path_params else "[^/]+"
-
-            return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(path))
-
-        pattern = app.state.stable_path = re.compile(
-            "|".join(_pattern_for(path) for path, *_ in operations(app) if path != "/api/v2/events")
-        )
+        pattern = app.state.stable_path = re.compile("|".join(pat for _, _, _, pat in _stable_path_entries(app)))
     return pattern
+
+
+def _plain_param_shape(segments):
+    """Normalized segment tuple when every parameterized segment is a whole `{name}`, else None."""
+    shape = []
+    for seg in segments:
+        if "{" in seg or "}" in seg:
+            if not (seg.startswith("{") and seg.endswith("}") and seg.count("{") == 1 and seg.count("}") == 1):
+                return None
+            shape.append("{}")
+        else:
+            shape.append(seg)
+    return tuple(shape)
+
+
+def _segments_can_overlap(a_segs, a_has_path, b_segs, b_has_path):
+    if not a_has_path and not b_has_path and len(a_segs) != len(b_segs):
+        return False
+    for a, b in zip(a_segs, b_segs, strict=False):
+        if "{" in a or "}" in a or "{" in b or "}" in b:
+            if a_has_path or b_has_path:
+                break
+            continue
+        if a != b:
+            return False
+    return True
+
+
+def _build_stable_route_table(app):
+    """Map each route in `app.routes` to True, False, a small compiled regex, or None (fall back to `stable_path`),
+    so matching a request's resolved route avoids running the giant alternation regex on every request."""
+    from fastapi.routing import APIRoute
+    from starlette.convertors import FloatConvertor, IntegerConvertor, StringConvertor, UUIDConvertor
+    from starlette.routing import Route as StarletteRoute
+
+    single_seg = (StringConvertor, IntegerConvertor, FloatConvertor, UUIDConvertor)
+    std_matches = (StarletteRoute.matches, APIRoute.matches)
+    entries = _stable_path_entries(app)
+    if not entries:
+        return {}
+    stable_static = {path for path, _, segs, _ in entries if all("{" not in s and "}" not in s for s in segs)}
+    param_entries = [e for e in entries if e[0] not in stable_static]
+    stable_shapes = set()
+    for _, has_path, segs, _ in entries:
+        if not has_path and (shape := _plain_param_shape(segs)) is not None:
+            stable_shapes.add(shape)
+
+    table = {}
+    for route in app.routes:
+        if not (isinstance(route, StarletteRoute) and type(route).matches in std_matches):
+            continue
+        extra = getattr(route, "openapi_extra", None) or {}
+        is_seg = all(isinstance(c, single_seg) for c in route.param_convertors.values())
+        if MARK in extra and route.path_format != "/api/v2/events" and is_seg:
+            table[id(route)] = (route, True)
+            continue
+        if not route.param_convertors and route.path_regex.pattern in (
+            f"^{re.escape(route.path)}$",
+            rf"^{re.escape(route.path)}\Z",
+        ):
+            if route.path in stable_static:
+                table[id(route)] = (route, True)
+                continue
+            r_segs = route.path.split("/")
+            overlapping = [
+                pat for _, sp_pc, s_segs, pat in param_entries if _segments_can_overlap(r_segs, False, s_segs, sp_pc)
+            ]
+            table[id(route)] = (
+                route,
+                bool(overlapping and re.compile("|".join(overlapping)).fullmatch(route.path) is not None),
+            )
+            continue
+        r_segs = route.path_format.split("/")
+        if is_seg and (shape := _plain_param_shape(r_segs)) is not None and shape in stable_shapes:
+            table[id(route)] = (route, True)
+            continue
+        overlapping = [
+            pat for _, sp_pc, s_segs, pat in entries if _segments_can_overlap(r_segs, not is_seg, s_segs, sp_pc)
+        ]
+        if not overlapping:
+            table[id(route)] = (route, False)
+        elif len(overlapping) <= 32:
+            table[id(route)] = (route, re.compile("|".join(overlapping)))
+        else:
+            table[id(route)] = (route, None)
+    return table
+
+
+def _stable_route_table(app):
+    routes = app.routes
+    kept = getattr(app.state, "stable_route_match", None)
+    if kept is None or kept[0] is not routes or kept[1] != len(routes):
+        kept = (routes, len(routes), _build_stable_route_table(app))
+        app.state.stable_route_match = kept
+    return kept[2]
+
+
+def matches_stable_path(app, path, route=None):
+    """Whether `path` matches `stable_path(app)`, resolved in O(1) from `route` when known."""
+    if route is not None and not path.endswith("\n"):
+        found = _stable_route_table(app).get(id(route))
+        if found is not None and found[0] is route:
+            entry = found[1]
+            if entry is True:
+                return True
+            if entry is False:
+                return False
+            if entry is not None:
+                return entry.fullmatch(path) is not None
+    return stable_path(app).fullmatch(path) is not None
 
 
 def spec(app):
@@ -345,7 +467,9 @@ def spec(app):
                     "type": "http",
                     "scheme": "bearer",
                     "description": "A service key, tico_sk_...: a tasks key reaches POST /api/v2/inbound/tasks and nothing else "
-                    "(an update key reaches only /api/v2/system/update, docs/service-keys.md).",
+                    "(an update key reaches only /api/v2/system/update, an availability key only an availability endpoint's "
+                    "slots and book routes and one booking's, a bookings key only its list of bookings, "
+                    "docs/service-keys.md).",
                 },
                 "cookie": {
                     "type": "apiKey",
@@ -357,6 +481,15 @@ def spec(app):
         },
         "security": [{"bearer": []}, {"cookie": []}],
     }
+
+
+def served(app):
+    """`spec(app)` as the bytes the server answers with, built once an app: its routes are fixed once it serves, and
+    every `tico find` asks for them."""
+    body = getattr(app.state, "openapi_v2", None)
+    if body is None:
+        body = app.state.openapi_v2 = fast_json.dumps(spec(app))
+    return body
 
 
 def generate():
@@ -373,9 +506,83 @@ def render(document):
     return json.dumps(document, indent=2, sort_keys=False) + "\n"
 
 
+# Route families whose every served route must be documented in OpenAPI v2 (no silent undocumented /api/v2 routes;
+# PR #6326 caught an undocumented threads dry-run endpoint only at release validation).
+DOCUMENTED_AREAS = (
+    "/api/v2/threads",
+    "/api/v2/calls",
+    "/api/v2/slack/links",
+    "/api/v2/uploads/threads",
+    "/api/v2/messages/{message_id}",
+    "/api/v2/rule-holds",
+)
+
+
+def contract_problems(app, document):
+    """Fast structural contract checks over the built app and OpenAPI v2 document. Runs in `--check` on every PR."""
+    problems = []
+    ids = [op["operationId"] for ops in document["paths"].values() for op in ops.values()]
+    seen_ids = set()
+    for op_id in ids:
+        if op_id in seen_ids:
+            problems.append(f"duplicate operationId: {op_id}")
+        seen_ids.add(op_id)
+        if not re.fullmatch(r"[a-z][A-Za-z0-9]+", op_id):
+            problems.append(f"operationId must be lowerCamelCase: {op_id}")
+    for path, ops in document["paths"].items():
+        for method, op in ops.items():
+            params = [(p["name"], p["in"]) for p in op.get("parameters", [])]
+            if len(params) != len(set(params)):
+                problems.append(f"duplicate parameter on {method.upper()} {path}")
+            if path.startswith("/api/v2/") and method in WRITE_METHODS:
+                if "Idempotency-Key" not in [p["name"] for p in op.get("parameters", [])]:
+                    problems.append(f"write operation missing Idempotency-Key header: {method.upper()} {path}")
+    rendered = render(document)
+    if "#/$defs/" in rendered:
+        problems.append("rendered OpenAPI document contains raw #/$defs/ reference")
+    tagged = {tag for ops in document["paths"].values() for op in ops.values() for tag in op["tags"]}
+    if tagged != set(TAGS):
+        extra = sorted(tagged - set(TAGS))
+        missing = sorted(set(TAGS) - tagged)
+        if extra:
+            problems.append(f"unknown OpenAPI tag(s): {', '.join(extra)}")
+        if missing:
+            problems.append(f"unused TAGS entry(s): {', '.join(missing)}")
+    schemas = document["components"]["schemas"]
+    dangling = sorted(
+        {ref_name for ref_name in re.findall(r"#/components/schemas/(\w+)", rendered) if ref_name not in schemas}
+    )
+    if dangling:
+        problems.append(f"dangling schema ref(s): {', '.join(dangling)}")
+    stable = {(m, p) for p, m, *_ in operations(app)}
+    served_routes = set()
+    for route in app.routes:
+        rpath = re.sub(r"\{(\w+):path\}", r"{\1}", getattr(route, "path", ""))
+        if rpath.startswith(DOCUMENTED_AREAS):
+            served_routes |= {
+                (m.lower(), rpath) for m in getattr(route, "methods", None) or () if m not in ("HEAD", "OPTIONS")
+            }
+    documented = {(m, p) for m, p in stable if p.startswith(DOCUMENTED_AREAS)}
+    undocumented = sorted(served_routes - documented)
+    if undocumented:
+        listed = ", ".join(f"{m.upper()} {p}" for m, p in undocumented)
+        problems.append(f"served route(s) missing api_v2(...) declaration: {listed}")
+    return problems
+
+
 def determinism_problem():
-    """None when two generations give the same bytes, else the reason they do not (the static PR job runs this)."""
-    first = render(generate())
+    """None when two generations give the same bytes and pass contract checks, else the reason they do not."""
+    import tempfile
+    from .app import create_app
+    from .config import Settings
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = create_app(Settings(db_path=Path(tmp) / "hub.db"))
+        first_doc = spec(app)
+        problems = contract_problems(app, first_doc)
+        if problems:
+            return "; ".join(problems)
+        first = render(first_doc)
     if render(generate()) != first:
         return "the API spec differs between two generations of the same code: something in it is not deterministic"
     return None

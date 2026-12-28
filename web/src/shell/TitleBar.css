@@ -1,16 +1,21 @@
 /* The title bar (TitleBar.tsx), in Frame.css's .shell-title grid: the companies at the start, over the rail, search
    centred, the trail and you at the end. Quiet like the trail: muted, small, no lift. No hover magnification, no
    pop-out: a tip names a mark. */
-.shell-title-start{justify-self:start;display:flex;align-items:center;min-width:0;max-width:100%}
-.shell-search{justify-self:center;display:flex;align-items:center;gap:var(--s-2);width:clamp(200px,28vw,360px);height:var(--ctl);padding:0 var(--s-2);border:1px solid var(--line);border-radius:var(--r-ctl);
-  background:var(--well);color:var(--muted);font:inherit;font-size:var(--t-sm);cursor:pointer;transition:border-color var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+/* the start fills its column: the companies at its left edge, Back and Forward at its right, against search */
+.shell-title-start{justify-self:stretch;display:flex;align-items:center;gap:var(--s-2);min-width:0}
+/* the arrows never shrink or scroll away; the companies' row gives way first. Off the window's drag region on the Mac
+   app, the gap between them included, so a near miss does not move the window. */
+.shell-nav{flex:none;display:flex;align-items:center;gap:var(--s-1);margin-left:auto;-webkit-app-region:no-drag}
+.shell-nav>.shell-back>.ico{transform:rotate(180deg)}
+.shell-search{justify-self:center;display:flex;align-items:center;gap:var(--s-2);width:clamp(200px,28vw,360px);height:var(--ctl);padding:0 var(--s-3);border:1px solid var(--line-ground);border-radius:var(--r-ctl);
+  background:var(--studio);color:var(--muted);font:inherit;font-size:var(--t-sm);cursor:pointer;transition:border-color var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
 .shell-search>.ico{flex:none;width:14px;height:14px}
 .shell-search-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 .shell-search>kbd{flex:none;font:inherit;font-size:var(--t-xs);color:inherit}
-.shell-search:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 
 .shell-title-end{justify-self:end;display:flex;align-items:center;gap:var(--s-2);min-width:0;max-width:100%}
-.shell-title-end>.shell-trail{min-width:0;overflow:hidden}
+/* tall enough for its links' whole press and focus ring (Frame.css), which it would else cut to the words */
+.shell-title-end>.shell-trail{min-width:0;overflow:hidden;padding-block:var(--s-1h)}
 .shell-cos{display:flex;align-items:center;gap:var(--s-1h);min-width:0;overflow-x:auto;scrollbar-width:none;padding-block:var(--s-1)}
 .shell-cos::-webkit-scrollbar{display:none}
 .shell-cos>.co-mark{flex:none;width:22px;height:22px;font-size:var(--t-micro);border-radius:var(--r-chip)}
@@ -18,7 +23,6 @@
 /* another company: quiet until pressed; this one: ink, as the pick marks it */
 .shell-cos>.shell-co{position:relative;padding:0;border:0;background:var(--well-2);color:var(--ink);font:inherit;font-size:var(--t-micro);font-weight:var(--w-title);cursor:pointer;
   transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
-.shell-cos>.shell-co:focus-visible,.shell-co-add:focus-visible,.shell-me:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .shell-co>.shell-co-needs{position:absolute;top:calc(-1 * var(--s-1));right:calc(-1 * var(--s-1));box-shadow:0 0 0 2px var(--ground);border-radius:50%}
 .shell-co-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
 .shell-cos>.shell-co-gear{margin-left:calc(-1 * var(--s-1))}
@@ -27,11 +31,24 @@
   transition:opacity var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
 .shell-co-add>.ico{width:12px;height:12px}
 .shell-co-add:focus-visible{opacity:1}
-.shell-title-rule{flex:none;width:1px;height:var(--s-4);background:var(--line)}
+.shell-title-rule{flex:none;width:1px;height:var(--s-4);background:var(--line-ground)}
 .shell-me{flex:none;display:grid;place-items:center;width:var(--ctl-sm);height:var(--ctl-sm);padding:0;border:0;border-radius:50%;background:none;cursor:pointer;transition:scale var(--dur-fast) var(--ease)}
 :is(.shell-search,.shell-cos>.shell-co,.shell-co-add,.shell-me):active{scale:var(--press)}
 @media (hover:hover) and (pointer:fine){
   .shell-search:hover{border-color:var(--line-strong);color:var(--ink)}
   .shell-cos>.shell-co:hover{background:var(--raised-hover)}
   .shell-co-add:hover{opacity:1;background:var(--hover);color:var(--ink)}
+}
+
+.shell-logo{flex:none;display:flex;align-items:center;gap:var(--s-2);font-size:var(--t-lg);letter-spacing:var(--track-mission);font-weight:var(--w-title);padding-right:var(--s-4);margin-right:var(--s-1);border-right:1px solid var(--line-ground);-webkit-app-region:no-drag}
+.shell-title .shell-search kbd{color:var(--muted);font-size:var(--t-micro);border-radius:var(--r-chip);border:1px solid var(--line-strong);padding:var(--s-0) var(--s-1h)}
+.shell-title .shell-cos>.co-mark.is-here{background:var(--accent-soft);color:var(--accent)}
+.shell-title .shell-trail{color:var(--muted)}
+@media(max-width:1060px){
+  .shell-logo>span:last-child{display:none}
+  .shell-logo{gap:0;padding-right:var(--s-2);margin-right:0}
+}
+/* the company is named at the start of this bar, so a trail of three parts or more leaves it out when room is short */
+@media(max-width:1240px){
+  .shell-title .shell-trail:has(>.ico~.ico)>.shell-trail-co{display:none}
 }

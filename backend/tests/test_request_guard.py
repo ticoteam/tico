@@ -4,6 +4,9 @@ unknown path or another method signs in and may send 2 MB. The app's own routes 
 
 import asyncio
 from contextlib import contextmanager
+import hashlib
+import hmac
+import json
 import threading
 from types import SimpleNamespace
 
@@ -17,7 +20,7 @@ from backend.onboarding import AGENT_OPS
 from backend.store import Problem
 from backend.tests.helpers.api import get, headers, runner
 from backend.tests.helpers.assistant import assistant_turn
-from backend.tests.helpers.strategy_bot import as_bot
+from backend.tests.helpers.bot_headers import as_bot
 
 
 def _app():
@@ -215,14 +218,12 @@ def test_each_route_keeps_its_exact_body_limit(api):
     owner, person = headers(), headers("ben-test")
     bot = as_bot(api, "ops")
     machine = {"Authorization": "Bearer " + runner(api)["token"]}
-    upload_max = api.app.state.auth.settings.upload_max_bytes
     for path, auth, limit in (
         ("/api/v2/tasks", owner, 2_000_000),
         ("/api/v2/team/icon", owner, 1024 * 1024),
         ("/api/v2/uploads/tasks", person, 20_000_000),
         ("/api/v2/uploads/tasks", bot, 2_000_000),  # a person's upload: anyone else keeps 2 MB
         ("/api/send", owner, 20_000_000),
-        ("/api/v2/growth/customers", owner, 20_000_000),
         ("/api/v2/docs/import", bot, 20_000_000),
         ("/api/v2/docs/import", machine, 2_000_000),
         ("/api/v2/files/uploads", bot, 27_000_000),
@@ -231,7 +232,7 @@ def test_each_route_keeps_its_exact_body_limit(api):
         ("/api/v2/attempts/a1/capture", machine, 12_000_000),
         ("/api/v2/attempts/a1/capture", bot, 2_000_000),
         ("/api/v2/bots/ops/memory/report", machine, 64_000_000),
-        ("/api/v2/tasks/t1/files", owner, 14_500_000),
+        ("/api/v2/tasks/t1/files", owner, 100_000_000),
         ("/api/v2/browser/commands", bot, 14_200_000),
         ("/api/v2/runner-browser-commands/c1/file", machine, 20_100_000),
     ):
@@ -239,10 +240,17 @@ def test_each_route_keeps_its_exact_body_limit(api):
         assert over.status_code == 413, (path, limit, over.text)
         assert over.json()["error"]["detail"] == "Request exceeds the upload limit", path
         assert _claim(api, path, limit, auth).status_code != 413, (path, limit)
-    streamed = upload_max + 11_000_000
+    for path in ("/api/v2/uploads/chat/ops", "/api/v2/uploads/tasks", "/api/v2/uploads/threads/t1/messages"):
+        multipart = "multipart/form-data; boundary=x"
+        assert _claim(api, path, 100_000_001, person, multipart).status_code == 413
+        assert _claim(api, path, 100_000_000, person, multipart).status_code != 413
+    for path in ("/api/v2/finance/statements/preview", "/api/v2/finance/actions"):
+        assert _claim(api, path, 35_000_000, owner).status_code != 413
+        assert _claim(api, path, 36_000_000, owner).status_code == 413
+    streamed = 100_000_000
     over = _claim(api, "/api/v2/tasks/t1/files", streamed + 1, owner, "multipart/form-data; boundary=x")
     assert over.status_code == 413
-    assert over.json()["error"]["detail"] == f"Upload exceeds the file limit of {upload_max} bytes"
+    assert over.json()["error"]["detail"] == f"Request exceeds the upload limit of {streamed} bytes"
     assert _claim(api, "/api/v2/tasks/t1/files", streamed, owner, "multipart/form-data; boundary=x").status_code != 413
 
 
@@ -355,3 +363,211 @@ def test_assistant_direct_and_agent_ops_owns_task_run_off_the_event_loop(api, mo
     loop_thread = asyncio.run(run())
     assert len(read_threads) >= 2
     assert loop_thread not in read_threads, f"SQLite read ran on event loop thread {loop_thread}: {read_threads}"
+
+
+def test_overflow_int_and_lone_surrogate_return_422(api):
+    # SQLite 64-bit integer overflow returns 422 instead of 500.
+    r_big = api.get("/api/v2/tasks?offset=99999999999999999999999", headers=headers("ana-test"))
+    assert r_big.status_code == 422, r_big.text
+
+    # A lone surrogate in a JSON body returns 422 instead of 500 UnicodeEncodeError.
+    r_surrogate = api.post(
+        "/api/v2/chat/ops",
+        content=b'{"text": "hi \\ud83d"}',
+        headers={**headers("ana-test"), "content-type": "application/json"},
+    )
+    assert r_surrogate.status_code == 422, r_surrogate.text
+
+    # Extreme dates in finance and mail date helpers return clean validation errors.
+    from datetime import date
+
+    from backend.modules.channels.mail.mail import epoch_bound
+    from backend.modules.finance.finance.core import dates as fdates
+    from backend.modules.finance.finance.core.errors import FinanceError
+    from backend.store import Problem
+
+    with pytest.raises(FinanceError):
+        fdates.add_months(date(9999, 12, 31), 1)
+    with pytest.raises(Problem) as mail_err:
+        epoch_bound("0001-01-01", "since")
+    assert mail_err.value.status == 422
+
+
+def test_a_stream_goes_out_hardened_and_timed_as_it_starts_and_holds_no_fair_share_turn(api):
+    """The middleware is pure ASGI (RequestGuard, flight.RequestTiming, automations.Doorbell): a stream's headers are
+    hardened and timed as its first message goes out, its body passes piece by piece, and its client's fair-share turn
+    ends as it starts, so a long stream (the events feed, a download) holds no slot."""
+    from fastapi.routing import APIRoute
+    from starlette.responses import StreamingResponse
+
+    from backend.fair_share import Budget, FairShare
+    from backend.personal_tokens import mint
+
+    with api.app.state.store.transaction() as c:
+        issued = mint(c, "ben", "agents", 30, "human:ben")
+    fair = api.app.state.fair_share = FairShare({"token": Budget(1, 0), "bot": Budget(0, 0)})
+    running = []
+
+    def pieces():
+        yield b"first,"
+        running.append(dict(fair.running))
+        yield b"second"
+
+    stream = APIRoute("/api/v2/test-stream", lambda: StreamingResponse(pieces(), media_type="text/plain"))
+    api.app.router.routes.insert(0, stream)
+    answer = api.get("/api/v2/test-stream", headers=headers(issued["token"]))
+    assert answer.status_code == 200 and answer.text == "first,second"
+    assert answer.headers["cache-control"] == "no-store, no-cache, must-revalidate"
+    assert answer.headers["x-content-type-options"] == "nosniff"
+    assert answer.headers["server-timing"].startswith("auth;dur=")
+    assert running == [{}]
+
+
+# Every write open with no identity, and the most it may send: the guard reads it bounded before the route does.
+OPEN_WRITES = (
+    ("POST", "/api/v2/github/webhook", 25 * 1024 * 1024),
+    ("POST", "/api/v2/hooks/t1/secret", 256 * 1024),
+    ("POST", "/api/v2/hooks/t1", 256 * 1024),
+    ("POST", "/scim/v2/Users", 1_000_000),
+    ("PATCH", "/scim/v2/Users/p1", 1_000_000),
+    ("POST", "/api/v2/setup/handoff", 2_000_000),
+    ("POST", "/api/v2/listening/in/token", 2_000_000),
+    ("POST", "/api/v2/skills/devices/codes", 2_000_000),
+    ("POST", "/api/v2/skills/devices/token", 2_000_000),
+    ("POST", "/api/v2/oauth/register", 2_000_000),
+    ("POST", "/api/v2/oauth/token", 2_000_000),
+    ("POST", "/auth/token", 2_000_000),
+    ("POST", "/auth/session", 2_000_000),
+    ("POST", "/auth/owner-link", 2_000_000),
+    ("DELETE", "/public/roadmaps/r1/tasks/t1/requesters/x1", 2_000_000),
+)
+
+
+def _endless_write(api, method, path, limit):
+    """A write straight to the app whose chunked body never ends: its status, and how many pieces the app read."""
+    chunk, read, status = b"x" * 256 * 1024, 0, []
+
+    async def receive():
+        nonlocal read
+        read += 1
+        assert read <= limit // len(chunk) + 40, f"{path} read on past its limit"
+        return {"type": "http.request", "body": chunk, "more_body": True}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"transfer-encoding", b"chunked")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    api.portal.call(api.app, scope, receive, send)
+    return status[0], read
+
+
+@pytest.mark.parametrize("method,path,limit", OPEN_WRITES)
+def test_an_open_write_past_its_limit_is_refused_before_it_is_read_whole(api, method, path, limit):
+    status, read = _endless_write(api, method, path, limit)
+    assert status == 413, path
+    assert read <= limit // (256 * 1024) + 2, (path, read)  # stopped one piece past the limit
+    claimed = api.request(method, path, content=b"{}", headers={"Content-Length": str(limit + 1)})
+    assert claimed.status_code == 413, path
+    bad = api.request(method, path, content=b"{}", headers={"Content-Length": "-1"})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "content_length", path
+
+
+def test_an_open_write_within_its_limit_reaches_its_route(api):
+    api.app.state.store.settings.github_webhook_secret = "hook-secret"
+    body = json.dumps({"zen": "x" * 1_000_000}).encode()  # a big delivery, under 25 MB
+    sig = "sha256=" + hmac.new(b"hook-secret", body, hashlib.sha256).hexdigest()
+    answer = api.post(
+        "/api/v2/github/webhook", content=body, headers={"X-Hub-Signature-256": sig, "X-GitHub-Event": "ping"}
+    )
+    assert answer.status_code == 200 and answer.json() == {"ok": True}
+    assert request_guard._large_open_held == 0  # its share of the budget is given back when it ends
+
+
+def _chunked_scope(path):
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"transfer-encoding", b"chunked")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+
+
+WEBHOOK = "/api/v2/github/webhook"
+MB = 1024 * 1024
+
+
+async def _send_chunked(api, *pieces, between=None, path=WEBHOOK):
+    """A chunked write (a webhook delivery) of `pieces` straight to the app, `between()` awaited before its last: its answer."""
+    answer, sent = {}, 0
+
+    async def receive():
+        nonlocal sent
+        if sent == len(pieces) - 1 and between:
+            await between()
+        sent += 1
+        return {"type": "http.request", "body": pieces[sent - 1], "more_body": sent < len(pieces)}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            answer["status"], answer["headers"] = message["status"], dict(message["headers"])
+        elif message["type"] == "http.response.body":
+            answer["body"] = answer.get("body", b"") + message.get("body", b"")
+
+    await api.app(_chunked_scope(path), receive, send)
+    return answer
+
+
+def test_large_open_bodies_share_one_budget_and_a_small_one_never_waits_for_it(api, monkeypatch):
+    monkeypatch.setattr(request_guard, "LARGE_OPEN_BODY_BUDGET", 7 * MB)
+    during = {}
+
+    async def others():  # they arrive while the first is still being read
+        assert request_guard._large_open_held == 4 * MB  # what it has sent, not the 25 MB it may
+        during["large"] = await _send_chunked(api, b"x" * 3 * MB, b"x" * MB)  # the first piece fits, both do not
+        assert request_guard._large_open_held == 4 * MB  # refused, it gave its first piece's room back
+        during["small"] = await _send_chunked(api, b"{}")
+
+    first = api.portal.call(lambda: _send_chunked(api, b"x" * 4 * MB, b"x", between=others))
+    large = during["large"]
+    assert large["status"] == 429 and large["headers"][b"retry-after"] == b"30"
+    assert json.loads(large["body"])["error"]["code"] == "busy"
+    # Both reach the route, which has no webhook secret here: 404. GitHub never resends a refused delivery itself.
+    assert during["small"]["status"] == first["status"] == 404
+    assert request_guard._large_open_held == 0
+    assert api.portal.call(lambda: _send_chunked(api, b"x" * 3 * MB))["status"] == 404  # room again
+
+
+def test_stalled_open_writes_hold_only_what_they_sent_and_are_dropped(api, monkeypatch):
+    monkeypatch.setattr(request_guard, "OPEN_READ_SECONDS", 0.05)
+    held = []
+
+    async def stall():
+        held.append(request_guard._large_open_held)
+        await asyncio.Event().wait()  # the rest never comes
+
+    for path, sent, counted in ((WEBHOOK, b"x", 0), (WEBHOOK, b"x" * 3 * MB, 3 * MB), ("/auth/token", b"x", 0)):
+        answer = api.portal.call(lambda path=path, sent=sent: _send_chunked(api, sent, b"x", between=stall, path=path))
+        assert answer["status"] == 408 and held.pop() == counted
+        assert request_guard._large_open_held == 0

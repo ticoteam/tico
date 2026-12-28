@@ -275,3 +275,42 @@ describe('Settings › Account › One-time API token Copy', () => {
     expect(writeText).toHaveBeenCalledWith(SECRET);
   });
 });
+
+describe('Settings › Account › Ask before acting', () => {
+  it('waits for the server before showing the new Ask before acting state', async () => {
+    let askFirst = false;
+    let resolvePut: ((reply: Reply) => void) | undefined;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+      if (method !== 'GET') sent.push({ url: String(url), method, body });
+      if (url === '/api/v2/me/assistant' && method === 'GET') {
+        return new Response(JSON.stringify({ ask_first: askFirst }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/me/assistant' && method === 'PUT') {
+        const reply = await new Promise<Reply>((resolve) => {
+          resolvePut = resolve;
+        });
+        return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/me/tokens') {
+        return new Response(JSON.stringify({ tokens: [], can_create: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ people: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    show(<SettingsPage section="account" />, '/settings/account');
+    const toggle = await screen.findByRole('switch', { name: 'Ask before acting' });
+    expect(screen.getByText('Your Assistant shows a Confirm card first.')).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/me/assistant', method: 'PUT', body: { ask_first: true } }));
+    // Still off until the server confirms.
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    askFirst = true;
+    resolvePut?.({ status: 200, body: { ask_first: true } });
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+  });
+});

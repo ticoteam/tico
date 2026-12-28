@@ -43,7 +43,7 @@ def parse(value):
     return tuple(origins)
 
 
-# A requester's withdrawal link (backend/roadmaps.py withdraw_requester): it answers no website, so this adds nothing.
+# A requester's withdrawal link (backend/task_publication.py withdraw_requester): it answers no website, so this adds nothing.
 WITHDRAW_PATH = re.compile(r"/public/roadmaps/[^/]+/tasks/[^/]+/requesters/[^/]+")
 
 
@@ -57,7 +57,7 @@ class Cors:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or WITHDRAW_PATH.fullmatch(scope.get("path", "")):
-            # A requester's withdrawal link (backend/roadmaps.py) answers no website: no preflight, no CORS headers.
+            # A requester's withdrawal link (backend/task_publication.py) answers no website: no preflight, no CORS headers.
             return await self.app(scope, receive, send)
         request = Headers(scope=scope)
         origin = request.get("origin")

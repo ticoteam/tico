@@ -29,10 +29,9 @@ def test_task_lanes_run_side_by_side_and_each_lane_stays_serial(api):
 
 
 def test_a_bot_uses_all_places_and_next_place_goes_to_the_bot_with_fewest(api):
-    machine = task_bot(api, lanes=True, capacity=2, others=("finance",))
+    machine = task_bot(api, lanes=True, capacity=5, others=("finance",))
     tasks = [new_task(api, title) for title in ("first", "second", "third", "fourth", "fifth")]
-    # No per-bot cap or permanently empty place: every short start may be used. Twice the two places is the claim
-    # bound, so four turns lease and the fifth task waits for a free place.
+    # No per-bot cap: one bot may use every place but the one kept for a person's message, and the fifth task waits.
     assert [claim(api, machine)["bot"] for _ in range(4)] == ["ops"] * 4
     assert claim(api, machine) is None
     assert get(api, "tasks/" + tasks[4]["id"])["waiting_for"] == "Waiting for a free turn on Test Mac"
@@ -43,7 +42,7 @@ def test_a_bot_uses_all_places_and_next_place_goes_to_the_bot_with_fewest(api):
         {
             "version": "test",
             "platform": "test",
-            "capacity": 8,
+            "capacity": 9,
             "readiness": {"ops": True, "finance": True},
             "capabilities": ["task_lanes_v2"],
         },
@@ -94,7 +93,7 @@ def test_a_quota_reset_in_one_lane_holds_when_a_pre_limit_lane_finishes(api, mon
     for attempt in (one, two):
         post(api, f"attempts/{attempt['id']}/started", {"thread_id": attempt["lane"]}, machine["token"])
     now = H.now()
-    reset = H.shift(now, days=4)[:19] + "Z"
+    reset = H.shift(now, seconds=1200)[:19] + "Z"
 
     def finish_other():
         post(
@@ -117,6 +116,7 @@ def test_a_quota_reset_in_one_lane_holds_when_a_pre_limit_lane_finishes(api, mon
                     "payload": {
                         "error": f"Subscription quota exhausted. Your usage window resets at {reset}.",
                         "limit": True,
+                        "code": "api_error_429",
                     },
                 }
             ]
@@ -126,7 +126,7 @@ def test_a_quota_reset_in_one_lane_holds_when_a_pre_limit_lane_finishes(api, mon
     post(api, f"attempts/{one['id']}/complete", {"outcome": "failed", "last_seq": 1, "limited": True}, machine["token"])
     if not success_first:
         finish_other()
-    monkeypatch.setattr(H, "now", lambda: H.shift(now, hours=3))
+    monkeypatch.setattr(H, "now", lambda: H.shift(now, seconds=600))
     with api.app.state.store.read() as c:
         assert H.status(c, "ops")["state"] == "limited"
         assert cooling_off(c, api.app.state.store.settings, "ops"), (
@@ -155,7 +155,7 @@ def test_a_pre_limit_lane_start_or_restore_cannot_release_the_cooldown(api, monk
     post(
         api,
         f"attempts/{one['id']}/complete",
-        {"outcome": "failed", "last_seq": 0, "limited": True},
+        {"outcome": "failed", "last_seq": 0, "failure": {"kind": "usage_limit", "code": "api_error_429"}},
         machine["token"],
     )
     monkeypatch.setattr(H, "now", lambda: H.shift(before, seconds=2))
@@ -214,23 +214,23 @@ def _more_places(api, machine, capacity):
 def test_a_message_with_no_task_waiting_long_is_claimed_ahead_of_newer_task_work(api):
     """Nov 13: a bot at its limit left task-less messages queued 97+ minutes while newer task jobs took every freed
     turn, since a job with no task sorts last by rank. Past QUEUE_STARVE_S it goes first."""
-    machine = task_bot(api, lanes=True, capacity=1)
+    machine = task_bot(api, lanes=True, capacity=3)
     new_task(api, "first"), new_task(api, "second")
     assert [claim(api, machine)["bot"] for _ in range(2)] == ["ops"] * 2
     _bot_chat(api, "Did the export finish?", minutes_ago=97)
     third = new_task(api, "third")
     new_task(api, "fourth")
     assert claim(api, machine) is None  # at its limit
-    _more_places(api, machine, 2)  # a turn frees
+    _more_places(api, machine, 5)
     assert claim(api, machine)["lane"] == "main"
     assert claim(api, machine)["lane"] == "task:" + third["id"]
 
 
 def test_a_fresh_message_with_no_task_still_waits_behind_task_work(api):
-    machine = task_bot(api, lanes=True, capacity=1)
+    machine = task_bot(api, lanes=True, capacity=3)
     new_task(api, "first"), new_task(api, "second")
     assert [claim(api, machine)["bot"] for _ in range(2)] == ["ops"] * 2
     _bot_chat(api, "Did the export finish?")
     third = new_task(api, "third")
-    _more_places(api, machine, 2)
+    _more_places(api, machine, 5)
     assert claim(api, machine)["lane"] == "task:" + third["id"]

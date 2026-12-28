@@ -106,6 +106,11 @@ def _stage(stage, actors):
         **_pick_shown(stage, actors),
         "side": bool(stage.get("side")),
         "by_hand": bool(stage.get("by_hand")),
+        **(
+            {"unblock_when_blocker_at": stage["unblock_when_blocker_at"]}
+            if stage.get("unblock_when_blocker_at")
+            else {}
+        ),
         "to_leave": [
             {
                 "requirement_id": r.get("id"),
@@ -221,6 +226,54 @@ def pipeline_log(api, args):
 
 
 @tool(
+    "tico_pipeline_events",
+    "Task history events on a pipeline (stage moves with from/to stage ids, plus other task event kinds without prose), "
+    "oldest first, filtered by kind, destination stage, entered/first_entry, task ids, since, until, or cursor. "
+    "Pass include=tasks (and optional task_fields) to embed lean task summaries for each page.",
+    {
+        "pipeline": PIPELINE,
+        "kind": _s("Optional comma-separated event kinds, e.g. move or move,link"),
+        "stage": _s("Optional comma-separated destination stage ids (filters to moves entering those stages)"),
+        "entered": {
+            "type": "boolean",
+            "description": "With stage: true keeps only moves entering the requested stage set from outside",
+        },
+        "first_entry": {
+            "type": "boolean",
+            "description": "With stage: true (implies entered) keeps only each task's first-ever entry into the stage set",
+        },
+        "include": _s("Optional comma-separated extras to embed alongside events (allowed: tasks)"),
+        "task_fields": _s(
+            "With include=tasks: comma-separated task fields (default: "
+            "id,number,title,status,stage_id,owner_id,assignee_id,created_at; also: requester_id,note,links,roles)"
+        ),
+        "tasks": _s("Optional comma-separated task ids (up to 200)"),
+        "since": _s("Optional ISO date/time or duration such as 7d"),
+        "until": _s("Optional ISO date/time or duration"),
+        "after": _s("Optional cursor from a previous page's next_after or cursor"),
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "At most this many events (default 500)",
+        },
+    },
+    required=("pipeline",),
+)
+def pipeline_events(api, args):
+    row, _ = _pipeline(api, args["pipeline"])
+    params = {
+        k: args[k]
+        for k in ("kind", "stage", "include", "task_fields", "tasks", "since", "until", "after", "limit")
+        if args.get(k) is not None
+    }
+    for flag in ("entered", "first_entry"):
+        if args.get(flag):
+            params[flag] = "true"
+    return {"pipeline": row.get("id"), **api.get(f"pipelines/{quote(str(row['id']), safe='')}/events", **params)}
+
+
+@tool(
     "tico_stage_show",
     "One stage, by its id: the pipeline it is in, who holds it, whether tasks leave it by hand, its task limit, what "
     "it takes to leave it, and the stages before and after it. Anyone on the team may read it. To list the tasks in "
@@ -329,7 +382,8 @@ def task_request(api, args):
 def _my_ask(api, args, value):
     """The task and the one unmet requirement on it the caller may answer with `value` (ok or no), or a refusal that
     lists what the task waits on."""
-    shown = api.get(f"tasks/{args['id']}")
+    # The task alone (view=detail): its requirements are on it, and its comments and runs would be read for nothing.
+    shown = api.get(f"tasks/{args['id']}", view="detail")
     task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
     open_ = [e for e in task.get("to_leave") or [] if not e.get("met")]
     if args.get("requirement"):
@@ -1018,7 +1072,8 @@ class Watch:
         ]
 
     def read(self, task_id):
-        shown = self.api.get(f"tasks/{task_id}")
+        # The task alone (view=detail): a poll reads its stage, turn and requirements, never its comments or runs.
+        shown = self.api.get(f"tasks/{task_id}", view="detail")
         task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
         self.names.update(shown.get("actors") or {})
         self.tasks[task["id"]] = task
@@ -1331,6 +1386,12 @@ CLI = (
         "pipeline log",
         "what happened in a pipeline lately, in the tasks you may read (the manager's Log)" + ANYONE,
         example="tico pipeline log engineering",
+    ),
+    Command(
+        "pipeline events",
+        "task history and stage-transition events on a pipeline, filterable by kind, stage, entered/first-entry, "
+        "tasks, since, and until, with optional include=tasks projection" + ANYONE,
+        example="tico pipeline events development --kind move --since 7d",
     ),
     Command(
         "pipeline create",

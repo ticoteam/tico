@@ -19,6 +19,7 @@ from clients.commands._requester import _as_person
     "Who you are to Tico: actor, role, Computer and run, or the External "
     "agent harness (a Hermes profile) when that is what runs you.",
     {},
+    pack='core',
 )
 def whoami(api, args):
     return api.get("me")
@@ -59,17 +60,28 @@ def whoami(api, args):
             "drawn from their own Google state",
         },
         "visuals": VISUALS,
+        "dry_run": {"type": "boolean", "description": "Check the send without posting it"},
         "needs_action": {
             "type": "boolean",
             "default": False,
             "description": "To a bot: wake it now. Without this a bot's message to a bot waits for that "
             "bot's next run, whatever starts it",
         },
+        "watch": {"type": "boolean", "description": "In an Assistant turn, bring the next reply back here"},
+        "wait_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 180,
+            "default": 0,
+            "description": "To a bot: seconds to wait for its reply in this call (0 returns at once; capped at 20 "
+            "over server MCP). Implies needs_action. Returns immediately if the bot is paused or held.",
+        },
         "delivery": DELIVERY,
         "defer_for": DEFER_FOR,
     },
     required=("to", "text"),
     writes=True,
+    pack='core',
 )
 def message_send(api, args):
     # Free text a person reads: an s3:// URI becomes its view URL first (clients/s3links.py); a command goes verbatim.
@@ -79,6 +91,12 @@ def message_send(api, args):
 
 
 def _message_send(api, args):
+    dry_run = bool(args.get("dry_run"))
+    if dry_run and (args.get("visuals") or str(args["to"]).lower() == "assistant"):
+        raise ValueError("Dry run needs a direct recipient and no attachments")
+    preview = {"dry_run": True} if dry_run else {}
+    if args.get("watch") and (args.get("fyi") or str(args["to"]).lower() == "assistant"):
+        raise ValueError("A watch needs a message to another teammate")
     if str(args["to"]).lower() == "assistant":
         return assistant_send(api, args)
     if args.get("fyi"):
@@ -90,6 +108,7 @@ def _message_send(api, args):
                 "kind": "notice",
                 "conversation_id": None,
                 "refs": {},
+                **preview,
                 **_delivery(args),
                 **({"needs_action": True} if args.get("needs_action") else {}),
             },
@@ -107,6 +126,8 @@ def _message_send(api, args):
             )
         ),
     )
+    wait_s = max(0, min(int(args.get("wait_s") or 0), getattr(api, "docs_wait_max", 180)))
+    needs_action = bool(args.get("needs_action")) or wait_s > 0
     sent = api.post(
         "messages",
         {
@@ -119,12 +140,36 @@ def _message_send(api, args):
             **({"attachments": attachments} if attachments else {}),
             **({"command": True} if args.get("command") else {}),
             **_delivery(args),
-            **({"needs_action": True} if args.get("needs_action") else {}),
+            **preview,
+            **({"watch": True} if args.get("watch") else {}),
+            **({"needs_action": True} if needs_action else {}),
+            **({"wait_s": wait_s} if wait_s > 0 else {}),
         },
         key=_key(args),
     )
     if local and isinstance(sent, dict):
         sent = {**sent, "visuals_local": local}
+    if wait_s > 0 and not dry_run and isinstance(sent, dict):
+        if sent.get("warning") or sent.get("held") or (sent.get("sent_as") or {}).get("delivery") == "defer":
+            return {**sent, "wait_status": "unavailable"}
+        recipient = str(sent.get("recipient_id") or "")
+        if recipient.startswith("bot:"):
+            if sent.get("conversation_id") and sent.get("id"):
+                from clients import docs_ask
+
+                answer = docs_ask.wait_reply(
+                    api,
+                    sent["conversation_id"],
+                    sent["id"],
+                    sender=recipient,
+                    wait_s=wait_s,
+                    wait_max=180,
+                    key=_key(args),
+                    allow_after=True,
+                )
+                if answer:
+                    return {**sent, "wait_status": "replied", "reply": answer["body"], "reply_message_id": answer["id"]}
+                return {**sent, "wait_status": "waiting"}
     return sent
 
 
@@ -209,6 +254,7 @@ def unnote(api, args):
         "since": _s("Only messages sent after this time (ISO 8601)"),
     },
     required=("conversation",),
+    pack='core',
 )
 def history(api, args):
     page = api.get(f"conversations/{args['conversation']}/messages", before=args.get("before"), since=args.get("since"))
@@ -285,20 +331,28 @@ def message_redact(api, args):
     return api.post(f"messages/{args['message_id']}/redact", body)
 
 
+# What a waiting task's row says: which task, where it stands, who asked and by when.
+WAITING_TASK = ("id", "number", "title", "status", "stage_id", "requester_id", "due_at", "updated_at", "version")
+
+
 @tool(
     "tico_message_list",
-    "Messages and notices waiting for you: the newest 100 messages and your first 100 open "
-    "tasks; more_messages or more_tasks says more are waiting. Mark messages read to reach older ones.",
+    "Messages and notices waiting for you: the newest 100 messages and your first 100 open tasks, "
+    "one short row each (tico_task_show gives a task in full); more_messages or more_tasks says more "
+    "are waiting. Mark messages read to reach older ones.",
     {},
 )
 def inbox(api, args):
-    return api.get("messages", unread="1")
+    waiting = api.get("messages", unread="1")
+    waiting.pop("notices", None)  # each one is in `messages` already, as kind `notice`
+    waiting["tasks"] = [{name: task.get(name) for name in WAITING_TASK} for task in waiting.get("tasks") or []]
+    return waiting
 
 
 @tool(
     "tico_message_mark_read",
-    "Mark a message from your inbox as read. A runner turn does this for you; an "
-    "external agent (a Hermes profile) reads its inbox itself and acknowledges what it has handled.",
+    "Mark an inbox message read. The Assistant uses this when asked to mark the person's inbox item read. "
+    "External agents acknowledge messages they handled.",
     {"message_id": _s("The message id from tico_message_list")},
     required=("message_id",),
     writes=True,
@@ -467,16 +521,22 @@ def thread_create(api, args):
         "refs": {"type": "array", "items": {"type": "string"}, "description": "References like task:<id>"},
         "attachments": SHARED_FILES,
         "paths": LOCAL_FILES,
+        "dry_run": {"type": "boolean", "description": "Check the post without sending it"},
     },
     required=("thread", "text"),
     writes=True,
+    pack="people",
 )
 def thread_post(api, args):
+    dry_run = bool(args.get("dry_run"))
+    if dry_run and (args.get("paths") or args.get("attachments")):
+        raise ValueError("Check the post without attachments in a dry run")
+    path = _thread_path(args["thread"], "messages")
     more = {"attachments": args["attachments"]} if args.get("attachments") else {}
     if args.get("paths"):
         return _post_with_files(api, args, more)
     return api.post(
-        _thread_path(args["thread"], "messages"),
+        path + "/dry-run" if dry_run else path,
         _thread_message(args, in_reply_to=args.get("reply_to"), **more),
         key=_key(args),
     )
@@ -624,6 +684,7 @@ def thread_unpin(api, args):
             "description": "Only how many items there are (count, at most 99) and their thread ids, no messages",
         },
     },
+    pack='core',
 )
 def thread_catch_up(api, args):
     if args.get("count_only"):
@@ -859,7 +920,7 @@ def thread_upload(api, args):
         raise ValueError("Stream local files with tico thread upload on your Computer")
     from clients import bot_files as BF
 
-    path, _ = BF.local_file(BF.checkout_root(), args["path"])
+    path, _ = BF.local_file(BF.checkout_root(), args["path"], max_bytes=BF.ATTACHMENT_MAX_BYTES)
     fields = {
         "text": args.get("text"),
         "to": args.get("to"),
@@ -965,6 +1026,7 @@ CLI = (
             _REFS,
             Arg("attachments", "--file", metavar="ID@VERSION"),
             Arg("paths", "--attach", metavar="PATH"),
+            Arg("dry_run", default=None),
         ),
         example="tico thread post th_1 'The weekly report' --attach reports/weekly.html",
     ),

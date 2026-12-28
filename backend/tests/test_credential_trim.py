@@ -20,7 +20,7 @@ def no_sleep(monkeypatch):
 
 def store(path):
     s = Store(Settings(db_path=path))
-    s.initialize(seed_market=False)
+    s.initialize()
     return s
 
 

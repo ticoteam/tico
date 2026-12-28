@@ -16,7 +16,7 @@
 //! - `cancel_by`: `session/cancel` given up at a deadline, as an agent may have stopped reading its input.
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 
 use super::event;
@@ -111,13 +111,13 @@ pub enum Line {
 
 /// The agent's output, a line at a time.
 pub struct Reader<R> {
-    lines: Lines<BufReader<R>>,
+    lines: crate::lines::Lines<R>,
 }
 
 impl<R: AsyncRead + Unpin> Reader<R> {
     pub fn new(output: R) -> Reader<R> {
         Reader {
-            lines: BufReader::new(output).lines(),
+            lines: crate::lines::lines(output),
         }
     }
 

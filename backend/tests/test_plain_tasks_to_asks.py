@@ -1,7 +1,6 @@
 """A feature that needs a person to act asks them a question (a comment on the task's chat that @mentions them), so it
 is in their Inbox (backend/person_asks.py): a plain task handed to them would be in no list they are told of.
-One test per feature here; the Strategy Owner's asks (test_goal_asks.py, test_strategy.py, test_strategy_bot_acts.py),
-legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
+One test per feature here; legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
 are in their own.
 
 Synthetic rows only (backend/tests/helpers/engine.py).
@@ -103,13 +102,6 @@ def test_a_stopped_bot_asks_its_operator(c):
     assert task_id and len(asked(c, ANA, task_id)) == 1
 
 
-def test_market_insights_ask_the_company_owner_on_the_curators_task(c):
-    from backend.modules.market import market
-
-    made = market._file_owner_task(c, "bot:builder", ANA, "Decide these market insights.\n\n> one: a claim")
-    assert made["owner_id"] == "bot:builder" and len(asked(c, ANA, made["id"], by="bot:builder")) == 1
-
-
 def test_a_bots_task_for_a_person_through_the_api_is_its_own_with_a_question_to_them(asking_bot):  # noqa: F811
     api, _model, token = asking_bot
     r = api.post(
@@ -140,8 +132,8 @@ def test_a_bot_that_cannot_run_has_agent_ops_ask_for_it_and_with_no_bot_nobody_a
     )
 
 
-def test_a_question_that_would_fail_the_ask_checks_is_asked_in_plain_words(c):
-    made = PA.ask(c, H.TICO_ACTOR, ANA, "Fix the webhook", "x", "Can you fix backend/hooks/orders.py?", "It failed.")
+def test_a_question_with_an_internal_storage_link_is_rewritten(c):
+    made = PA.ask(c, H.TICO_ACTOR, ANA, "Fix the webhook", "x", "Can you review s3://acme-bucket/orders?", "It failed.")
     [item] = asked(c, ANA, made["id"])
     assert item["line"] == PA.PLAIN_ASK
 

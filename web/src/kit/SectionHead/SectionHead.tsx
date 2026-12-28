@@ -1,11 +1,14 @@
 import { useId, useState, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
+import { fmtCount, fmtShortCount } from '@/lib';
 import './SectionHead.css';
 
 export type FoldButtonProps = {
   /** Usually a string; a list that crosses pipelines names a section "pipeline › stage". */
   name: ReactNode;
   count?: number;
+  /** The count in four characters ("15K"), where the head is a narrow strip; the whole of it on hover. */
+  short?: boolean;
   open: boolean;
   onToggle: () => void;
   /** The id of what folds. */
@@ -13,17 +16,21 @@ export type FoldButtonProps = {
 };
 
 /** The name that folds its section: name, count, then the chevron (pages/1-tasks/list.css `.sec-fold`). */
-export function FoldButton({ name, count, open, onToggle, controls }: FoldButtonProps) {
+export function FoldButton({ name, count, short, open, onToggle, controls }: FoldButtonProps) {
   return (
     <button type="button" className="sec-fold" aria-expanded={open} aria-controls={controls} onClick={onToggle}>
       <span>{name}</span>
-      {count !== undefined && <span className="stage-n">{count}</span>}
+      {count !== undefined && (
+        <span className="stage-n" title={short ? fmtCount(count) : undefined}>
+          {short ? fmtShortCount(count) : fmtCount(count)}
+        </span>
+      )}
       <Icon name="chevdown" />
     </button>
   );
 }
 
-export type SectionHeadProps = Omit<FoldButtonProps, 'open' | 'onToggle'> & {
+export type SectionHeadProps = Omit<FoldButtonProps, 'open' | 'onToggle' | 'short'> & {
   /** 1: a section, 16/650 over 14px rows. 2: a group inside a section, one step down. */
   level?: 1 | 2;
   /** Leave out `onToggle` for a name that does not fold. */
@@ -42,7 +49,7 @@ export function SectionHead({ level = 1, name, count, open = true, onToggle, con
   ) : (
     <>
       {name}
-      {count !== undefined && <span className="stage-n">{count}</span>}
+      {count !== undefined && <span className="stage-n">{fmtCount(count)}</span>}
     </>
   );
   if (level === 2) return <h3 className="sec-name is-2">{label}</h3>;

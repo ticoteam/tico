@@ -11,7 +11,7 @@ Python environment of a current checkout (one release back has the same pins):
 It writes the database and, beside it, `company-<release>.json`: what the person's Needs you held on that release.
 
 It makes the company the way a hosted one is made and then used for a day: the starting chart the release's chart
-formula draws for HotMic (fixtures/chart_formula_golden.json) applied at the first start, setup completed, one shared cloud
+formula draws for the first golden case (fixtures/chart_formula_golden.json) applied at the first start, setup completed, one shared cloud
 computer enrolled, Agent Ops taking every seat bot live and closing its "Set up" task, a restart, then a person's own
 changes (two reporting lines set by hand) and work in flight: tasks at different stages of Product and Engineering,
 one snoozed, one waiting on a person's sign-off, a routine and an automation.
@@ -62,7 +62,7 @@ def build(out):
     app.state.store.initialize()
     app.state.store.seed()
     golden = json.loads(Path("backend/tests/fixtures/chart_formula_golden.json").read_text())
-    chart = next(case for case in golden["cases"] if case["name"] == "hotmic")["expected"]["employees"]
+    chart = golden["cases"][0]["expected"]["employees"]
     settings.company_file_data = starter.pack(employees_file(chart), starter.MAX_PACKED)
     settings.company_file_configured = True
 
@@ -185,7 +185,7 @@ def build(out):
                 api, "POST", f"tasks/{found['id']}/move", {"to": to, "why": "Moved by hand.", "version": version}
             )
 
-        # The chart's own Feature Owner (the first by slug: creators-feature-owner on today's HotMic chart) takes the
+        # The chart's own Feature Owner (the first by slug: creators-feature-owner on today's chart) takes the
         # feature work, and builds it too: today's chart has no Builder seat.
         by_template = {}
         for row in rows(

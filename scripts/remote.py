@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one heavy command on a fresh RunsOn VM (.github/workflows/remote-run.yml) instead of on this computer.
+"""Run one heavy command on a fresh VM (.github/workflows/remote-run.yml) instead of on this computer.
 
     python3 scripts/remote.py [--setup python|browser|rust|all] [--cpus 4|8] [--minutes N] [--ref SHA] -- CMD...
 
@@ -8,9 +8,10 @@ command's last lines and keeps the whole log under .remote-runs/. Every setup in
 command that names web/ (`cd web`, `web/...`, `--prefix web`) gets web/'s packages first (web_ready). The exit code is
 the command's own. `gh` must be signed in with permission to dispatch workflows on the repository. scripts/heavy.sh
 calls it when TICO_HEAVY_REMOTE=1. At most TICO_REMOTE_MAX (8 by default; 0 means no cap) of the repository's remote
-runs go at once: a run past that waits up to 20 minutes for a slot, then exits without dispatching. RunsOn bills by the
-machine-minute, so runs side by side cost what the same runs cost one after another; Tico's CI permit (below) is what
-limits the spend. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
+runs go at once: a run past that waits up to 20 minutes for a slot, then exits without dispatching. A run
+on 4 CPUs is free on GitHub's runner; one on 8 is billed by the minute, and Tico's CI permit (below) is what limits that
+spend. A 4-CPU run that GitHub has not started after two minutes moves to an 8-CPU machine of Tico's CI pool, while the
+repository variable TICO_CI_POOL is `true`. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
 dispatched but ended without the command's result).
 
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
@@ -31,6 +32,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from typing import NoReturn
 import uuid
 
 
@@ -58,6 +60,7 @@ CHECK_LIMIT = 2 * 60  # seconds the count may keep failing before a dispatch goe
 BUSY = ('queued', 'in_progress', 'waiting', 'pending')
 EX_NOT_DISPATCHED = 75  # EX_TEMPFAIL: no run started, so the command never ran; trying again later can work
 EX_NO_RESULT = 76  # EX_PROTOCOL: a run started, but it ended without the command's exit code
+START_LIMIT = 2 * 60  # seconds a 4-CPU run waits for GitHub's runner before it moves to the CI pool
 RUN_LIMIT = 2 * 60 * 60  # seconds a dispatched run may take to finish, queue time included
 EXIT_CODES = """exit codes:
   the command's own code   it ran to the end (0 on success; 124 when --minutes ran out)
@@ -71,7 +74,7 @@ EXIT_CODES = """exit codes:
 """
 
 
-def fail(code, message):
+def fail(code, message) -> NoReturn:
     """Say why remote.py stopped on stderr, and exit with `code` (see EXIT_CODES)."""
     print(f'remote: {message}', file=sys.stderr, flush=True)
     raise SystemExit(code)
@@ -195,9 +198,23 @@ def find_run(run_id, deadline):
     fail(EX_NO_RESULT, f'dispatched, but "{title}" did not appear; see the Remote run workflow in Actions')
 
 
-def wait(run):
+def move_to_pool(run):
+    """Cancels a run GitHub has not started, when Tico's CI pool can take it. False leaves the run waiting."""
+
+    def ask(*args):
+        return subprocess.run(['gh', *args], cwd=ROOT, capture_output=True, text=True, check=False)
+
+    pool = ask('variable', 'get', 'TICO_CI_POOL')
+    if pool.returncode or pool.stdout.strip() != 'true':
+        return False
+    return ask('run', 'cancel', str(run['databaseId'])).returncode == 0
+
+
+def wait(run, overflow=False):
+    """The run's conclusion. With `overflow`, None when GitHub did not start it in START_LIMIT and it was cancelled."""
     last = None
-    deadline = _monotonic() + RUN_LIMIT
+    started = _monotonic()
+    deadline = started + RUN_LIMIT
     while True:
         view = json.loads(gh('run', 'view', str(run['databaseId']), '--json', 'status,conclusion', poll=True))
         if view['status'] != last:
@@ -205,6 +222,10 @@ def wait(run):
             last = view['status']
         if view['status'] == 'completed':
             return view['conclusion']
+        if overflow and view['status'] != 'in_progress' and _monotonic() - started >= START_LIMIT:
+            if move_to_pool(run):
+                return None
+            overflow = False
         if _monotonic() >= deadline:
             fail(
                 EX_NO_RESULT,
@@ -325,7 +346,7 @@ def permit(run_id, cpus, minutes, environ=os.environ):
     return ' '.join(str(answer.get('message') or 'Remote run refused').split())
 
 
-def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
+def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None):
     """Run `command` on a fresh VM against the pushed `ref` (HEAD) and wait for it: (exit code, the run's log folder).
     The code is None when the VM never ran the command to the end (setup failed, canceled, timed out, or the Spot
     VM was reclaimed). `echo` prints the command's last lines here, as `remote.py` itself does. A stop before the
@@ -340,8 +361,9 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
     command = portable(command)
     run_id = uuid.uuid4().hex[:12]
     setup = setup or setup_for(command)
+    label = f'pre-push checks for {pre_push_head}' if pre_push_head else shlex.join(command)
     print(
-        f'remote: {shlex.join(command)} at {ref[:7]} on {cpus} vCPUs ({setup} setup), id {run_id}',
+        f'remote: {label} at {ref[:7]} on {cpus} vCPUs ({setup} setup), id {run_id}',
         file=sys.stderr,
         flush=True,
     )
@@ -373,7 +395,10 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
     )
     found = find_run(run_id, _monotonic() + 120)
     print(f'remote: {found["url"]}', file=sys.stderr, flush=True)
-    conclusion = wait(found)
+    conclusion = wait(found, overflow=cpus == '4')
+    if conclusion is None:
+        print("remote: GitHub's runners are full; starting again on Tico's CI pool", file=sys.stderr, flush=True)
+        return run(command, setup=setup, cpus='8', minutes=minutes, ref=ref, echo=echo, pre_push_head=pre_push_head)
     logs = ROOT / '.remote-runs' / run_id
     logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as scratch:
@@ -416,6 +441,9 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
         print(f'remote: no exit code in the log ({text[:40]!r}); see {found["url"]}', file=sys.stderr, flush=True)
         return None, logs
     code = int(text)
+    if pre_push_head and conclusion != 'success' and code == 0:
+        print(f'remote: workflow ended with {conclusion} despite command success', file=sys.stderr)
+        return None, logs
     print(f'remote: exit code {code}; full log {output.relative_to(ROOT)}; {found["url"]}', file=sys.stderr)
     return code, logs
 

@@ -1,10 +1,11 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { Fragment, useId, useState } from 'react';
 import { reasonIn, run } from '@/actions';
 import type { PlanExit } from '@/api/schema';
 import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
@@ -20,7 +21,7 @@ import { ConnectPlan } from './ConnectPlan';
 import { GatewayLines } from './Gateway';
 import { Line, Meter, act, agentsWord, usd, useAdmin } from './parts';
 import { limitReset, atUsageLimit, needsReconnect, providerBadge } from './providerStatus';
-import { accessQuery, planExitQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
+import { accessQuery, gatewayQuery, planExitQuery, providersQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
 
 const isPlan = (kind: string): kind is SignInKind => (SIGN_IN_KINDS as readonly string[]).includes(kind);
 const DEFAULT_PLAN_NAME = /^(?:.+?'s )?(?:Claude|ChatGPT|Antigravity) plan(?: \d+)?$/i;
@@ -47,6 +48,8 @@ type Change = 'reconnect' | 'replace' | 'rename' | 'limit' | 'remove';
 
 function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string; label: string; subscription?: Subscription; owner?: Owner; onClose: () => void }) {
   const [secret, setSecret] = useState('');
+  const [company, setCompany] = useState(false);
+  const mayShare = useAdmin() && !subscription && !owner;
   const [restart, setRestart] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,7 +57,7 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
     setBusy(true);
     try {
       if (!subscription) {
-        if (await act('settings.addKey', { kind, secret: secret.trim(), ...(owner && { owner: owner.id }) })) onClose();
+        if (await act('settings.addKey', { kind, secret: secret.trim(), ...(owner && { owner: owner.id }), ...(mayShare && company && { company: true }) })) onClose();
         return;
       }
       const result = await run('settings.pastePlan', { subscription: subscription.id, secret: secret.trim(), ...(confirm && { confirm: true }) }, { via: 'click' });
@@ -79,17 +82,88 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
       description={restart ?? error ?? undefined}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={secret.trim().length < 8} onClick={() => save(!!restart)}>{verb}</Button>
         </>
       }
     >
       {!restart && <Field label={label} type="password" value={secret} onValueChange={setSecret} disabled={busy} autoComplete="off" autoFocus />}
+      {mayShare && <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={busy} />}
     </Dialog>
   );
 }
 
-function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) {
+/** Tico's own OpenRouter key: pasted once here, given to other agents in Library › Apps. */
+function OpenRouterDialog({ connected, onClose }: { connected: boolean; onClose: () => void }) {
+  // As it was when opened: the words hold still while the save lands.
+  const [replacing] = useState(connected);
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (await act('settings.saveOpenRouter', { secret: secret.trim() })) onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && !busy && onClose()}
+      title={replacing ? 'Change OpenRouter key' : 'Add OpenRouter API key'}
+      description={replacing ? 'Every agent that uses the old key gets the new one.' : 'Tico uses this key. You can give it to other agents in Library › Apps.'}
+      actions={
+        <>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy} disabled={secret.trim().length < 8} onClick={save}>{replacing ? 'Change' : 'Add'}</Button>
+        </>
+      }
+    >
+      <Field label="OpenRouter API key" type="password" value={secret} onValueChange={setSecret} disabled={busy} autoComplete="off" autoFocus />
+    </Dialog>
+  );
+}
+
+function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void }) {
+  const [removing, setRemoving] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const close = () => setRemoving(false);
+  const remove = async () => {
+    setBusy(true);
+    try {
+      if (await act('settings.removeOpenRouter', {})) close();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Section name="OpenRouter" target="setting:openrouter">
+      <Facts label="OpenRouter">
+        <Line label="API key">
+          Connected
+          {admin && <> <button type="button" className="verb" onClick={onChange}>Change</button> <button type="button" className="verb" onClick={() => setRemoving(true)}>Remove</button></>}
+        </Line>
+        <Line label="Used by">Tico. Give it to other agents in <Link className="verb" to="/library/tools">Library › Apps</Link></Line>
+      </Facts>
+      <Dialog
+        open={removing}
+        onOpenChange={(o) => !o && !busy && close()}
+        alert
+        title="Remove OpenRouter key?"
+        description="Tico and every other agent that uses this key lose it."
+        actions={
+          <>
+            <Button disabled={busy} onClick={close}>Cancel</Button>
+            <Button variant="primary" busy={busy} onClick={remove}>Remove</Button>
+          </>
+        }
+      />
+    </Section>
+  );
+}
+
+function RenameDialog({ s, title, onClose }: { s: Subscription; title: string; onClose: () => void }) {
   const [name, setName] = useState(s.name);
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -104,10 +178,10 @@ function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) 
     <Dialog
       open
       onOpenChange={(o) => !o && !busy && onClose()}
-      title={`Rename ${s.name}`}
+      title={`Rename ${title}`}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!editSubscriptionName.safeParse(name).success} onClick={save}>Save</Button>
         </>
       }
@@ -117,7 +191,7 @@ function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) 
   );
 }
 
-function MaxLiveTurnsDialog({ s, onClose }: { s: Subscription; onClose: () => void }) {
+function MaxLiveTurnsDialog({ s, title, onClose }: { s: Subscription; title: string; onClose: () => void }) {
   const current = s.max_live_turns ?? 20;
   const [value, setValue] = useState(String(current));
   const [busy, setBusy] = useState(false);
@@ -137,10 +211,10 @@ function MaxLiveTurnsDialog({ s, onClose }: { s: Subscription; onClose: () => vo
       open
       onOpenChange={(o) => !o && !busy && onClose()}
       title="Max live turns"
-      description={s.preview || s.name}
+      description={title}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!parsed.success || parsed.data === current} onClick={save}>Save</Button>
         </>
       }
@@ -286,7 +360,7 @@ function ProviderRow({
             {plan ? s.label : 'API key'}
           </div>
         )}
-        {badge.label !== 'Reconnect needed' && badge.label !== 'Problem' ? (
+        {!needsReconnect(s) && !s.problem ? (
           <Usage s={s} canRefresh={canRefreshUsage} />
         ) : (
           <span className="provider-usage" />
@@ -324,30 +398,33 @@ function ProviderRow({
           {modelWeeks.length > 0 && <Line label="Model weeks">{modelWeeksText(modelWeeks)}</Line>}
           {agents.length > 0 && (
             <Line label="Picked by">
-              {agents.map((a, i) => (
-                <span key={a.id}>
-                  {i > 0 && ', '}
-                  {a.name}
-                  {a.fallback && <Pill>Fallback</Pill>}
-                </span>
-              ))}
+              {/* one run of words: each name a flex item of its own would be a column, and run off the page */}
+              <span>
+                {agents.map((a, i) => (
+                  <Fragment key={a.id}>
+                    {i > 0 && ', '}
+                    {a.name}
+                    {a.fallback && <> <Pill>Fallback</Pill></>}
+                  </Fragment>
+                ))}
+              </span>
             </Line>
           )}
         </Facts>
       )}
       {changing === 'reconnect' && manage && isPlan(s.kind) && <ConnectPlan kind={s.kind} subscription={s.id} onClose={close} />}
       {changing === 'replace' && manage && <KeyDialog kind={s.kind} label="API key" subscription={s} onClose={close} />}
-      {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} onClose={close} />}
-      {changing === 'rename' && manage && <RenameDialog s={s} onClose={close} />}
+      {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} title={primary} onClose={close} />}
+      {changing === 'rename' && manage && <RenameDialog s={s} title={primary} onClose={close} />}
       <Dialog
         open={changing === 'remove' && mayRemove}
         onOpenChange={(o) => !o && close()}
         alert
-        title={`Remove ${s.name}?`}
+        title={`Remove ${primary}?`}
         description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
         actions={
           <>
-            <Button variant="quiet" onClick={close}>Cancel</Button>
+            <Button onClick={close}>Cancel</Button>
             <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
           </>
         }
@@ -380,7 +457,7 @@ function ExitPicker({ exit, close }: { exit: PlanExit; close: () => void }) {
       title="Change exit computer"
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={close}>Cancel</Button>
+          <Button disabled={busy} onClick={close}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!computer || computer === exit.runner_id} onClick={save}>Save</Button>
         </>
       }
@@ -479,9 +556,14 @@ function Pool({
 export function Providers({ open }: { open?: string }) {
   const { data } = useQuery(subscriptionsQuery);
   const { data: me } = useQuery(meQuery);
+  const providers = useQuery(providersQuery).data;
+  const decide = providers?.decide;
+  const openRouter = !!providers?.openrouter_connected;
+  const { data: gateway } = useQuery({ ...gatewayQuery, retry: false });
   const admin = useAdmin();
   const { data: access } = useQuery({ ...accessQuery, retry: false, enabled: admin });
   const [adding, setAdding] = useState<Adding | null>(null);
+  const [pasting, setPasting] = useState(false);
   if (!data) return null;
   const exits = new Map(data.plan_exits?.map((exit) => [`human:${exit.person_id}`, exit]));
   const mine: Subscription[] = [];
@@ -510,6 +592,7 @@ export function Providers({ open }: { open?: string }) {
   const add = (
     <Menu trigger={<Button icon="plus" variant="primary">Add</Button>}>
       {addKinds()}
+      {admin && providers && !openRouter && <MenuItem label="OpenRouter key" meta="Paste" onSelect={() => setPasting(true)} />}
       {people.length > 0 && (
         <>
           <MenuRule />
@@ -531,12 +614,23 @@ export function Providers({ open }: { open?: string }) {
         {ownerless.length > 0 && <Pool name="No owner" list={ownerless} admin={admin} open={open} />}
         {company.length > 0 && <Pool name="Company keys" list={company} admin={admin} open={open} />}
       </div>
-      <Section name="Tico Gateway" target="setting:fallback">
-        <Facts label="Tico Gateway">
-          <GatewayLines />
-          <Line label="Gateway limit"><Link className="verb" to="/limits">Limits</Link></Line>
-        </Facts>
-      </Section>
+      {openRouter && <OpenRouter admin={admin} onChange={() => setPasting(true)} />}
+      {decide && (
+        <Section name="Decide" target="setting:decide">
+          <Facts label="Decide">
+            <Line label="Runs on">{decide.label}</Line>
+          </Facts>
+        </Section>
+      )}
+      {gateway && (gateway.connected || (me?.role === 'owner' && gateway.editable)) && (
+        <Section name="Tico Gateway" target="setting:fallback">
+          <Facts label="Tico Gateway">
+            <GatewayLines />
+            {gateway.connected && <Line label="Gateway limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>}
+          </Facts>
+        </Section>
+      )}
+      {pasting && <OpenRouterDialog connected={openRouter} onClose={() => setPasting(false)} />}
       {adding && 'sign' in adding && <ConnectPlan kind={adding.sign} owner={adding.owner} onClose={() => setAdding(null)} />}
       {adding && 'key' in adding && <KeyDialog kind={adding.key} label={adding.label} owner={adding.owner} onClose={() => setAdding(null)} />}
     </>

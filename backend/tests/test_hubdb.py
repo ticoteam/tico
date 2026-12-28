@@ -149,6 +149,18 @@ class Rule8Counting(HubCase):
             with self.assertRaises(H.Refused):
                 H.say(self.conn, actor, "outsider@example.com", "hello")
 
+    def test_benign_refusals_are_audited_and_leave_room_for_policy_enforcement(self):
+        benign = ("reach_closed", "reach_replies_only", "reach_line", "reach_cap", "label", "not-found", "not_found")
+        for rule in benign:
+            for _ in range(H.QUARANTINE_AT + 1):
+                self.refused(rule, H.refuse, self.conn, CMO, rule, "Try another target")
+        self.assertEqual(len(H.refusals_for(self.conn, CMO)), len(benign) * (H.QUARANTINE_AT + 1))
+        self.assertEqual(self.reviewed("cmo"), 0)
+        self.refuse_reach(1)
+        self.assertEqual(H.bot(self.conn, "cmo")["state"], "active")
+        self.refuse_reach(H.QUARANTINE_AT - 2)
+        self.assertEqual(H.bot(self.conn, "cmo")["state"], "quarantined")
+
     def test_ten_different_first_refusals_do_not_quarantine(self):
         for i in range(H.QUARANTINE_AT + 2):
             with self.assertRaises(H.Refused):
@@ -328,9 +340,7 @@ class Rule8Counting(HubCase):
 # ----------------------------------------------------------------------------- status
 # ----------------------------------------------------------------------------- reads and the rest
 class PlainAskRefusal(HubCase):
-    def test_a_plain_ask_passes_whatever_its_length_and_shorthand_does_not(self):
-        # Abbreviations, initials, a year after a few letters, a standard's number and a product name are plain words,
-        # and length or sentence count is the org rule check's to judge, never a refusal here.
+    def test_asks_allow_technical_references_and_keep_the_storage_and_size_guards(self):
         long_ask = (
             "The hosted checks for the Settings change failed three times today on the same browser test. "
             "Approve the merge of PR #1555 so QA can test it on the release candidate? "
@@ -345,18 +355,21 @@ class PlainAskRefusal(HubCase):
             "Build the site with Node.js? If yes, I start today.",
             "Approve it. I send it. Then I book it.",
             long_ask,
+            "Approve PO-1234 and Invoice #4471 for Issue #123?",
+            "File FORM-1099 after updating README.md and package.json?",
+            "Retry `sync_invoice` from app.js? It stopped on HTTP 403 with a TypeError.",
+            "Run tico task show for PR #1555 at commit a7cf7af?",
+            "x" * H.ASK_MAX_CHARS,
         ]:
             self.assertEqual(H.plain_ask_refusal(ask), "", ask)
         for ask, failed in [
             ("", "Write what you need"),
-            ("x" * (H.ASK_MAX_CHARS + 1), "under"),
-            ("Approve PO-1234? If yes, I pay it.", 'id or hash: "PO-1234"'),
-            ("Approve invoice #4821?", 'id or hash: "#4821"'),
-            ("Ship the fix in app.js?", 'file path: "app.js"'),
+            ("x" * (H.ASK_MAX_CHARS + 1), str(H.ASK_MAX_CHARS)),
             ("Read s3://acme-bucket/report and approve it?", "s3:// link"),
-            ("Retry the import? It stopped on a TypeError.", 'error output: "TypeError"'),
         ]:
-            self.assertIn(failed, H.plain_ask_refusal(ask), ask)
+            refusal = H.plain_ask_refusal(ask)
+            self.assertIn(failed, refusal, ask)
+            self.assertNotIn("acme-bucket/report", refusal)
 
 
 # ----------------------------------------------------------------------------- the Strategy Owner's old names, dropped
@@ -707,11 +720,11 @@ def test_a_task_update_keeps_its_private_task_guard(conn):
     ana = H.human_actor("ana")
     row = H.task_create(conn, ana, "Acme renewal terms", "", ana, private=True)
     with pytest.raises(H.Refused) as got:
-        H.task_update(conn, ana, row["id"], due="2026-12-01", seen_version=99)
+        H.task_update(conn, ana, row["id"], title="Stale private title", seen_version=99)
     assert (got.value.rule, got.value.private) == ("task_changed", True)
     public = H.task_create(conn, ana, "Acme pricing page", "", ana)
     with pytest.raises(H.Refused) as got:
-        H.task_update(conn, ana, public["id"], due="2026-12-01", seen_version=99)
+        H.task_update(conn, ana, public["id"], title="Stale public title", seen_version=99)
     assert (got.value.rule, bool(got.value.private)) == ("task_changed", False)
 
 

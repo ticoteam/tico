@@ -9,7 +9,6 @@ import json
 from backend import updates
 from backend.store import H
 from backend.tests.helpers.api import assign, get, post, ready, runner  # noqa: F401
-from backend.tests.helpers.strategy_bot_chat import strategy_bot
 
 
 def bot_id(c, slug):
@@ -67,7 +66,6 @@ def test_a_question_from_updates_is_handed_only_the_updates_the_person_may_read_
         assert secret not in text, secret + " reached the bot"
     # The owner reads Finance's too, in her own Assistant chat, and the ones that link her own private task: her
     # Assistant reads with her rights (rooms.run_person).
-    strategy_bot(api)
     _, owner = claim(api, r, "assistant", "What's the top update today?", "ana-test")
     assert sorted(u["text"] for u in owner["updates"]["updates"]) == [
         "- Closed the Acme renewal",

@@ -192,4 +192,19 @@ describe("the small call window's navigation guard", () => {
     expect(e.preventDefault).toHaveBeenCalled();
     expect(mocks.openExternal).not.toHaveBeenCalled();
   });
+
+  it('tears down and clears live call state if the call renderer crashes', () => {
+    const { call, told } = setup();
+    call.open(ACME, 'call-crash');
+    const win = mocks.windows[0]!;
+    expect(call.live).toBe(true);
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(win.isDestroyed()).toBe(true);
+    expect(call.live).toBe(false);
+    expect(call.currentId).toBeNull();
+    expect(told).toEqual([
+      ['cacme', 'open'],
+      ['cacme', 'closed'],
+    ]);
+  });
 });

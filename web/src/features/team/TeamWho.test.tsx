@@ -4,8 +4,9 @@ import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { run } from '@/actions';
+import { Toasts } from '@/kit/Toast';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import type { GoalTree } from '@/api/schema';
@@ -61,6 +62,7 @@ function serve(reply: (url: string, method: string, body: unknown) => Reply | Pr
 }
 const ok = (body: unknown = {}): Reply => ({ status: 200, body });
 const fallback = (url: string): Reply => {
+  if (url.includes('/api/v2/pools')) return ok({ pools: [], next_offset: null });
   if (url.includes('/api/v2/groups')) return ok(groups);
   if (url.includes('/api/employees')) return ok(roster);
   if (url.includes('/api/runs')) return ok([]);
@@ -81,6 +83,7 @@ function show(node: ReactNode, at: string) {
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
+      <Toasts />
     </QueryClientProvider>,
   );
   return router;
@@ -231,7 +234,7 @@ describe('Team pages', () => {
     const pages = {
       finance: { bot: 'bot:0190-ana', name: 'Finance', choice: 'default' },
       docs: { bot: 'bot:0190-ana', name: 'Docs', choice: 'bot:0190-ana' },
-      growth: { bot: 'bot:gm', name: 'Growth', choice: 'default' },
+      risk: { bot: 'bot:gm', name: 'Risk', choice: 'default' },
       // chosen, but not the owner now (the server gave it to the next in line): what the server says wins @4857-S22
       rules: { bot: 'bot:gm', name: 'Rules', choice: 'bot:0190-ana' },
     };
@@ -247,8 +250,8 @@ describe('Team pages', () => {
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     fireEvent.click(await screen.findByRole('button', { name: /^Pages\s*Finance, Docs/ }));
     expect((await screen.findByRole('menuitem', { name: /Finance/ })).getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Growth' }));
-    await waitFor(() => expect(posted('/page-owners/growth')).toMatchObject({ method: 'PUT', body: { bot: '0190-ana' } }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Risk' }));
+    await waitFor(() => expect(posted('/page-owners/risk')).toMatchObject({ method: 'PUT', body: { bot: '0190-ana' } }));
     fireEvent.click(await screen.findByRole('button', { name: /^Pages/ }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Docs/ }));
     await waitFor(() => expect(posted('/page-owners/docs')).toMatchObject({ method: 'PUT', body: { bot: 'default' } }));
@@ -256,13 +259,11 @@ describe('Team pages', () => {
 
   it('lists a person’s goals, each opening its row on Alignment', async () => {
     serve();
-    const kpi = { id: 'k1', name: 'Signups', unit: '', latest: { value: 12 }, link: { target: 20 } };
     queryClient.setQueryData(goalsTreeQuery.queryKey, {
       goals: [
-        { id: 'g1', title: 'Grow signups', owner_id: pat.id, kpis: [kpi] },
-        { id: 'g2', title: 'Ship kits', owner_id: ana.id, kpis: [] },
+        { id: 'g1', title: 'Grow signups', owner_id: pat.id },
+        { id: 'g2', title: 'Ship kits', owner_id: ana.id },
       ],
-      other_kpis: [],
       owners: {},
       proposals: [],
       unaligned: {},
@@ -284,11 +285,23 @@ describe('Loading a teammate', () => {
 
   it('reads what the page it opens on draws first, before it draws', async () => {
     queryClient.removeQueries({ queryKey: agentsQuery.queryKey });
-    // an agent's page: its open tasks, and its sidebar's order with them
+    // an agent's page: its open tasks, and with them its sidebar's order and what is above the tasks
     const first = await read('ana');
-    await waitFor(() => expect(first).toHaveLength(2));
-    expect(first).toEqual(expect.arrayContaining([expect.stringContaining('/api/v2/tasks?owner=bot%3A0190-ana&status=open'), '/api/v2/bots/ana/task-tabs']));
-    expect(await read('ana', 'settings')).toEqual(['/api/employees']);
+    await waitFor(() => expect(first).toHaveLength(5));
+    expect(first).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('/api/v2/tasks?owner=bot%3A0190-ana&status=open'),
+        '/api/v2/bots/ana/task-tabs',
+        expect.stringContaining('/api/v2/updates?bot=ana'),
+        '/api/v2/bots/ana/dream',
+        // which of them wait on the person: those have their own part
+        expect.stringContaining('/api/v2/needs-you?count=true'),
+      ]),
+    );
+    // its Settings: who may change it, and the parts that sit above others
+    const settings = await read('ana', 'settings');
+    expect(settings).toHaveLength(3);
+    expect(settings).toContain('/api/employees');
     expect(await read('p1', 'slack')).toEqual([expect.stringContaining('/humans/p1/slack')]);
     // a team's address reads nothing more: it goes home, the team shown in the menu
     serve();
@@ -305,7 +318,9 @@ describe('Loading a teammate', () => {
     await waitFor(() => expect(reads).toContain('/api/v2/places/bot%3Aana'));
   });
 
-  it('opens an agent while a read of its sidebar or pins stalls: neither holds the page', async () => {
+  it('opens an agent while a read of its sidebar or pins stalls: neither holds the page for more than a moment', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     queryClient.removeQueries({ queryKey: ['team', 'tabs'] });
     queryClient.removeQueries({ queryKey: ['team', 'pins'] });
     const sidebar = { bot: '0190-ana', tabs: [], widgets: [{ id: 'page:f1', hidden: false, height: null }], saved: true, can_edit: true, personal: false, updated_at: null, updated_by: null };
@@ -313,7 +328,9 @@ describe('Loading a teammate', () => {
       serve((u) => (u.includes(stall) ? new Promise<Reply>(() => {}) : u.endsWith('/bots/ana/task-tabs') ? ok(sidebar) : undefined));
       let state = 'held';
       void loadWho(queryClient, 'ana', undefined).then(() => (state = 'opened'));
-      await act(async () => {});
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1400)));
+      expect(state).toBe('held');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
       return state;
     };
     expect(await opened('/bots/ana/task-tabs')).toBe('opened');
@@ -332,6 +349,30 @@ describe('Loading a teammate', () => {
     await act(async () => {});
     expect(reads).toContain('/api/v2/bots/ana/task-tabs');
     expect(reads).not.toContain('/api/v2/places/bot%3Aana');
+  });
+
+  it("waits for what names an agent's tasks that wait on you, and reads that list only when one does", async () => {
+    const needs = (ids: string[]) => {
+      queryClient.removeQueries({ queryKey: ['flow'] });
+      serve((u) => (u.includes('needs-you?count=true') ? ok({ count: ids.length, flow_count: ids.length, task_ids: ids }) : u.includes('/api/v2/tasks?owner=') ? ok({ tasks: [{ id: 't1', title: 'Pay', number: 1 }], next_cursor: null }) : undefined));
+      queryClient.removeQueries({ queryKey: ['tasks'] });
+      return loadWho(queryClient, 'ana', undefined);
+    };
+    const list = () => reads.filter((u) => u.includes('/api/v2/needs-you') && !u.includes('count=true'));
+    await needs(['t9']);
+    expect(list()).toHaveLength(0);
+    await needs(['t1']);
+    expect(list()).toHaveLength(1);
+  });
+
+  it('opens an agent, and draws it, when the groups cannot be read; an old team address still needs them', async () => {
+    queryClient.removeQueries({ queryKey: groupsQuery.queryKey });
+    serve((u) => (u.endsWith('/api/v2/groups') ? { status: 500, body: { error: { code: 'internal', detail: 'Boom' } } } : undefined));
+    await loadWho(queryClient, 'ana', undefined);
+    expect(reads).not.toContain('/api/v2/groups');
+    show(<TeamWho who="ana" />, '/team/ana');
+    expect(await screen.findByRole('heading', { name: 'Ana' })).toBeTruthy();
+    await expect(loadWho(queryClient, 'design', undefined)).rejects.toMatchObject({ status: 500 });
   });
 
   it('throws a failed read to the router, which draws the fault', async () => {
@@ -371,16 +412,21 @@ describe("An agent's column", () => {
   });
 
   it('shows its turns and spend as one quiet line, and More pauses it against its revision @s600', async () => {
-    serve(tasksOf('open', [task('t2', 'Pick a font')]));
+    const open = tasksOf('open', [task('t2', 'Pick a font')]);
+    // the team list as the server has it: paused once the pause was sent
+    serve((url, method) => (url === '/api/employees' && posted('/bots/ana/control') ? ok([{ ...anaRow, state: 'paused' }]) : open(url, method)));
     await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByText('Pick a font')).toBeTruthy();
     // no figure tiles: one line in the head, under what it owns
     expect(screen.queryByRole('group', { name: 'Ana at a glance' })).toBeNull();
-    expect(document.querySelector('.pk-head .col-runs')?.textContent).toBe('0 turns today · $0 this month');
+    await waitFor(() => expect(document.querySelector('.pk-head .col-runs')?.textContent).toBe('0 turns today · $0 this month'));
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pause' }));
     await waitFor(() => expect(posted('/api/v2/bots/ana/control')?.body).toMatchObject({ action: 'pause' }));
+    // the team list it already has says paused: no request of its own for it
+    expect(await screen.findByText('Paused')).toBeTruthy();
+    expect(reads.some((url) => url.includes('/pause-state'))).toBe(false);
   });
 
   it('puts what waits on me first, under Waits on you: what Needs you names, not a turn that is only mine @s607', async () => {
@@ -489,7 +535,7 @@ describe("An agent's Settings", () => {
     });
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     const section = await screen.findByRole('region', { name: 'Repositories' });
-    expect(within(section).getByText('acme/ana')).toBeTruthy();
+    expect(await within(section).findByText('acme/ana')).toBeTruthy();
     fireEvent.click(within(section).getByRole('button', { name: 'Edit repositories' }));
     const dialog = await screen.findByRole('dialog', { name: "Ana's repositories" });
     fireEvent.click(within(within(dialog).getByRole('group', { name: 'Reaches' })).getByRole('button', { name: 'Chosen' }));
@@ -509,6 +555,28 @@ describe("An agent's Settings", () => {
     expect((await screen.findByText(new RegExp(TOKEN))).textContent).toContain(`--bot ana --token ${TOKEN}`);
     expect(screen.getByRole('button', { name: 'Copy token' })).toBeTruthy();
     expect(cached()).not.toContain(TOKEN);
+  });
+
+  it('places an agent in a Pool or back on a standalone computer using separate destinations', async () => {
+    const dev = { id: 'dev', name: 'Dev', bots: ['ana'], members: [{ runner_id: 'r1' }] };
+    queryClient.setQueryData(computersQuery.queryKey, [studio, annex(studio)]);
+    serve((url, method, body) => {
+      if (url.includes('/pools/dev')) return ok(dev);
+      if (url.includes('/pools')) return ok({ pools: [dev], next_offset: null });
+      if (url.endsWith('/operations')) return ok({ computers: [studio, annex(studio)] });
+      if (method === 'POST' && url.endsWith('/place')) {
+        dev.bots = 'computer' in (body as object) ? [] : ['ana'];
+        return ok({ placed: true });
+      }
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    await screen.findByText('Pool · Dev (on Studio)');
+    const box = () => screen.getByRole('combobox', { name: 'Computer' });
+    await pick(box(), 'Annex');
+    await waitFor(() => expect(posted('/bots/ana/place')?.body).toEqual({ computer: 'r2' }));
+    await waitFor(() => expect(screen.queryByText('Pool · Dev (on Studio)')).toBeNull());
+    await pick(box(), 'Pool · Dev');
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith('/place')).at(-1)?.body).toEqual({ pool: 'dev' }));
   });
 
   it('shows its lines read-only to someone who may not manage it', async () => {
@@ -710,12 +778,12 @@ describe("An agent's instructions @s617", () => {
   const toTico = () => posted('/api/v2/assistant/messages')?.body as { text: string } | undefined;
 
   it('reads the whole instructions, with a way back to Settings', async () => {
-    serve((url) => (url.endsWith('/bots/ana/instructions') ? ok({ content: '# Voice\n\nWrite short.\n\n- One idea a line\n- No jargon' }) : undefined));
+    serve((url) => (url.endsWith('/bots/ana/instructions') ? ok({ content: '# Voice\nWrite short.\n\n- One idea a line\n- No `jargon`' }) : undefined));
     await queryClient.prefetchQuery(instructionsQuery('ana'));
     show(<TeamWho who="ana" tab="instructions" />, '/team/ana?tab=instructions');
     expect(await screen.findByRole('heading', { name: 'Voice' })).toBeTruthy();
     expect(screen.getByText('Write short.')).toBeTruthy();
-    expect(screen.getByText('No jargon')).toBeTruthy();
+    expect(screen.getByText('jargon').tagName).toBe('CODE');
     expect(screen.getByRole('link', { name: 'Back to Settings' }).getAttribute('href')).toContain('tab=settings');
   });
 
@@ -778,6 +846,38 @@ describe("A person's page", () => {
     await waitFor(() => expect(posted('/api/v2/tasks')?.body).toEqual({ title: 'Draft the brief', owner: 'human:p2' }));
   });
 
+  it('uses the effective invite permission and keeps it when an admin’s edit is refused', async () => {
+    const access = {
+      you: 'admin',
+      rules: { members_add_bots_and_keys: false },
+      people: [{ id: 'p2', role: 'member', create_bots: false, add_people: true, add_people_default: true }],
+    };
+    serve((url, method) => url === '/api/v2/access' ? ok(access)
+      : method === 'POST' && url.endsWith('/access/humans/p2')
+        ? { status: 403, body: { error: { code: 'forbidden', detail: 'Your role changed' } } }
+        : undefined);
+    show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
+    const create = await screen.findByRole('switch', { name: 'Can create agents', checked: false });
+    expect(create.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Company defaults' }).getAttribute('href')).toBe('/rules?panel=defaults');
+    const add = screen.getByRole('switch', { name: 'Can add people', checked: true });
+    fireEvent.click(add);
+    await waitFor(() => expect(posted('/access/humans/p2')?.body).toEqual({ add_people: false }));
+    expect(await screen.findByText('Your role changed')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Can add people', checked: true })).toBeTruthy();
+  });
+
+  it.each([
+    { you: 'admin', target: 'owner' },
+    { you: 'owner', target: 'admin' },
+    { you: 'member', target: 'member' },
+  ])('hides the member permission switches for $you viewing $target', async ({ you, target }) => {
+    serve((url) => url === '/api/v2/access' ? ok({ you, people: [{ id: 'p2', role: target }] }) : undefined);
+    show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
+    await waitFor(() => expect(queryClient.getQueryData(accessQuery.queryKey)).toMatchObject({ you }));
+    expect(screen.queryByRole('switch', { name: /Can create agents|Can add people/ })).toBeNull();
+  });
+
   it('changes who they report to on pick and their GitHub, for whoever manages them; Tico never moves them @s625', async () => {
     serve(manages('p2'));
     show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
@@ -805,13 +905,29 @@ describe("A person's page", () => {
 
   it('makes a password for someone, shown once and kept out of the cache @s751', async () => {
     const PASSWORD = 'pw-made-up-4';
-    queryClient.setQueryData(accessQuery.queryKey, { you: 'admin', people: [{ id: 'p2', role: 'member' }] } as never);
+    queryClient.setQueryData(accessQuery.queryKey, { you: 'admin', account_password: true, people: [{ id: 'p2', role: 'member' }] } as never);
     serve((url, method) => (method === 'POST' && url.endsWith('/humans/p2/password') ? ok({ person: 'p2', password: PASSWORD }) : undefined));
     show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
     fireEvent.click(await screen.findByRole('button', { name: 'Make a password' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Make it' }));
     expect(await screen.findByText(PASSWORD)).toBeTruthy();
     expect(cached()).not.toContain(PASSWORD);
+  });
+
+  it('offers no password where Tico makes no accounts, and no Save before who can reach them changes', async () => {
+    queryClient.setQueryData(accessQuery.queryKey, { you: 'admin', account_password: false, people: [{ id: 'p2', role: 'member' }] } as never);
+    serve(manages('p2'));
+    show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
+    fireEvent.click(await screen.findByRole('button', { name: /Access/ }));
+    const everyone = within(await screen.findByRole('group', { name: 'Can read' })).getByRole('checkbox', { name: 'Can read: everyone' });
+    const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled;
+    expect(save()).toBe(true);
+    fireEvent.click(everyone);
+    expect(save()).toBe(false);
+    fireEvent.click(everyone);
+    expect(save()).toBe(true);
+    expect(screen.queryByText('Make a password')).toBeNull();
+    expect(screen.getByText(/^Remove from/)).toBeTruthy();
   });
 });
 
@@ -1015,7 +1131,8 @@ describe('A computer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
     const ask = await screen.findByRole('alertdialog', { name: 'Restart Studio?' });
     fireEvent.click(within(ask).getByRole('button', { name: 'Restart' }));
-    await waitFor(() => expect(sent.some((s) => s.method === 'POST' && s.url.endsWith('/api/v2/computers/r1/restart'))).toBe(true));
+    // The dialog says the agents stop their turns, so the restart does not wait for them.
+    await waitFor(() => expect(sent.find((s) => s.method === 'POST' && s.url.endsWith('/api/v2/computers/r1/restart'))?.body).toEqual({ interrupt: true }));
   });
 
   it('marks each agent stopped while it is offline, and the All agents row sets one model for every agent @s729', async () => {
@@ -1185,6 +1302,101 @@ describe('Copies of an agent', () => {
   });
 });
 
+describe('Fallback model', () => {
+  const saved = { model: 'm-one', harness: 'h1', runtime: 'h1', reasoning_effort: 'low', compact_at: 300000 };
+  const bot = { id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3, fallback: saved };
+  const choices = {
+    models: [
+      { id: 'm-one', label: 'Model One', harnesses: ['h1'], efforts: ['low', 'high'], default_effort: 'low' },
+      { id: 'm-retired', label: 'Retired model', harnesses: ['h1'], deprecated: true },
+      { id: 'm-old', label: 'Old model', harnesses: ['old'] },
+    ],
+    harnesses: [{ id: 'h1', name: 'Harness One' }, { id: 'old', name: 'Old harness', offered: false }],
+  };
+  beforeEach(() => {
+    const agent: AgentRow = { ...anaRow, revision: 3, can_manage: true };
+    seed({ roster: [agent], models: choices });
+  });
+
+  it('preserves the fallback window when changing effort, then refreshes on a stale revision', async () => {
+    let current = bot;
+    serve((url, method, body) => {
+      if (url === '/api/v2/bots/ana') return ok(current);
+      if (url === '/api/v2/bots/ana/fallback' && method === 'POST') {
+        const input = body as { expected_revision: number };
+        if (input.expected_revision !== current.revision) {
+          return { status: 409, body: { error: { code: 'version_conflict', detail: 'Agent configuration changed' } } };
+        }
+        current = { ...current, revision: 4, fallback: { ...saved, reasoning_effort: 'high' } };
+        return ok({ fallback: current.fallback, revision: current.revision });
+      }
+      return undefined;
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    const line = await screen.findByRole('combobox', { name: 'Fallback model' });
+    await pick(line, 'Choose a model');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Fallback model' }));
+    expect(dialog.queryByRole('radio', { name: /Retired model|Old model/ })).toBeNull();
+    fireEvent.click(dialog.getByText('High', { exact: true }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(posted('/bots/ana/fallback')?.body).toEqual({
+      expected_revision: 3,
+      fallback: { model: 'm-one', harness: 'h1', effort: 'high', compact_at: 300000 },
+    }));
+    await waitFor(() => expect(line.textContent).toContain('High'));
+    current = { ...current, revision: 5, fallback: { ...saved, reasoning_effort: 'low' } };
+    await pick(line, 'Automatic');
+    expect(await screen.findByText(/Someone changed this agent/)).toBeTruthy();
+    await waitFor(() => expect(line.textContent).toContain('Low'));
+  });
+
+  it('changes the primary model and then clears the fallback using the new revision', async () => {
+    const next = { id: 'm-two', label: 'Model Two', harnesses: ['h1'], efforts: ['low'], default_effort: 'low' };
+    let current = { ...bot, fallback: saved as typeof saved | null };
+    let model = 'm-one';
+    const row = () => ({ ...anaRow, revision: current.revision, can_manage: true, model, harness: 'h1' });
+    seed({ roster: [row()], models: { ...choices, models: [...choices.models, next] } });
+    serve((url, method, body) => {
+      if (url === '/api/employees') return ok([row()]);
+      if (url === '/api/v2/bots/ana') return ok(current);
+      if (method === 'POST' && url.endsWith('/transitions')) {
+        model = 'm-two';
+        current = { ...current, revision: 4 };
+        return ok({ id: 'tr1', state: 'applied', expected_revision: 3 });
+      }
+      if (method === 'POST' && url.endsWith('/fallback')) {
+        const input = body as { expected_revision: number; fallback: null };
+        if (input.expected_revision !== current.revision) {
+          return { status: 409, body: { error: { code: 'version_conflict', detail: 'Agent configuration changed' } } };
+        }
+        current = { ...current, revision: 5, fallback: input.fallback };
+        return ok({ fallback: current.fallback, revision: current.revision });
+      }
+      return undefined;
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    const line = await screen.findByRole('combobox', { name: 'Fallback model' });
+    fireEvent.click(await screen.findByRole('button', { name: /^Model/ }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Model' }));
+    fireEvent.click(dialog.getByRole('radio', { name: 'Model Two' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull());
+    await pick(line, 'Automatic');
+    await waitFor(() => expect(line.textContent).toBe('Automatic'));
+    expect(posted('/bots/ana/fallback')?.body).toEqual({ expected_revision: 4, fallback: null });
+    expect(screen.getByText('Tico picks another provider that is signed in.')).toBeTruthy();
+  });
+
+  it('shows the inherited choice with a link to the original and no editor', async () => {
+    serve((url) => url === '/api/v2/bots/ana' ? ok({ ...bot, shared_from: '0191-bo' }) : undefined);
+    seed({ actors: [ana, bo], roster: [{ ...anaRow, can_manage: true }], models: choices });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    expect((await screen.findByRole('link', { name: 'Open Bo' })).getAttribute('href')).toBe('/team/bo?tab=settings');
+    expect(screen.getByText(/Model One · Harness One · Low/)).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Fallback model' })).toBeNull();
+  });
+});
+
 describe('Move agent, and Change model settings @s715', () => {
   beforeEach(onModels);
 
@@ -1226,11 +1438,11 @@ describe('Move agent, and Change model settings @s715', () => {
     expect(sent[0]?.body).toEqual({ compact_at: 400000, expected_revision: 3 });
   });
 
-  it('moves it to another computer the same way, on pick', async () => {
-    serve((url, method) => (method === 'POST' && url.includes('/transitions') ? ok({ id: 'tr2' }) : undefined));
+  it('places it directly on a standalone computer when there are no Pools', async () => {
+    serve((url, method) => (method === 'POST' && url.endsWith('/place') ? ok({ placed: true }) : undefined));
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     await pick(await screen.findByRole('combobox', { name: 'Computer' }), 'Annex');
-    await waitFor(() => expect(posted('/bots/ana/transitions')?.body).toMatchObject({ kind: 'machine', runner_id: 'r2', expected_generation: 2, expected_revision: 3 }));
+    await waitFor(() => expect(posted('/bots/ana/place')?.body).toEqual({ computer: 'r2' }));
   });
 
   it('a move shows the agent on its new computer at once', async () => {

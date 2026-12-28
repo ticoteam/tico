@@ -13,7 +13,7 @@ Provider usage holds follow the provider across computers.
 import base64
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 import sqlite3
 from contextlib import AbstractContextManager
@@ -23,10 +23,11 @@ from pydantic import Field, SecretStr
 
 from . import api_routing
 from . import bot_settings as BS
-from . import hubdb as H, plan_exits
+from . import hubdb as H, plan_exits, read_cache
 from .credentials import SERVICE, Vault, keep_service
 from .deps import Injected
 from .models import Contract, Empty, ID
+from .plain_time import day_time
 from .store import Problem, encode, readiness_document
 from .api_contract import KEYLESS, api_v2, error, ref
 
@@ -132,7 +133,8 @@ DEFAULT_MAX_LIVE_TURNS = 20
 
 class SubscriptionWrite(Contract):
     """Add a provider to your pool, reconnect it with a new `secret`, or rename it. If supplied, `owner_id` must match
-    the provider's owner. `confirm` accepts that a reconnect stops and restarts the live runs on computers given it."""
+    the provider's owner. An empty `owner_id` is the company itself: only an owner or admin may save one, and only an API
+    key. `confirm` accepts that a reconnect stops and restarts the live runs on computers given it."""
 
     name: str | None = Field(default=None, max_length=MAX_NAME)
     owner_id: str | None = Field(default=None, max_length=120)
@@ -276,8 +278,29 @@ def codex_access_expires(value):
     return None
 
 
+def _antigravity_email(value):
+    """Display-only Google account email from an Antigravity token JSON (`id_token_email` or `id_token` JWT)."""
+    if not isinstance(value, dict):
+        return ""
+    token = value.get("token") if isinstance(value.get("token"), dict) else {}
+    raw = value.get("id_token_email") or token.get("id_token_email")
+    if isinstance(raw, str):
+        email = raw.strip()
+        if (
+            email
+            and len(email) <= 200
+            and email.count("@") == 1
+            and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email)
+        ):
+            local, domain = email.split("@", 1)
+            if local and domain:
+                return email
+    return _jwt_email(value.get("id_token") or token.get("id_token"))
+
+
 def _antigravity_login(text):
-    """The sign-in `agy acp --login` wrote ({"token": {"access_token", "refresh_token", "expiry"}}), compact, or a Problem."""
+    """The sign-in `agy login --no-browser` or `agy acp --login` wrote ({"token": {"access_token", ...}}) as
+    `(compact_json, email)`, or a Problem."""
     try:
         value = json.loads(text)
     except ValueError:
@@ -285,7 +308,7 @@ def _antigravity_login(text):
     token = value.get("token") if isinstance(value, dict) else None
     if not isinstance(token, dict) or not isinstance(token.get("access_token"), str) or not token["access_token"]:
         raise Problem("secret", "Connect the plan from Settings > Providers", 422)
-    return json.dumps(value, separators=(",", ":"))
+    return json.dumps(value, separators=(",", ":")), _antigravity_email(value)
 
 
 def checked(kind, secret):
@@ -302,7 +325,8 @@ def checked(kind, secret):
         email = _jwt_email((value.get("tokens") or {}).get("id_token"))
         return json.dumps(value, separators=(",", ":")), email or "ChatGPT login"
     if kind == "antigravity_login":
-        return _antigravity_login(text.strip()), "Google sign-in"
+        compact, email = _antigravity_login(text.strip())
+        return compact, email or "Google sign-in"
     text = text.strip()
     if not text or any(ch.isspace() for ch in text) or len(text) > 4096:
         raise Problem("secret", "Paste the token or key on its own", 422)
@@ -788,13 +812,7 @@ def _name_of(c, actor):
     return _display_name(person) or "A teammate"
 
 
-def _when(ts):
-    """A hold's end as a person reads it: "Nov 22 09:00 UTC"."""
-    try:
-        when = _at(str(ts)).astimezone(timezone.utc)
-    except ValueError:
-        return str(ts or "")
-    return f"{when:%b} {when.day} {when:%H:%M} UTC"
+_when = day_time  # a hold's end, as agent_subscriptions words it
 
 
 def hold_words(held, label, runtime, *, manages=False):
@@ -810,7 +828,7 @@ def hold_words(held, label, runtime, *, manages=False):
         RUNTIME_LABELS.get(runtime, runtime),
     )
     limit = f"its {held['limit']} usage limit" if held["limit"] else "its usage limit"
-    until = f" until {_when(held['until'])}" if held["until"] else ""
+    until = f" until {day_time(held['until'])}" if held["until"] else ""
     if held["pinned"]:
         problem = f"{label}'s only {tool} plan, {held['plan']}, is at {limit}{until}"
     else:
@@ -1031,26 +1049,55 @@ def _usage(c, sub, ctx=None):
         loads=SimpleNamespace(holds=ctx["holds"]),
     )
     until = hold.get("until") or ""
-    active = until > H.now()
+    now = H.now()
+    active = until > now
     capacity = hold.get("capacity")
+    # The plan's limit lasts until the provider's own reset when it named one (`reset_at`), however soon the hold lets
+    # one probe turn try again (login_holds.MAX_HOLD_SECONDS): a weekly window days away is shown as that, not as the
+    # next try. A hold with no reset of its own lasts until it ends. Once the hold has let a probe try, a plan whose
+    # computers report its usage shows that reading as before; one with none (Antigravity) still shows the limit.
+    resets = max(until, hold.get("reset_at") or "") if hold and not capacity else ""
+    fresh = None
+    usage: dict[str, Any]
     if spec.get("billing") == "api":
         usage = {"window": None, "used_pct": None, "cost_usd_month": round(float(ctx["costs"].get(sub["id"]) or 0), 2)}
     elif hold and not capacity and (fresh := _fresh_usage(c, sub, spec.get("runtime", ""), ctx, hold)):
         usage = fresh
-    elif active and not capacity:
-        kind = login_holds.window(hold.get("error"))
-        window = "week" if "weekly" in kind else "5h" if "5-hour" in kind else None
+    elif (
+        not active
+        and resets > now
+        and (read := _plan_usage(c, sub, spec.get("runtime", ""), ctx))["used_pct"] is not None
+    ):
+        usage = read
+    elif resets > now:
         usage = {
-            "window": window,
+            "window": _held_window(hold),
             "used_pct": 100,
             "cost_usd_month": None,
-            "resets_at": until,
+            "resets_at": resets,
         }
     else:
         usage = _plan_usage(c, sub, spec.get("runtime", ""), ctx)
     if active:
-        usage["capacity_until" if capacity else "quota_hold_until"] = until
+        # A reading since the limit says the plan has room: only Tico's next try is left of the hold.
+        usage["capacity_until" if capacity else "quota_hold_until"] = until if capacity or fresh else resets
     return usage
+
+
+def _held_window(hold):
+    """Which window a plan is held on: as its limit notice names it (login_holds.window), else by how far off the
+    provider's reset is (`reset_at`): further than five hours from the limit is the week (Antigravity's quota refusal
+    names no window). None when neither says."""
+    from . import login_holds
+
+    kind = login_holds.window(hold.get("error"))
+    if "weekly" in kind:
+        return "week"
+    if "5-hour" in kind:
+        return "5h"
+    since = H.parse_ts(hold.get("since"))
+    at = H.parse_ts(hold.get("reset_at"))
+    return "week" if since and at and at - since > timedelta(hours=5) else None
 
 
 def _fresh_usage(c, sub, runtime, ctx, hold):
@@ -1067,8 +1114,7 @@ def _fresh_usage(c, sub, runtime, ctx, hold):
     _plan_usage(c, sub, runtime, ctx, windows)
     fresh = [w for w in windows if w[4] >= start]
     shown = [w for w in fresh if w[0] != "model"]
-    kind = login_holds.window(hold.get("error"))
-    held = "week" if "weekly" in kind else "5h" if "5-hour" in kind else None
+    held = _held_window(hold)
     if not shown or max(w[2] for w in fresh) >= login_holds.FULL_PCT:
         return None
     if held and not any(w[0] == held for w in shown):
@@ -1130,10 +1176,11 @@ def _login_state(c, ctx, runner_id, profile, runtime):
 
 
 def _plan_identity(sub):
-    """The account a plan is signed in as, where Tico knows it: a ChatGPT login's email (its preview, from the id_token
-    when it was saved). A Claude token names none, so for it only the time a reading was taken can say whose it is."""
+    """The account a plan is signed in as, where Tico knows it: a ChatGPT, Claude, or Antigravity login's email (its
+    preview, from the id_token / id_token_email when it was saved). A Claude token names none, so for it only the time
+    a reading was taken can say whose it is."""
     preview = sub.get("preview") or ""
-    return preview if sub.get("kind") in ("codex_login", "claude_login") and "@" in preview else ""
+    return preview if sub.get("kind") in ("codex_login", "claude_login", "antigravity_login") and "@" in preview else ""
 
 
 def provenance(reading):
@@ -1423,7 +1470,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
 
 
 def _with_model_week(models, named, read_at, model_week):
-    """The rows Settings > Models shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
+    """The rows Settings > Providers shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
     the plan's last read (taken at `read_at`) named first (`named`, its `scoped_model`, as T3 Code maps it), while the
     turn is newer than that read. Shown
     only: holds and routing keep the read's own figures (`windows`). A read that named none moves no row."""
@@ -1470,13 +1517,13 @@ def payment_item(c, sid):
         return None
 
 
-def problem(c, sub):
+def problem(c, sub, loads=None):
     """What a person must fix on a plan that still counts, in a few words, or "": a payment past due, while the
-    provider's refusal holds its login (login_holds.payment)."""
+    provider's refusal holds its login (login_holds.payment). `loads` as in login_holds.get."""
     from . import login_holds
 
     runtime = (KINDS.get(sub["kind"]) or {}).get("runtime", "")
-    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime) if runtime else {}
+    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime, loads) if runtime else {}
     return "Payment past due" if hold and login_holds.payment(hold.get("error")) else ""
 
 
@@ -1489,6 +1536,7 @@ def view(c, sub, ctx=None):
     spec = KINDS.get(sub["kind"]) or {}
     runtime = spec.get("runtime", "")
     computers = [g["runner_id"] for g in ctx["grants"].get(sub["id"], [])]
+    loads = SimpleNamespace(holds=ctx["holds"])
     added = _person(c, ctx, sub["added_by"])
     owner = _person(c, ctx, sub["owner_id"]) if sub.get("owner_id") else {}
     return {
@@ -1501,13 +1549,13 @@ def view(c, sub, ctx=None):
         "status": sub["status"],
         "status_detail": sub["status_detail"],
         "status_at": sub["status_at"],
-        "problem": problem(c, sub),
+        "problem": problem(c, sub, loads),
         "preview": sub["preview"],
         "revision": sub["revision"],
         "computers": list(dict.fromkeys(computers)),
         "usage": _usage(c, sub, ctx),
         "usage_refresh": SR.plan_view(ctx["meta"].get(SR.plan_key(sub["id"]))),
-        "available": available(c, sub, runtime, SimpleNamespace(holds=ctx["holds"]), exits=ctx["exits"]),
+        "available": available(c, sub, runtime, loads, exits=ctx["exits"]),
         "expired": _expired(c, sub, runtime, ctx["exits"]),
         # A full login runs out about a month after its sign-in: when to reconnect, shown a few days before.
         "reconnect_by": claude_login.reconnect_by(sub),
@@ -1589,6 +1637,12 @@ def listed(c, settings=None):
             (MAX_SUBSCRIPTIONS,),
         )
     )
+    # The people `_person` and `owner_of` look up, read together: hubdb.human's own statement, so its reads find them.
+    people = sorted({H.actor_id(pid) for s in subs for pid in (s["added_by"], s["owner_id"]) if pid})
+    if people:
+        named = c.execute("SELECT * FROM humans WHERE id IN (SELECT value FROM json_each(?))", (encode(people),))
+        found = {r["id"]: r for r in named}
+        read_cache.prime(c, "SELECT * FROM humans WHERE id=?", {(pid,): found.get(pid) for pid in people})
     ctx = _listing(c) if subs else None
     views = [view(c, s, ctx) for s in subs]
     if ctx is None:
@@ -1846,6 +1900,14 @@ def owner_of(c, value):
 
 
 def _default_owner(c, auth, who, body):
+    """Who a new provider belongs to: whoever adds it, or whom an owner or admin names. The company ('') is named only by
+    an explicit empty `owner_id`, for an API key: it pays for the whole team, so no key becomes one by default."""
+    if body.owner_id == "":
+        if body.kind not in API_KINDS:
+            raise Problem("owner", "Only an API key can belong to the company; a plan belongs to a person", 422)
+        auth.sync_access(c)
+        _admin(auth, who)
+        return ""
     mine = owner_of(c, who.actor)
     owner = mine if body.owner_id is None else owner_of(c, body.owner_id)
     if owner != mine:
@@ -1853,6 +1915,12 @@ def _default_owner(c, auth, who, body):
         if not _may_manage(auth, who):
             raise Problem("owner", "Add providers to your own pool", 422)
     return owner
+
+
+def _keeps_owner(c, sub, value):
+    """Refuse an `owner_id` that is not the saved provider's own (None says nothing about it)."""
+    if value is not None and value != sub["owner_id"] and (value == "" or owner_of(c, value) != sub["owner_id"]):
+        raise Problem("owner", "A provider keeps its owner", 422)
 
 
 # ------------------------------------------------------------------------------------------------ restarts
@@ -1998,22 +2066,28 @@ def _confirm(plan, extra=None):
 
 
 # ------------------------------------------------------------------------------------------------ writes
-def _tick_provider(c, settings, actor, kind):
-    """Saving a subscription turns its provider on in the company's providers, so its models are offered."""
+def tick_provider(c, settings, actor, runtime, why, keep_default=False):
+    """Turn on the provider of `runtime` in the company's providers, so its models are offered: a saved subscription's,
+    or the one a bot's own key pays (Onboarding.key_granted). A company on Tico Gateway alone has no default of its own
+    saved, so it gets one on the new provider; `keep_default` saves the Gateway's instead, for a key only one bot holds:
+    every other bot goes on running where it does."""
     from . import providers
 
-    provider = providers.runtime_provider(KINDS[kind]["runtime"])
+    provider = providers.runtime_provider(runtime)
     record = providers.load(c, settings)
     if not provider or provider in record["enabled"]:
         return
+    runtime, model = record["runtime"], record["model"]
+    if keep_default and record["enabled"]:
+        runtime, model = providers.resolve(record)
     before, after = providers.save(
         c,
         actor,
         {
             "expected_revision": record["revision"],
             "enabled": [*record["enabled"], provider],
-            "runtime": record["runtime"],
-            "model": record["model"],
+            "runtime": runtime,
+            "model": model,
         },
         H.now(),
         settings,
@@ -2023,7 +2097,7 @@ def _tick_provider(c, settings, actor, kind):
         actor,
         "providers.updated",
         "",
-        {"before": {"enabled": before["enabled"]}, "after": {"enabled": after["enabled"]}, "why": "subscription"},
+        {"before": {"enabled": before["enabled"]}, "after": {"enabled": after["enabled"]}, "why": why},
     )
 
 
@@ -2059,7 +2133,7 @@ def default_name(c, kind, owner=""):
 def plan_ready(c):
     """Whether the company has a plan or API key that can sign a turn in now, as the app's first run counts one
     (web/src/features/settings/providerStatus.ts providerReady): no problem to fix and `available`. Tico Gateway is not
-    a plan here. The first run's hand-off to Tico waits for it (onboarding.hand_off)."""
+    a plan here. One of what the first run's hand-off to Tico waits for (onboarding.assistant_ready)."""
     if not _present(c):
         return False
     return any(
@@ -2069,12 +2143,16 @@ def plan_ready(c):
     )
 
 
-def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None):
-    """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off)."""
-    from . import onboarding
+def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None, onboarding=None):
+    """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off). `onboarding` (the
+    app's) builds a setup brief first; the routes pass it."""
+    from . import onboarding as first_run
 
     saved = _save(c, vault, settings, auth, who, body, sid, completing_login_id=completing_login_id)
-    onboarding.hand_off(c, settings, auth)
+    if onboarding is not None:
+        onboarding.hand_off(c)
+    else:
+        first_run.hand_off(c, settings, auth)
     return saved
 
 
@@ -2095,8 +2173,8 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
     sub = _manage_provider(c, auth, who, sid) if sid else None
     admin = _may_manage(auth, who)
     owner = _default_owner(c, auth, who, body) if sub is None else sub["owner_id"]
-    if sub and body.owner_id is not None and owner_of(c, body.owner_id) != owner:
-        raise Problem("owner", "A provider keeps its owner", 422)
+    if sub:
+        _keeps_owner(c, sub, body.owner_id)
     now = H.now()
     if sub and not body.kind and body.secret is not None and sub["kind"] == "claude_login":
         if not body.secret.get_secret_value().lstrip().startswith("{"):
@@ -2248,10 +2326,13 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
         claude_login.stamp_codex(c, sid, value)
     H.event(c, who.actor, "subscription.created", sid, {"kind": body.kind})
     if admin:
-        _tick_provider(c, settings, who.actor, body.kind)
+        tick_provider(c, settings, who.actor, KINDS[body.kind]["runtime"], "subscription")
     if body.kind == "claude_login" or codex_upkeep:
         claude_login.read_soon(c, sid)
     _follow(c, settings, who.actor, owner)
+    from . import first_payer
+
+    first_payer.saved(c, settings, auth, row(c, sid), who.actor, now)
     return view(c, row(c, sid))
 
 
@@ -2304,7 +2385,7 @@ def _provider_attempts(c, sid, picks):
 
 def remove(c, settings, who, sid, confirm=False, *, auth=None):
     """Delete a provider, clear exact picks or emptied pools, and restart the affected turns."""
-    from . import agent_subscriptions, claude_login, login_holds, quarantine_stops
+    from . import agent_subscriptions, claude_login, first_payer, login_holds, quarantine_stops
     from .execution import lift_limited_on_computer
 
     sub = row(c, sid) or _retired_row(c, "id", sid)
@@ -2335,6 +2416,7 @@ def remove(c, settings, who, sid, confirm=False, *, auth=None):
     # A computer given the owner's plans keeps them: its set moves on at the next turn (`settle`).
     c.execute("DELETE FROM computer_subscriptions WHERE subscription_id=? AND person=''", (sid,))
     c.execute("UPDATE computer_subscriptions SET subscription_id='' WHERE subscription_id=?", (sid,))
+    picks = first_payer.next_key(c, settings, sub, picks, who.actor, H.now())
     agent_subscriptions.unset_removed(c, who.actor, picks)
     c.execute("DELETE FROM model_subscriptions WHERE id=?", (sid,))
 
@@ -3118,7 +3200,8 @@ def assignment_fields(c, runner, config, *, bot="", inputs=None):
 def _connect_computers(c, spec, who=None):
     """The computers that can run the sign-in of `spec`'s kind for a Connect, which tries the first: those with nothing
     signing in for that tool first; then, for Antigravity, those whose agy Tico installed, since Tico keeps that one at
-    the release it runs; then the person's own, since the result passes through the computer; then the one seen last."""
+    the release it runs; then the person's own, since the result passes through the computer; then those whose harness
+    is not actively installing/updating; then the one seen last."""
     from . import model_login
 
     runtime, need = spec["runtime"], spec.get("capability")
@@ -3141,11 +3224,17 @@ def _connect_computers(c, spec, who=None):
             found.append(runner)
     found.sort(key=lambda r: r["last_seen_at"] or "", reverse=True)
 
-    def hand_installed(r):
-        tool = (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
-        return runtime == "antigravity" and not tool.get("managed")
+    def tool_state(r):
+        return (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
 
-    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me))
+    def tool_busy(r):
+        # Only an active install/update in flight; `failed` update-backoff leaves the existing binary working.
+        return (tool_state(r).get("state") or "") in ("installing", "queued", "updating")
+
+    def hand_installed(r):
+        return runtime == "antigravity" and not tool_state(r).get("managed")
+
+    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me, tool_busy(r)))
     return found
 
 
@@ -3224,8 +3313,8 @@ def connect(c, settings, auth, who, body):
         raise Problem("limit", f"The company has {MAX_SUBSCRIPTIONS} subscriptions; remove one first", 422)
     # A reconnect keeps its owner; a new one is checked now, before anyone signs in.
     owner = sub["owner_id"] if sub else _default_owner(c, auth, who, body)
-    if sub and body.owner_id is not None and owner_of(c, body.owner_id) != owner:
-        raise Problem("owner", "A provider keeps its owner", 422)
+    if sub:
+        _keeps_owner(c, sub, body.owner_id)
     route = plan_exits.routed(c, sub or {"owner_id": owner, "kind": kind})
     if route and route.runner_id is None:
         raise Problem(
@@ -3358,7 +3447,7 @@ def connect(c, settings, auth, who, body):
     return answer(login, runner, plan_name)
 
 
-def connected(c, vault, settings, auth, who, login_id, body):
+def connected(c, vault, settings, auth, who, login_id, body, onboarding=None):
     """A computer sends what its CLI gave it for a Connect it was asked to run: saved as the person asked, as if they
     had pasted it, and the job is done. A job cancelled or run out by now saves nothing. A value that does not check
     out fails the job, saying why (never the value)."""
@@ -3406,6 +3495,7 @@ def connected(c, vault, settings, auth, who, login_id, body):
                 write,
                 target["subscription_id"] or None,
                 completing_login_id=login_id,
+                onboarding=onboarding,
             )
         except Problem as problem:
             # A fixed word for the history: never the value, nor what the provider said about it.
@@ -3439,11 +3529,14 @@ def connected(c, vault, settings, auth, who, login_id, body):
 @dataclass(frozen=True)
 class Services:
     vault: Vault
+    onboarding: Any = None  # the app's Onboarding: a plan saved hands the first run to Tico, its brief built first
 
 
 def wire(app: FastAPI) -> None:
     """The vault the routes seal with, kept on the app where the old install call stood."""
-    app.state.model_subscriptions_services = Services(vault=app.state.vault)
+    app.state.model_subscriptions_services = Services(
+        vault=app.state.vault, onboarding=getattr(app.state, "onboarding", None)
+    )
 
 
 def _services(request: Request) -> Services:
@@ -3469,20 +3562,19 @@ def list_subscriptions(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     settings = deps.settings
-    from .agent_subscriptions import can_assign, for_removal
+    from .agent_subscriptions import can_assign, for_removal_map
 
     who = request.state.identity
     auth.domain(who)
     _reader(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         subscriptions = listed(c, settings)
-        removal = {}
         for sub in subscriptions:
             sub["can_remove"] = _may_manage_provider(auth, who, sub)
-            if sub["can_remove"]:
-                removal[sub["id"]] = {bot for bot, _ in for_removal(c, sub)}
+        affected = for_removal_map(c, [sub for sub in subscriptions if sub["can_remove"]])
+        removal = {sid: {bot for bot, _ in picks} for sid, picks in affected.items()}
         bots = {agent["id"] for sub in subscriptions for agent in sub["agents"]}
-        bots.update(bot for affected in removal.values() for bot in affected)
+        bots.update(*removal.values())
         access = auth.bot_accesses(c, who, sorted(bots)) if bots else {}
         assignable = {}
         for sub in subscriptions:
@@ -3519,11 +3611,13 @@ def list_subscriptions(request: Request, deps: Injected):
     **api_v2(
         "Model subscriptions",
         "addModelSubscription",
-        "Save a plan or API key in your pool. Owners and admins can specify another person. The value is required and never returned.",
+        "Save a plan or API key in your pool. Owners and admins can specify another person, or an empty `owner_id` to save an API key for the company. "
+        "The value is required and never returned.",
         "ModelSubscription",
         responses={
             "403": error(
-                'forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none'
+                "forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none, and "
+                "only an owner or admin saves one for the company"
             ),
         },
     ),
@@ -3545,7 +3639,7 @@ def add(request: Request, body: SubscriptionWrite, deps: Injected):
         request.headers.get("idempotency-key"),
         body,
         authorize,
-        lambda c: save(c, vault, settings, auth, who, body),
+        lambda c: save(c, vault, settings, auth, who, body, onboarding=_services(request).onboarding),
     )
 
 
@@ -3595,7 +3689,7 @@ def change(request: Request, sid: str, body: SubscriptionWrite, deps: Injected):
         request.headers.get("idempotency-key"),
         body,
         lambda c, actor: _manage_provider(c, auth, actor, sid),
-        lambda c: save(c, vault, settings, auth, who, body, sid),
+        lambda c: save(c, vault, settings, auth, who, body, sid, onboarding=_services(request).onboarding),
     )
 
 
@@ -3625,7 +3719,8 @@ def delete(request: Request, sid: str, deps: Injected, confirm: bool = False):
 
     def work(c):
         _manage_provider(c, auth, who, sid, retired=True)
-        return remove(c, settings, who, sid, confirm, auth=auth)
+        # A person's tap on a Confirm card is the confirmation: a card sends no query, and its words say what is cleared.
+        return remove(c, settings, who, sid, confirm or who.confirmed, auth=auth)
 
     return mutate(request, Empty(), work)
 
@@ -3712,7 +3807,7 @@ def connect_value(request: Request, lid: str, body: SubscriptionConnected, deps:
             or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
         ):
             raise Problem("forbidden", "Only a registered computer may send this", 403)
-        return connected(c, vault, settings, auth, who, lid, body)
+        return connected(c, vault, settings, auth, who, lid, body, _services(request).onboarding)
 
 
 @router.post("/api/v2/runner-model-subscription-refresh")

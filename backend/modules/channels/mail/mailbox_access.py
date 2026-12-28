@@ -23,12 +23,13 @@ grant or revoke on it. A computer is nobody here: the server reads and acts on m
 
 import json
 import sqlite3
-from collections.abc import Iterable
 from dataclasses import dataclass
 
-from backend import channel_hooks
+from backend import channel_hooks, read_cache
 from backend.routine_principal import VIA as ROUTINE_VIA
 from backend.store import H, Problem
+
+from . import mail_values
 
 LEVELS = ("none", "read", "read_write")
 GRANT_LEVELS = ("read", "read_write")
@@ -100,7 +101,8 @@ class _Facts:
         from backend import routines
 
         self.c = c
-        self.roster = routines._roster(c)
+        # A page asks for every bot's mailboxes: the roster is normalised once a snapshot and only read here.
+        self.roster = read_cache.value(c, ("mail_roster",), lambda: routines._roster(c), shared=True)
         self.people = {p["id"]: p for p in self.roster.get("people") or []}
         self.by_email = {}
         for person in self.roster.get("people") or []:
@@ -108,6 +110,7 @@ class _Facts:
             if email:
                 self.by_email.setdefault(email, person)
         self.admins = set(A.owner_and_admin_emails(c))
+        self.grants = None  # {(mailbox id, grantee type, grantee id): level}, set by a page that read every grant
         self._domains = None
         self._perms = None
 
@@ -218,10 +221,13 @@ def awaiting(row):
     return bool(row) and row["kind"] == "personal" and not row.get("person_id")
 
 
-def _granted(c, row, kind, ident):
+def _granted(facts, row, kind, ident):
     if not row or awaiting(row):
         return "none"
-    found = c.execute(
+    if facts.grants is not None:
+        level = facts.grants.get((row["id"], kind, ident))
+        return level if level in GRANT_LEVELS else "none"
+    found = facts.c.execute(
         "SELECT level FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type=? AND grantee_id=?",
         (row["id"], kind, ident),
     ).fetchone()
@@ -238,7 +244,7 @@ def _owns(row, address, pid, email):
 
 
 def _live_bot(c, bot_id):
-    found = c.execute("SELECT state FROM bots WHERE id=?", (bot_id,)).fetchone()
+    found = read_cache.one(c, "SELECT state FROM bots WHERE id=?", (bot_id,))  # asked for each of its mailboxes
     return bool(found) and found["state"] != "archived"
 
 
@@ -265,11 +271,11 @@ def _level(facts, p, address, row):
             return "none"  # a routine turn: no shared inbox and no grant counts
         elif row and row["kind"] == "shared" and email in facts.admins:
             level = "read_write"
-        level = _best(level, _granted(c, row, "person", p.id))
+        level = _best(level, _granted(facts, row, "person", p.id))
     elif p.kind == "bot":
         if not _live_bot(c, p.id):
             return "none"
-        level = _granted(c, row, "bot", p.id)
+        level = _granted(facts, row, "bot", p.id)
     else:
         return "none"
     if level == "read_write" and not inside(address, facts.domains):
@@ -335,12 +341,14 @@ def mailboxes_for(c, who, min_level="read"):
                     for row in c.execute("SELECT * FROM mailboxes WHERE kind='shared' ORDER BY address"):
                         add(row["address"], dict(row))
         if p.kind in ("person", "bot"):
-            for row in c.execute(
-                "SELECT m.* FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id "
+            granted = c.execute(
+                "SELECT a.level AS grant_level, m.* FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id "
                 "WHERE a.grantee_type=? AND a.grantee_id=? ORDER BY m.address",
                 (p.kind, p.id),
-            ):
-                add(row["address"], dict(row))
+            ).fetchall()
+            facts.grants = {(row["id"], p.kind, p.id): row["grant_level"] for row in granted}
+            for row in granted:
+                add(row["address"], {key: row[key] for key in row.keys() if key != "grant_level"})
     except sqlite3.OperationalError:
         pass  # a database without the tables yet: only a person's own email
     own = _addr((facts.person(p.id) or {}).get("email")) if p.kind == "person" else ""
@@ -360,17 +368,6 @@ def mailboxes_for(c, who, min_level="read"):
             }
         )
     out.sort(key=lambda box: (box["address"] != own, box["address"]))
-    return out
-
-
-def directory_mailboxes(c: sqlite3.Connection, who: str, ids: Iterable[str]) -> list[str]:
-    """Which requested mailbox IDs feed Contacts and are readable by this actor."""
-    p, facts = principal(c, who), _Facts(c)
-    out: list[str] = []
-    for mailbox_id in ids:
-        row = row_by_id(c, mailbox_id)
-        if row and feeds_directory(c, row) and _level(facts, p, row["address"], row) != "none":
-            out.append(mailbox_id)
     return out
 
 
@@ -459,8 +456,8 @@ def action_refusal(c, owner, mailbox, action, args=None, *, queued=False):
     words = {"organize": "organize", "draft": "write drafts in", "send": "send from"}
     address = str(mailbox or "").strip().lower()
     if level(c, owner, mailbox) == "read_write":
-        return f"Tico may not {words[need]} {address}: it is off in Tools > Settings > Email > What Tico may do"
-    return f"the automation's owner may not {words[need]} {address} (Tools > {address} > Who can use it)"
+        return f"Tico may not {words[need]} {address}: it is off in Library > Apps > More > Email settings"
+    return f"the automation's owner may not {words[need]} {address} (Library > Apps > {address} > Who may use it)"
 
 
 # ---------------------------------------------------------------------------------------------------- changes
@@ -505,9 +502,17 @@ def _require_row(c, mailbox_id):
     return row
 
 
-def grant(c, actor, mailbox_id, grantee_type, grantee_id, level):
+def _written(c, by, row, bot, before, level, setup=""):
+    """Record a write of a bot's access (mail_values), whoever made it."""
+    event = mail_values.APPLIED if setup else mail_values.CHANGED
+    mail_values.record(
+        c, by, bot, mail_values.ACCESS, before or "none", level, mailbox_id=row["id"], setup=setup, event=event
+    )
+
+
+def grant(c, actor, mailbox_id, grantee_type, grantee_id, level, setup=""):
     """Give a person or a bot `level` on a mailbox (or change the level it has). Only the mailbox's person, or an
-    admin for a shared inbox. Returns the access row."""
+    admin for a shared inbox. `setup` is the mail setup being applied, when one gives it. Returns the access row."""
     row = _require_row(c, mailbox_id)
     p, facts = _manager(c, actor, row, "share this mailbox")
     if row["status"] != "active":
@@ -553,6 +558,9 @@ def grant(c, actor, mailbox_id, grantee_type, grantee_id, level):
         row["id"],
         {"address": row["address"], "grantee": f"{grantee_type}:{ident}", "level": level, "before": before},
     )
+    if grantee_type == "bot":
+        _written(c, by, row, ident, before, level, setup)
+        sync_directory_visibility(c, row["id"])
     return dict(c.execute("SELECT * FROM mailbox_accesses WHERE id=?", (access_id,)).fetchone())
 
 
@@ -566,6 +574,9 @@ def revoke(c, actor, mailbox_id, access_id):
     if not found:
         raise Problem("not_found", "Access not found", 404)
     c.execute("DELETE FROM mailbox_accesses WHERE id=?", (found["id"],))
+    if found["grantee_type"] == "bot":
+        _written(c, _actor_ref(actor), row, found["grantee_id"], found["level"], "none")
+        sync_directory_visibility(c, row["id"])
     H.event(
         c,
         _actor_ref(actor),
@@ -591,6 +602,7 @@ def link_person(c, person_id, email):
         return None
     now = H.now()
     c.execute("UPDATE mailboxes SET person_id=?, updated_at=? WHERE id=? AND person_id IS NULL", (pid, now, row["id"]))
+    sync_directory_visibility(c, row["id"])
     H.event(c, H.human_actor(pid), "mailbox.linked", row["id"], {"address": address})
     return _row(c, address)
 
@@ -613,8 +625,41 @@ def make_shared(c, actor, mailbox_id):
         "UPDATE mailboxes SET kind='shared', shared_by=?, shared_at=?, updated_at=? WHERE id=?",
         (_actor_ref(actor), now, now, row["id"]),
     )
+    sync_directory_visibility(c, row["id"])
     H.event(c, _actor_ref(actor), "mailbox.shared", row["id"], {"address": row["address"]})
     return row_by_id(c, row["id"])
+
+
+def sync_directory_visibility(c, mailbox_id):
+    """Sync existing mailbox entity_sources visibility with this mailbox's effective Directory feed state
+    (`status == 'active' and feeds_directory(c, row)`). Turning the feed off (or stopping the mailbox) hides contacts
+    known only from that mailbox; turning it back on republishes them without exposing entities that carried a
+    non-mailbox restricted source (e.g. finance_book, note_me) at or before that mailbox source was recorded."""
+    row = row_by_id(c, mailbox_id)
+    active_feed = bool(row and row.get("status") == "active" and feeds_directory(c, row))
+    if active_feed:
+        c.execute(
+            "UPDATE entity_sources SET visibility='company' "
+            "WHERE source_type='mailbox' AND source_id=? AND visibility='restricted' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM entity_sources other "
+            "  WHERE other.entity_id = entity_sources.entity_id "
+            "    AND other.visibility = 'restricted' "
+            "    AND other.source_type != 'mailbox' "
+            "    AND other.created_at <= ("
+            "      SELECT MIN(first_mb.created_at) FROM entity_sources first_mb "
+            "      WHERE first_mb.entity_id = entity_sources.entity_id "
+            "        AND first_mb.source_type = 'mailbox'"
+            "    )"
+            ")",
+            (mailbox_id,),
+        )
+    else:
+        c.execute(
+            "UPDATE entity_sources SET visibility='restricted' "
+            "WHERE source_type='mailbox' AND source_id=? AND visibility='company'",
+            (mailbox_id,),
+        )
 
 
 def stop(c, actor, mailbox_id):
@@ -630,18 +675,25 @@ def stop(c, actor, mailbox_id):
     if row["status"] == "stopped":
         return row
     c.execute("UPDATE mailboxes SET status='stopped', updated_at=? WHERE id=?", (H.now(), row["id"]))
+    sync_directory_visibility(c, row["id"])
+    from . import inbox_mail, mail_setup  # they read this module
+
+    inbox_mail.invalidate(row["address"], drop_stale=True)
+    mail_setup.end_for(c, mail_setup.MAILBOX_STOPPED, mailbox_id=row["id"])  # its setups end with it
     H.event(c, _actor_ref(actor), "mailbox.stopped", row["id"], {"address": row["address"]})
     return row_by_id(c, row["id"])
 
 
 def set_feeds_directory(c, actor, mailbox_id, on):
     """Turn a mailbox's feed into the Directory on or off. Its person (or an admin, for a shared inbox) decides. Turning it
-    off stops new ingest; what it alone made stops showing (visible.py counts only feeding mailboxes)."""
+    off stops new ingest and hides contacts known only from that mailbox; turning it back on republishes them when the
+    mailbox effectively feeds the Directory (without exposing entities created under a non-mailbox restricted source)."""
     row = _require_row(c, mailbox_id)
     _manager(c, actor, row, "switch its feed into Contacts")
     if bool(row.get("feeds_directory", 1)) == bool(on):
         return row
     c.execute("UPDATE mailboxes SET feeds_directory=?, updated_at=? WHERE id=?", (1 if on else 0, H.now(), row["id"]))
+    sync_directory_visibility(c, row["id"])
     H.event(c, _actor_ref(actor), "mailbox.directory_feed", row["id"], {"address": row["address"], "on": bool(on)})
     return row_by_id(c, row["id"])
 
@@ -702,6 +754,7 @@ def ensure_own_mailboxes(c, wanted, *, connection="workspace", created_by="syste
                 "WHERE id=? AND kind='shared' AND person_id IS NULL",
                 (person["id"], now, row["id"]),
             )
+            sync_directory_visibility(c, row["id"])
             H.event(c, H.human_actor(person["id"]), "mailbox.claimed", row["id"], {"address": address})
             row = _row(c, address)
         out.append(row)
@@ -757,6 +810,10 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
                 "UPDATE mailbox_accesses SET level=?, granted_by=?, updated_at=? WHERE id=?",
                 (level, granted_by, now, found["id"]),
             )
+            if grantee_type == "bot":
+                _written(c, granted_by, row, grantee_id, found["level"], level)
+        if grantee_type == "bot":
+            sync_directory_visibility(c, row["id"])
         return found["id"]
     access_id = H.new_id()
     c.execute(
@@ -764,6 +821,9 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
         "updated_at) VALUES(?,?,?,?,?,?,?,?)",
         (access_id, row["id"], grantee_type, grantee_id, level, granted_by, now, now),
     )
+    if grantee_type == "bot":
+        _written(c, granted_by, row, grantee_id, "none", level)
+        sync_directory_visibility(c, row["id"])
     return access_id
 
 
@@ -793,10 +853,12 @@ def message_bot_changed(c, person, old_bot, old_address, bot):
     if old_bot and (old_bot, _addr(old_address)) != (bot, address):
         old = _row(c, old_address)
         if old:
-            c.execute(
-                "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
+            gone = c.execute(
+                "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=? RETURNING level",
                 (old["id"], old_bot),
-            )
+            ).fetchone()
+            _written(c, "message_bot", old, old_bot, gone and gone[0], "none")
+            sync_directory_visibility(c, old["id"])
     if not bot:
         return None
     from backend import routines

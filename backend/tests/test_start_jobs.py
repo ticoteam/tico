@@ -23,6 +23,7 @@ from backend.tests.helpers.api import api_settings
 
 def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tmp_path, monkeypatch):
     monkeypatch.delenv("TICO_START_JOBS", raising=False)
+    monkeypatch.setattr(start_jobs, "START_DELAY", 0.0)
     entered, release, ran, threads, captured = threading.Event(), threading.Event(), [], set(), []
 
     def job(name, wait=False):
@@ -36,10 +37,8 @@ def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tm
         return run
 
     monkeypatch.setattr(Onboarding, "ensure_librarian", job("librarian", wait=True))
-    monkeypatch.setattr(Onboarding, "ensure_goal_manager", job("goal_manager"))
     monkeypatch.setattr(Onboarding, "ensure_general_manager", job("general_manager"))
     monkeypatch.setattr(Onboarding, "ensure_counsel", job("counsel"))
-    monkeypatch.setattr(Onboarding, "ensure_brand_owner", job("brand_owner"))
     monkeypatch.setattr(google_workspace, "backfill_mailboxes", job("own_mailboxes"))
     monkeypatch.setattr(github, "ship_deployed", job("ship_deployed"))
     monkeypatch.setattr(Observability, "capture", lambda self, source, exc: captured.append((source, exc)))
@@ -68,10 +67,8 @@ def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tm
     # Stopping waited for them, and they ran in their old order, off the event loop's thread.
     assert ran == [
         "librarian",
-        "goal_manager",
         "general_manager",
         "counsel",
-        "brand_owner",
         "own_mailboxes",
         "ship_deployed",
     ]
@@ -86,6 +83,7 @@ def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tm
 )
 def test_a_failed_start_job_is_captured_and_the_next_one_still_runs(tmp_path, monkeypatch, failure):
     monkeypatch.delenv("TICO_START_JOBS", raising=False)
+    monkeypatch.setattr(start_jobs, "START_DELAY", 0.0)
     ran, captured = [], []
 
     def broken(*args, **kwargs):
@@ -100,6 +98,17 @@ def test_a_failed_start_job_is_captured_and_the_next_one_still_runs(tmp_path, mo
         assert client.get("/healthz").status_code == 200
     assert ran == ["own_mailboxes", "ship_deployed"]
     assert captured == [("librarian", failure)]
+
+
+def test_background_start_jobs_delay_when_not_inline(startup_jobs, monkeypatch):
+    waited = []
+    monkeypatch.setattr(start_jobs, "_wait_delay", lambda s: waited.append(s))
+    monkeypatch.setenv("TICO_START_JOBS", "inline")
+    start_jobs.run(startup_jobs.store, startup_jobs.onboarding, startup_jobs.telemetry)
+    assert waited == []
+    monkeypatch.delenv("TICO_START_JOBS", raising=False)
+    start_jobs.run(startup_jobs.store, startup_jobs.onboarding, startup_jobs.telemetry)
+    assert waited == [start_jobs.START_DELAY] and start_jobs.START_DELAY > 0
 
 
 @pytest.fixture

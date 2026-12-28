@@ -11,6 +11,8 @@ the code reaches execution's names through `_E()` at call time, so a test that p
 import json
 from typing import Any, cast
 
+from .plain_time import day_time
+
 # What execution.Execution binds as its methods.
 __all__ = [
     "reviewer",
@@ -294,25 +296,15 @@ def _finish_recovery_review(self: Any, c: Any, bot: Any):
         (bot,),
     ).fetchone():
         found = E.H.bot(c, bot) or cast("dict[Any, Any]", {})
-        title = E.H.HELD_REVIEW_TITLE.format(bot=found.get("slug", bot))
-        reviews = list(E.H.bot_review_tasks(c, bot, E.H.bot_actor(E.H.FLEET_MAINTAINER), title))
+        slug = found.get('slug') or bot
+        maintainer = E.H.bot_actor(E.H.FLEET_MAINTAINER)
+        reviews = list(E.H.bot_review_tasks(c, bot, maintainer, E.H.HELD_REVIEW_TITLE, slug))
         # A private held run's review went to its operator (`_hand_to_operator`): it ends with the choices too.
         operator = self._operator(c, bot)
         if operator:
-            named = found.get('display_name') or found.get('slug') or bot
-            mine = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=named)
-            # Only the ones Tico filed: a task the operator filed under the same title is theirs to finish.
-            filed = {
-                r[0]
-                for r in c.execute(
-                    "SELECT id FROM tasks WHERE owner_id=? AND title=? AND requester_id=?",
-                    (operator, mine, E.H.TICO_ACTOR),
-                )
-            }
-            reviews += [t for t in E.H.bot_review_tasks(c, bot, operator, mine) if t['id'] in filed]
+            named = found.get('display_name') or slug
+            reviews += E.H.bot_review_tasks(c, bot, operator, E.H.HELD_OPERATOR_REVIEW_TITLE, named)
         for task in reviews:
-            if task['status'] != 'open':
-                continue
             E.H.attempt(
                 c,
                 E.H.task_done,
@@ -362,6 +354,8 @@ def _decide(
             "UPDATE messages SET delivered_at=coalesce(delivered_at,?) WHERE id=?", (E.H.now(), row['message_id'])
         )
     c.execute("UPDATE jobs SET state=? WHERE id=?", (state, job_id))
+    if state == 'canceled':
+        E.bot_stops.clear_claim(c, job_id, "Its run was dismissed.")
     if not deferred:
         # The uncertain run is settled: what its claim handed it for the Gateway (kept past its lapse) goes.
         E.gateway_connection.forget(c, attempt_id)
@@ -485,12 +479,21 @@ def drop_unreadable(self: Any, c: Any, job_ids: Any = None):
     ).fetchall():
         with E.isolated(c, "drop_unreadable", row["id"]):
             # job_refusal's own check, with its arguments.
-            if E.job_message_readable(c, row["bot_id"], E.H.message(c, row["message_id"])):
+            msg = E.H.message(c, row["message_id"])
+            if E.job_message_readable(c, row["bot_id"], msg):
                 continue
             c.execute("UPDATE jobs SET state='canceled' WHERE id=? AND state='queued'", (row["id"],))
             from . import threads
 
-            cast(Any, threads).replace_note_wake(c, E.H.message(c, row["message_id"]), "bot:" + row["bot_id"])
+            cast(Any, threads).replace_note_wake(c, msg, "bot:" + row["bot_id"])
+            if (
+                msg
+                and msg.get("sender_id") == E.H.TICO_ACTOR
+                and (E.H._json(msg.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+            ):
+                from . import task_effects
+
+                task_effects.fallback_follow_up(c, msg, E.H.conversation(c, msg["conversation_id"]))
             E.H.event(c, E.H.TICO_ACTOR, "job.suppress", row["id"], {"reason": "unreadable"})
             dropped.append(row["id"])
     return dropped
@@ -716,6 +719,20 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                     )
                 )
                 continue
+            if c.execute("SELECT 1 FROM bots WHERE id=? AND state='archived'", (row['bot_id'],)).fetchone():
+                # An archived bot never runs again: its stopped run is let go, as its queued ones are (hold_unrunnable).
+                decided.append(
+                    self._decide(
+                        c,
+                        row,
+                        row['attempt_id'],
+                        'dismiss',
+                        'Its agent is archived; not resumed.',
+                        E.H.TICO_ACTOR,
+                        action='job.auto_reconcile',
+                    )
+                )
+                continue
             held = (
                 row['attempt_id']
                 and c.execute(
@@ -881,9 +898,11 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                             'reason': 'Repeated lease loss; waiting for the computer.',
                         },
                     )
-                E.settle_status(
-                    c, row['bot_id'], 'idle', 'Resuming is held after a second lost lease; waiting for the computer'
-                )
+                    # Said once, as the run is held: this sweep comes by every few seconds, and each status is a row in
+                    # the bot's history.
+                    E.settle_status(
+                        c, row['bot_id'], 'idle', 'Resuming is held after a second lost lease; waiting for the computer'
+                    )
                 continue
             if started > 1 and not facts['timeout'] and not facts['died'] and not resumed_held:
                 # Stopped twice the same way: not bad luck. Let it go and hand the cause to Agent Ops.
@@ -1070,7 +1089,7 @@ def _update_choice(c: Any, row: Any, facts: Any):
     by = "Tico's update" if cut['cause'] == 'update' else "a Tico restart"
     if (row['finished_at'] or row['created_at']) <= E.H.shift(E.H.now(), seconds=-E.UPDATE_STALE_S):
         return 'dismiss', (
-            f"Dismissed quietly: stopped by {by} at {cut['at'][:16].replace('T', ' ')} UTC, more than a "
+            f"Dismissed quietly: stopped by {by} on {day_time(cut['at'])}, more than a "
             "day ago, so its stale work is not resumed."
         )
     resumed = c.execute(
@@ -1210,9 +1229,9 @@ def _hand_to_maintainer(
     title = E.H.HELD_REVIEW_TITLE.format(bot=label)
     did = reason or (f"used {', '.join(acted)}" if acted else "ran on a host that does not report its tool calls")
     about = f" on the task \"{task['title']}\" (owner {E.owner_name(c, task['owner_id'])})" if task else ""
-    # bot_review_tasks decides whose review this is, so the create below skips the same-title refusal: a new bot that
+    # last_bot_review decides whose review this is, so the create below skips the same-title refusal: a new bot that
     # takes a renamed bot's slug files its own review under the same title.
-    review = next(iter(E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), title)), None)
+    review = E.H.last_bot_review(c, row['bot_id'], E.H.bot_actor(maintainer), E.H.HELD_REVIEW_TITLE, label)
     if review:
         if review['status'] in ('done', 'closed'):
             why = "Stopped runs are still held with no recovery decision."
@@ -1302,7 +1321,7 @@ def _hand_to_operator(self: Any, c: Any, row: Any, msg: Any, again: Any = False)
         return
     display_name = bot.get('display_name') or bot.get('slug') or row['bot_id']
     title = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=display_name)
-    tasks = [t for t in E.H.bot_review_tasks(c, row['bot_id'], owner, title) if t['status'] == 'open']
+    tasks = E.H.bot_review_tasks(c, row['bot_id'], owner, E.H.HELD_OPERATOR_REVIEW_TITLE, display_name)
     boundary = (
         "Tico cannot show Agent Ops this interrupted run because only the bot's owner or operator can inspect "
         "interrupted-run details. Agent Ops has made no recovery decision. Review the run through the bot's "
@@ -1349,8 +1368,8 @@ def _tell_maintainer(self: Any, c: Any, row: Any, msg: Any):
     if row['bot_id'] == maintainer or not E.H.bot(c, maintainer):
         return
     label = (E.H.bot(c, row['bot_id']) or cast("dict[Any, Any]", {})).get('slug', row['bot_id'])
-    title = f"Find why {label}'s runs keep stopping"
-    if any(t['status'] == 'open' for t in E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), title)):
+    title = E.H.KEEPS_STOPPING_TITLE.format(bot=label)
+    if E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), E.H.KEEPS_STOPPING_TITLE, label):
         return
     # The request's words stay out, as in _hand_to_maintainer: its attempts hold them behind the usual reads.
     try:
@@ -1359,7 +1378,7 @@ def _tell_maintainer(self: Any, c: Any, row: Any, msg: Any):
             E.H.TICO_ACTOR,
             title,
             f"Job {row['id']} stopped partway twice and was dismissed.\n"
-            f"Read its attempts (`tico sql`), fix the cause, and send the request again if it still matters.\n\n"
+            f"Read its attempts (`tico run list {row['bot_id']}`), fix the cause, and send the request again if it still matters.\n\n"
             + E.H.BOT_REVIEW_ID.format(id=row['bot_id']),
             E.H.bot_actor(maintainer),
             deduplicate=False,

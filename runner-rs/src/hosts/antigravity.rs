@@ -40,14 +40,24 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch};
 
 use super::acp::{self, Line, Message};
+pub(crate) mod acp_wire {
+    pub(crate) use super::super::acp::{
+        answer, cancel, chunk, classify, new_message, new_session, prompt, request, Message,
+        Permission,
+    };
+}
 use super::{event, failed, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::util::{log, py_dumps, text_of};
 
 pub const DEFAULT_MODEL: &str = "gemini-4-neon";
-const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
-const DEFAULT_EFFORT: &str = "high";
+/// The thinking levels agy's model ids end in (`gemini-4-neon-low`), in order. An id ending in any other word is a model
+/// of its own to `listed_models` (`gemini-4-neon-ultra`) until that word is added here.
+const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const DEFAULT_EFFORT: &str = "high";
+/// The most models a readiness row lists (backend/models.py RuntimeReadiness.listed_models); more sends none.
+const MAX_LISTED: usize = 100;
 /// Where agy keeps its sign-in, settings and conversations under its `--gemini-dir` (model_subscriptions::AGY_TOKEN).
 pub const APP_DATA_DIR: &str = "antigravity-cli";
 /// The Google account's sign-in method, which `authenticate` names (T3 Code's `oauth-personal`).
@@ -129,7 +139,9 @@ pub fn scratch_root() -> PathBuf {
 
 fn scratch_root_in(base: &Path) -> PathBuf {
     // SAFETY: geteuid cannot fail.
-    base.join(format!("tico-agy-{}", unsafe { libc::geteuid() }))
+    base.join(format!("{}{}", crate::temp_names::AGY, unsafe {
+        libc::geteuid()
+    }))
 }
 
 /// The scratch root, made if missing: a folder (never a link) this runner's user owns, which others may pass through
@@ -288,15 +300,22 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 }
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
-/// home or open a browser, then its home, no self-update, unbuffered output and, on Linux, a CA bundle its own Python
-/// may not find. Its TMPDIR is the turn's own, as T3 Code's since 30 Nov 2026: the shell commands it runs see the same
-/// temp folder as the bot's Claude or Codex turns, and what they leave there outlives the process. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
-/// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
-/// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
-/// signed in with one of those, is not told it runs over SSH.
+/// home, override file-storage / unified-login isolation, or open a browser, then its home, no self-update, unbuffered
+/// output and, on Linux, a CA bundle its own Python may not find. Its TMPDIR is the turn's own, as T3 Code's since
+/// 30 Nov 2026: the shell commands it runs see the same temp folder as the bot's Claude or Codex turns, and what they
+/// leave there outlives the process. A Google sign-in is kept in files of its home, never the keychain or keyring: it
+/// sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (required by agy 1.5.16+ and 1.5.30+ unified sessions, T3 Code #55951)
+/// alongside `SSH_CONNECTION` for older 1.5 releases. A plan's (`plan`) also goes without any other Google sign-in;
+/// any other keeps the computer's own key or Application Default Credentials, and, signed in with one of those, gets
+/// neither forced file token storage nor fake `SSH_CONNECTION`.
 pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
-    let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
+    let mut strip: Vec<String> = vec![
+        "GEMINI_HOME".into(),
+        "BROWSER".into(),
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(),
+        "AGY_UNIFIED_LOGIN".into(),
+    ];
     if plan {
         strip.extend(t.iter().flat_map(|t| t.strip.iter().map(|k| k.to_string())));
         strip.extend(crate::harness_tools::api_key_env("antigravity"));
@@ -326,10 +345,13 @@ pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
                 .flat_map(|t| t.env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
         );
     } else if auth_method(env, false) == AUTH_METHOD {
+        let (fk, fv) = crate::model_subscriptions::CLI_FILE_STORAGE;
+        out.insert(fk.into(), fv.into());
         let (k, v) = crate::model_subscriptions::OVER_SSH;
         let own = env.get(k).filter(|v| !v.is_empty());
         out.insert(k.into(), own.map_or(v, String::as_str).into());
     } else {
+        out.remove(crate::model_subscriptions::CLI_FILE_STORAGE.0);
         match env.get("SSH_CONNECTION") {
             Some(v) => out.insert("SSH_CONNECTION".into(), v.clone()),
             None => out.remove("SSH_CONNECTION"),
@@ -429,7 +451,8 @@ fn option(options: &Value, which: impl Fn(&Value) -> bool) -> Option<&Value> {
 }
 
 /// The model and effort a turn asks for: effort high unless set; a model id that names an effort (`gemini-4-neon-low`)
-/// takes this turn's in its place.
+/// takes this turn's in its place. Any one-word effort goes through, so a level a newer runner reported (and the server
+/// then offers, backend/harness_models.py) runs here too; agy itself refuses one it does not take.
 fn model_effort(settings: &Settings, effort: Option<&str>) -> Result<(String, String), HostError> {
     let model = settings
         .model
@@ -440,20 +463,96 @@ fn model_effort(settings: &Settings, effort: Option<&str>) -> Result<(String, St
         .filter(|e| !e.is_empty())
         .or(settings.effort.as_deref().filter(|e| !e.is_empty()))
         .unwrap_or(DEFAULT_EFFORT);
-    if !EFFORTS.contains(&effort) {
+    if !is_word(effort) {
         return Err(failed("Unsupported Antigravity effort"));
     }
     let base = EFFORTS
         .iter()
+        .chain(std::iter::once(&effort))
         .find_map(|e| model.strip_suffix(&format!("-{e}")))
         .unwrap_or(&model);
     Ok((base.to_string(), effort.to_string()))
 }
 
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 20
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// The models `agy models` prints (`gemini-4-neon-high<TAB>Gemini 4 Neon (High)`, one a line, after a
+/// "Fetching available models..." line) as `{slug, efforts, default_effort, display_name}` rows: one row per model, its
+/// levels gathered from the ids that end in one of EFFORTS, in that order; an id ending in another word is its own
+/// model. Other lines are skipped; a list past MAX_LISTED is none, since a cut list would hide models.
+pub fn listed_models(text: &str) -> Vec<Value> {
+    let mut rows: Vec<(String, Vec<&str>, Option<String>)> = vec![];
+    for line in text.lines() {
+        let line = line.trim();
+        let (id, name) = line
+            .split_once(char::is_whitespace)
+            .map_or((line, ""), |(id, name)| (id, name.trim()));
+        let valid = id.len() <= 80
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.');
+        if !valid {
+            continue;
+        }
+        let (base, effort) = EFFORTS
+            .iter()
+            .find_map(|e| id.strip_suffix(&format!("-{e}")).map(|b| (b, Some(*e))))
+            .unwrap_or((id, None));
+        // "Gemini 4 Neon (High)" names the model at one level: the model's own name is what precedes it.
+        let name = match effort {
+            Some(e) => name
+                .strip_suffix(')')
+                .and_then(|n| n.rsplit_once(" ("))
+                .filter(|(_, level)| level.eq_ignore_ascii_case(e))
+                .map_or(name, |(n, _)| n.trim()),
+            None => name,
+        };
+        let name = Some(name).filter(|n| !n.is_empty() && n.chars().count() <= 80);
+        let at = match rows.iter().position(|(slug, _, _)| slug == base) {
+            Some(at) => at,
+            None => {
+                rows.push((base.to_string(), vec![], None));
+                rows.len() - 1
+            }
+        };
+        let row = &mut rows[at];
+        if let Some(e) = effort.filter(|e| !row.1.contains(e)) {
+            row.1.push(e);
+        }
+        if row.2.is_none() {
+            row.2 = name.map(String::from);
+        }
+    }
+    if rows.len() > MAX_LISTED {
+        return vec![];
+    }
+    rows.into_iter()
+        .map(|(slug, mut efforts, name)| {
+            efforts.sort_by_key(|e| EFFORTS.iter().position(|k| k == e));
+            let default = efforts.contains(&DEFAULT_EFFORT).then_some(DEFAULT_EFFORT);
+            json!({"slug": slug, "efforts": efforts, "default_effort": default, "display_name": name})
+        })
+        .collect()
+}
+
+/// A resumed conversation whose options agy did not name, and whose model and effort it then did not confirm.
+const UNLISTED: &str = "Antigravity resumed the conversation without its model list, and the bot's model and effort could not be confirmed. The next turn opens the conversation again.";
+
 /// The value to set the session's `model` option to for `model` at `effort` (T3 Code's
 /// applyAntigravityAcpModelSelection): the model when listed, else its id with the effort when that is (an older agy
 /// lists them so); None when it is current or the session offers no choice. Err when the account does not have it.
-fn model_value(options: &Value, model: &str, effort: &str) -> Result<Option<String>, String> {
+pub(crate) fn model_value(
+    options: &Value,
+    model: &str,
+    effort: &str,
+) -> Result<Option<String>, String> {
     let Some(o) = option(options, |o| o["id"] == "model") else {
         return Ok(None);
     };
@@ -469,9 +568,19 @@ fn model_value(options: &Value, model: &str, effort: &str) -> Result<Option<Stri
     Ok((o["currentValue"].as_str() != Some(want.as_str())).then_some(want))
 }
 
+/// Whether the session's options say it runs on `model` at `effort`: that model with that thinking level, or the
+/// model id that names the effort (`model_value`'s older agy).
+fn settings_held(options: &Value, model: &str, effort: &str) -> bool {
+    let current = |o: Option<&Value>| o.and_then(|o| o["currentValue"].as_str().map(String::from));
+    let now = current(option(options, |o| o["id"] == "model"));
+    let level = current(option(options, |o| o["category"] == "thought_level"));
+    (now.as_deref() == Some(model) && level.as_deref() == Some(effort))
+        || now == Some(format!("{model}-{effort}"))
+}
+
 /// The id of the session's thinking level option (`thought_level`, offered for the current model only) to set to
 /// `effort`: None when there is none, it does not offer `effort`, or that is current.
-fn effort_option(options: &Value, effort: &str) -> Option<String> {
+pub(crate) fn effort_option(options: &Value, effort: &str) -> Option<String> {
     let o = option(options, |o| o["category"] == "thought_level")?;
     (values(o).iter().any(|v| v == effort) && o["currentValue"].as_str() != Some(effort))
         .then(|| text_of(&o["id"]))
@@ -523,22 +632,91 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     json!(out)
 }
 
-/// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000), or the
-/// 1.5 CLI's -32603 when it has no sign-in and no browser.
+/// Shared network-transport failure markers for OAuth / Google endpoints (Orca #69067).
+pub(crate) fn is_network_transport_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "no such host",
+        "dial tcp",
+        "connection refused",
+        "i/o timeout",
+        "network is unreachable",
+        "temporary failure in name resolution",
+        "tls: ",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Transient OAuth / Google network or 5xx errors in ACP replies (requiring an OAuth/Google context so a local MCP
+/// server's `connection refused` or 503 is never misreported as "could not reach Google").
+fn is_oauth_network_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    let oauth_ctx = [
+        "oauth",
+        "googleapis",
+        "accounts.google",
+        "token refresh",
+        "token exchange",
+    ]
+    .iter()
+    .any(|ctx| lower.contains(ctx));
+    if !oauth_ctx {
+        return false;
+    }
+    is_network_transport_error(message)
+        || [
+            "500 internal server error",
+            "502 bad gateway",
+            "503 service unavailable",
+            "504 gateway timeout",
+            "service unavailable",
+            "bad gateway",
+            "gateway timeout",
+            "status 502",
+            "status 503",
+            "status 504",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// Full ACP error text (message + data) in memory only, for classification. Never emitted raw.
+fn acp_error_all(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or_default();
+    let data = error.get("data").map(|d| match d {
+        Value::String(d) => d.clone(),
+        d => d.to_string(),
+    });
+    format!("{message} {}", data.unwrap_or_default())
+}
+
+/// Whether an ACP error (message or data) is a transient OAuth / transport network failure (Orca #69067).
+fn is_acp_network_error(error: &Value) -> bool {
+    is_oauth_network_error(&acp_error_all(error))
+}
+
+/// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000) unless
+/// it is an OAuth DNS/network error (Orca #69067), or the 1.5 CLI's -32603 when it has no sign-in and no browser.
 fn signed_out(error: &Value) -> bool {
+    if is_acp_network_error(error) {
+        return false;
+    }
+    let message = error["message"].as_str().unwrap_or_default();
     match error["code"].as_i64() {
         Some(-32000) => true,
-        Some(-32603) => error["message"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("No browser is available here")),
+        Some(-32603) => message.starts_with("No browser is available here"),
         _ => false,
     }
 }
 
 /// What agy said refusing a request: its message, scrubbed of credentials and bounded, never its `data` as it is. The
-/// data is read in memory only, for a usage limit or a sign-in agy has not got (hosts::is_auth_rejected_on), which
-/// the text then names.
+/// data is read in memory only, for a network failure, usage limit, or sign-in agy has not got
+/// (hosts::is_auth_rejected_on), which the text then names.
 fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
+    if is_acp_network_error(error) {
+        return "Antigravity could not reach Google (network error)".into();
+    }
     let message = error["message"].as_str().unwrap_or_default();
     let text: String = crate::run_diagnostics::safe(message.trim(), scrub)
         .chars()
@@ -549,11 +727,7 @@ fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
     } else {
         text
     };
-    let data = error.get("data").map(|d| match d {
-        Value::String(d) => d.clone(),
-        d => d.to_string(),
-    });
-    let all = format!("{message} {}", data.unwrap_or_default());
+    let all = acp_error_all(error);
     let auth = |t: &str| super::is_auth_rejected_on("antigravity", t);
     if (signed_out(error) || auth(&all)) && !auth(&text) {
         format!("Authentication required: {text}")
@@ -566,7 +740,7 @@ fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
 
 /// The turn's native session log (T3 Code's AntigravityTurnOutcome): agy records each step of `session`'s conversation
 /// in it, an error it streams as chat text and ends with `end_turn` among them.
-fn session_log(home: &str, session: &str) -> PathBuf {
+pub(crate) fn session_log(home: &str, session: &str) -> PathBuf {
     Path::new(home)
         .join(APP_DATA_DIR)
         .join("conversations")
@@ -604,7 +778,7 @@ fn steps<T>(
 
 /// The log's last step before the prompt: -1 when there is no log yet (a conversation agy begins with this turn); None
 /// when it cannot be read, and only the prompt's typed answer counts, so no earlier step is taken for this turn's.
-fn last_step(log: &Path) -> Option<i64> {
+pub(crate) fn last_step(log: &Path) -> Option<i64> {
     match std::fs::symlink_metadata(log) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(-1),
         Err(_) => return None,
@@ -618,7 +792,7 @@ fn last_step(log: &Path) -> Option<i64> {
 
 /// What the prompt's last step says when it records an error, and whether the model answered in a step before it:
 /// steps after `before` only, so never an earlier turn's.
-fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
+pub(crate) fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
     use rusqlite::types::Value as Sql;
     let (kind, payload, answered) = steps(log, |db| {
         // One snapshot for both reads, so a model step agy writes meanwhile is never taken for one before the error.
@@ -647,7 +821,8 @@ fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
 
 /// The reset an error step names (T3 Code's resetAtFrom), as `2026-11-09T01:05:00Z`: its quotaResetTimeStamp when that
 /// is a real time, else the first delay of quotaResetDelay, retryDelay (a plain rate limit's google.rpc.RetryInfo) and
-/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none.
+/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none. Each field
+/// is read in the Go-map form (`quotaResetDelay:3600s`) and the HTTP JSON body's (`"quotaResetDelay": "3600s"`).
 fn reset_at(text: &str, now: f64) -> Option<String> {
     use regex::Regex;
     use std::sync::OnceLock;
@@ -655,13 +830,13 @@ fn reset_at(text: &str, now: f64) -> Option<String> {
     let [stamp, quota_delay, retry_delay, resets_in, part] = R.get_or_init(|| {
         let duration = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s)){1,6})";
         [
-            Regex::new(
-                r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)",
-            )
+            Regex::new(&format!(
+                r"\bquotaResetTimeStamp{FIELD}(\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d{{1,9}})?Z)"
+            ))
             .unwrap(),
             // regex has no look-ahead: the duration's end is checked below.
-            Regex::new(&format!(r"\bquotaResetDelay:{duration}")).unwrap(),
-            Regex::new(&format!(r"\bretryDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bquotaResetDelay{FIELD}{duration}")).unwrap(),
+            Regex::new(&format!(r"\bretryDelay{FIELD}{duration}")).unwrap(),
             Regex::new(&format!(r"\bResets in {duration}")).unwrap(),
             Regex::new(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|μs|ms|h|m|s)").unwrap(),
         ]
@@ -752,11 +927,85 @@ fn lost_answer(text: &str, answered: bool) -> bool {
     answered && api_error(text).is_some_and(|(code, _, _)| code == "404")
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota (any step of a typed `refusal`), else a
-/// conversation the model will no longer take (BROKEN), else a Google account to verify (with its link, scrubbed of
-/// known secrets only), else the model API's own message and status (a 404 before the model answered names a model the
-/// account cannot use), else that there was an error. A quota or a rate limit keeps the reset it names (`reset_at`, from
-/// `now`). Scrubbed of credentials and bounded.
+/// A Google API error detail's field separator, in the Go-map form (`reason:QUOTA_EXHAUSTED`) or the HTTP JSON body's
+/// (`"reason": "QUOTA_EXHAUSTED"`, pretty-printed or compact), as T3 Code reads both.
+const FIELD: &str = r#""?\s{0,8}:\s{0,8}"?"#;
+
+/// Google Cloud Code API's structured quota exhaustion marker in Antigravity session error steps / ACP error payloads.
+fn quota_exhausted_re() -> &'static regex::Regex {
+    use std::sync::OnceLock;
+    static R: OnceLock<regex::Regex> = OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(&format!(r"\breason{FIELD}QUOTA_EXHAUSTED\b")).unwrap())
+}
+
+/// A reply chunk that is wholly agy's own notice that the account or model ran out of quota, which agy may send as the
+/// answer's text and end the prompt as if it succeeded: "⚠ Individual quota reached. Please upgrade your subscription to
+/// increase your limits. Resets in 2h30m0s." (Orca's isAntigravityQuotaNotice). Only these leads are agy's, on one line
+/// of at most 2048 characters: other warning prose naming a quota is the model's.
+pub(crate) fn quota_notice(text: &str) -> bool {
+    use std::sync::OnceLock;
+    static R: OnceLock<regex::Regex> = OnceLock::new();
+    let lead = R.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"^\x{26a0} (?:(?:Individual|Third-party|Weekly) quota reached",
+            r"|(?:5-hour|Weekly) (?:third-party )?(?:(?:usage|quota) )?limit reached",
+            r"|(?:Third-party (?:usage|quota)|Usage|Quota) limit reached",
+            r"|You have exhausted your (?:quota|capacity) on this model",
+            r"|Your organization's prepaid balance is insufficient",
+            r"|Your AI credits balance is too low to continue)\b",
+        ))
+        .unwrap()
+    });
+    let line = text.trim();
+    text.len() <= 2048 && !line.contains('\n') && lead.is_match(line)
+}
+
+/// Shared classification for a parsed Google / Antigravity HTTP error (`code`, `name`):
+/// - `429` / `RESOURCE_EXHAUSTED` with quota or a reset -> `usage_limit` / `api_error_429` (shared login hold).
+/// - `429` / `RESOURCE_EXHAUSTED` that is temporary capacity only (`is_capacity`: no quota or reset named; a
+///   google.rpc.RetryInfo hint beside it is the provider's, not the login's) -> `usage_limit` /
+///   `api_error_529` with `capacity: true` (matches `hosts::failure::claude`, never falsely parking a shared plan or
+///   overriding `drive.rs`'s `capacity && acted` continuation).
+/// - `401` / `UNAUTHENTICATED` -> `permission_error` / `api_error_401`.
+/// - Anything else (503, 500, 404, ...) -> unclassified plain failure.
+fn classify_api_error(
+    code: &str,
+    name: &str,
+    text: String,
+    raw: &str,
+    now: f64,
+    append_reset: bool,
+) -> Failure {
+    if code == "429" || name == "RESOURCE_EXHAUSTED" {
+        if super::is_capacity(raw) {
+            return Failure::capacity_limit(text);
+        }
+        let reset = reset_at(raw, now);
+        let text = match &reset {
+            Some(at) if append_reset => format!("{text}; it resets at {at}"),
+            _ => text,
+        };
+        return Failure::usage_limit(text, reset);
+    }
+    if code == "401" || name == "UNAUTHENTICATED" {
+        return Failure::auth_error(text, "api_error_401");
+    }
+    text.into()
+}
+
+/// An anchored agy CLI error line (`Error: STATUS (code NNN): ...` or `Error: Error NNN, Message: ...`), ignoring
+/// unanchored child-process/MCP stderr noise.
+fn cli_line_error(line: &str) -> Option<(String, String, String)> {
+    let rest = line.trim().strip_prefix("Error:")?.trim();
+    api_error(rest)
+}
+
+/// A failure from what an error step says (T3 Code's turnFailure): quota exhaustion, broken thinking signature,
+/// Google account verification (with its link, scrubbed of known secrets only), or the model API's own message and
+/// status (a 404 before the model answered names a model the account cannot use). When ACP returned `stopReason:
+/// "refusal"`, specific non-quota step errors (verification, 401, 5xx) still win; quota/429 or an unparsed step
+/// reports `QUOTA` with its reset. Structured `usage_limit` / `api_error_429` and `permission_error` / `api_error_401`
+/// fields travel to `backend/login_holds.py` so pools rotate off spent or revoked plans.
 fn step_failure(
     text: &str,
     answered: bool,
@@ -766,17 +1015,15 @@ fn step_failure(
 ) -> Failure {
     use regex::Regex;
     use std::sync::OnceLock;
-    static R: OnceLock<[Regex; 2]> = OnceLock::new();
-    let [quota, broken] = R.get_or_init(|| {
-        [
-            Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
-            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
-            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
-            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
-        ]
+    static BROKEN_RE: OnceLock<Regex> = OnceLock::new();
+    let broken = BROKEN_RE.get_or_init(|| {
+        // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
+        // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
+        Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap()
     });
-    if refused || quota.is_match(text) {
-        return quota_failure(reset_at(text, now)).into();
+    if quota_exhausted_re().is_match(text) {
+        let reset = reset_at(text, now);
+        return Failure::usage_limit(quota_failure(reset.clone()), reset);
     }
     if broken.is_match(text) {
         return BROKEN.into();
@@ -785,32 +1032,37 @@ fn step_failure(
         return Failure {
             text: VERIFY.into(),
             verify: Some(scrub.scrub_text(&link).into_owned()),
+            ..Failure::default()
         };
     }
-    let Some((code, message, name)) = api_error(text) else {
-        return "Antigravity stopped this turn because of an error".into();
-    };
-    let unknown = if code == "404" && !answered {
-        "the model is unknown or not allowed for this account: "
-    } else {
-        ""
-    };
-    let bounded = |text: &str, most: usize| -> String {
-        crate::run_diagnostics::safe(text.trim(), scrub)
-            .chars()
-            .take(most)
-            .collect()
-    };
-    let said = format!(
-        "Antigravity stopped this turn: HTTP {code} {}: {unknown}{}",
-        bounded(&name, KEPT_CHARS),
-        bounded(&message, ERROR_CHARS)
-    );
-    match reset_at(text, now).filter(|_| code == "429" || name == "RESOURCE_EXHAUSTED") {
-        Some(at) => format!("{said}; it resets at {at}"),
-        None => said,
+    if let Some((code, message, name)) = api_error(text) {
+        if refused && (code == "429" || name == "RESOURCE_EXHAUSTED") {
+            let reset = reset_at(text, now);
+            return Failure::usage_limit(quota_failure(reset.clone()), reset);
+        }
+        let unknown = if code == "404" && !answered {
+            "the model is unknown or not allowed for this account: "
+        } else {
+            ""
+        };
+        let bounded = |text: &str, most: usize| -> String {
+            crate::run_diagnostics::safe(text.trim(), scrub)
+                .chars()
+                .take(most)
+                .collect()
+        };
+        let said = format!(
+            "Antigravity stopped this turn: HTTP {code} {}: {unknown}{}",
+            bounded(&name, KEPT_CHARS),
+            bounded(&message, ERROR_CHARS)
+        );
+        return classify_api_error(&code, &name, said, text, now, true);
     }
-    .into()
+    if refused {
+        let reset = reset_at(text, now);
+        return Failure::usage_limit(quota_failure(reset.clone()), reset);
+    }
+    "Antigravity stopped this turn because of an error".into()
 }
 
 /// A turn the Cloud Code API refused until a person verifies the Google account agy signs in with: worded as a sign-in
@@ -821,17 +1073,83 @@ const VERIFY: &str = "Authentication required: verify the Google account Antigra
 /// The longest verification link passed on (backend/reconnects.py LINK_CHARS).
 const LINK_CHARS: usize = 2048;
 
-/// A turn's failure: its words, and when the Google account must be verified first (`verification`), the link to do it
+/// A turn's failure: its words, optional structured failure classification (shared rate-limit / auth holds in
+/// `backend/login_holds.py`), and when the Google account must be verified first (`verification`), the link to do it
 /// at ("" when agy gave none on a Google host).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Failure {
     text: String,
     verify: Option<String>,
+    class: Option<&'static str>,
+    code: Option<&'static str>,
+    resets_at: Option<String>,
+    capacity: bool,
+    retryable: Option<bool>,
+}
+
+impl Failure {
+    fn usage_limit(text: String, resets_at: Option<String>) -> Failure {
+        Failure {
+            text,
+            class: Some(super::failure::USAGE_LIMIT),
+            code: Some("api_error_429"),
+            resets_at,
+            capacity: false,
+            retryable: Some(true),
+            verify: None,
+        }
+    }
+
+    fn capacity_limit(text: String) -> Failure {
+        Failure {
+            text,
+            class: Some(super::failure::USAGE_LIMIT),
+            code: Some("api_error_529"),
+            resets_at: None,
+            capacity: true,
+            retryable: Some(true),
+            verify: None,
+        }
+    }
+
+    fn auth_error(text: String, code: &'static str) -> Failure {
+        Failure {
+            text,
+            class: Some(super::failure::PERMISSION_ERROR),
+            code: Some(code),
+            retryable: Some(false),
+            ..Failure::default()
+        }
+    }
+
+    fn apply_fields(&self, fields: &mut Value) {
+        if let Some(class) = self.class {
+            fields["class"] = json!(class);
+            if class == super::failure::USAGE_LIMIT {
+                fields["capacity"] = json!(self.capacity);
+            }
+        }
+        if let Some(code) = self.code {
+            fields["code"] = json!(code);
+        }
+        if let Some(retryable) = self.retryable {
+            fields["retryable"] = json!(retryable);
+        }
+        if let Some(resets_at) = &self.resets_at {
+            fields["resets_at"] = json!(resets_at);
+        }
+        if let Some(link) = &self.verify {
+            fields["verify_url"] = json!(link);
+        }
+    }
 }
 
 impl From<String> for Failure {
     fn from(text: String) -> Failure {
-        Failure { text, verify: None }
+        Failure {
+            text,
+            ..Failure::default()
+        }
     }
 }
 
@@ -968,15 +1286,18 @@ fn silent(quiet: Duration) -> String {
 }
 
 /// What a stop reason that ends the turn unfinished means, as the turn's failure: None for `end_turn` and `cancelled`.
-fn stopped(stop: &str) -> Option<String> {
-    let why = match stop {
-        "refusal" => QUOTA,
-        "error" => "Antigravity stopped: error",
-        "max_tokens" => "Antigravity stopped: the answer reached the model's output token limit",
-        "max_turn_requests" => "Antigravity stopped: the turn reached its limit of model requests",
-        _ => return None,
-    };
-    Some(why.into())
+fn stopped(stop: &str) -> Option<Failure> {
+    match stop {
+        "refusal" => Some(Failure::usage_limit(QUOTA.into(), None)),
+        "error" => Some("Antigravity stopped: error".into()),
+        "max_tokens" => {
+            Some("Antigravity stopped: the answer reached the model's output token limit".into())
+        }
+        "max_turn_requests" => {
+            Some("Antigravity stopped: the turn reached its limit of model requests".into())
+        }
+        _ => None,
+    }
 }
 
 /// Python's `str(uuid.UUID(text))`: the canonical lower-case hyphenated form, or None when it is no uuid.
@@ -987,7 +1308,7 @@ fn canonical(text: &str) -> Option<String> {
 }
 
 /// A conversation id agy names: a uuid in its canonical form, else a plain token as it is.
-fn conversation(text: &str) -> Option<String> {
+pub(crate) fn conversation(text: &str) -> Option<String> {
     canonical(text).or_else(|| {
         let t = text.trim();
         (!t.is_empty()
@@ -1187,19 +1508,23 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
             p.iter().map(String::as_str).collect()
         }
         let kids = records(home, &rel(&brain(root, "subagents")), CHILDREN_MAX)?;
-        let reported: Vec<String> = records(home, &rel(&brain(root, "messages")), MESSAGES_MAX)?
-            .into_iter()
-            .filter_map(|(_, m)| {
-                // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
-                // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
-                let reporter = if m["sender"] == "system" {
-                    &m["sourceMetadata"]["conversationId"]
-                } else {
-                    &m["sender"]
-                };
-                reporter.as_str().map(String::from)
-            })
-            .collect();
+        // The root's inbox past its bound or unreadable proves no report, so it is None here and only a child outside
+        // the roster depends on it: a swarm worker's board notices filling the inbox must not hide the worker.
+        let reported: Option<Vec<String>> =
+            records(home, &rel(&brain(root, "messages")), MESSAGES_MAX).map(|ms| {
+                ms.into_iter()
+                    .filter_map(|(_, m)| {
+                        // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
+                        // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
+                        let reporter = if m["sender"] == "system" {
+                            &m["sourceMetadata"]["conversationId"]
+                        } else {
+                            &m["sender"]
+                        };
+                        reporter.as_str().map(String::from)
+                    })
+                    .collect()
+            });
         let members = managed(
             home,
             &[rel(&brain(root, "swarm")), vec!["members.json"]].concat(),
@@ -1208,27 +1533,35 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
         .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= CHILD_FILE_BYTES))
         .and_then(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
         .unwrap_or(Value::Null);
-        // A swarm member killed, or parked until it is mentioned, is not at work.
-        let idle = |child: &str| {
-            members["members"].as_object().is_some_and(|all| {
-                all.values().any(|m| {
-                    m["conversation_id"] == child
-                        && (m["desired_state"] == "KILLED"
-                            || m["phase"] == "KILLED"
-                            || m["wake_mode"] == "mentions"
-                            || m["wake_mode"] == "anything")
-                })
-            })
+        let member = |child: &str| {
+            members["members"]
+                .as_object()?
+                .values()
+                .find(|m| m["conversation_id"] == child)
+        };
+        // A swarm member killed, stopped, or parked until it is mentioned, is not at work (T3 Code c1cb1f6b63).
+        let idle = |m: &Value| {
+            m["killed"] == true
+                || ["KILLED", "STOPPED"]
+                    .iter()
+                    .any(|s| m["desired_state"] == *s || m["phase"] == *s)
+                || m["wake_mode"] == "mentions"
+                || m["wake_mode"] == "anything"
         };
         let mut n = 0;
         for (child, record) in kids {
+            // A swarm member posts board notices to the root's inbox while it works on, so the live roster decides for
+            // one; only a child outside it is done once it has reported, and is not counted when the inbox is unread.
+            let done = match member(&child) {
+                Some(m) => idle(m),
+                None => reported.as_ref().is_none_or(|r| r.contains(&child)),
+            };
             if conversation(&child).as_deref() != Some(child.as_str())
-                || reported.contains(&child)
+                || done
                 || record["state"] == "SUBAGENT_STATE_KILLED"
                 || record["conversationId"]
                     .as_str()
                     .is_some_and(|c| c != child)
-                || idle(&child)
             {
                 continue;
             }
@@ -1236,7 +1569,9 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
                 None => true,
                 Some(launches) => {
                     launches.contains(&format!("swarm:{child}"))
-                        || records(home, &rel(&brain(&child, "messages")), MESSAGES_MAX)?
+                        // A child's own inbox that cannot be read proves no launch of ours for it alone.
+                        || records(home, &rel(&brain(&child, "messages")), MESSAGES_MAX)
+                            .unwrap_or_default()
                             .iter()
                             .any(|(_, m)| {
                                 let call = &m["sourceMetadata"]["tool"]["toolCall"];
@@ -1649,10 +1984,19 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
 }
 
 /// What a process for this turn would be started with, the turn's own token and memory scope aside: its command line
-/// (its home among it, a plan's named by the plan), environment, folder, records and MCP servers. The model and effort
-/// are set in the session.
-fn fingerprint(argv: &[String], env: &Env, settings: &Settings, records: &Path) -> Inputs {
+/// (its home among it, a plan's named by the plan), environment, folder, records and MCP servers, and the model and
+/// effort its session was set to: a turn on another one goes on in a new process, which resumes the conversation and
+/// sets them (T3 Code re-opens the session rather than trust a kept one's settings).
+fn fingerprint(
+    argv: &[String],
+    env: &Env,
+    settings: &Settings,
+    records: &Path,
+    (model, effort): (&str, &str),
+) -> Inputs {
     let mut inputs = Inputs::default();
+    inputs.add("model", model);
+    inputs.add("effort", effort);
     inputs.add("argv", &json!(argv).to_string());
     inputs.env(env, &["GEMINI_HOME"]);
     inputs.add("folder", &settings.cwd);
@@ -1666,7 +2010,23 @@ fn fingerprint(argv: &[String], env: &Env, settings: &Settings, records: &Path) 
     inputs.add("folder_id", &folder);
     inputs.add("records", &records.display().to_string());
     inputs.add("mcp_servers", &json!(settings.mcp_servers).to_string());
+    // A session reads its skills as it opens, so a bot whose skills changed goes on in a new process.
+    inputs.add(
+        "company_skills",
+        &json!(settings.company_skills).to_string(),
+    );
     inputs
+}
+
+/// `params` of a session's opening with the turn's staged company skills folder (crate::company_skills::stage) among
+/// its folders, on an `agy` whose `initialize` answer says it takes them. Given to the session, never written to its
+/// home, which may be the operator's own `~/.gemini`.
+fn with_skills(mut params: Value, init: &Value, settings: &Settings) -> Value {
+    let takes = &init["agentCapabilities"]["sessionCapabilities"]["additionalDirectories"];
+    if let (Some(dir), true) = (&settings.company_skills, takes.is_object()) {
+        params["additionalDirectories"] = json!([dir]);
+    }
+    params
 }
 
 /// One turn's stream as the reader sees it.
@@ -1676,8 +2036,11 @@ struct Stream {
     session: String,
     /// The prompt has gone: updates from here on are the turn's events.
     prompting: bool,
-    /// The turn's streamed reply, a paragraph between its messages (a tool call ends one).
+    /// Live text keeps paragraph breaks across messages.
     streamed: String,
+    /// The latest assistant block, separate from runner-authored question notices.
+    reply: String,
+    questions: Vec<String>,
     new_message: bool,
     /// The `messageId` of the last text chunk.
     message: Option<String>,
@@ -1701,6 +2064,8 @@ struct Stream {
     children: Vec<Value>,
     /// What the turn's earlier prompts spent (a continued turn's first answer): input, output, cached.
     spent: (i64, i64, i64),
+    /// agy's quota notice, sent as reply text (`quota_notice`): the turn fails on the usage limit it names.
+    notice: Option<String>,
 }
 
 impl Stream {
@@ -1802,11 +2167,50 @@ enum Answer {
     Late,
 }
 
+/// Structured failure from an ACP JSON-RPC error object: carries `api_error_429`, `api_error_401`, or
+/// `authentication_failed` only when the ACP response itself signals a structured rate limit, quota, or auth refusal
+/// (never for transient OAuth network errors or plain generic error text).
+fn said_failure(error: &Value, scrub: &crate::redact::Redactor, now: f64) -> Failure {
+    if is_acp_network_error(error) {
+        return "Antigravity could not reach Google (network error)".into();
+    }
+    let text = said(error, scrub);
+    if signed_out(error) {
+        return Failure::auth_error(text, "authentication_failed");
+    }
+    let all = acp_error_all(error);
+    if quota_exhausted_re().is_match(&all) {
+        let reset = reset_at(&all, now);
+        return Failure::usage_limit(text, reset);
+    }
+    if let Some((code, _, name)) = api_error(&all) {
+        return classify_api_error(&code, &name, text, &all, now, false);
+    }
+    text.into()
+}
+
 /// `method` refused (or not answered in time) before the prompt went.
 fn refused(method: &str, answer: Answer, scrub: &crate::redact::Redactor) -> String {
     match answer {
         Answer::Err(e) => format!("Antigravity {method} failed: {}", said(&e, scrub)),
         _ => format!("Antigravity did not answer {method} in time"),
+    }
+}
+
+/// `method` refused (or not answered in time) before the prompt went, preserving structured failure fields.
+fn refused_failure(
+    method: &str,
+    answer: Answer,
+    scrub: &crate::redact::Redactor,
+    now: f64,
+) -> Failure {
+    match answer {
+        Answer::Err(e) => {
+            let mut failure = said_failure(&e, scrub, now);
+            failure.text = format!("Antigravity {method} failed: {}", failure.text);
+            failure
+        }
+        _ => format!("Antigravity did not answer {method} in time").into(),
     }
 }
 
@@ -2207,7 +2611,12 @@ impl AntigravityHost {
     /// holds when it was started as this turn would start it and holds the thread's saved conversation open, else a
     /// new one. A plan's is named by the plan and the sign-in this turn was handed, so a turn no longer handed it
     /// never goes on in its process.
-    async fn agent(&self, thread: &str, settings: &Settings) -> Result<(Agent, bool), HostError> {
+    async fn agent(
+        &self,
+        thread: &str,
+        settings: &Settings,
+        chosen: (&str, &str),
+    ) -> Result<(Agent, bool), HostError> {
         let home = home_for(settings)?;
         let named = match &settings.plan_home {
             Some(plan) => {
@@ -2221,6 +2630,7 @@ impl AntigravityHost {
                 &super::bot_env(settings),
                 settings,
                 &self.0.home,
+                chosen,
             )
         });
         let env = super::bot_env(settings);
@@ -2292,7 +2702,7 @@ impl AntigravityHost {
             inner.settings.clone().unwrap_or_default()
         };
         let (model, effort) = model_effort(&settings, effort)?;
-        let (agent, warm) = self.agent(thread_id, &settings).await?;
+        let (agent, warm) = self.agent(thread_id, &settings, (&model, &effort)).await?;
         let unused = {
             let mut inner = self.inner();
             if !inner.up || inner.turn.is_some() {
@@ -2441,7 +2851,7 @@ impl AntigravityHost {
             // A continuation that failed: the first answer's usage is still the turn's.
             End::Failed(error) => {
                 self.tokens(tid, turn, stream.spent);
-                self.fail(tid, turn, &error.text, error.verify.as_deref(), &stderr)
+                self.fail(tid, turn, &error, &stderr)
             }
             End::Closed(why) => {
                 self.tokens(tid, turn, stream.spent);
@@ -2476,29 +2886,50 @@ impl AntigravityHost {
     ) -> End {
         let settings = self.inner().settings.clone().unwrap_or_default();
         let opened = match (warm, c.agent.session.clone()) {
-            (true, Some(session)) => Ok((session, c.agent.options.clone())),
-            _ => self.open(c, &settings).await,
+            (true, Some(session)) => Ok((session, c.agent.options.clone(), false)),
+            _ => self
+                .open(c, &settings)
+                .await
+                .map(|(session, options)| (session, options, c.stream.staged.is_none())),
         };
-        let (session, mut options) = match opened {
+        let (session, mut options, resumed) = match opened {
             Ok(opened) => opened,
             Err(end) => return end,
         };
         c.stream.session = session.clone();
         c.agent.session = Some(session.clone());
         c.agent.options = options.clone();
+        // agy can resume a conversation without naming its config options (T3 Code 2325ccf6ae: a Google account's,
+        // after a restart). The model is set all the same and the options agy answers with are the session's from
+        // then on; a refusal fails the turn and ends its process, so the next turn opens the conversation again.
+        let recovered = resumed && option(&options, |o| o["id"] == "model").is_none();
+        // On that recovery only what agy itself answers counts: an answer naming no options confirms nothing.
+        let mut said = true;
+        if recovered {
+            match self.set(c, &session, &options, "model", model).await {
+                Ok((now, true)) if option(&now, |o| o["id"] == "model").is_some() => options = now,
+                Ok(_) => return End::Failed(UNLISTED.into()),
+                Err(end) => return end,
+            }
+        }
         match model_value(&options, model, effort) {
             Err(e) => return End::Failed(e.into()),
             Ok(Some(value)) => match self.set(c, &session, &options, "model", &value).await {
-                Ok(now) => options = now,
+                Ok((now, from_agy)) => (options, said) = (now, said && from_agy),
                 Err(end) => return end,
             },
             Ok(None) => {}
         }
         if let Some(id) = effort_option(&options, effort) {
             match self.set(c, &session, &options, &id, effort).await {
-                Ok(now) => options = now,
+                Ok((now, from_agy)) => (options, said) = (now, said && from_agy),
                 Err(end) => return end,
             }
+        }
+        // The model and effort agy runs on are unknown until it says both: no prompt on a guessed one, nor on another
+        // model at the bot's effort.
+        if recovered && !(said && settings_held(&options, model, effort)) {
+            return End::Failed(UNLISTED.into());
         }
         c.agent.options = options;
         self.prompt(c, &session, text).await
@@ -2512,7 +2943,14 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(v)) => v,
-            Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub).into())),
+            Ok(a) => {
+                return Err(End::Failed(refused_failure(
+                    "initialize",
+                    a,
+                    c.scrub,
+                    crate::util::epoch_s(),
+                )))
+            }
             Err(why) => return Err(End::Closed(why)),
         };
         c.agent.steers = steers_with_prompt(&init);
@@ -2527,7 +2965,14 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(_)) => {}
-            Ok(a) if plan => return Err(End::Failed(refused("authenticate", a, c.scrub).into())),
+            Ok(a) if plan => {
+                return Err(End::Failed(refused_failure(
+                    "authenticate",
+                    a,
+                    c.scrub,
+                    crate::util::epoch_s(),
+                )))
+            }
             // The session says whether the computer's own sign-in holds at all.
             Ok(a) => log(&format!(
                 "Antigravity: {}",
@@ -2545,6 +2990,7 @@ impl AntigravityHost {
                 Answer::Err(json!({"message": "this agy cannot resume a conversation"}))
             } else {
                 let params = acp::open_session(&saved, &settings.cwd, servers.clone());
+                let params = with_skills(params, &init, settings);
                 match self.call(c, method, params, Some(SESSION_WAIT)).await {
                     Ok(a) => a,
                     Err(why) => return Err(End::Closed(why)),
@@ -2552,8 +2998,13 @@ impl AntigravityHost {
             };
             match answer {
                 Answer::Ok(v) => resumed = Some((saved, v)),
-                Answer::Err(e) if signed_out(&e) => {
-                    return Err(End::Failed(refused(method, Answer::Err(e), c.scrub).into()))
+                Answer::Err(e) if signed_out(&e) || is_acp_network_error(&e) => {
+                    return Err(End::Failed(refused_failure(
+                        method,
+                        Answer::Err(e),
+                        c.scrub,
+                        crate::util::epoch_s(),
+                    )))
                 }
                 Answer::Err(_) if settings.require_existing_session => {
                     return Err(End::Mismatch(LOST))
@@ -2568,13 +3019,20 @@ impl AntigravityHost {
         let (session, setup) = match resumed {
             Some(resumed) => resumed,
             None => {
-                let params = acp::new_session(&settings.cwd, servers);
+                let params = with_skills(acp::new_session(&settings.cwd, servers), &init, settings);
                 let v = match self
                     .call(c, "session/new", params, Some(SESSION_WAIT))
                     .await
                 {
                     Ok(Answer::Ok(v)) => v,
-                    Ok(a) => return Err(End::Failed(refused("session/new", a, c.scrub).into())),
+                    Ok(a) => {
+                        return Err(End::Failed(refused_failure(
+                            "session/new",
+                            a,
+                            c.scrub,
+                            crate::util::epoch_s(),
+                        )))
+                    }
                     Err(why) => return Err(End::Closed(why)),
                 };
                 // Kept as agy named it, which its updates name it by too.
@@ -2689,9 +3147,16 @@ impl AntigravityHost {
             }
             // A continuation's 404 is never an unknown model: the model answered earlier in this turn.
             let now = crate::util::epoch_s();
-            let failure = error.map(|(text, answered)| {
-                step_failure(&text, answered || continued, refused, now, c.scrub)
-            });
+            let notice = c.stream.notice.take();
+            let failure = error
+                .map(|(text, answered)| {
+                    step_failure(&text, answered || continued, refused, now, c.scrub)
+                })
+                .or_else(|| {
+                    // agy's quota notice in place of an answer: the usage limit, with the reset it names.
+                    let reset = reset_at(&notice?, now);
+                    Some(Failure::usage_limit(quota_failure(reset.clone()), reset))
+                });
             break (answer, failure);
         };
         let mut inner = self.inner();
@@ -2725,14 +3190,14 @@ impl AntigravityHost {
                 }
                 End::Result(result, failure)
             }
-            Answer::Err(e) => End::Failed(said(&e, c.scrub).into()),
+            Answer::Err(e) => End::Failed(said_failure(&e, c.scrub, crate::util::epoch_s())),
             // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
             Answer::Late => End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE).into())),
         }
     }
 
     /// Set the session's config option `id` to `value`: the session's options as they are now, as agy says them, else
-    /// `options` with that value current.
+    /// `options` with that value current; and whether agy said them.
     async fn set(
         &self,
         c: &mut Conv<'_>,
@@ -2740,14 +3205,14 @@ impl AntigravityHost {
         options: &Value,
         id: &str,
         value: &str,
-    ) -> Result<Value, End> {
+    ) -> Result<(Value, bool), End> {
         let params = json!({"sessionId": session, "configId": id, "value": value});
         match self
             .call(c, "session/set_config_option", params, Some(REQUEST_WAIT))
             .await
         {
             Ok(Answer::Ok(v)) => Ok(match v.get("configOptions").filter(|o| o.is_array()) {
-                Some(now) => now.clone(),
+                Some(now) => (now.clone(), true),
                 None => {
                     let mut now = options.clone();
                     if let Some(o) = now
@@ -2756,12 +3221,15 @@ impl AntigravityHost {
                     {
                         o["currentValue"] = json!(value);
                     }
-                    now
+                    (now, false)
                 }
             }),
-            Ok(a) => Err(End::Failed(
-                refused("session/set_config_option", a, c.scrub).into(),
-            )),
+            Ok(a) => Err(End::Failed(refused_failure(
+                "session/set_config_option",
+                a,
+                c.scrub,
+                crate::util::epoch_s(),
+            ))),
             Err(why) => Err(End::Closed(why)),
         }
     }
@@ -2821,6 +3289,7 @@ impl AntigravityHost {
             // What agy said while kept after its wake went starts this turn's reply: the thread sees it too.
             let after = std::mem::take(&mut c.agent.waiting().after);
             if !after.trim().is_empty() {
+                super::add_piece(&mut c.stream.reply, false, after.trim());
                 let piece = super::add_piece(&mut c.stream.streamed, false, after.trim());
                 c.stream.new_message = true;
                 self.emit(acp::text_delta(Some(c.tid), Some(c.turn), &piece));
@@ -3090,7 +3559,9 @@ impl AntigravityHost {
         question: &str,
         scrub: &crate::redact::Redactor,
     ) {
-        let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
+        let note = question_note(question, scrub);
+        let piece = super::add_piece(&mut stream.streamed, true, &note);
+        stream.questions.push(note);
         stream.new_message = true;
         self.emit(acp::text_delta(Some(tid), Some(turn), &piece));
     }
@@ -3107,15 +3578,29 @@ impl AntigravityHost {
         let text = acp::chunk(u).filter(|t| t.is_string());
         let (tid, turn) = (Some(tid), Some(turn));
         match u["sessionUpdate"].as_str().unwrap_or_default() {
-            "agent_message_chunk" => {
-                stream.worked = true;
-                if let Some(text) = text.and_then(Value::as_str) {
-                    let moved = acp::new_message(&mut stream.message, u);
-                    let new_message = std::mem::take(&mut stream.new_message) || moved;
-                    let piece = super::add_piece(&mut stream.streamed, new_message, text);
-                    let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
+            "agent_message_chunk" => match text.and_then(Value::as_str) {
+                // agy's quota notice is no answer and no work: the turn fails on it (`run`), unless more of the reply
+                // follows, when it was the model's own words.
+                Some(text) if quota_notice(text) => stream.notice = Some(text.to_string()),
+                // agy's line break after it is still the notice's.
+                Some(text) if text.trim().is_empty() && stream.notice.is_some() => {
+                    stream.notice.get_or_insert_default().push_str(text)
                 }
-            }
+                text => {
+                    stream.worked = true;
+                    let quoted = text.and_then(|_| stream.notice.take());
+                    for text in quoted.as_deref().into_iter().chain(text) {
+                        let moved = acp::new_message(&mut stream.message, u);
+                        let new_message = std::mem::take(&mut stream.new_message) || moved;
+                        if moved {
+                            stream.reply.clear();
+                        }
+                        super::add_piece(&mut stream.reply, new_message, text);
+                        let piece = super::add_piece(&mut stream.streamed, new_message, text);
+                        let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
+                    }
+                }
+            },
             "agent_thought_chunk" => {
                 stream.worked = true;
                 if let Some(text) = text {
@@ -3126,9 +3611,6 @@ impl AntigravityHost {
             // from its update when that comes first, so a tool that ran always counts as one.
             kind @ ("tool_call" | "tool_call_update") => {
                 stream.worked = true;
-                if kind == "tool_call" {
-                    stream.new_message = true;
-                }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
                 // A child agent works on after its launch completes, and agy says nothing of its end; a launch that
                 // failed started none (T3 Code's subagent status).
@@ -3150,6 +3632,8 @@ impl AntigravityHost {
                     _ => {}
                 }
                 if id.is_null() || !stream.tools.contains(&id) {
+                    stream.reply.clear();
+                    stream.new_message = true;
                     if !id.is_null() {
                         stream.tools.push(id);
                     }
@@ -3189,16 +3673,21 @@ impl AntigravityHost {
         // A refusal's failure from the session log is the quota with its reset; any other stop says why it stopped.
         let failure = match (stop, failure) {
             ("refusal", Some(f)) => Some(f),
-            (_, f) => stopped(stop).map(Failure::from).or(f),
+            (_, f) => stopped(stop).or(f),
         };
         if let Some(failure) = failure {
-            return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
+            return self.fail(tid, turn, &failure, stderr);
         }
+        let reply = std::iter::once(stream.reply.trim())
+            .filter(|text| !text.is_empty())
+            .chain(stream.questions.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         self.emit(event(
             "message",
             Some(tid),
             Some(turn),
-            json!({"text": stream.streamed.trim(), "final": true}),
+            json!({"text": reply, "final": true}),
         ));
         self.end(
             tid,
@@ -3231,27 +3720,30 @@ impl AntigravityHost {
     }
 
     /// A turn agy refused: one failure carrying what it printed too (stderr, redacted and bounded:
-    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. `verify` is the
-    /// link a person verifies the Google account at, when that is why: kept whole in its own field (`verify_url`),
-    /// since the error's words are cut and scrubbed of long runs on their way to the server.
-    fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
+    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. Structured
+    /// `class` / `code` / `resets_at` / `capacity` fields travel with the event so `backend/login_holds.py` can hold
+    /// spent or signed-out pool plans and rotate to healthy ones. `verify` is the link a person verifies the Google
+    /// account at, when that is why: kept whole in its own field (`verify_url`), since the error's words are cut and
+    /// scrubbed of long runs on their way to the server.
+    fn fail(&self, tid: &str, turn: &str, failure: &Failure, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
-        let quota = error.starts_with(QUOTA);
-        let error = with_said(error, stderr.trim());
-        let mut failed = event(
-            "turn_failed",
-            Some(tid),
-            Some(turn),
-            json!({"error": error, "limit": quota || is_limit(&error)}),
+        let usage_limit =
+            failure.class == Some(super::failure::USAGE_LIMIT) || failure.text.starts_with(QUOTA);
+        let error = with_said(&failure.text, stderr.trim());
+        let limit = failure.class != Some(super::failure::PERMISSION_ERROR)
+            && (usage_limit || is_limit(&error));
+        let mut fields = json!({"error": error, "limit": limit});
+        failure.apply_fields(&mut fields);
+        self.end(
+            tid,
+            turn,
+            event("turn_failed", Some(tid), Some(turn), fields),
         );
-        if let Some(link) = verify {
-            failed["verify_url"] = json!(link);
-        }
-        self.end(tid, turn, failed);
     }
 
     /// A process that ended with no answer: one failure carrying what it said, so a refusal it printed (on stderr or as
-    /// a plain line) is read as one.
+    /// a plain line) is read as one. Anchored `Error: STATUS (code NNN): ...` lines from agy itself carry structured
+    /// `api_error_429` / `api_error_401` codes so spent or revoked pool plans still rotate on early process exit.
     fn fail_closed(
         &self,
         tid: &str,
@@ -3275,12 +3767,26 @@ impl AntigravityHost {
             .filter(|l| !l.is_empty())
             .collect();
         let error = with_said(&reason, &said.join("\n"));
-        let mut failure = event(
-            "turn_failed",
-            Some(tid),
-            Some(turn),
-            json!({"error": error, "limit": is_limit(&error)}),
-        );
+        // The last anchored error line, read with what follows it: agy prints the HTTP JSON body (and its reset) below.
+        let classified = said
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, line)| cli_line_error(line).map(|(c, _, n)| (i, c, n)))
+            .map(|(i, c, n)| {
+                let raw = said[i..].join("\n");
+                classify_api_error(&c, &n, error.clone(), &raw, crate::util::epoch_s(), false)
+            });
+        let limit = match classified.as_ref().and_then(|f| f.class) {
+            Some(super::failure::PERMISSION_ERROR) => false,
+            Some(super::failure::USAGE_LIMIT) => true,
+            _ => is_limit(&error),
+        };
+        let mut fields = json!({"error": error, "limit": limit});
+        if let Some(f) = &classified {
+            f.apply_fields(&mut fields);
+        }
+        let mut failure = event("turn_failed", Some(tid), Some(turn), fields);
         if let Some(c) = code.filter(|c| *c != 0) {
             failure["exit_code"] = json!(c);
             failure["process_exit"] = json!(true);
@@ -3539,7 +4045,11 @@ mod tests {
     /// pid, every request after `initialize` (`.calls`), its client's answers (`.replies`) and the prompt (`.prompts`).
     /// A prompt is answered with the fixture (`$FIXTURE`: its lines, `@ID@` the prompt's id and `@SID@` the session's;
     /// a permission request in it waits for its answer; with its `.stderr` beside it, that on stderr and exit 1 in place of an answer), or with the prompt as the reply.
-    /// `session/new` begins `$NEW` (else SAVED). A resume is refused with `$LOSE`, never answered with `$NOINIT`. With
+    /// `session/new` begins `$NEW` (else SAVED). A resume is refused with `$LOSE`, never answered with `$NOINIT`, and
+    /// answered without config options with `$BARE_RESUME`. `session/set_config_option` is refused once with
+    /// `$REFUSE_SET`, answered without config options with `$BARE_SET`, and once with the model option alone with
+    /// `$MODEL_ONLY_SET`; once, a thinking level is answered without options with `$BARE_EFFORT_SET`, and with
+    /// another model current with `$WRONG_MODEL_SET`. With
     /// `$REFUSE_FRESH` a prompt in a conversation it began is refused; with `$SIGNED_OUT` it has no sign-in; with `$LINK`
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
@@ -3664,13 +4174,36 @@ for line in sys.stdin:
             refuse(i, -32603, "Conversation not found")
         elif not env("NOINIT"):
             sid = p["sessionId"]
-            answer(i, {"configOptions": options()})
+            # Like a Google-account agy after a restart: the conversation resumed without its config options.
+            answer(i, {} if env("BARE_RESUME") else {"configOptions": options()})
     elif method == "session/new":
         if env("SIGNED_OUT"):
             refuse(i, -32000, "Authentication required")
         else:
             sid, fresh = env("NEW") or "@SAVED@", True
             answer(i, {"sessionId": sid, "configOptions": options()})
+    elif method == "session/set_config_option" and env("REFUSE_SET") and not os.path.exists(log + ".refused"):
+        # Refused once per test: the next process takes it.
+        open(log + ".refused", "w").close()
+        refuse(i, -32602, "Invalid config option")
+    elif method == "session/set_config_option" and env("BARE_SET"):
+        answer(i, {})
+    elif method == "session/set_config_option" and p["configId"] != "model" and env("BARE_EFFORT_SET") and not os.path.exists(log + ".acked"):
+        # Once per test: the effort taken, and agy's answer names no options.
+        open(log + ".acked", "w").close()
+        level = p["value"]
+        answer(i, {})
+    elif method == "session/set_config_option" and p["configId"] != "model" and env("WRONG_MODEL_SET") and not os.path.exists(log + ".drifted"):
+        # Once per test: the effort taken, and the answer names another model as current.
+        open(log + ".drifted", "w").close()
+        level, model = p["value"], "gemini-4-neon"
+        answer(i, {"configOptions": options()})
+    elif method == "session/set_config_option" and env("MODEL_ONLY_SET") and not os.path.exists(log + ".partial"):
+        # Once per test: the model taken, and only the model option named.
+        open(log + ".partial", "w").close()
+        if p["configId"] == "model":
+            model = p["value"]
+        answer(i, {"configOptions": options()[:1]})
     elif method == "session/set_config_option":
         if p["configId"] == "model":
             model = p["value"]
@@ -4159,8 +4692,28 @@ for line in sys.stdin:
             let (host, mut rx) = rig.host();
             let s = rig.settings(&[("FIXTURE", path.display().to_string())]);
             let thread = host.start_thread(&s);
+            let before = crate::util::epoch_s();
             host.start_turn(&thread, "hello", None).await.unwrap();
-            assert_eq!(turn_events(&mut rx).await, expected, "{}", path.display());
+            let mut got = turn_events(&mut rx).await;
+            let after = crate::util::epoch_s();
+            if path.file_name().and_then(|n| n.to_str()) == Some("quota.jsonl") {
+                // quota.jsonl's fixed timestamp is in the past, so reset_at falls back to quotaResetDelay:3600s.
+                let failed = got
+                    .iter_mut()
+                    .find(|e| e["kind"] == "turn_failed")
+                    .expect("quota fixture fails");
+                let at = failed
+                    .as_object_mut()
+                    .and_then(|o| o.remove("resets_at"))
+                    .expect("quota fixture carries resets_at");
+                let iso = at.as_str().expect("resets_at is a string");
+                let parsed = crate::util::parse_iso(iso);
+                assert!(
+                    parsed >= (before + 3600.0).floor() && parsed <= after + 3601.0,
+                    "quota resets_at {iso} outside expected +3600s window"
+                );
+            }
+            assert_eq!(got, expected, "{}", path.display());
             host.stop().await;
         }
         // The tool's permission agy asked for was given, once and never always: an always saves a consent rule that
@@ -4373,6 +4926,217 @@ for line in sys.stdin:
                 set("thinking_level", "xhigh"),
             ]
         );
+    }
+
+    /// The requests after `authenticate` from the line `from` of `.calls` on, the prompt's own left out.
+    fn after_auth(rig: &Rig, from: usize) -> Vec<String> {
+        rig.read(".calls")
+            .lines()
+            .skip(from)
+            .filter(|l| !l.starts_with("authenticate") && !l.starts_with("session/prompt"))
+            .map(String::from)
+            .collect()
+    }
+
+    fn set_call(id: &str, value: &str) -> String {
+        format!(
+            r#"session/set_config_option {{"configId": "{id}", "sessionId": "{SAVED}", "value": "{value}"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn a_turn_gets_its_company_skills_and_a_new_process_only_when_they_change() {
+        let rig = Rig::new();
+        let turn = |skills: &str| Settings {
+            company_skills: Some(rig.dir.join(skills).display().to_string()),
+            ..rig.settings(&[])
+        };
+        let mut thread: Option<String> = None;
+        for (at, skills) in ["ops-1", "ops-1", "ops-2"].into_iter().enumerate() {
+            let s = turn(skills);
+            let (host, mut rx) = rig.host();
+            let id = match &thread {
+                None => host.start_thread(&s),
+                Some(id) => {
+                    host.resume_thread(id, &s).unwrap();
+                    id.clone()
+                }
+            };
+            host.start_turn(&id, "go", Some("medium")).await.unwrap();
+            let events = turn_events(&mut rx).await;
+            assert!(
+                events.iter().any(|e| e["kind"] == "turn_completed"),
+                "turn {at}: {events:?}"
+            );
+            host.release(true, None).await;
+            thread = Some(id);
+        }
+        let opened: Vec<(String, Value)> = rig
+            .read(".calls")
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(m, _)| ["session/new", "session/resume"].contains(m))
+            .map(|(m, p)| {
+                let params: Value = serde_json::from_str(p).unwrap();
+                (m.to_string(), params["additionalDirectories"].clone())
+            })
+            .collect();
+        let dirs = |skills: &str| json!([rig.dir.join(skills)]);
+        assert_eq!(
+            opened,
+            [
+                ("session/new".to_string(), dirs("ops-1")),
+                ("session/resume".to_string(), dirs("ops-2")),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agy_that_takes_no_folders_is_sent_none() {
+        let s = Settings {
+            company_skills: Some("/state/skill-sessions/ops-1".into()),
+            ..Default::default()
+        };
+        let params = acp::new_session("/work", json!([]));
+        assert_eq!(with_skills(params.clone(), &json!({}), &s), params);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_resumed_without_its_options_still_runs_on_the_bots_model_and_effort() {
+        // agy (a Google account's, after a runner restart) resumes the saved conversation and names no config options.
+        // The model and effort are set all the same, and the options agy then names are the kept process's.
+        let rig = Rig::new();
+        let s = rig.settings(&[("BARE_RESUME", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.start_turn(&thread, "one", Some("medium"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        let cwd = rig.dir.display().to_string();
+        assert_eq!(
+            after_auth(&rig, 0),
+            [
+                format!(
+                    r#"session/resume {{"cwd": "{cwd}", "mcpServers": [], "sessionId": "{SAVED}"}}"#
+                ),
+                set_call("model", "gemini-4-hydrogen"),
+                set_call("thinking_level", "medium"),
+            ]
+        );
+        host.release(true, None).await;
+        // The next turn on the same model and effort goes on in the kept process, which needs nothing set again.
+        let before = rig.read(".calls").lines().count();
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", Some("medium"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(next.warm());
+        assert_eq!(rig.runs().len(), 1, "one process");
+        assert!(after_auth(&rig, before).is_empty());
+        next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_model_on_a_conversation_resumed_without_options_ends_its_process() {
+        // As T3 Code does (2325ccf6ae): the turn fails, and the next one opens the conversation again in a new agy.
+        let rig = Rig::new();
+        let s = rig.settings(&[("BARE_RESUME", "1".into()), ("REFUSE_SET", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(!rig.dir.join("args.log.prompts").exists(), "never prompted");
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert_eq!(rig.runs().len(), 2, "a new process");
+        assert_eq!(rig.read(".prompts"), "two\n");
+        let resumes = rig.read(".calls").matches("session/resume").count();
+        assert_eq!(resumes, 2, "resumed again");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_conversation_whose_effort_agy_does_not_confirm_is_never_prompted() {
+        // After a bare resume, agy takes the model but its answer names no thinking level (once), or does not offer
+        // the effort asked for: the turn fails before its prompt, its process goes, and the next turn resumes again.
+        // An answer that names no options, or another model than the bot's, confirms nothing either.
+        for (flag, effort) in [
+            ("MODEL_ONLY_SET", "medium"),
+            ("BARE_RESUME", "max"),
+            ("BARE_EFFORT_SET", "medium"),
+            ("WRONG_MODEL_SET", "medium"),
+        ] {
+            let rig = Rig::new();
+            let s = rig.settings(&[("BARE_RESUME", "1".into()), (flag, "1".into())]);
+            let (host, mut rx) = rig.host();
+            let thread = host.start_thread(&s);
+            host.save(&mut host.inner(), SAVED, false).unwrap();
+            host.start_turn(&thread, "one", Some(effort)).await.unwrap();
+            let events = turn_events(&mut rx).await;
+            let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+            assert!(failed.is_some(), "{flag}: {events:?}");
+            assert!(
+                !rig.dir.join("args.log.prompts").exists(),
+                "{flag}: never prompted"
+            );
+            assert!(gone(rig.pid()).await, "{flag}: not kept");
+            host.start_turn(&thread, "two", Some(effort)).await.unwrap();
+            let events = turn_events(&mut rx).await;
+            assert_eq!(rig.runs().len(), 2, "{flag}: a new process");
+            let resumed = format!(
+                r#"session/resume {{"cwd": "{}", "mcpServers": [], "sessionId": "{SAVED}"}}"#,
+                rig.dir.display()
+            );
+            let calls = rig.read(".calls");
+            assert_eq!(
+                calls.matches(&resumed).count(),
+                2,
+                "{flag}: the same conversation"
+            );
+            // Each odd answer came once: the new process confirms the settings and runs. "max" is never offered.
+            let ran = events.iter().any(|e| e["kind"] == "turn_completed");
+            assert_eq!(ran, effort != "max", "{flag}: {events:?}");
+            host.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_agy_takes_without_naming_its_options_does_not_run_on_a_guessed_effort() {
+        // agy took the model but named no options, so its thinking level option is unknown: the turn fails, its
+        // process with it, rather than run on agy's default effort.
+        let rig = Rig::new();
+        let s = rig.settings(&[("BARE_RESUME", "1".into()), ("BARE_SET", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert!(text_of(&failed["error"]).contains("model list"), "{failed}");
+        assert!(!rig.dir.join("args.log.prompts").exists(), "never prompted");
+        assert!(gone(rig.pid()).await, "not kept");
+        host.stop().await;
     }
 
     #[tokio::test]
@@ -4826,6 +5590,150 @@ for line in sys.stdin:
         );
         assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
         assert_eq!(children_at_work(&home, root, None), 0);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_swarm_worker_is_at_work_by_the_live_roster_not_by_its_board_notices() {
+        let home =
+            std::env::temp_dir().join(format!("agy-roster-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let write = |id: &str, folder: &str, name: &str, v: Value| {
+            let dir = home.join(format!(
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v.to_string()).unwrap();
+        };
+        let workers = [
+            ("killed", "11111111-1111-4000-8000-111111111111"),
+            ("stopping", "22222222-2222-4000-8000-222222222222"),
+            ("stopped", "33333333-3333-4000-8000-333333333333"),
+            ("working", "44444444-4444-4000-8000-444444444444"),
+        ];
+        let classic = "55555555-5555-4000-8000-555555555555";
+        for (_, kid) in workers.iter().chain([&("classic", classic)]) {
+            write(
+                root,
+                "subagents",
+                &format!("{kid}.json"),
+                json!({"conversationId": kid, "state": "SUBAGENT_STATE_ALIVE"}),
+            );
+        }
+        write(
+            classic,
+            "messages",
+            "launch.json",
+            json!({"sender": root, "content": "Classic task", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_classic", "name": "invoke_subagent"}}}}),
+        );
+        // The roster as agy writes it once the swarm has stopped three workers (T3 Code c1cb1f6b63): `killed`, or a
+        // STOPPED desired state or phase, while their subagent records stay ALIVE.
+        let roster = |last: &str| {
+            write(
+                root,
+                "swarm",
+                "members.json",
+                json!({"title": "Shards", "members": {
+                    "coordinator": {"conversation_id": root, "role": "coordinator", "wake_mode": "mentions"},
+                    "killed": {"conversation_id": workers[0].1, "role": "worker", "killed": true, "wake_mode": "working"},
+                    "stopping": {"conversation_id": workers[1].1, "role": "worker", "desired_state": "STOPPED", "wake_mode": "working"},
+                    "stopped": {"conversation_id": workers[2].1, "role": "worker", "phase": "STOPPED", "wake_mode": "working"},
+                    "working": {"conversation_id": workers[3].1, "role": "worker", "wake_mode": last},
+                }}),
+            )
+        };
+        roster("working");
+        // A working member posts a board notice to the coordinator's inbox and works on; a classic child's message
+        // to the root is still its report.
+        write(
+            root,
+            "messages",
+            "board-1.json",
+            json!({"sender": workers[3].1, "content": "[swarm] new board message #1"}),
+        );
+        write(
+            root,
+            "messages",
+            "classic-report.json",
+            json!({"sender": classic, "content": "Finished classic task"}),
+        );
+        let mut launches: Vec<String> = workers.iter().map(|(_, k)| format!("swarm:{k}")).collect();
+        launches.push("call_classic".into());
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        assert_eq!(children_at_work(&home, root, None), 1);
+        // Parked until mentioned, the last worker is no longer at work either.
+        roster("anything");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_swarm_worker_is_at_work_when_the_roots_inbox_is_full_or_unreadable() {
+        let home =
+            std::env::temp_dir().join(format!("agy-inbox-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let worker = "44444444-4444-4000-8000-444444444444";
+        let classic = "55555555-5555-4000-8000-555555555555";
+        let write = |id: &str, folder: &str, name: &str, v: &str| {
+            let dir = home.join(format!(
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v).unwrap();
+        };
+        for kid in [worker, classic] {
+            let record = json!({"conversationId": kid, "state": "SUBAGENT_STATE_ALIVE"});
+            write(
+                root,
+                "subagents",
+                &format!("{kid}.json"),
+                &record.to_string(),
+            );
+        }
+        let launch = json!({"sender": root, "content": "Classic task", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_classic", "name": "invoke_subagent"}}}});
+        write(classic, "messages", "launch.json", &launch.to_string());
+        let roster = json!({"members": {
+            "coordinator": {"conversation_id": root, "role": "coordinator", "wake_mode": "mentions"},
+            "working": {"conversation_id": worker, "role": "worker", "wake_mode": "working"},
+        }});
+        write(root, "swarm", "members.json", &roster.to_string());
+        let launches = [format!("swarm:{worker}"), "call_classic".to_string()];
+        // A long-running worker's board notices fill the coordinator's inbox past what is read of it: the roster still
+        // says the worker is at work, while the classic child's report cannot be read and so proves nothing.
+        for i in 0..=MESSAGES_MAX {
+            let notice =
+                json!({"sender": worker, "content": format!("[swarm] new board message #{i}")});
+            write(
+                root,
+                "messages",
+                &format!("board-{i:03}.json"),
+                &notice.to_string(),
+            );
+        }
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        assert_eq!(children_at_work(&home, root, None), 1);
+        // The same with an inbox that holds a message agy has not finished writing.
+        std::fs::remove_dir_all(home.join(format!(
+            "{APP_DATA_DIR}/brain/{root}/.system_generated/messages"
+        )))
+        .unwrap();
+        write(root, "messages", "partial.json", "{\"sender\": ");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        assert_eq!(children_at_work(&home, root, None), 1);
+        // With the root's inbox read, a classic child whose own inbox cannot be read is not proven ours, and the
+        // worker still counts.
+        std::fs::remove_dir_all(home.join(format!(
+            "{APP_DATA_DIR}/brain/{root}/.system_generated/messages"
+        )))
+        .unwrap();
+        write(classic, "messages", "partial.json", "{\"sender\": ");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        // The roster stopping the worker still ends it.
+        let roster = json!({"members": {
+            "working": {"conversation_id": worker, "role": "worker", "desired_state": "STOPPED"},
+        }});
+        write(root, "swarm", "members.json", &roster.to_string());
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -5288,6 +6196,128 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn a_tool_boundary_excludes_earlier_chunks_from_the_final_message() {
+        let rig = Rig::new();
+        let update = |u: Value| {
+            json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "@SID@", "update": u}})
+        };
+        let chunk = |text: &str| {
+            update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}}))
+        };
+        let tool = update(json!({"sessionUpdate": "tool_call_update",
+            "toolCallId": "t1", "status": "completed"}));
+        let end = json!({"jsonrpc": "2.0", "id": "@ID@", "result": {"stopReason": "end_turn"}});
+        let (host, _, events) = played(
+            &rig,
+            "post-tool",
+            &[
+                chunk("Waiting for the tests."),
+                tool,
+                chunk("All tests "),
+                chunk("passed."),
+                end,
+            ],
+            None,
+        )
+        .await;
+        assert!(
+            events
+                .contains(&json!({"kind": "message", "text": "All tests passed.", "final": true})),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[test]
+    fn only_agys_own_quota_notices_are_read_as_one() {
+        for notice in [
+            "\u{26a0} Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 30h12m5s.",
+            "\n\u{26a0} Weekly quota reached. Resets in 2h30m0s.\n",
+            "\u{26a0} 5-hour third-party usage limit reached. Resets in 1h.",
+            "\u{26a0} You have exhausted your capacity on this model.",
+            "\u{26a0} Your AI credits balance is too low to continue.",
+        ] {
+            assert!(quota_notice(notice), "{notice}");
+        }
+        for reply in [
+            // The model's prose, a notice quoted in a longer answer, another warning, and a line too long to be agy's.
+            "Individual quota reached. Resets in 2h.",
+            "agy said:\n\u{26a0} Individual quota reached. Resets in 2h.",
+            "\u{26a0} The quota on this project looks low.",
+            &format!("\u{26a0} Individual quota reached. {}", "x".repeat(2048)),
+        ] {
+            assert!(!quota_notice(reply), "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn agys_quota_notice_as_reply_text_fails_the_turn_on_its_usage_limit() {
+        let rig = Rig::new();
+        let chunk = |text: &str| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@",
+                   "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        };
+        let end = json!({"jsonrpc": "2.0", "id": "@ID@", "result": {"stopReason": "end_turn"}});
+        // As agy 1.6 sends it (Tico Team #7931): the notice framed on lines of its own, the prompt ended as answered.
+        let notice = "\n\u{26a0} Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 30h0m0s.\n";
+        let before = crate::util::epoch_s();
+        let (host, _, events) = played(&rig, "notice", &[chunk(notice), end.clone()], None).await;
+        host.stop().await;
+        // Its line break in a chunk of its own leaves it the notice.
+        let bare = notice.trim();
+        let parts = [chunk(bare), chunk("\n"), end.clone()];
+        let (host, _, apart) = played(&rig, "notice-apart", &parts, None).await;
+        host.stop().await;
+        assert!(
+            apart
+                .iter()
+                .any(|e| e["kind"] == "turn_failed" && e["class"] == "usage_limit"),
+            "{apart:?}"
+        );
+        let failed = events
+            .iter()
+            .find(|e| e["kind"] == "turn_failed")
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        let reset = crate::util::parse_iso(failed["resets_at"].as_str().unwrap());
+        assert!((reset - before - 30.0 * 3600.0).abs() < 120.0, "{failed}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.to_string().contains("Individual quota")),
+            "the notice is no answer: {events:?}"
+        );
+        // A reply that quotes it is the model's answer, in one chunk or with the notice in a chunk of its own.
+        let quoted = "agy said:\n\u{26a0} Individual quota reached. Resets in 2h.";
+        let (host, _, events) = played(&rig, "quoted", &[chunk(quoted), end.clone()], None).await;
+        host.stop().await;
+        assert!(
+            events.contains(&json!({"kind": "message", "text": quoted, "final": true})),
+            "{events:?}"
+        );
+        let split = [
+            chunk("agy said: "),
+            chunk("\u{26a0} Individual quota reached. Resets in 2h."),
+            chunk(" So wait two hours."),
+            end,
+        ];
+        let (host, _, events) = played(&rig, "split", &split, None).await;
+        host.stop().await;
+        assert!(
+            events.iter().all(|e| e["kind"] != "turn_failed"),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&json!({"kind": "message", "final": true,
+                "text": "agy said: \u{26a0} Individual quota reached. Resets in 2h. So wait two hours."})),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_turn_cut_short_fails_and_a_tool_seen_only_in_an_update_still_ran() {
         let rig = Rig::new();
         let chunk = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@",
@@ -5470,15 +6500,58 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn agy_models_lists_one_row_per_model_with_its_levels_in_order() {
+        let text = "Fetching available models...\n\
+            gemini-helium-high\tGemini Helium (High)\n\
+            gemini-helium-low\tGemini Helium (Low)\n\
+            gemini-helium-xhigh\tGemini Helium (XHigh)\n\
+            gemini-pro-orchestrator\tGemini Pro Orchestrator\n\
+            claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n\
+            \n\
+            Error: something\n";
+        assert_eq!(
+            listed_models(text),
+            vec![
+                json!({"slug": "gemini-helium", "efforts": ["low", "high", "xhigh"], "default_effort": "high",
+                       "display_name": "Gemini Helium"}),
+                json!({"slug": "gemini-pro-orchestrator", "efforts": [], "default_effort": null,
+                       "display_name": "Gemini Pro Orchestrator"}),
+                json!({"slug": "claude-opus-5-5", "efforts": ["medium"], "default_effort": null,
+                       "display_name": "Claude Opus 5.5"}),
+            ]
+        );
+        assert_eq!(
+            listed_models("gemini-4-neon-low"),
+            vec![
+                json!({"slug": "gemini-4-neon", "efforts": ["low"], "default_effort": null, "display_name": null})
+            ]
+        );
+        assert!(listed_models("Please sign in\n").is_empty());
+        let many: String = (0..=MAX_LISTED)
+            .map(|i| format!("gemini-{i}-high\n"))
+            .collect();
+        assert!(listed_models(&many).is_empty(), "a cut list is none");
+    }
+
+    #[test]
     fn efforts_default_to_high_and_pick_the_sessions_model_and_thinking_level() {
         let s = Settings {
-            effort: Some("max".into()),
+            effort: Some("very high".into()),
             ..Default::default()
         };
         assert!(model_effort(&s, None).is_err());
         assert_eq!(
             model_effort(&s, Some("xhigh")).unwrap(),
             ("gemini-4-neon".to_string(), "xhigh".to_string())
+        );
+        // A level newer than EFFORTS, which the server offers once `agy models` lists it.
+        let newer = Settings {
+            model: Some("gemini-helium-ultra".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            model_effort(&newer, Some("ultra")).unwrap(),
+            ("gemini-helium".to_string(), "ultra".to_string())
         );
         let named = Settings {
             model: Some("gemini-4-hydrogen-low".into()),
@@ -5706,15 +6779,15 @@ for line in sys.stdin:
         let file = file.strip_prefix("tico-file:").unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), "");
         let pid = rig.pid();
-        // The next attempt's host on the thread: the same process and conversation, with no handshake again; only
-        // the new effort is set, in the live session.
+        // The next attempt's host on the thread, on the same model and effort: the same process and conversation,
+        // with no handshake again and nothing to set.
         s.env.insert("HUB_TOKEN".into(), "attempt-two".into());
         s.env
             .insert(scope.into(), crate::turn_limits::scope_key("attempt-two"));
         let (next, mut rx) = rig.host();
         next.resume_thread(&thread, &s).unwrap();
         let before = methods(&rig.read(".calls")).len();
-        next.start_turn(&thread, "two", Some("xhigh"))
+        next.start_turn(&thread, "two", Some("medium"))
             .await
             .unwrap();
         assert!(turn_events(&mut rx)
@@ -5722,11 +6795,7 @@ for line in sys.stdin:
             .contains(&json!({"kind": "message", "text": "two", "final": true})));
         assert!(next.warm());
         assert_eq!(rig.runs().len(), 1, "one process");
-        assert_eq!(
-            methods(&rig.read(".calls"))[before..],
-            ["session/set_config_option", "session/prompt"]
-        );
-        assert!(rig.read(".calls").contains(r#""value": "xhigh""#));
+        assert_eq!(methods(&rig.read(".calls"))[before..], ["session/prompt"]);
         assert_eq!(rig.read(".prompts"), "one\ntwo\n", "each prompt once");
         assert_eq!(rig.read(".tokens"), "attempt-one\nattempt-two\n");
         // It is still in the first attempt's scope: a memory kill now is this attempt's (turn_limits::oom_failure).
@@ -5734,6 +6803,70 @@ for line in sys.stdin:
         next.release(true, None).await;
         rig.pool.prune(true).await;
         assert!(gone(pid).await, "the runner stopping stops it");
+    }
+
+    #[tokio::test]
+    async fn a_new_model_or_effort_is_never_run_in_a_process_kept_on_another() {
+        // The model and effort are among what a kept agy was started for: a turn on another one goes on in a new agy,
+        // which resumes the conversation and sets them, never in a process whose settings may not have been taken.
+        let rig = Rig::new();
+        // On agy's own default model first, so the later change to another one must be set in the new process.
+        let mut s = rig.settings(&[]);
+        s.model = Some("gemini-4-neon".into());
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "one", Some("medium"))
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        host.release(true, None).await;
+        let first = rig.pid();
+        // Another effort.
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", Some("xhigh"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!next.warm());
+        assert_eq!(rig.runs().len(), 2, "a new process for the new effort");
+        assert!(gone(first).await, "the old one went");
+        let calls = rig.read(".calls");
+        assert!(calls.contains(r#""configId": "thinking_level", "sessionId": "6f9619ff-8b86-d011-b42d-00c04fc964ff", "value": "xhigh""#), "{calls}");
+        next.release(true, None).await;
+        // Another model, the effort as before.
+        let second = rig.pid();
+        s.model = Some("gemini-4-hydrogen".into());
+        let before = rig.read(".calls").lines().count();
+        let (last, mut rx) = rig.host();
+        last.resume_thread(&thread, &s).unwrap();
+        last.start_turn(&thread, "three", Some("xhigh"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!last.warm());
+        assert_eq!(rig.runs().len(), 3, "a new process for the new model");
+        assert!(gone(second).await, "the old one went");
+        assert!(
+            after_auth(&rig, before).contains(&set_call("model", "gemini-4-hydrogen")),
+            "{}",
+            rig.read(".calls")
+        );
+        assert_eq!(
+            rig.read(".prompts"),
+            "one\ntwo\nthree\n",
+            "each prompt once"
+        );
+        last.stop().await;
+        rig.pool.prune(true).await;
     }
 
     /// A late-reply wake that records what it was given and answers `woke`.
@@ -6206,6 +7339,33 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn a_command_left_after_its_turn_ends_with_its_process_when_that_turn_is_to_end() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("ORPHAN", "1".into())]);
+        let pool = Arc::new(Keeper::new(rig.dir.join("ended"), 4));
+        let (host, mut rx) = rig.host_on(pool.clone());
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        host.release(true, None).await;
+        assert!(pool.ran(&thread, "a1"), "its command still runs");
+        assert_eq!(pool.working(), ["a1"]);
+        let pid = rig.pid();
+        // A real child in agy's process group, as a command it runs is.
+        let child: i32 = rig.read(".orphan").trim().parse().unwrap();
+        assert_eq!(pool.end_ran(&["another".into()]), 0);
+        assert_eq!(
+            unsafe { (libc::kill(pid, 0), libc::kill(child, 0)) },
+            (0, 0)
+        );
+        assert_eq!(pool.end_ran(&["a1".into()]), 1);
+        assert!(gone(pid).await && gone(child).await);
+        assert!(pool.working().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_stop_while_the_turn_waits_on_a_command_ends_it_and_cancels_in_agy() {
         let rig = Rig::new();
         let s = rig.settings(&[]);
@@ -6557,5 +7717,351 @@ while True:
             "antigravity Proc::reap must blank lease-token before SIGTERM"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn acp_env_forces_file_token_storage_for_google_oauth_only_and_strips_ambient_overrides() {
+        let mut base = Env::new();
+        base.insert("HOME".into(), "/home/bot".into());
+        base.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into());
+        base.insert("AGY_UNIFIED_LOGIN".into(), "0".into());
+        base.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "0".into());
+        base.insert("GEMINI_API_KEY".into(), "AIza-key".into());
+
+        // Plan turn: always Google OAuth, strips API key & ambient overrides, sets forced file token storage.
+        let plan_env = acp_env(&base, "/tmp/plan-home", true);
+        assert_eq!(
+            plan_env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            plan_env.get("SSH_CONNECTION").map(String::as_str),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(!plan_env.contains_key("AGY_UNIFIED_LOGIN"));
+        assert!(!plan_env.contains_key("GEMINI_API_KEY"));
+
+        // Non-plan API-key turn: keeps GEMINI_API_KEY, omits forced file token storage and fake SSH_CONNECTION.
+        let key_env = acp_env(&base, "/home/bot/.gemini", false);
+        assert_eq!(
+            key_env.get("GEMINI_API_KEY").map(String::as_str),
+            Some("AIza-key")
+        );
+        assert!(!key_env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"));
+        assert!(!key_env.contains_key("SSH_CONNECTION"));
+
+        // Non-plan personal Google turn: forces file token storage and sets SSH_CONNECTION.
+        base.remove("GEMINI_API_KEY");
+        let personal_env = acp_env(&base, "/home/bot/.gemini", false);
+        assert_eq!(
+            personal_env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            personal_env.get("SSH_CONNECTION").map(String::as_str),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(!personal_env.contains_key("AGY_UNIFIED_LOGIN"));
+    }
+
+    #[test]
+    fn signed_out_ignores_oauth_network_and_dns_errors() {
+        assert!(signed_out(
+            &json!({"code": -32000, "message": "Authentication required"})
+        ));
+        assert!(signed_out(
+            &json!({"code": -32603, "message": "No browser is available here"})
+        ));
+        assert!(!signed_out(&json!({
+            "code": -32000,
+            "message": "Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host"
+        })));
+        assert!(!signed_out(&json!({
+            "code": -32000,
+            "message": "token refresh failed: connection refused"
+        })));
+        let data_dns = json!({
+            "code": -32000,
+            "message": "Authentication required",
+            "data": {"detail": "dial tcp: lookup oauth2.googleapis.com: no such host"}
+        });
+        assert!(!signed_out(&data_dns));
+        assert!(is_acp_network_error(&data_dns));
+        let scrub = crate::redact::Redactor::new(&[]);
+        let emitted = said(&data_dns, &scrub);
+        assert_eq!(
+            emitted,
+            "Antigravity could not reach Google (network error)"
+        );
+        assert!(!crate::hosts::is_auth_rejected_on("antigravity", &emitted));
+        // Non-OAuth localhost transport error (e.g. MCP server) must NOT be misreported as "could not reach Google".
+        let mcp_err = json!({
+            "code": -32603,
+            "message": "MCP server failed: dial tcp 127.0.0.1:9999: connection refused"
+        });
+        assert!(!is_acp_network_error(&mcp_err));
+        assert!(said(&mcp_err, &scrub).contains("MCP server failed"));
+    }
+
+    #[test]
+    fn a_quota_error_sent_as_json_keeps_its_reset() {
+        // Antigravity 1.5 can attach the quota details only as the HTTP JSON body, pretty-printed or compact (T3 Code
+        // b4b9059c0f): it is the same quota, with the same reset, as the Go-map form.
+        let now = 1_797_459_500.0; // 2026-12-16T22:18:20Z
+        let scrub = crate::redact::Redactor::new(&[]);
+        let json_quota = |metadata: Value, compact: bool| {
+            let body = json!({"error": {
+                "code": 429,
+                "details": [
+                    {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "domain": "cloudcode-pa.googleapis.com",
+                     "metadata": metadata, "reason": "QUOTA_EXHAUSTED"},
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "42s"},
+                ],
+                "message": "Quota exhausted for test model.",
+                "status": "RESOURCE_EXHAUSTED",
+            }});
+            let body = if compact {
+                serde_json::to_string(&body).unwrap()
+            } else {
+                serde_json::to_string_pretty(&body).unwrap()
+            };
+            format!("RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model.\u{1a}HTTP 429 Too Many Requests\n\n{body}\n")
+        };
+        for compact in [false, true] {
+            // The stamp wins over the delays.
+            let text = json_quota(
+                json!({"quotaResetDelay": "3600s", "quotaResetTimeStamp": "2026-12-17T00:00:00Z"}),
+                compact,
+            );
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(f.code, Some("api_error_429"), "{text}");
+            assert_eq!(
+                f.resets_at.as_deref(),
+                Some("2026-12-17T00:00:00Z"),
+                "{text}"
+            );
+            assert_eq!(
+                f.text,
+                format!("{QUOTA}; it resets at 2026-12-17T00:00:00Z")
+            );
+            // The quota's delay outranks the retry's.
+            let text = json_quota(json!({"quotaResetDelay": "3600s"}), compact);
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(
+                f.resets_at.as_deref(),
+                Some("2026-12-16T23:18:20Z"),
+                "{text}"
+            );
+            // With no quota reset, the retry's delay.
+            let text = json_quota(json!({}), compact);
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(
+                f.resets_at.as_deref(),
+                Some("2026-12-16T22:19:02Z"),
+                "{text}"
+            );
+            assert_eq!(
+                f.text,
+                format!("{QUOTA}; it resets at 2026-12-16T22:19:02Z")
+            );
+        }
+        // A model at capacity is the provider's, not the login's: a retry hint beside it, in either form, names no quota
+        // reset, so it stays a capacity failure and never holds the shared login.
+        for hint in [
+            "Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:42s]]",
+            r#"{"error": {"details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "42s"}]}}"#,
+            r#"{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"42s"}]}}"#,
+        ] {
+            let text = format!(
+                "Error 429, Message: Selected model is at capacity., Status: RESOURCE_EXHAUSTED\n{hint}"
+            );
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(f.code, Some("api_error_529"), "{text}");
+            assert!(f.capacity, "{text}");
+            assert!(f.resets_at.is_none(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quota_body_after_agy_exits_keeps_its_reset() {
+        // agy exits after printing its anchored 429 line and the HTTP JSON body below it: the reset is in the body.
+        let rig = Rig::new();
+        let stamp = crate::util::iso(&json!((crate::util::epoch_s() + 7200.0).floor()))
+            .as_str()
+            .unwrap()
+            .replace("+00:00", "Z");
+        let body = serde_json::to_string_pretty(&json!({"error": {
+            "code": 429,
+            "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                         "metadata": {"quotaResetDelay": "3600s", "quotaResetTimeStamp": stamp},
+                         "reason": "QUOTA_EXHAUSTED"}],
+            "message": "Quota exhausted for test model.",
+            "status": "RESOURCE_EXHAUSTED",
+        }}))
+        .unwrap();
+        let closed = rig.dir.join("closed-json.jsonl");
+        std::fs::write(&closed, "").unwrap();
+        std::fs::write(
+            rig.dir.join("closed-json.stderr"),
+            format!(
+                "Error: RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model.\n{body}\n"
+            ),
+        )
+        .unwrap();
+        let s = rig.settings(&[("FIXTURE", closed.display().to_string())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["resets_at"], json!(stamp), "{failed}");
+    }
+
+    #[tokio::test]
+    async fn antigravity_429_quota_and_auth_refusals_emit_structured_failure_codes() {
+        use crate::hosts::failure;
+        let rig = Rig::new();
+        let now = 1_797_459_500.0; // 2026-12-16T22:18:20Z
+        let scrub = crate::redact::Redactor::new(&[]);
+
+        // 1. Live Antigravity 1.5 quota exhaustion ("HTTP 429 RESOURCE_EXHAUSTED: Individual quota reached...").
+        let quota_429 = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 78h4m15s.";
+        let f = step_failure(quota_429, false, false, now, &scrub);
+        assert_eq!(f.class, Some(failure::USAGE_LIMIT));
+        assert_eq!(f.code, Some("api_error_429"));
+        assert_eq!(f.retryable, Some(true));
+        assert!(!f.capacity);
+        assert!(f.resets_at.is_some());
+
+        // 2. End-to-end host turn_failed event carries class/code/resets_at/capacity so login_holds holds & rotates the pool.
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", quota_429.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["capacity"], false, "{failed}");
+        assert_eq!(failed["retryable"], true, "{failed}");
+        assert!(failed["resets_at"].as_str().is_some(), "{failed}");
+
+        // 3. Typed ACP refusal without a readable session log still emits structured api_error_429, while a refusal
+        // whose session log names a specific non-quota error (503, 401, verification) lets that step win.
+        let refusal = json!({"jsonrpc": "2.0", "id": "@ID@", "result": {"stopReason": "refusal"}});
+        let (host, _, events) = played(&rig, "structured-refusal", &[refusal], None).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["capacity"], false, "{failed}");
+
+        let overload_503 = "Error 503, Message: The model is overloaded., Status: UNAVAILABLE";
+        let f = step_failure(overload_503, false, true, now, &scrub);
+        assert_eq!(f.class, None);
+        assert_eq!(f.code, None);
+        let unauth = "Error 401, Message: Request had invalid authentication credentials., Status: UNAUTHENTICATED";
+        let f = step_failure(unauth, false, true, now, &scrub);
+        assert_eq!(f.class, Some(failure::PERMISSION_ERROR));
+        assert_eq!(f.code, Some("api_error_401"));
+
+        // 4. Temporary capacity 429 with no reset uses api_error_529 (capacity=true), never api_error_429, so it
+        // neither falsely parks a shared pool plan nor overrides drive.rs's capacity && acted continuation.
+        let cap_429 =
+            "Error 429, Message: Selected model is at capacity., Status: RESOURCE_EXHAUSTED";
+        let f = step_failure(cap_429, false, false, now, &scrub);
+        assert_eq!(f.class, Some(failure::USAGE_LIMIT));
+        assert_eq!(f.code, Some("api_error_529"));
+        assert!(f.capacity);
+        assert!(f.resets_at.is_none());
+
+        // 5. HTTP 401 UNAUTHENTICATED and ACP signed_out (-32000) emit structured permission_error codes (limit=false).
+        let f = step_failure(unauth, false, false, now, &scrub);
+        assert_eq!(f.class, Some(failure::PERMISSION_ERROR));
+        assert_eq!(f.code, Some("api_error_401"));
+        assert_eq!(f.retryable, Some(false));
+
+        let rpc_signed_out = json!({"code": -32000, "message": "Authentication required"});
+        let f = said_failure(&rpc_signed_out, &scrub, now);
+        assert_eq!(f.class, Some(failure::PERMISSION_ERROR));
+        assert_eq!(f.code, Some("authentication_failed"));
+        assert_eq!(f.retryable, Some(false));
+
+        // 6. ACP JSON-RPC 429 error emits api_error_429.
+        let rpc_429 = json!({
+            "code": -32603,
+            "message": "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h."
+        });
+        let f = said_failure(&rpc_429, &scrub, now);
+        assert_eq!(f.class, Some(failure::USAGE_LIMIT));
+        assert_eq!(f.code, Some("api_error_429"));
+        assert!(!f.capacity);
+        assert!(f.resets_at.is_some());
+
+        // 7. fail_closed classifies agy's own anchored CLI error lines (401/429) while ignoring unanchored MCP lines.
+        assert_eq!(
+            cli_line_error(
+                "Error: UNAUTHENTICATED (code 401): Request had invalid authentication credentials."
+            )
+            .map(|(c, _, n)| (c, n)),
+            Some(("401".into(), "UNAUTHENTICATED".into()))
+        );
+        assert_eq!(
+            cli_line_error("Error: RESOURCE_EXHAUSTED (code 429): Individual quota reached.")
+                .map(|(c, _, n)| (c, n)),
+            Some(("429".into(), "RESOURCE_EXHAUSTED".into()))
+        );
+        assert!(
+            cli_line_error("mcp-server: RESOURCE_EXHAUSTED (code 429): upstream busy").is_none()
+        );
+
+        let closed_429 = rig.dir.join("closed-429.jsonl");
+        std::fs::write(&closed_429, "").unwrap();
+        std::fs::write(
+            rig.dir.join("closed-429.stderr"),
+            "Error: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\n",
+        )
+        .unwrap();
+        let s = rig.settings(&[("FIXTURE", closed_429.display().to_string())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["capacity"], false, "{failed}");
+
+        // 8. Non-429/401 failures (503 overloaded, OAuth DNS network error, OAuth 503) emit NO shared failure code.
+        let f = step_failure(overload_503, false, false, now, &scrub);
+        assert_eq!(f.class, None);
+        assert_eq!(f.code, None);
+
+        for transient in [
+            json!({
+                "code": -32000,
+                "message": "Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host"
+            }),
+            json!({
+                "code": -32000,
+                "message": "oauth2: cannot fetch token: 503 Service Unavailable"
+            }),
+        ] {
+            assert!(!signed_out(&transient), "{transient}");
+            let f = said_failure(&transient, &scrub, now);
+            assert_eq!(f.class, None, "{transient}");
+            assert_eq!(f.code, None, "{transient}");
+        }
     }
 }

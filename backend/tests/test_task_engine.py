@@ -109,6 +109,18 @@ def test_push_past_needs_a_reason_and_is_recorded(c, general):
     assert any(key.endswith(":pushed_past") and who == "bot:manager" for key, who in X.wakes(c, row["id"]))
 
 
+def test_a_refused_move_says_a_person_has_it_or_which_stages_there_are(c, general):
+    ok = {"kind": "ok", "person": ANA, "line": "QA report"}
+    X.pipeline(c, "qa", "QA", ({"name": "Check", "owner": "bot:builder", "requirements": [ok]}, {"name": "Ship"}))
+    row = X.new_task(c, ANA, "Check the importer", "qa")
+    with _refused("task_not_met") as held:
+        E.move(c, row["id"], E.NEXT, "bot:builder", seen_version=row["version"])
+    assert held.value.detail == "Not met: QA report. It waits for a person's OK"
+    with _refused("task_no_such_stage") as unknown:
+        E.move(c, row["id"], "Live", "bot:builder", seen_version=row["version"])
+    assert unknown.value.detail == "No such stage in this pipeline. It has: Check, Ship, Done, Closed"
+
+
 def test_a_switch_that_is_off_and_a_people_only_ok_refuse_a_push_past(c, general):
     stages = (
         {
@@ -126,7 +138,7 @@ def test_a_switch_that_is_off_and_a_people_only_ok_refuse_a_push_past(c, general
     row = E.move(c, row["id"], E.NEXT, ANA, "I signed it on paper")
     assert row["stage"]["name"] == "Ship"
     with _refused("task_no_push_past"):
-        E.move(c, row["id"], E.NEXT, ANA, "Ship it anyway")
+        E.move(c, row["id"], E.NEXT, "human:cara", "Ship it anyway")
     assert X.guard_closed(c)
 
 
@@ -205,7 +217,7 @@ def test_closing_a_task_closes_the_open_tasks_it_filed_and_nesting_stops_at_five
 
 
 def test_closing_a_task_that_depends_on_the_task_it_filed_closes_both(c, general):
-    """A Health task files an ask for a person and waits on it (HotMic #95 and #188): closing the Health task closes
+    """A Health task files an ask for a person and waits on it (a customer's #95 and #188): closing the Health task closes
     the ask, and the ask's end must not move the Health task on from inside its own close."""
     from backend import task_relations as TR
 
@@ -528,15 +540,13 @@ def test_another_bot_cannot_close_a_task_held_by_a_person_while_the_filer_can_wi
     )
 
 
-def test_reopen_needs_a_note_and_goes_back_to_the_stage_the_task_left(c, build):
+def test_next_on_an_ended_task_resumes_the_stage_it_left(c, build):
     row = X.new_task(c, ANA, "Build the importer", "eng")
     E.fill_open_slots(c)
     closed = E.move(c, row["id"], E.CLOSED, ANA)
-    with _refused("task_ended"):
-        E.move(c, row["id"], E.NEXT, ANA)
     with _refused("task_why"):
         E.move(c, row["id"], E.REOPEN, ANA)
-    again = E.move(c, row["id"], E.REOPEN, ANA, "The customer asked again")
+    again = E.move(c, row["id"], E.NEXT, ANA)
     assert (again["stage"]["name"], again["status"], again["owner_id"]) == ("Build", "open", "bot:builder")
     assert again["visit"]["entered_how"] == "reopened" and again["closed_at"] is None
     assert again["version"] == closed["version"] + 1
@@ -570,14 +580,17 @@ def test_snooze_a_bot_says_why_and_one_past_the_tasks_snooze_limit_is_refused(c,
 
     row = X.new_task(c, ANA, "Chase the vendor", assignee="bot:builder")
     seen = row["version"]  # a snooze is not a move: the version stays
-    with _refused("task_changed"):
-        E.snooze(c, row["id"], "bot:builder", "Vendor replies later", "2026-11-14T00:00:00.000000Z")
     with _refused("task_why"):
         E.snooze(c, row["id"], "bot:builder", until="2026-11-14T00:00:00.000000Z", seen_version=seen)
     for n in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
         out = E.snooze(c, row["id"], "bot:builder", f"Vendor replies later ({n})", "2026-11-14T00:00:00.000000Z", seen)
         assert out["snooze"]["why"].startswith("Vendor replies later")
         E.unsnooze(c, row["id"], ANA)
+    full = limits.over(c, f"task:{row['id']}", E.SNOOZE_LIMIT, at=limits.clock_ms())
+    with _refused("task_snooze_limit") as refusal:
+        E.refuse_snooze_over(c, row["id"], "bot:builder", "2026-11-20T00:00:00.000000Z")
+    said = limits.Limited("", max(window.readmit_at for window in full), tuple(full)).words()
+    assert "room again from" in said and said in refusal.value.detail
     with _refused("task_snooze_limit"):
         E.snooze(c, row["id"], "bot:builder", "Still waiting", "2026-11-20T00:00:00.000000Z", seen)
     out = E.task(c, row["id"])
@@ -641,8 +654,6 @@ def test_a_requirement_added_to_one_task_holds_it_until_answered_withdrawn_or_th
     row = E.task(c, row["id"])
     seen = row["version"]
     plan = X.shown(c)  # what the bot's OK shows
-    with _refused("task_changed"):
-        E.add_requirement(c, row["id"], "bot:builder", "ok", ANA, "OK the retry plan", shows=plan)
     with _refused("task_requirement"):
         E.add_requirement(c, row["id"], "bot:builder", "owner_done", ANA, "Is it done?", seen_version=seen)
     first = E.add_requirement(c, row["id"], "bot:builder", "ok", ANA, "OK 3 retries", shows=plan, seen_version=seen)
@@ -679,3 +690,247 @@ def test_a_reassign_names_only_someone_who_can_act(c, general):
     assert E.task(c, row["id"])["owner_id"] == "bot:builder"
     assert E.reassign(c, row["id"], "bot:reviewer", ANA)["owner_id"] == "bot:reviewer"
     assert E.reassign(c, row["id"], ANA, ANA)["owner_id"] == ANA
+
+
+def test_moves_record_automatic_met_push_past_and_requests_move_on_reasons(c, general):
+    """Forward moves record why they moved: met requirements (without redundant Name: Name), pushed-past names,
+    and by-hand requests_move_on."""
+    X.pipeline(
+        c,
+        "reasons",
+        "Reasons",
+        (
+            {"name": "Ideas", "by_hand": True, "requests_move_on": True},
+            {"name": "Build", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
+            {
+                "name": "Review",
+                "owner": "bot:reviewer",
+                "requirements": [{"kind": "ok", "person": ANA, "line": "OK the build"}],
+            },
+        ),
+        manager="bot:manager",
+    )
+    row = X.new_task(c, ANA, "Ship search", "reasons")
+    E.move(c, row["id"], E.NEXT, E.SYSTEM, engine=True)
+    moves = [
+        json.loads(r[0] or "{}")
+        for r in c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' ORDER BY rowid",
+            (row["id"],),
+        ).fetchall()
+    ]
+    assert moves[-1]["reasons"] == ["Ideas moves a person's request on"]
+
+    # Met requirement on automatic advance
+    row = E.task(c, row["id"])
+    X.say_done(c, row)
+    E.advance(c, row["id"])
+    last = json.loads(
+        c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()[0]
+    )
+    assert last["reasons"] == ["Owner says done"]
+
+    # Push-past records the requirement name alongside the manual note
+    E.move(c, row["id"], E.DONE, ANA, "Hotfix approved out of band")
+    last_row = c.execute(
+        "SELECT note, data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+        "ORDER BY rowid DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    assert last_row[0] == "Hotfix approved out of band"
+    assert "Pushed past OK the build" in json.loads(last_row[1])["reasons"]
+
+    # _met_reason avoids redundant Name: Name (e.g. GitHub "Checks pass: Checks pass")
+    req = {"id": "r1", "kind": "item", "line": "Checks pass"}
+    assert E._met_reason(R.Standing(req, R.MET, line="Checks pass")) == "Checks pass"
+
+    # Bound OK wording is confidential to its parties and never copied into move reasons
+    from backend import task_asks as K
+
+    email = {"to": ["pat@acme.example"], "subject": "Payroll", "body_sha256": "a" * 64}
+    asked = K.ask_ok(
+        c,
+        "bot:builder",
+        ANA,
+        "Approve confidential Acme Payroll wire",
+        shows=["email:e1"],
+        subject="hq_reply:TK-9",
+        content=email,
+    )
+    bound_task_id, bound_rid = asked["task_id"], asked["requirement_id"]
+    X.say_done(c, E.task(c, bound_task_id))
+    shown = K.show(c, ANA, bound_rid, email, own_click=True)
+    K.give_ok(c, ANA, bound_rid, shown, own_click=True)
+    E.advance(c, bound_task_id)
+    bound_move = json.loads(
+        c.execute(
+            "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='move' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (bound_task_id,),
+        ).fetchone()[0]
+    )
+    assert all("Acme Payroll" not in reason for reason in bound_move.get("reasons", []))
+
+
+def test_a_delegated_teammate_cannot_edit_or_move_and_unrelated_bot_cannot_move_a_company_task(c, general):
+    row = H.task_create(c, ANA, "Book the offsite", "Pick a place.", "bot:builder", private=False, lint=False)
+    via = H.VIA.set("assistant")
+    try:
+        # A delegated human teammate still cannot edit or move a company task.
+        with _refused("identity"):
+            H.task_update(c, "human:cara", row["id"], title="Book the spring offsite", seen_version=row["version"])
+        with _refused("identity"):
+            H.task_update(c, "human:cara", row["id"], labels=["planning"], seen_version=row["version"])
+        with _refused("identity"):
+            H.task_move(c, "human:cara", row["id"], E.NEXT, "The venue is booked.", row["version"])
+        # An active workspace bot can edit normal fields and plain labels on a non-private company task,
+        # but still cannot move it or change structural fields.
+        edited = H.task_update(
+            c, "bot:reviewer", row["id"], title="Book the spring offsite", seen_version=row["version"]
+        )
+        labeled = H.task_update(c, "bot:reviewer", row["id"], labels=["planning"], seen_version=edited["version"])
+        assert labeled["title"] == "Book the spring offsite" and "planning" in H.task_labels(labeled)
+        with _refused("identity"):
+            H.task_move(c, "bot:reviewer", row["id"], E.NEXT, "The venue is booked.", labeled["version"])
+    finally:
+        H.VIA.reset(via)
+
+
+@pytest.mark.parametrize("by", [ANA, "human:ben"])
+def test_direct_owner_and_admin_can_push_past_a_fixed_gate_and_leave_an_audit_trace(c, general, by):
+    stages = (
+        {
+            "name": "Merge",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "item", "source": "github", "condition": "pr_merged"}],
+        },
+    )
+    pipeline = X.pipeline(c, "ship", "Ship", stages, manager="bot:manager")
+    row = X.new_task(c, ANA, "Ship the importer", "ship")
+    task_id, version = row["id"], row["version"]
+    requirement_id = pipeline["requirements"]["Merge"][0]
+    assert R.never_pushed_past(R.get(c, requirement_id))
+
+    reason = "The change shipped in a different pull request."
+    for actor in ("bot:builder", "human:cara"):
+        with _refused("task_no_push_past"):
+            E.move(c, task_id, E.NEXT, actor, reason, version)
+    via = H.VIA.set("assistant")
+    try:
+        with _refused("task_no_push_past"):
+            E.move(c, task_id, E.NEXT, by, reason, version)
+    finally:
+        H.VIA.reset(via)
+    with _refused("task_not_met"):
+        E.move(c, task_id, E.NEXT, by, seen_version=version)
+    assert c.execute("SELECT COUNT(*) FROM answers WHERE visit_id=?", (row["visit"]["id"],)).fetchone()[0] == 0
+
+    assert E.move(c, task_id, E.NEXT, by, reason, version)["status"] == "done"
+    pushed = H._one(c, "SELECT * FROM answers WHERE visit_id=?", (row["visit"]["id"],))
+    assert (pushed["by_id"], pushed["requirement_id"], pushed["answer"], pushed["notes"]) == (
+        by,
+        requirement_id,
+        "pushed_past",
+        reason,
+    )
+    move = H.task_history(c, task_id, provenance=True)[-1]
+    assert move["field"] == "move"
+    assert move["actor"] == by and move["note"] == reason
+    assert json.loads(move["data"])["pushed_past"] == [{"id": requirement_id, "name": "PR merged"}]
+
+
+def test_owner_moving_own_task_forward_satisfies_current_owner_done(c, general):
+    row = X.new_task(c, ANA, "Finish quarterly checklist", assignee="bot:builder")
+    # Non-owner still cannot move forward without a reason
+    with _refused("task_not_met"):
+        E.move(c, row["id"], E.NEXT, ANA)
+    # Owner moving their own task forward counts as saying done (met, not pushed_past)
+    done = E.move(c, row["id"], E.NEXT, "bot:builder", seen_version=row["version"])
+    assert done["status"] == "done"
+    left = H._one(c, "SELECT how, by_id FROM visits WHERE id=?", (row["visit"]["id"],))
+    assert (left["how"], left["by_id"]) == ("met", "bot:builder")
+    ans = H._one(c, "SELECT by_id, answer FROM answers WHERE visit_id=?", (row["visit"]["id"],))
+    assert (ans["by_id"], ans["answer"]) == ("bot:builder", "done")
+    move = H.task_history(c, row["id"], provenance=True)[-1]
+    assert json.loads(move["data"])["reasons"] == ["Owner says done"]
+
+    # Immediate Undo of that Done restores the visit and takes the auto-recorded owner_done back
+    undone = E.move(c, row["id"], E.REOPEN, "bot:builder", seen_version=done["version"], undo_close=True)
+    assert undone["status"] == "open" and undone["visit"]["id"] == row["visit"]["id"]
+    assert H._one(c, "SELECT undone_at FROM answers WHERE visit_id=?", (row["visit"]["id"],))["undone_at"] is not None
+
+    # Another unmet gate still holds the owner's move without writing an owner_done answer,
+    # and points the owner at `tico task done` first.
+    gated = X.new_task(c, ANA, "Publish pricing", assignee="bot:builder")
+    E.add_requirement(c, gated["id"], ANA, "ok", ANA, "OK pricing")
+    with _refused("task_not_met") as multi_ref:
+        E.move(c, gated["id"], E.NEXT, "bot:builder", seen_version=gated["version"])
+    assert "Say done first" in multi_ref.value.detail and "OK pricing" in multi_ref.value.detail
+    assert any("tico task done" in cmd for cmd in (multi_ref.value.extra.get("next") or ()))
+    assert c.execute("SELECT COUNT(*) FROM answers WHERE visit_id=?", (gated["visit"]["id"],)).fetchone()[0] == 0
+
+    # A bound OK on a company task with unmet owner_done never leaks its confidential line in refusal detail or record
+    from backend import task_asks as K
+
+    secret_task = X.new_task(c, ANA, "Process vendor batch", assignee="bot:builder")
+    email = {"to": ["vendor@acme.example"], "subject": "Wire", "body_sha256": "d" * 64}
+    K.ask_ok(
+        c,
+        "bot:manager",
+        ANA,
+        "Pay secret wire INV-9911-ACME 5000 USD",
+        shows=["email:e9"],
+        subject="hq_reply:TK-99",
+        content=email,
+        task_id=secret_task["id"],
+    )
+    with _refused("task_not_met") as bound_ref:
+        E.move(c, secret_task["id"], E.NEXT, "bot:builder", seen_version=E.task(c, secret_task["id"])["version"])
+    assert "INV-9911-ACME" not in bound_ref.value.detail
+    recorded = c.execute(
+        "SELECT detail FROM refusals WHERE rule='task_not_met' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()[0]
+    assert "INV-9911-ACME" not in recorded
+
+    # Stale or omitted seen_version on snooze/ask still refuses if the task ended (never reopens a closed task blindly)
+    closed = X.new_task(c, ANA, "Old task", assignee="bot:builder")
+    v_open = closed["version"]
+    E.move(c, closed["id"], E.CLOSED, ANA, "No longer needed")
+    for sv in (v_open, None):
+        with _refused("task_changed"):
+            E.snooze(c, closed["id"], "bot:builder", "Wait", "2026-12-20T00:00:00Z", seen_version=sv)
+        with _refused("task_changed"):
+            E.add_requirement(c, closed["id"], "bot:builder", "ok", ANA, "OK?", seen_version=sv)
+    assert E.task(c, closed["id"])["status"] == "closed"
+
+
+def test_pipeline_and_stage_lookup_accept_slug_separators_when_unique(c, general):
+    X.pipeline(
+        c,
+        "dev_rev",
+        "Development Review",
+        (
+            {"name": "In Progress", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
+            {"name": "Code Review", "owner": "bot:reviewer", "requirements": [{"kind": "owner_done"}]},
+        ),
+        manager="bot:manager",
+    )
+    found = E.pipeline_named(c, ANA, "development-review")
+    assert found["id"] == "dev_rev"
+    row = X.new_task(c, ANA, "Audit slug lookup", "dev_rev")
+    moved = E.move(c, row["id"], "code-review", "bot:builder", seen_version=row["version"])
+    assert moved["stage"]["name"] == "Code Review"
+    refiled = E.refile(c, row["id"], "development-review", "in_progress", ANA, "Back to progress")
+    assert refiled["stage"]["name"] == "In Progress"
+
+    # Ambiguous separator-normalized names and separator-only strings still refuse instead of guessing
+    X.pipeline(c, "p1", "QA-Review", ({"name": "Work"},), manager="bot:manager")
+    X.pipeline(c, "p2", "QA Review", ({"name": "Work"},), manager="bot:manager")
+    with _refused("task_no_such_stage"):
+        E.pipeline_named(c, ANA, "qa_review")
+    with _refused("task_no_such_stage"):
+        E.pipeline_named(c, ANA, "---")

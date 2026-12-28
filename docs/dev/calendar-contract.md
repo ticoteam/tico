@@ -23,7 +23,7 @@ occurrence_id   string, stable per instance:
                   tico:<event id>:<original start, UTC ISO Z>      (single events: tico:<event id>)
                   google:<google calendar id>:<google event id>    (Google instance ids already carry the start)
                   run:<attempt id> | runs:<bot id>:<start ISO>      (a grouped block, see dense runs)
-                  auto:<automation id>:<start ISO> | due:task:<id> | due:kpi:<id> | away:<absence id>
+                  auto:<automation id>:<start ISO> | due:task:<id> | away:<absence id>
                   due:matter:<task id>:<date id>:not_before | due:matter:<task id>:<date id>:due_by
 event_id        the series or single event id (tico id, google event id or recurringEventId); null for derived
 calendar        {ref, type: human|bot|shared|google, id, name}
@@ -114,7 +114,7 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
   `freebusy` for that calendar and returns busy blocks (`busy_only` True). Out-of-office events → kind `away`.
 - `event(c, as_mailbox, calendar_id, event_id) -> dict` (one occurrence).
 - `calendar_list(c, as_mailbox) -> list[{id, name, primary, access_role, time_zone}]`.
-- `time_zone(c, as_mailbox) -> str | None` (settings/timezone).
+- `time_zone(c, as_mailbox) -> str | None` (settings/timezone; only the calendar watcher's zone fill asks it).
 - `freebusy(c, as_mailbox, calendar_ids, start_utc, end_utc) -> dict[calendar_id, list[(start,end)]]`.
 - `insert(c, as_mailbox, calendar_id, body, *, send_updates='all') -> dict`, `patch(c, as_mailbox, calendar_id,
   event_id, body, *, send_updates='all') -> dict`, `delete(c, as_mailbox, calendar_id, event_id, *,
@@ -142,7 +142,7 @@ version is news. A listing saves its page each write and goes on from it in the 
   `scheduler.next_due`, `planned` True, length = median of the last 10 `automation_runs` (min 15 min); anything firing
   more than hourly collapses to one all-day pill per day; bots that are away are skipped.
 - `due(c, owners: list[tuple[str,str]], start_utc, end_utc) -> list[dict]`: open tasks' `due_at` owned by those
-  teammates and `goal_kpis.deadline`, all-day.
+  teammates, all-day.
 - `matter_dates(c, owners, start_utc, end_utc) -> list[dict]`: each open key date (`matter_dates`, not done) of an
   open matter: its `starts_at` ("Not before: <label>") and `due_at` ("Due: <label>") on the calendar of the task's
   owner, else its requester; a day is all-day, a time an instant (start = end). A change to them is a `calendar` row of
@@ -180,12 +180,14 @@ All under `/api/v2/calendar`. Callers: people, owner, bots. Reads use `store.rea
   home → gcal_live insert as that mailbox (needs Read and write + company `change_calendar`); a bot booking one
   connected person writes onto that person's Google calendar; several connected people → host = bot's manager if on
   it, else first connected attendee; only bots/unconnected → Tico. Every bot write checks `reach.may_book` for each
-  person attendee (403 `book_rule` naming the rule). People (not bots, not the Assistant) get 403 `view_only` in v1
-  except on their own Tico calendar when they have no Google (decision 13 lets the Assistant do it).
+  person attendee (403 `book_rule` naming the rule). People can write to their own Tico calendar or to a Google calendar when they have
+  Read and write on the mailbox and the company allows calendar changes.
 - `PATCH /events/{occurrence_id}` body fields + `scope` + `expected_sequence`; `DELETE /events/{occurrence_id}?scope=`.
 - `POST /events/{occurrence_id}/response` body `{response}`.
-- `GET /settings` / `PUT /settings` (the caller's own time_zone, work_starts, work_ends, work_days; time_zone from
-  Google when connected and unset).
+- `GET /settings` / `PUT /settings` (the caller's own time_zone, work_starts, work_ends, work_days). Reads never ask
+  Google: an unsaved zone reads `UTC` with `time_zone_set: false`. The app saves its device's zone with
+  `{time_zone, only_if_unset: true}` (the person's own session only; never replaces a saved zone), and the calendar
+  watcher fills it from Google's settings for a connected person who has none.
 - `POST /shared` body `{name, time_zone}` (owner/admin), `PUT /shared/{id}/access` body `{grantee, level|null}`.
 - `POST /absences` body `{human?: id, starts_on, ends_on, note}` (self, or owner/admin for anyone).
 - Live: a new `calendar` topic in backend/events.py TOPICS; every Tico calendar write publishes `{calendar_id,

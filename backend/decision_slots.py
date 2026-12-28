@@ -12,7 +12,9 @@ import threading
 import time
 
 LOG = logging.getLogger("tico.call_slots")
-BREAKER_FAILURES, BREAKER_SECONDS = 5, 60
+# While paused, a bot's writes under a Block or Escalate rule are held for a person, so the pause is short: one probe
+# every 15 s costs a struggling provider nothing.
+BREAKER_FAILURES, BREAKER_SECONDS = 5, 15
 NEUTRAL = ("spend_cap", "invalid")  # failures that say nothing of the provider's health: they never trip the breaker
 REFUSED = ("busy", "breaker")  # refusals at admission: no call was made
 

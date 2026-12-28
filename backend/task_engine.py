@@ -19,12 +19,19 @@ import logging
 import re
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from . import approval_asks, hubdb_core, stage_effects, stage_pick, task_effects
 from . import task_requirements as R
 from . import task_depends, task_wakes
 from .hubdb_core import TICO_ACTOR as SYSTEM
+from .hubdb_task_access import add_assignment_reader, may_add_assignment_reader
+from .models_base import is_probe_text
+
+# The only tasks a close may close with it, when the close says so (TaskMove.closes_too: what a Confirm card listed);
+# None, any.
+CLOSES_TOO: ContextVar[frozenset[str] | None] = ContextVar("closes_too", default=None)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -123,14 +130,15 @@ def _runs_commands(by: str) -> bool:
 
 
 # The commands a refusal may offer, by name (`_then`).
-THEN = ("push", "back", "ask", "file", "snooze", "close", "show", "depends")
+THEN = ("done", "push", "back", "ask", "file", "snooze", "close", "show", "depends")
 
 
 def _then(row: Row, *which: str) -> list[str]:
-    """The commands a refusal offers, for this task at its version: `push` (go on anyway), `back`, `ask`, `file`,
-    `snooze`, `close`, `show`, `depends` (blocked by another task, no date) (THEN)."""
+    """The commands a refusal offers, for this task at its version: `done` (say stage work is done), `push` (go on
+    anyway), `back`, `ask`, `file`, `snooze`, `close`, `show`, `depends` (blocked by another task, no date) (THEN)."""
     ident, version = row["id"], row.get("version")
     said = {
+        "done": f"tico task done {ident} --version {version}",
         "push": f'tico task move {ident} next -m "why" --version {version}',
         "back": f'tico task move {ident} <earlier stage> -m "why" --version {version}',
         "ask": f'tico task comment {ident} "@<person> <question>"',
@@ -160,8 +168,11 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
         target = stage(conn, str(again["to"])) if again.get("to") else None
         missing = R.unmet(conn, row)
         if target and target["pipeline_id"] == row["pipeline_id"]:
-            missing += _skipped(conn, row, target)
-    if "push" in names and not _may_push(viewer, missing):
+            if row["stage"].get("side"):
+                missing = _fixed_gates(_detour_standings(conn, row, target))
+            else:
+                missing += _skipped(conn, row, target)
+    if "push" in names and not _may_push(conn, viewer, row, missing):
         names.remove("push")  # as `_may_push_past` offers it, from what is missing now
     if _runs_commands(viewer):
         out["next"] = _then(row, *names) if names else []
@@ -170,11 +181,34 @@ def refusal_extra(conn: "sqlite3.Connection", viewer: str, again: Row) -> Row | 
     return out
 
 
-def _may_push(by: str, missing: Sequence[R.Standing]) -> bool:
+def _collaborator_only(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
+    from . import task_calls
+
+    H = _h()
+    return bool(H.company_task_stage_mover(conn, by, row) and not task_calls.can_work(conn, by, row))
+
+
+def _needs_person_signoff(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
+    return not is_human(by) or _collaborator_only(conn, by, row)
+
+
+def _push_restrictions(
+    conn: "sqlite3.Connection", by: str, row: Row, missing: Sequence[R.Standing]
+) -> tuple[R.Standing | None, R.Standing | None]:
+    """The first fixed gate and the first people-only gate the caller cannot push past."""
+    H = _h()
+    direct = bool(H.direct_task_human(by))
+    owner_or_admin = direct and bool(H.can_move(conn, by))
+    fixed = next((s for s in missing if not R.can_push_past(s.requirement, owner_or_admin=owner_or_admin)), None)
+    person = next((s for s in missing if R.people_only(s.requirement)), None)
+    if person is not None and not _needs_person_signoff(conn, by, row):
+        person = None
+    return fixed, person
+
+
+def _may_push(conn: "sqlite3.Connection", by: str, row: Row, missing: Sequence[R.Standing]) -> bool:
     """Whether `by` may push a forward move past everything `missing`, with a reason (`_may_push_past`)."""
-    return bool(missing) and all(
-        R.can_push_past(s.requirement) and (is_human(by) or not R.people_only(s.requirement)) for s in missing
-    )
+    return bool(missing) and _push_restrictions(conn, by, row, missing) == (None, None)
 
 
 def _part(row: Row, key: str) -> Row:
@@ -383,6 +417,29 @@ def _feature_owner(row: Row) -> str | None:
     return str(assignee) if assignee else None
 
 
+def _assignee_owns(stage: Row) -> bool:
+    pick = stage_pick.config(stage)
+    return stage.get("owner") == "assignee" or bool(pick and pick.owns_task)
+
+
+def _for_whom(conn: "sqlite3.Connection", row: Row, target: Row) -> tuple[str | None, str]:
+    """Who the task is for as it enters `target` (`_feature_owner`), and the note when that changes: a stage held by the
+    assignee never starts with an archived or removed bot. Its work goes to the pipeline's next builder, else the person
+    who ran it (backend/task_handover.py: a task reopened later, or one archived before the hand-over shipped)."""
+    from . import task_handover
+
+    assignee = _feature_owner(row)
+    if target["kind"] != "work" or not task_handover.gone(conn, assignee):
+        return assignee, ""
+    if not _assignee_owns(target):
+        return assignee, ""
+    was = str(assignee)
+    to, how = task_handover.heir(conn, row, target.get("pipeline_id"), was)
+    if not to:
+        return assignee, ""
+    return to, task_handover.note(conn, was, to, how)
+
+
 def owner_ruled(
     conn: "sqlite3.Connection", row: Row, stage_row: Row, owner: str | None, event: str = "enters"
 ) -> tuple[str | None, str, Row | None]:
@@ -397,6 +454,22 @@ def owner_ruled(
     if not found:
         return owner, "", None
     return None, found[1], found[0]
+
+
+def _intake_team_block(conn: "sqlite3.Connection", row: Row, assignee: str | None) -> tuple[Row, str] | None:
+    """The first stage's team rule for the person or bot who would own the task across stages."""
+    from . import stage_rules as _stage_rules
+
+    stage_rules: Any = _stage_rules
+    if not assignee:
+        return None
+    first = next((s for s in stages(conn, str(row["pipeline_id"])) if is_main_work(s)), None)
+    if not first or not _assignee_owns(first):
+        return None
+    return cast(
+        "tuple[Row, str] | None",
+        stage_rules.owner_check(conn, row, first, assignee, "enters", condition="owner_not_on_team"),
+    )
 
 
 def _owner_rule(conn: "sqlite3.Connection", row: Row, owner: str | None, by: str, set_anyway: bool) -> Row | None:
@@ -470,7 +543,7 @@ def stage_read(conn: "sqlite3.Connection", task_id: str, stage_row: Row) -> None
     """The history line of a private task that enters a stage whose named bot reads it only while it holds the stage:
     "Reviewer 1 can read this while it holds Review 1". Who can see does not change."""
     H = _h()
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     bot = row.get("owner_id") if row else None
     if not row or not H.task_private(conn, row) or not names(stage_row, bot) or not H.stage_read_only(conn, bot, row):
         return
@@ -478,16 +551,30 @@ def stage_read(conn: "sqlite3.Connection", task_id: str, stage_row: Row) -> None
     _event(conn, task_id, SYSTEM, "stage_read", None, bot, line, {"stage": stage_row["id"], "bot": bot})
 
 
+def _assigner(row: Row, by: str) -> str | None:
+    """An automatic handoff uses the current holder's sharing rights when nobody initiated the move."""
+    actor = task_effects.cause(by)
+    return row.get("owner_id") if actor == SYSTEM else actor
+
+
+def _stage_assignment(target: Row, owner: str | None, fields: Row) -> bool:
+    """A bot named by the pipeline reads while it holds a stage. A task assignment can follow it to later stages."""
+    return is_bot(owner) and (target.get("owner") == "assignee" or fields.get("assignee_id") == owner)
+
+
 def shut_out(
-    conn: "sqlite3.Connection", row: Row, target: Row, owner: str | None = None, *, new: bool = False
+    conn: "sqlite3.Connection",
+    row: Row,
+    target: Row,
+    owner: str | None = None,
+    *,
+    new: bool = False,
+    by: str | None = SYSTEM,
 ) -> Row | None:
-    """Why private task `row` may not go into work stage `target`, as a plain `{"who", "cause", "fix"}`, or None when
-    it may. The engine never adds a reader, an owner or a party to a private task (docs/dev/pipelines-v3.md, "Private
-    tasks. Same engine. Who can see them doesn't change."), so the task stops before a stage whose owner, or someone the
-    stage asks, cannot read it, and waits until a person who can see it shares it. A bot the pipeline names for the
-    stage (`names`) is the exception: it reads the task while it holds the stage, and only then (`stage_read`).
-    `owner` is who would own it there (`owner_for`). A task the new owner keeps private by default is judged as it will
-    be: private. `new`: the task is being made (`enter`), so whoever makes it is told to add the reader as they do."""
+    """Why private task `row` may not go into work stage `target`, or None when everyone there can read it.
+    A bot the pipeline names for the stage reads while it holds it. An assignee bot can be added as a reader
+    when the assigner can share the task. This check also runs in previews, so the move saves that reader
+    when it writes the new owner. Restoring a task checks its readers as they are."""
     H = _h()
     if target["kind"] != "work":
         return None
@@ -501,7 +588,18 @@ def shut_out(
     full: Row = H.task_untagged(conn, row["id"]) or row  # who may read it: no tag says
     after: Row = {**full, "owner_id": owner, "private": 1}
     blocked: list[tuple[str, str]] = []
-    if private and new_owner and not names(target, new_owner) and not H.task_private_readable(conn, new_owner, full):
+    if (
+        private
+        and new_owner
+        and not names(target, new_owner)
+        and not H.task_private_readable(conn, new_owner, full)
+        and not (
+            by is not None
+            and not new
+            and target.get("owner") == "assignee"
+            and may_add_assignment_reader(conn, _assigner(full, by), full, new_owner)
+        )
+    ):
         blocked.append((new_owner, "owns"))
     for requirement in R.on_stage(conn, target["id"]):
         who = R.person_of(conn, requirement, "") if requirement["kind"] == "ok" else None
@@ -674,15 +772,15 @@ def _undoes_done(
     ):
         no("Its Done already reached past this task. Reopen it with a reason.")
     decided = conn.execute(
-        "SELECT 1 FROM answers WHERE visit_id=? AND by_id=? AND answer<>'pushed_past' AND created_at>=? "
-        "AND undone_at IS NULL",
+        "SELECT 1 FROM answers WHERE visit_id=? AND by_id=? AND answer NOT IN ('pushed_past','done') "
+        "AND created_at>=? AND undone_at IS NULL",
         (left["id"], str(by), left["left_at"]),
     ).fetchone()
     if decided:
         no("Its Done was also your OK. Take the OK back instead.")
     before: Row = done.get("before") or {}
     holder = before.get("owner")
-    if holder and shut_out(conn, row, target, str(holder)):
+    if holder and shut_out(conn, row, target, str(holder), by=None):
         no("Who held it can't read it now. Reopen it with a reason.")
     return left, done
 
@@ -770,8 +868,10 @@ def _cascades_since(conn: "sqlite3.Connection", mark: int) -> list[list[str]]:
     """The tasks a close closed with it, at any depth, in the order they closed, each as [task id, the id of its own
     `cascade` close in its history] (its sub-tasks, and the hand-offs its stage filed on entering). Kept on the close's
     history row as `closed_with`."""
+    # Unary `+` keeps SQLite on the primary-key `rowid > ?` seek (0–5 rows written since `mark`) instead of scanning
+    # every `move` row in `history_events_kind_created_id` and running `json_extract` over all of them.
     rows = conn.execute(
-        "SELECT subject_id, id FROM history_events WHERE rowid>? AND subject_type='task' AND kind='move' "
+        "SELECT subject_id, id FROM history_events WHERE rowid>? AND +subject_type='task' AND +kind='move' "
         "AND json_extract(data, '$.consequence')='cascade' AND json_extract(data, '$.move')='closed' ORDER BY rowid",
         (mark,),
     ).fetchall()
@@ -869,8 +969,8 @@ def _event(
     note: str | None = None,
     data: Row | None = None,
 ) -> str:
-    """One row of the task's history; returns its id. Through hubdb's writer, so a change made as part of a Strategy
-    Bot decision or by an Assistant for a person is marked as such."""
+    """One row of the task's history; returns its id. Through hubdb's writer, so a change made by an Assistant for a person
+    is marked as such."""
     return str(_h()._task_event(conn, task_id, by, kind, old, new, note or "", data=data))
 
 
@@ -1014,6 +1114,23 @@ def _picked(
     )
 
 
+def _pick_assigner(conn: "sqlite3.Connection", row: Row) -> str | None:
+    """A delayed pick uses the authority of the move that first tried to assign the task."""
+    entered = conn.execute(
+        "SELECT actor_id, via, old, json_extract(data, '$.was_owner') FROM history_events "
+        "WHERE subject_type='task' AND subject_id=? AND kind='move' AND new=? AND created_at>=? "
+        "ORDER BY rowid DESC LIMIT 1",
+        (row["id"], row["stage_id"], row["visit"]["entered_at"]),
+    ).fetchone()
+    if not entered:
+        return None
+    actor, via, from_stage, former_owner = entered
+    if actor == SYSTEM and from_stage:
+        actor = former_owner
+    # A delegated human's confirmation is scoped to the original request, which has ended.
+    return None if via and is_human(actor) else cast("str | None", actor)
+
+
 def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Pick again for a task that waits for one ("Waiting for a free Reviewer", or nobody could take it): the
     never-stuck pass calls it on every open task, oldest first, so the first bot with room gets the oldest. Returns
@@ -1040,6 +1157,8 @@ def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     fields: Row = {"owner_id": choice.bot, "version": int(row.get("version") or 0) + 1, "updated_at": ts}
     if pick.owns_task:
         fields["assignee_id"] = choice.bot
+        if _h().task_private(conn, row):
+            add_assignment_reader(conn, _pick_assigner(conn, row), row, choice.bot)
     _write(conn, task_id, **fields)
     _picked(conn, task_id, str(visit["id"]), row["stage"], choice)
     stage_read(conn, task_id, row["stage"])
@@ -1074,6 +1193,7 @@ def enter(
     trigger: str | None = None,
     source: str | None = None,
     start: str | None = None,
+    apply_readers: Callable[[], None] | None = None,
 ) -> Row:
     """New. Put a task that is not on the engine yet into its pipeline's first stage, open its visit and wake the
     owner. `parent` links it to the task that filed it, on that task's open visit. `wake` (what the owner bot's run
@@ -1111,11 +1231,25 @@ def enter(
         owner = picked[0].bot
         if picked[1].owns_task:
             assignee = owner
-    # The rule a move into a stage keeps keeps a new task out of its first stage too: a private task never goes where
-    # its owner, or someone the stage asks, cannot read it, for nobody could take it on from there.
-    held = shut_out(conn, row, first, owner, new=True)
-    if held:
-        _refuse(conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held)
+
+    def require_stage_access() -> None:
+        held = shut_out(conn, row, first, owner, new=True)
+        if held:
+            _refuse(
+                conn, by, "task_not_shared", f"{held['cause']}. {held['fix']} as you create it.", task_id, said=held
+            )
+
+    # A new owner can make a company task private. Apply readers in that case before checking who can take the stage.
+    # The caller rolls back the entire filing if a reader or the stage is refused.
+    readers_on_entry = (
+        apply_readers
+        if apply_readers and owner != row.get("owner_id") and H.private_tasks_default(conn, owner)
+        else None
+    )
+    if not readers_on_entry:
+        require_stage_access()
+    if assignee:
+        add_assignment_reader(conn, by, row, assignee)
     ts = H.now()
     _write(
         conn,
@@ -1132,7 +1266,6 @@ def enter(
     entered_visit = _open_visit(conn, task_id, first["id"], "new", ts)
     if picked:
         _picked(conn, task_id, entered_visit, first, picked[0])
-    stage_read(conn, task_id, first)
     if above:
         conn.execute(
             "INSERT INTO links (id, from_task_id, to_task_id, visit_id, kind, created_at) VALUES (?,?,?,?,?,?)",
@@ -1157,6 +1290,13 @@ def enter(
     if above:
         _drop_stale(conn, str(parent))  # the parent waits on it now: its owner's queued wake for the parent goes
     _owned(conn, row, _task(conn, task_id), by)
+    if readers_on_entry:
+        with H.private_write(True):
+            readers_on_entry()
+            require_stage_access()
+            if assignee:
+                add_assignment_reader(conn, by, _task(conn, task_id), assignee)
+    stage_read(conn, task_id, first)
     entered = _task(conn, task_id)
     lead = stage_effects.enter(conn, entered, by)
     _wake_turn(conn, entered, lead, refs=wake, trigger=trigger, source=source)
@@ -1177,16 +1317,33 @@ def short_of_queue(work: Sequence[Row], stage: Row | None) -> Row | None:
     return main[at - 1] if at > 0 else stage
 
 
-def _target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple[Row, str] | tuple[None, None]:
+def _name_key(text: str) -> str:
+    """Case- and separator-insensitive key so `development-review` or `in_progress` matches `Development Review`."""
+    return re.sub(r"[\s_-]+", " ", str(text or "").lower()).strip()
+
+
+def _unique_by_key(items: Sequence[Row], key: str, fields: tuple[str, ...] = ("id", "name")) -> Row | None:
+    if not key:
+        return None
+    matches = [item for item in items if any(_name_key(str(item.get(f) or "")) == key for f in fields)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def unique_stage_by_key(items: Sequence[Row], name: str) -> Row | None:
+    """Unique case/separator-insensitive stage lookup for callers outside `task_engine` (e.g. bulk moves)."""
+    return _unique_by_key(items, _name_key(name))
+
+
+def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple[Row, str] | tuple[None, None]:
     """The stage `to` names for this task, and the kind of move it is: forward, side, back, done, closed or reopen. None
     when the task is already there."""
     order = stages(conn, row["pipeline_id"])
     work = main_work(order)
     here = row["stage"]
     ended = here["kind"] != "work"
+    if to == NEXT and ended:
+        to = REOPEN
     if to == NEXT:
-        if ended:
-            _refuse(conn, by, "task_ended", f"The task is {here['name']}. Reopen it first.", row["id"])
         if here.get("side"):
             position = (here["position"], here["id"])
             target = next((s for s in work if (s["position"], s["id"]) > position), None)
@@ -1209,13 +1366,13 @@ def _target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple[Row
     else:
         target = next((s for s in order if s["id"] == to), None)
         target = target or next((s for s in order if s["name"].lower() == str(to).strip().lower()), None)
+        target = target or _unique_by_key(order, _name_key(to))
     if not target:
-        _refuse(conn, by, "task_no_such_stage", "No such stage in this pipeline", row["id"])
+        named = ", ".join(str(s["name"]) for s in order)
+        _refuse(conn, by, "task_no_such_stage", f"No such stage in this pipeline. It has: {named}", row["id"])
     if target["id"] == here["id"]:
         return None, None
-    if ended:
-        if target["kind"] != "work":
-            _refuse(conn, by, "task_ended", f"The task is {here['name']}. Reopen it first.", row["id"])
+    if ended and target["kind"] == "work":
         return target, "reopen"
     if target["kind"] == "closed":
         return target, "closed"
@@ -1238,11 +1395,40 @@ def _skipped(conn: "sqlite3.Connection", row: Row, target: Row, passed: Iterable
     for between in work[at + 1 : end]:
         if between["id"] in allowed:
             continue
-        for requirement in R.on_stage(conn, between["id"]):
-            out.append(
-                R.Standing(requirement, R.NOT_MET, None, f"{between['name']} was skipped: {R.name_of(requirement)}")
-            )
+        out.extend(_unvisited_requirements(conn, between))
     return out
+
+
+def _unvisited_requirements(conn: "sqlite3.Connection", stage: Row) -> Iterable[R.Standing]:
+    for requirement in R.on_stage(conn, stage["id"]):
+        yield R.Standing(requirement, R.NOT_MET, None, f"{stage['name']} was skipped: {R.name_of(requirement)}")
+
+
+def _detour_standings(conn: "sqlite3.Connection", row: Row, target: Row) -> Iterable[R.Standing]:
+    """Unmet requirements from the last main visit through any work the detour would skip."""
+    origin = conn.execute(
+        "SELECT v.*, s.position AS _stage_pos, s.id AS _stage_id FROM visits v JOIN stages s ON s.id=v.stage_id "
+        "WHERE v.task_id=? AND s.pipeline_id=? AND s.kind='work' AND s.side=0 "
+        "ORDER BY v.rowid DESC LIMIT 1",
+        (row["id"], row["pipeline_id"]),
+    ).fetchone()
+    origin_at = (origin["_stage_pos"], origin["_stage_id"]) if origin else (-1, "")
+    target_at = (target["position"], target["id"]) if target["kind"] == "work" else None
+    for st in main_work(stages(conn, row["pipeline_id"])):
+        st_at = (st["position"], st["id"])
+        if target_at is not None and st_at >= target_at:
+            break
+        if st_at < origin_at:
+            continue
+        if origin and st_at == origin_at:
+            if origin["how"] != "met":
+                yield from R.unmet(conn, {**row, "stage_id": st["id"], "stage": st, "visit": dict(origin)})
+        else:
+            yield from _unvisited_requirements(conn, st)
+
+
+def _fixed_gates(standings: Iterable[R.Standing]) -> list[R.Standing]:
+    return [s for s in standings if not R.can_push_past(s.requirement)]
 
 
 def _said(conn: "sqlite3.Connection", viewer: str | None, row: Row, missing: Sequence[R.Standing]) -> list[str]:
@@ -1266,11 +1452,9 @@ def _lines(missing: Sequence[R.Standing], said: Sequence[str]) -> list[str]:
 def _may_push_past(
     conn: "sqlite3.Connection", by: str, row: Row, why: str | None, missing: list[R.Standing], to: str | None = None
 ) -> None:
-    """Hold a forward move to what is missing. With a reason, anyone pushes past, except a requirement whose switch is
-    off, or a people-only OK when anyone but a person tries. Refuses, or returns. Writes nothing. The words are said
-    to `by`, and kept on record naming no private sub-task. Without a reason, `push` is offered only when every
-    missing requirement may be pushed past by `by`: one whose switch is off anywhere in the list refuses as
-    `task_no_push_past`, so a "Move anyway" is never offered only to fail."""
+    """Hold a forward move to what is missing. A direct Owner or Admin can push past any gate with a reason.
+    The same restrictions decide which other callers are offered a push. Refusals name no private sub-task on record.
+    """
     from . import task_calls
 
     said = _said(conn, None if by == SYSTEM else by, row, missing)
@@ -1279,7 +1463,7 @@ def _may_push_past(
     version = row.get("version")
     if not missing:
         return
-    fixed = next((s for s in missing if not R.can_push_past(s.requirement)), None)
+    fixed, person = _push_restrictions(conn, by, row, missing)
     if fixed is not None:
         _refuse(
             conn,
@@ -1294,20 +1478,58 @@ def _may_push_past(
             kept=(f"{fixed.name} can't be pushed past. Move back or close.", kept_lines),
             to=to,
         )
-    person = next((s for s in missing if R.people_only(s.requirement)), None) if not is_human(by) else None
     if not (why or "").strip():
         first = missing[0]
+        owner_unmet = (
+            row.get("owner_id")
+            and by == row.get("owner_id")
+            and any(
+                s.requirement.get("kind") == "owner_done" and s.requirement.get("stage_id") == row["stage_id"]
+                for s in missing
+            )
+        )
+        other_missing = [
+            s
+            for s in missing
+            if not (s.requirement.get("kind") == "owner_done" and s.requirement.get("stage_id") == row["stage_id"])
+        ]
+        if owner_unmet and other_missing:
+            from . import task_asks
+
+            viewer = None if by == SYSTEM else by
+
+            def _label_for(standing: R.Standing, *, on_record: bool) -> str:
+                req = standing.requirement
+                if req.get("kind") == "ok":
+                    rid = str(req.get("id") or "")
+                    if (on_record and task_asks.bound(conn, rid)) or (
+                        not on_record and task_asks.hidden_from(conn, viewer, rid)
+                    ):
+                        return task_asks.PRIVATE_LINE
+                return standing.name
+
+            other_names = ", ".join(_label_for(s, on_record=False) for s in other_missing)
+            kept_other_names = ", ".join(_label_for(s, on_record=True) for s in other_missing)
+            detail = f"Say done first (this stage also needs {other_names})"
+            kept_detail = f"Say done first (this stage also needs {kept_other_names})"
+        else:
+            # An OK's line is its name: said twice, it told nobody that a person has it now.
+            line = "It waits for a person's OK" if said[0] == first.name and first.state == R.WAITING else said[0]
+            detail = f"Not met: {first.name}. {line}".strip()
+            kept_detail = f"Not met: {first.name}. {on_record[0]}".strip()
+        base_then = ("ask", "file", "snooze", "close") if person else ("push", "ask", "file", "snooze", "close")
+        then = ("done", *base_then) if owner_unmet else base_then
         _refuse(
             conn,
             by,
             "task_not_met",
-            f"Not met: {first.name}. {said[0]}".strip(),
+            detail,
             row["id"],
             missing=lines,
             row=row,
-            then=("ask", "file", "snooze", "close") if person else ("push", "ask", "file", "snooze", "close"),
+            then=then,
             version=version,
-            kept=(f"Not met: {first.name}. {on_record[0]}".strip(), kept_lines),
+            kept=(kept_detail, kept_lines),
             to=to,
         )
     if person is not None:
@@ -1334,7 +1556,7 @@ def _push_past(
     pushed: list[Row] = []
     for standing in missing:
         requirement = standing.requirement
-        if requirement.get("stage_id") == row["stage_id"] or requirement.get("visit_id"):
+        if requirement.get("stage_id") == row["stage_id"] or requirement.get("visit_id") == row["visit"]["id"]:
             conn.execute(
                 "INSERT INTO answers (id, visit_id, requirement_id, by_id, answer, notes, created_at) "
                 "VALUES (?,?,?,?,?,?,?)",
@@ -1356,6 +1578,18 @@ def _decide(conn: "sqlite3.Connection", by: str, row: Row, why: str | None, deci
         page = P.current(conn, row["visit"]["id"], standing.requirement["id"])
         version = int(page["version"]) if page else None
         answers._write(conn, row, standing.requirement["id"], by, "ok", why, version)  # pyright: ignore[reportPrivateUsage]
+
+
+def _owner_done_by_move(
+    conn: "sqlite3.Connection", by: str, row: Row, why: str | None, done: list[R.Standing], ts: str
+) -> None:
+    """Record a forward move by the task's own owner as answering the current stage's `owner_done` requirement."""
+    if not done:
+        return
+    from . import answers
+
+    for standing in done:
+        answers._write(conn, row, standing.requirement["id"], by, answers.DONE, why or None, None, at=ts)  # pyright: ignore[reportPrivateUsage]
 
 
 def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) -> None:
@@ -1402,6 +1636,10 @@ def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
     return row is not None and _human_protected(row)
 
 
+# What a bot does when the person already said so in a comment on the task (backend/comment_lend.py): never "click Close".
+COMMENTED = "If they asked you to in their own comment on this task, close it as them: on_behalf_of turn."
+
+
 def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
@@ -1414,7 +1652,7 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
             conn,
             by,
             "task_needs_person",
-            f"This task waits on a person in {(row.get('stage') or {}).get('name')}; ask them, or snooze it.",
+            f"This task waits on a person in {(row.get('stage') or {}).get('name')}; ask them, or snooze it. {COMMENTED}",
             row["id"],
             row=row,
             then=("ask", "snooze"),
@@ -1431,12 +1669,20 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
         by,
         "task_needs_person",
         f"{name} asked for this task, so only a person or its owner can close it. Ask {name}, in one sentence, why it can't be "
-        "done: they will close it or reassign it.",
+        f"done: they will close it or reassign it. {COMMENTED}",
         row["id"],
         row=row,
         then=("ask", "snooze"),
         version=row.get("version"),
     )
+
+
+def _met_reason(standing: R.Standing) -> str:
+    """One short line saying which requirement was met and how, avoiding redundant `Name: Name` or `... done: Done`."""
+    name = standing.name.strip()
+    line = standing.line.strip()
+    text = name if not line or line.lower() in name.lower() else f"{name}: {line}"
+    return text[:200]
 
 
 def move(
@@ -1451,6 +1697,7 @@ def move(
     undone: str | None = None,
     undo_close: bool = False,
     engine: bool = False,
+    reason_is_probe: bool = False,
 ) -> Row:
     """Move a task: forward, push past, back, done, close or reopen. `to` is a stage id or name, or NEXT, DONE, CLOSED
     or REOPEN. A forward move is held to what the stage needs and to room; with `why` it pushes past. Back, close and
@@ -1467,11 +1714,51 @@ def move(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
+    if cascade and not undo_close and (only := CLOSES_TOO.get()) is not None and task_id not in only:
+        _refuse(
+            conn,
+            by,
+            "task_changed",
+            "This close would now also close a task its card did not list (one filed or reopened since): nothing "
+            "changed. Ask again for a card that lists it.",
+            task_id,
+        )
+    if cascade and H.VIA.get() == "comment":
+        # A person's comment lends their rights on its own task only (backend/comment_lend.py): a change that would
+        # carry them to another task (a close or a move back closing what its stage filed or what is under it, however
+        # deep and however the close was named, or an Undo reopening those) is refused as a whole.
+        _refuse(
+            conn,
+            by,
+            "on_behalf_of",
+            "This would change other tasks with this one (what it filed, or what is under it), and a comment lends "
+            "rights on its own task only: ask the person to do it themselves.",
+            task_id,
+        )
     check_version(conn, by, row, seen_version, cascade)
-    target, kind = _target(conn, by, row, to)
+    target, kind = move_target(conn, by, row, to)
+    if row["status"] != "open" and kind in ("done", "closed"):
+        row = reopen_for_write(conn, row, by)
     if not target or kind is None:
         return row
+    if kind == "done" and is_bot(by) and (reason_is_probe or is_probe_text(why)):
+        _refuse(conn, by, "probe_text", "Give the actual completion note. Use --dry-run to check a CLI write.", task_id)
     side = kind == "side" or (kind == "done" and bool(row["stage"].get("side")))
+    undo_stage = kind in ("back", "closed") or (kind == "side" and is_main_work(row["stage"]))
+    if (
+        undo_stage
+        and _collaborator_only(conn, by, row)
+        and any(stage_effects.tasks_to_close(conn, row["visit"]["id"], by))
+    ):
+        _refuse(
+            conn,
+            by,
+            "task_needs_person",
+            "This move would close other tasks. Ask someone who can manage this task to move it.",
+            task_id,
+            row=row,
+            version=row.get("version"),
+        )
     from . import stage_skips
     from .item_sources import github as GS
 
@@ -1496,7 +1783,9 @@ def move(
         restored = _undoes_close(conn, row, target, by)
     # Who held it, and its snooze, before the Done its Undo takes back: they come back with the visit.
     before: Row = done_was.get("before") or {}
-    held = shut_out(conn, row, target, str(before["owner"]) if before.get("owner") else None)
+    held = shut_out(
+        conn, row, target, str(before["owner"]) if before.get("owner") else None, by=None if restored else by
+    )
     if held:
         _refuse(
             conn,
@@ -1511,65 +1800,75 @@ def move(
         )
     ts = H.now()
     visit = row["visit"]
+    from . import task_asks
+
     pushed: list[Row] = []
     decided: list[R.Standing] = []
+    owner_done: list[R.Standing] = []
     missing: list[R.Standing] = []
-    if kind in ("forward", "done") and not side:
+    met_reasons: list[str] = []
+    forward = kind in ("forward", "done") and not side
+    if forward:
         missing = R.unmet(conn, row) + _skipped(conn, row, target, [s["stage"]["id"] for s in skips])
+        met_reasons = [
+            _met_reason(s)
+            for s in R.standings(conn, row)
+            if s.met
+            and not s.about
+            and s.line != "Pushed past"
+            and not task_asks.bound(conn, str(s.requirement.get("id") or ""))
+        ]
+        if (
+            not (why or "").strip()
+            and row.get("owner_id")
+            and by == row.get("owner_id")
+            and missing
+            and all(
+                s.requirement.get("kind") == "owner_done" and s.requirement.get("stage_id") == row["stage_id"]
+                for s in missing
+            )
+        ):
+            # When the current stage's `owner_done` is the only unmet requirement and the owner moves their own task
+            # forward without a push-past reason, count the move as saying this stage's work is done.
+            owner_done = list(missing)
+            missing = []
+            met_reasons.extend(_met_reason(R.Standing(s.requirement, R.MET, line="Done")) for s in owner_done)
         if is_bot(by) and (why or "").strip():
             # The bot asked to decide a page Jev was unsure of moved it on with a reason: that is its decision, an OK
             # with its why on the requirement, not a check skipped.
             decided = [s for s in missing if R.asked_to_decide(s, by)]
             missing = [s for s in missing if not R.asked_to_decide(s, by)]
         _may_push_past(conn, by, row, why, missing, target["id"])
-    if (
-        (side or kind == "reopen")
-        and not is_human(by)
-        and target["kind"] in ("work", "done")
-        and not target.get("side")
-    ):
-        # Leaving a side stage or reopening into a later main stage (or Done) must never bypass an unmet person's OK.
-        work = main_work(stages(conn, row["pipeline_id"]))
-        origin_row = conn.execute(
-            "SELECT v.*, s.position AS _stage_pos, s.id AS _stage_id FROM visits v JOIN stages s ON s.id=v.stage_id "
-            "WHERE v.task_id=? AND s.pipeline_id=? AND s.kind='work' AND s.side=0 "
-            "ORDER BY v.rowid DESC LIMIT 1",
-            (row["id"], row["pipeline_id"]),
-        ).fetchone()
-        origin = dict(origin_row) if origin_row else None
-        origin_at = (origin["_stage_pos"], origin["_stage_id"]) if origin else (-1, "")
-        origin_met = bool(origin and origin.get("how") == "met")
-        target_at = (target["position"], target["id"]) if target["kind"] == "work" else None
-        for st in work:
-            st_at = (st["position"], st["id"])
-            if origin_met and st_at <= origin_at:
-                continue
-            if not origin_met and st_at < origin_at:
-                continue
-            if target_at is not None and st_at >= target_at:
-                break
-            if origin and st_at == origin_at:
-                unmet_person = any(
-                    R.people_only(standing.requirement)
-                    for standing in R.unmet(conn, {**row, "stage_id": st["id"], "stage": st, "visit": origin})
-                )
-            else:
-                unmet_person = any(R.people_only(r) for r in R.on_stage(conn, st["id"]))
-            if unmet_person:
+    leaves_detour = side and not target.get("side")
+    if leaves_detour or (kind == "reopen" and not target.get("side")):
+        needs_person = _needs_person_signoff(conn, by, row)
+        if leaves_detour or needs_person:
+            standings = list(_detour_standings(conn, row, target))
+            if leaves_detour:
+                missing = _fixed_gates(standings)
+                _may_push_past(conn, by, row, why, missing, target["id"])
+            person = next((s for s in standings if R.people_only(s.requirement)), None)
+            if needs_person and person is not None:
                 _refuse(
                     conn,
                     by,
                     "task_needs_person",
-                    f"{st['name']} needs a person's OK first",
+                    f"{person.name} needs a person's OK first",
                     task_id,
                     row=row,
                     version=row.get("version"),
                 )
-    if kind in ("forward", "done") and not side:
+    if forward:
         _decide(conn, by, row, why, decided)
+        _owner_done_by_move(conn, by, row, why, owner_done, ts)
+    if forward or leaves_detour:
         pushed = _push_past(conn, by, row, why, missing, ts)
     elif kind == "reopen" and not restored:
-        _need_why(conn, by, why, "reopen it", task_id, everyone=True)
+        # Issue sync sends a stage without a reason. Keep its reopen pending until the sync owner confirms it.
+        if to == REOPEN or H.actor_kind(by) == "integration":
+            _need_why(conn, by, why, "reopen it", task_id, everyone=True)
+        else:
+            why = why or "Work resumed"
     elif kind in ("back", "closed"):
         _need_why(conn, by, why, "close it" if kind == "closed" else "move it back", task_id)
     give_back = list(_last_move(conn, task_id).get("closed_with") or ()) if restored else []
@@ -1588,14 +1887,14 @@ def move(
     if pushed:
         how = "pushed_past"
     # The visit ends before what it filed closes: a closed sub-task it depends on releases it (task_depends.release),
-    # and a task with an open visit would be moved on from inside this move, opening a second visit (HotMic #95).
+    # and a task with an open visit would be moved on from inside this move, opening a second visit.
     _close_visit(conn, visit, how, by, why, ts)
     mark = int(conn.execute("SELECT coalesce(max(rowid), 0) FROM history_events").fetchone()[0])
     ends_done = target["kind"] == "done" and not cascade
     outbound = (
         int(conn.execute("SELECT coalesce(max(rowid), 0) FROM outbound_actions").fetchone()[0]) if ends_done else 0
     )
-    if kind in ("back", "closed") or (kind == "side" and is_main_work(row["stage"])):
+    if undo_stage:
         stage_effects.undo(conn, row, by, closed_with)
     if kind == "back" or (kind == "side" and is_main_work(target)):
         stage_skips.revoke(conn, row, target, by, why or "Moved back")
@@ -1608,11 +1907,12 @@ def move(
     cascaded = _cascades_since(conn, mark) if kind == "closed" else []  # what its Undo gives back with it
     if row.get("snooze"):
         _end_snooze(conn, row["snooze"], by, ts)  # a snooze sets a task aside in one stage: it ends with the visit
+    handed = ""
     if undoes_done:
         assignee, wanted = before.get("assignee"), before.get("owner")
         owner, unable, ruled = wanted, "", None
     else:
-        assignee = _feature_owner(row)
+        assignee, handed = _for_whom(conn, row, target)
         wanted = owner_for(target, assignee, row.get("owner_id"))
         owner, unable, ruled = owner_ruled(conn, row, target, wanted)
     task_wakes.drop(conn, task_id)  # what was queued was about the visit that just closed
@@ -1633,6 +1933,8 @@ def move(
         owner = picked[0].bot
         if picked[1].owns_task:
             extra["assignee_id"] = owner  # the pick becomes the task's owner, for life
+    if not restored and _stage_assignment(target, owner, extra):
+        add_assignment_reader(conn, _assigner(row, by), row, owner)
     _write(
         conn,
         task_id,
@@ -1643,6 +1945,8 @@ def move(
         updated_at=ts,
         **extra,
     )
+    if handed:
+        _event(conn, task_id, SYSTEM, "assignee_id", row.get("assignee_id"), assignee, handed)
     if (status == "closed") != (row.get("status") == "closed"):
         # A Health task a person closes acknowledges the signal it showed; a reopen takes that back. In this
         # transaction, so no Health scan sees the close without its acknowledgment.
@@ -1656,9 +1960,9 @@ def move(
     if restored:
         stage_skips.unclear(conn, task_id, str(restored["left_at"]))  # the same visit, the same cycle
     if restored and undoes_done:
-        # What the Done pushed past is asked again: the push was that move, and the Undo takes it back.
+        # What the Done pushed past (or auto-answered as owner_done on that move) is asked again on Undo.
         conn.execute(
-            "UPDATE answers SET undone_at=? WHERE visit_id=? AND answer='pushed_past' AND created_at=? "
+            "UPDATE answers SET undone_at=? WHERE visit_id=? AND answer IN ('pushed_past','done') AND created_at=? "
             "AND undone_at IS NULL",
             (ts, restored["id"], restored["left_at"]),
         )
@@ -1674,6 +1978,15 @@ def move(
         _picked(conn, task_id, entered_visit, target, picked[0])
     if target["kind"] == "work" and not restored:
         stage_read(conn, task_id, target)
+    reasons: list[str] = [stage_skips.skip_line(s)[:200] for s in skips]
+    if pushed:
+        push_names = [str(p["name"]) for p in pushed if not task_asks.bound(conn, str(p.get("id") or ""))]
+        if push_names:
+            reasons.append(("Pushed past " + ", ".join(push_names))[:200])
+    reasons.extend(met_reasons)
+    if not reasons and engine and row["stage"].get("by_hand") and row["stage"].get("requests_move_on"):
+        reasons.append(f"{row['stage']['name']} moves a person's request on"[:200])
+    reasons = reasons[:6]
     revision = _event(
         conn,
         task_id,
@@ -1686,6 +1999,7 @@ def move(
             "move": how if pushed or side else kind,
             "owner": owner,
             "was_owner": row.get("owner_id"),
+            **({"reasons": reasons} if reasons else {}),
             **({"pushed_past": pushed} if pushed else {}),
             **({"skipped": [s["stage"]["id"] for s in skips]} if skips else {}),
             **({"stage_rule": ruled["id"]} if ruled else {}),
@@ -1724,6 +2038,9 @@ def move(
     if moved["status"] != "open":
         # A task that depends on this one goes on, or its owner is woken once, when it was the last open one.
         reached = bool(task_depends.release(conn, task_id, SYSTEM)) or reached
+    elif row.get("stage_id") != target["id"]:
+        # A task that depends on this one in a stage with `unblock_when_blocker_at` may now unblock or re-block.
+        reached = bool(task_depends.on_stage(conn, task_id, row.get("stage"), target)) or reached
     # What a move causes beyond the task's own row: the events, a routine's day, stopping work on a closed task
     # (backend/task_effects.py). Last, and for every move, so nothing that moves a task can leave them out. An Undo
     # puts the task back as it was: it is recorded and counted, and no webhook or automation hears it.
@@ -1748,30 +2065,41 @@ MOVED = "moved"
 
 
 def pipeline_named(conn: "sqlite3.Connection", by: str, name: str, task_id: str | None = None) -> Row:
-    """The pipeline in use that `name` names: its id, or its name in any case. Refuses `task_no_such_stage` otherwise."""
+    """The pipeline in use that `name` names: its id, its name in any case, or a unique slug/separator match
+    (e.g. `development-review` for `Development Review`). Refuses `task_no_such_stage` otherwise."""
     wanted = str(name or "").strip()
     found = pipeline(conn, wanted) if wanted else None
     if not found and wanted:
         found = _h()._one(conn, "SELECT * FROM pipelines WHERE name=? COLLATE NOCASE AND retired_at IS NULL", (wanted,))
+    if not found and wanted:
+        active = [dict(r) for r in conn.execute("SELECT * FROM pipelines WHERE retired_at IS NULL").fetchall()]
+        found = _unique_by_key(active, _name_key(wanted))
     if not found or found.get("retired_at"):
         _refuse(conn, by, "task_no_such_stage", f"No pipeline called {wanted or 'that'}", task_id)
     return found
 
 
+def reopen_for_write(conn: "sqlite3.Connection", row: Row, by: str) -> Row:
+    """Start a new work visit after the caller has checked its permission and the version it saw."""
+    if row["status"] == "open":
+        return row
+    return move(conn, row["id"], REOPEN, by, "Work resumed", row["version"])
+
+
 def _refile_target(conn: "sqlite3.Connection", by: str, row: Row, pipe: Row, to: str | None) -> Row:
-    """Where a task moved into `pipe` lands: an open task in the work stage `to` names (its id or name; none is the
-    first), a Done or Closed task in that pipeline's Done or Closed: a move never reopens or ends a task."""
+    """Find the named stage, defaulting to the same terminal kind or the first work stage."""
     order = stages(conn, str(pipe["id"]))
     here = row["stage"]["kind"]
-    if here != "work":
+    wanted = str(to or "").strip().lower()
+    if wanted:
+        candidates = [s for s in order if s["kind"] in ("work", here)]
+        found = next((s for s in candidates if s["id"].lower() == wanted), None)
+        found = found or next((s for s in candidates if s["name"].lower() == wanted), None)
+        found = found or _unique_by_key(candidates, _name_key(wanted))
+    elif here != "work":
         found = next((s for s in order if s["kind"] == here), None)
-    elif not str(to or "").strip():
-        found = next((s for s in order if is_main_work(s)), None)
     else:
-        wanted = str(to).strip()
-        work = [s for s in order if s["kind"] == "work"]
-        found = next((s for s in work if s["id"] == wanted), None)
-        found = found or next((s for s in work if s["name"].lower() == wanted.lower()), None)
+        found = next((s for s in order if is_main_work(s)), None)
     if not found:
         _refuse(conn, by, "task_no_such_stage", f"No stage {to} in {pipe['name']}", row["id"])
     return found
@@ -1806,16 +2134,17 @@ def refile(
     *,
     batch: str | None = None,
     turn_check: bool = True,
+    mover: bool | None = None,
 ) -> Row:
     """Move a task to a stage of another pipeline (docs/pipelines-v3.md, "Move to another pipeline"): the same task,
     with its number, label, history, comments, files and links. It is a re-file, not a forward move: the old stage's
     unmet requirements do not hold it, and it pushes past nothing. Entering the new stage is a normal entry: its owner
     rule, stage rules, room and wake apply. The old visit ends `moved` (its asks withdrawn), a snooze ends, and what the
     old stage did on entering is undone as a back move undoes it, except that sub-tasks stay open where they are. An
-    open task lands in the work stage `to` names (none: the first), a Done or Closed one in the new pipeline's Done or
-    Closed. A bot says why. Refused while a bot's turn on the task runs (`task_turn_running`). `batch` is the bulk
-    move it is part of, on its event."""
-    from . import private_pipelines
+    ended task keeps its status unless the caller names a work stage and can reopen it. A bot says why.
+    Another bot's running turn holds a bot's move
+    (`task_turn_running`). `batch` is the bulk move it is part of, on its event."""
+    from . import private_pipelines, task_calls
 
     H = _h()
     row = task(conn, task_id)
@@ -1824,8 +2153,12 @@ def refile(
     check_version(conn, by, row, seen_version)
     pipe = pipeline_named(conn, by, to_pipeline, task_id)
     target = _refile_target(conn, by, row, pipe, to)
+    reopening = row["status"] != "open" and target["kind"] == "work"
+    if reopening:
+        task_calls._may_work(conn, by, row, mover)
+        target = short_of_queue(stages(conn, str(pipe["id"])), target) or target
     _need_why(conn, by, why, "move it to another pipeline", task_id)
-    running = turn_running(conn, task_id, by) if turn_check else None
+    running = turn_running(conn, task_id, by) if turn_check and is_bot(by) else None
     if running:
         _refuse(
             conn,
@@ -1853,7 +2186,7 @@ def refile(
             )
         private_pipelines.admit(conn, task_id, pipe)  # undone with the move if the move is refused
         row = task(conn, task_id) or row
-    held = shut_out(conn, row, target)
+    held = shut_out(conn, row, target, by=by)
     if held:
         _refuse(
             conn,
@@ -1867,7 +2200,7 @@ def refile(
         )
     ts = H.now()
     # The visit ends before what it filed closes, as in `move`: a closed hand-off it depends on releases it
-    # (task_depends.release), and a task with an open visit would be moved on from inside this refile (HotMic #95).
+    # (task_depends.release), and a task with an open visit would be moved on from inside this refile.
     if row.get("visit"):
         _close_visit(conn, row["visit"], MOVED, by, why, ts)
     if row["status"] == "open":
@@ -1876,14 +2209,23 @@ def refile(
         stage_effects.undo(conn, row, by, f"{named or 'The task that filed it'} moved", sub_tasks=False)
     if row.get("snooze"):
         _end_snooze(conn, row["snooze"], by, ts)  # a snooze sets a task aside in one stage: it ends with the visit
-    assignee = _feature_owner(row)
+    incoming = {**row, "pipeline_id": pipe["id"]}
+    assignee, handed = _for_whom(conn, incoming, target)
     wanted = owner_for(target, assignee, row.get("owner_id"))
-    owner, unable, ruled = owner_ruled(conn, {**row, "pipeline_id": pipe["id"]}, target, wanted)
+    owner, unable, ruled = owner_ruled(conn, incoming, target, wanted)
+    if refused := _intake_team_block(conn, incoming, assignee):
+        # A reviewer or a finished visit has its own holder, but later work still uses the saved assignee.
+        assignee, handed = None, refused[1]
+        incoming["assignee_id"] = None
+        if target["kind"] == "work" and _assignee_owns(target):
+            owner, handed = None, ""
+            if not ruled:
+                ruled, unable = refused
     task_wakes.drop(conn, task_id)  # what was queued was about the visit that just closed
     extra: Row = {}
     if assignee != row.get("assignee_id"):
         extra["assignee_id"] = assignee
-    picked = _pick(conn, {**row, "pipeline_id": pipe["id"]}, target, owner, unable)
+    picked = _pick(conn, incoming, target, owner, unable)
     if picked and picked[0].bot:
         owner = picked[0].bot
         if picked[1].owns_task:
@@ -1891,6 +2233,14 @@ def refile(
     if row.get("prefix") is None:
         # The label keeps the letters of the pipeline the task was made in ('' when that one had none).
         extra["prefix"] = _part(row, "pipeline").get("prefix") or ""
+    if _stage_assignment(target, owner, extra):
+        add_assignment_reader(conn, _assigner(row, by), row, owner)
+    if reopening:
+        extra.update(status="open", done_at=None, closed_at=None, closed_by_id=None)
+        if row["status"] == "closed":
+            from . import health_monitor
+
+            health_monitor.on_task_reopened(conn, task_id)
     _write(
         conn,
         task_id,
@@ -1901,6 +2251,8 @@ def refile(
         updated_at=ts,
         **extra,
     )
+    if handed:
+        _event(conn, task_id, SYSTEM, "assignee_id", row.get("assignee_id"), assignee, handed)
     entered_visit = _open_visit(conn, task_id, target["id"], MOVED, ts)
     if picked:
         _picked(conn, task_id, entered_visit, target, picked[0])
@@ -1937,14 +2289,16 @@ def refile(
         _wake_turn(conn, moved, stage_effects.enter(conn, moved, by))
     else:
         _sync_wait(conn, task_id)
+    if moved["status"] == "open" and row.get("stage_id") != target["id"]:
+        task_depends.on_stage(conn, task_id, row.get("stage"), target)
     task_effects.moved(conn, row, moved, MOVED, by, why, revision, batch=batch)
     return _task(conn, task_id)
 
 
 def _owned(conn: "sqlite3.Connection", before: Row, after: Row, by: str) -> None:
     """Who has the task now comes first, before anyone is woken or anything hears of the move: what follows a new
-    owner, its private default among it (task_effects.owner_moved). Nobody is made a reader: a move that would need
-    one is held first (`shut_out`). The caller reads the task again after."""
+    owner, its private default among it (task_effects.owner_moved). The move checks reader access before changing
+    owners. The caller reads the task again after."""
     task_effects.owner_moved(conn, before, after, by)
 
 
@@ -2350,6 +2704,19 @@ def _sets_assignee(conn: "sqlite3.Connection", row: Row) -> bool:
     return first is not None and first["id"] == here.get("id")
 
 
+def replaces_rejected_assignee(conn: "sqlite3.Connection", row: Row, owner: str | None) -> bool:
+    """An eligible bot can take the saved assignment in an assignee-held stage, even when it already holds the stage."""
+    assignee = row.get("assignee_id")
+    if row.get("status") != "open" or not assignee or owner == assignee or not is_bot(owner):
+        return False
+    here: Row = row.get("stage") or stage(conn, str(row["stage_id"])) or {}
+    return (
+        here.get("owner") == "assignee"
+        and bool(_intake_team_block(conn, row, assignee))
+        and not _intake_team_block(conn, row, owner)
+    )
+
+
 def reassign(
     conn: "sqlite3.Connection",
     task_id: str,
@@ -2359,32 +2726,46 @@ def reassign(
     seen_version: int | str | None = None,
     *,
     set_anyway: bool = False,
+    assignee_from: str | None = None,
+    mover: bool | None = None,
 ) -> Row:
     """Change who owns the task for this visit. Same writer, so it is logged and raises the version. It resets the
     tries, drops the old owner's queued wakes for the task (a bot that still has a turn, named on an OK, keeps its
-    own) and wakes the new owner when the turn is theirs. In a stage owned by "the task's assignee", the assignee
-    changes with it in the pipeline's first stage, or while the task has none; later, the new owner holds this visit
-    only and the assignee (Product's feature owner) holds the stages after it."""
+    own) and wakes the new owner when the turn is theirs. In a stage owned by "the task's assignee", a reassignment
+    changes the assignee in the first work stage, fills a missing assignee, or replaces an assignee rejected at intake
+    with an eligible bot. Other handoffs there last for the visit. `assignee_from`: an assignee that is this one changes
+    with the owner in any stage (an archived bot hands over all its work, backend/task_handover.py)."""
     H = _h()
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
     check_version(conn, by, row, seen_version)
-    if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
+    row = reopen_for_write(conn, row, by)
     from . import paid_renders
 
     held_by = paid_renders.holder(conn, task_id)  # who its paid shots wait on, compared once the change is marked
     owner = owner or None
-    if owner == row.get("owner_id"):
+    repairs_assignee = replaces_rejected_assignee(conn, row, owner)
+    if owner == row.get("owner_id") and not repairs_assignee:
         return row
     _may_name(conn, by, owner, task_id)
     overturned = _owner_rule(conn, row, owner, by, set_anyway)
     ts = H.now()
     fields: Row = {"owner_id": owner, "version": int(row.get("version") or 0) + 1, "updated_at": ts}
     pick = stage_pick.config(row["stage"])
-    if (pick and pick.owns_task) or (row["stage"].get("owner") == "assignee" and _sets_assignee(conn, row)):
+    if (
+        repairs_assignee
+        or (pick and pick.owns_task)
+        or (row["stage"].get("owner") == "assignee" and _sets_assignee(conn, row))
+    ):
         fields["assignee_id"] = owner
+    elif assignee_from and row.get("assignee_id") == assignee_from:
+        fields["assignee_id"] = owner
+    if owner and is_bot(owner) and H.task_private(conn, row):
+        H.refuse_shared_assistant(conn, by, owner, task=task_id)
+        shared = add_assignment_reader(conn, by, row, owner, mover)
+        if not shared and not names(row["stage"], owner) and (held := not_shared(conn, row, owner)):
+            _refuse(conn, by, "task_not_shared", told(conn, by, row, held), task_id)
     _write(conn, task_id, **fields)
     if pick:
         # Whoever has it now holds this stage: a task back here goes to them, and it no longer waits for a pick.
@@ -2415,6 +2796,19 @@ def reassign(
             wake_key=f"{task_id}:{moved['visit']['id']}:owner:v{moved['version']}",
         )
     return moved
+
+
+def hand_assignee(conn: "sqlite3.Connection", task_id: str, was: str, to: str, by: str, why: str) -> Row | None:
+    """Make `to` who the task is for in place of `was`, leaving this stage's owner as it is (an archived bot's task in
+    a stage someone else holds, backend/task_handover.py). Logged with `why` and raises the version; nobody is woken: the
+    stages it holds come later. None when the task is not open or not for `was`."""
+    row = task(conn, task_id)
+    if not row or row["status"] != "open" or row.get("assignee_id") != was:
+        return None
+    add_assignment_reader(conn, by, row, to)
+    _write(conn, task_id, assignee_id=to, version=int(row.get("version") or 0) + 1, updated_at=_h().now())
+    _event(conn, task_id, by, "assignee_id", was, to, why)
+    return _task(conn, task_id)
 
 
 PROGRESS_SQL = (
@@ -2482,9 +2876,7 @@ def person_spoke(conn: "sqlite3.Connection", task_id: str, by: str) -> None:
 
 
 def try_again(conn: "sqlite3.Connection", task_id: str, by: str, why: str | None = None) -> Row:
-    """Try again: wake whoever has the turn on the task once more, as a change. Only a person tries again, in their own
-    session (H.by_own_hand): a bot, or the Assistant or Agent Ops acting for a person, that could could keep a task
-    going round for ever."""
+    """Wake whoever has the turn once more, as a change. A person or Agent Ops acting for them can try again."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2497,12 +2889,12 @@ def try_again(conn: "sqlite3.Connection", task_id: str, by: str, why: str | None
             "Try again needs a person. You can reassign it, ask a person, snooze it or close it.",
             task_id,
         )
-    if not H.by_own_hand(by):
+    if H.VIA.get() not in (None, "", "botops"):
         _refuse(
             conn,
             by,
             "task_needs_person",
-            "Try again is the person's own, in Tico: the Assistant, Agent Ops and tokens can't. Ask them to press it.",
+            "Try again needs a person or Agent Ops acting for them.",
             task_id,
         )
     if row["status"] != "open":
@@ -2570,6 +2962,7 @@ def on_delete(conn: "sqlite3.Connection", task_ids: Sequence[str], by: str) -> i
         ids,
     )
     conn.execute(f"DELETE FROM answers WHERE visit_id IN ({every})", ids)
+    conn.execute(f"DELETE FROM requirement_pages WHERE visit_id IN ({every})", ids)  # the pages pinned on its visits
     conn.execute(f"DELETE FROM requirements WHERE visit_id IN ({every})", ids)
     conn.execute(f"DELETE FROM snoozes WHERE task_id IN ({marks})", ids)
     conn.execute(f"UPDATE task_wait_spans SET closed_at=? WHERE closed_at IS NULL AND task_id IN ({marks})", (ts, *ids))
@@ -2669,7 +3062,7 @@ def _restore_stage(conn: "sqlite3.Connection", by: str, row: Row, work: Sequence
     for stage in (saved, first):
         if not stage or (stage is saved and stage is not first and not has_room(conn, stage)):
             continue
-        out = shut_out(conn, row, stage, owner_for(stage, row.get("assignee_id")))
+        out = shut_out(conn, row, stage, owner_for(stage, row.get("assignee_id")), by=None)
         if not out:
             return stage
         held = held or out
@@ -2786,9 +3179,9 @@ def snooze(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
-    check_version(conn, by, row, seen_version)
     if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
+        check_version(conn, by, row, seen_version)
+    row = reopen_for_write(conn, row, by)
     if customer_wait:
         why = why or "Waiting for a customer reply"
     _need_why(conn, by, why, "snooze it", task_id)
@@ -2855,7 +3248,10 @@ def _snooze_limited(conn: "sqlite3.Connection", row: Row) -> str:
     from . import limits
 
     full = limits.over(conn, f"task:{row['id']}", SNOOZE_LIMIT, at=limits.clock_ms())
-    return f"This task was snoozed too often: {limits.Limited('', 0, tuple(full)).words()}. {BLOCKED}" if full else ""
+    if not full:
+        return ""
+    limited = limits.Limited("", max(o.readmit_at for o in full), tuple(full))
+    return f"This task was snoozed too often: {limited.words()}. {BLOCKED}"
 
 
 def _refuse_over(conn: "sqlite3.Connection", by: str, row: Row, over: str) -> None:
@@ -2899,7 +3295,10 @@ def snooze_limit(row: Row, until: str | None, ts: str) -> str:
         return ""
     start, end = _h().parse_ts(ts), _h().parse_ts(until)
     if start and end and (end - start).total_seconds() > BOT_SNOOZE_DAYS * 86_400:
-        return f"A bot snoozes a task for {BOT_SNOOZE_DAYS} days at most. {BLOCKED}"
+        return (
+            f"A bot snoozes a task for {BOT_SNOOZE_DAYS} days at most. "
+            f"For a reminder further out, add it to the calendar instead. {BLOCKED}"
+        )
     return ""
 
 
@@ -3011,22 +3410,37 @@ _RELEASE_WAITS = (
 
 def end_release_snoozes(conn: "sqlite3.Connection", running: str, repo: str) -> list[str]:
     """This server runs another release (`running`, of `repo`, read at start-up): a bot's snooze ends in a stage that
-    checks the release production runs, on a task whose work is in `repo`, and whoever has the turn is woken once
-    with the release, instead of sleeping to the clock time it guessed. A person's snooze stays. The first start that
-    sees no earlier release only records it. Returns the tasks whose snooze ended."""
+    checks the release production runs, on a task whose work is in `repo`, when this release brings it something new
+    (`_release_news`: the first release production runs that holds a merge of its work), and whoever has the turn is
+    woken once with the release and those PRs, instead of sleeping to the clock time it guessed. When Tico cannot tell
+    yet which release holds a merge, it ends too, as it always did. A release with nothing new for the task leaves the
+    snooze to its date: no row, no wake (Dec 8: six releases in a day woke a task that waited for a sign-up). A
+    person's snooze stays. The first start that sees no earlier release only records it. Returns the tasks whose snooze
+    ended."""
     found = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (RELEASE_SEEN,)).fetchone()
     conn.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (RELEASE_SEEN, running))
     if not found or found[0] == running or not repo:
         return []
     ended: list[str] = []
     for (task_id,) in conn.execute(_RELEASE_WAITS, (repo,)).fetchall():
+        news, skipped, unknown = _release_news(conn, str(task_id), running, str(found[0]), repo)
+        if not (news or unknown):
+            continue  # nothing of its work is new in this release: the snooze keeps its date
         snoozed: Row = (task(conn, task_id) or {}).get("snooze") or {}
         why = str(snoozed.get("why") or "")
         # The release's own wake below says why: the end itself wakes nobody.
         out = unsnooze(conn, task_id, SYSTEM, f"Production runs {running} now", consequence="release")
         target, _ = _turn_of(conn, out)
         if target:
-            lead = f"Production runs {running} now (it ran {found[0]}). Your snooze ended: {why}".rstrip(": ")
+            if news:
+                prs = f"PRs {', '.join(news[:-1])} and {news[-1]}" if len(news) > 1 else f"PR {news[0]}"
+                if skipped:  # a release production never ran held it first
+                    said = f"Production runs {running} now (it ran {found[0]}), the first it runs with {prs}."
+                else:
+                    said = f"Production runs {running} now, the first release with {prs}."
+            else:
+                said = f"Production runs {running} now (it ran {found[0]})."
+            lead = f"{said} Your snooze ended: {why}".rstrip(": ")
             task_wakes.add(
                 conn,
                 out,
@@ -3037,6 +3451,45 @@ def end_release_snoozes(conn: "sqlite3.Connection", running: str, repo: str) -> 
             )
         ended.append(str(task_id))
     return ended
+
+
+def _release_news(
+    conn: "sqlite3.Connection", task_id: str, running: str, before: str, repo: str
+) -> tuple[list[str], bool, bool]:
+    """What release `running` of `repo` brings a task that production did not run in `before`: (news, skipped,
+    unknown). `news`: the numbers of the merged PRs of its work (its own, and those of the tasks it filed) whose first
+    holding release (release_of, pre-releases counted, as task_depends.in_production reads it) is newer than `before`
+    and no newer than `running`. `skipped`: one of them was first held by a release between the two, which production
+    never ran, so `running` is the first release production runs with it, not the first release with it. `unknown`:
+    Tico cannot tell for some merge (in no saved release, and `running`'s saved history not read for it), or a version
+    is not a semantic one. Work still open, already in `before`, or read as in no release up to `running` is in none."""
+    from . import releases
+    from .item_sources import github as G
+
+    GS: Any = G
+    RL: Any = releases  # untyped module
+    have, had = RL.parse(running), RL.parse(before)
+    if not (have and had):
+        return [], False, True
+    listed = GS.releases(conn, repo, prereleases=True)  # github_releases.repo is COLLATE NOCASE
+    current = [r for r in listed if RL.parse(r["tag"]) == have]
+    filed = [str(r[0]) for r in conn.execute("SELECT to_task_id FROM links WHERE from_task_id=?", (task_id,))]
+    news: list[str] = []
+    skipped = unknown = False
+    for one in [task_id, *filed]:
+        for wait in GS.release_reads(conn, one):
+            if str(wait["repo"]).lower() != repo.lower():
+                continue  # another product's code: this server's release never holds it
+            held = GS.holds(conn, str(wait["sha"]))
+            release = GS.holding(listed, held)
+            tag = RL.parse(release["tag"]) if release else None
+            if tag and tag <= have:
+                if tag > had and str(wait["number"]) not in news:
+                    news.append(str(wait["number"]))
+                    skipped = skipped or tag < have
+            elif not current or held.get(str(current[0]["id"])) is None:
+                unknown = True  # the release production runs is not read for this merge: it may hold it
+    return news, skipped, unknown
 
 
 # ----------------------------------------------------------------------------- a requirement on one task
@@ -3054,8 +3507,8 @@ def add_requirement(
     ends_with_task: bool = False,
 ) -> Row:
     """Add an OK from a named person to this task, for this visit (C30). A question is refused: it is a comment that
-    @mentions the person; a bot's OK not bound to an action shows what it approves (a page, a file or a web
-    address). `ends_with_task`: an OK a feature asks
+    @mentions the person. An OK may include a page, a file or a web address.
+    `ends_with_task`: an OK a feature asks
     about the task's own work (backend/person_asks.py), taken back once nothing else holds the task (`advance`), so it
     never holds it alone. The task does not leave the stage until it is answered, withdrawn or pushed past. A bot has
     one open per task: asking again replaces it (C15, `_replace_open`), except an OK bound to an action, which stands
@@ -3063,9 +3516,9 @@ def add_requirement(
     row = task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
-    check_version(conn, by, row, seen_version)
     if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
+        check_version(conn, by, row, seen_version)
+    row = reopen_for_write(conn, row, by)
     if kind == "answer":
         # A question is a comment that @mentions the person, not an ask the task waits on.
         _refuse(conn, by, "task_requirement", QUESTION_INSTEAD, task_id)
@@ -3081,17 +3534,19 @@ def add_requirement(
         _refuse(conn, by, "task_requirement", "An OK is asked of a person", task_id)
     if is_bot(by) and not for_action:
         page = people_page(conn, row, shows)
-        if page and page in R.APPROVED:
-            # A stage's approval is asked by Tico when the bot writes the document, never by the bot.
-            hint = R.DOCUMENT_OK_HINT.format(document=page)
-            _refuse(conn, by, "task_requirement", f"This stage asks a person to approve the {page}. {hint}", task_id)
         if page:
-            _refuse(conn, by, "task_requirement", f"{page} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
-    if not for_action:
-        if is_bot(by) and not shows_a_file(conn, by, shows):
-            # A bot's OK that is not bound to an action approves something it shows: a page or a file it may read. A
-            # bare "OK?", or one that shows only a link, is a question.
-            _refuse(conn, by, "task_requirement", OK_SHOWS, task_id)
+            page_name, is_document = page
+            if is_document:
+                # A stage's approval is asked by Tico when the bot writes the document, never by the bot.
+                hint = R.DOCUMENT_OK_HINT.format(document=page_name)
+                _refuse(
+                    conn,
+                    by,
+                    "task_requirement",
+                    f"This stage asks a person to approve the {page_name}. {hint}",
+                    task_id,
+                )
+            _refuse(conn, by, "task_requirement", f"{page_name} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
     _may_name(conn, by, person, task_id)
     unshared = not_shared(conn, row, str(person))
     if unshared:
@@ -3153,11 +3608,11 @@ def _write_ask(
     return out
 
 
-def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> str | None:
-    """The name of the stage's people-only page requirement a bot's OK would duplicate, or None: an OK that shows that
-    page or shows nothing, while the stage has one; any OK at all while the stage names a document for a person to
-    approve (its name, task_requirements.APPROVED). A person OKs that page already, every version, so the bot's OK adds a
-    second one and nothing passes on it."""
+def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> tuple[str, bool] | None:
+    """The (name, is_document) of the stage's people-only page requirement a bot's OK would duplicate, or None: an OK
+    that shows that page or shows nothing, while the stage has one; any OK at all while the stage names a document for
+    a person to approve. A person OKs that page already, every version, so the bot's OK adds a second one and nothing
+    passes on it."""
     from . import task_pages as P
 
     refs = [str(ref) for ref in cast("list[object]", shows)] if isinstance(shows, list) else []
@@ -3167,54 +3622,20 @@ def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> str | No
             continue
         document = R.document_of(requirement)
         if document:
-            return document
+            return (document, True)
         if not R.people_only(requirement):
             continue
         attached = P.current(conn, row["visit"]["id"], requirement["id"])
         named = bool(attached) and any(str(attached["file_id"]) in ref for ref in refs)
         if named or not refs:
-            return R.name_of(requirement)
+            return (R.name_of(requirement), False)
     return None
 
 
-# What a question is now, and what a bot's unbound OK needs (`add_requirement`).
 QUESTION_INSTEAD = (
     'A question is a comment: tico task comment <id> "@<person> <question>" reaches them in their Inbox, and their '
     "reply reaches you. File a sub-task for work that blocks you: tico task file --parent <id> \"<title>\"."
 )
-OK_SHOWS = (
-    "An OK approves what it shows: add --show page:<id> or file:<id>@<version>. "
-    'For anything else, ask in a comment: tico task comment <id> "@<person> <question>".'
-)
-
-
-# What a bot's OK may approve (`shows_a_file`): a page, at a version or its current one, or a file at a version.
-SHOWN = re.compile(r"page:(?P<page>[^@\s]+)(?:@(?P<at>[0-9]+))?|file:(?P<file>[^@\s]+)@(?P<version>[0-9]+)")
-
-
-def shows_a_file(conn: "sqlite3.Connection", by: str, shows: object) -> bool:
-    """Whether what an OK shows names at least one page (`page:<id>`, `page:<id>@<version>`) or file version
-    (`file:<id>@<version>`) that is there and that `by` may read: its page audience, and the task it lives on. A link or
-    any other text approves nothing Tico holds."""
-    from . import task_privacy as _privacy
-
-    H, privacy = _h(), cast(Any, _privacy)
-    for ref in cast("list[object]", shows) if isinstance(shows, list) else [shows] if shows else []:
-        found = SHOWN.fullmatch(str(ref).strip())
-        if not found:
-            continue
-        fid = found["page"] or found["file"]
-        row = conn.execute("SELECT task_id, current_version, archived FROM bot_files WHERE id=?", (fid,)).fetchone()
-        if not row or row["archived"]:
-            continue
-        number = int(found["at"] or found["version"] or row["current_version"] or 0)
-        if not conn.execute("SELECT 1 FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone():
-            continue
-        if row["task_id"] and not H.task_private_readable(conn, by, H.task(conn, row["task_id"])):
-            continue
-        if privacy.page_content_readable(conn, by, [f"page:{fid}"]):
-            return True
-    return False
 
 
 def _replace_open(conn: "sqlite3.Connection", task_id: str, visit_id: str, by: str, ts: str) -> None:

@@ -345,6 +345,24 @@ def test_a_company_file_is_refused_before_anything_is_made(ready):
     assert not (ready.root / "companies" / "boatyard").exists()
 
 
+def test_a_brief_is_checked_then_staged_for_the_server_to_keep(ready):
+    """--brief: refused whole before anything is made when it is not a valid brief; valid, it waits in the company's
+    data folder (the server's, 0600) in its canonical text for the server's first start (backend/setup_brief_apply.py)."""
+    brief = json.loads((Path(__file__).parents[2] / "backend" / "tests" / "fixtures" / "setup_brief.json").read_text())
+    bad = ready.tmp / "bad-brief.json"
+    bad.write_text(json.dumps({**brief, "extra": 1}))
+    answer = ready(*add_args(ready, "boatyard", "--brief", str(bad)))
+    assert answer["error"] == "bad_brief" and "extra" in answer["detail"], answer
+    assert not (ready.root / "companies" / "boatyard").exists()
+    good = ready.tmp / "brief.json"
+    good.write_text(json.dumps({**brief, "goal": "  Double wholesale  "}))
+    assert ready(*add_args(ready, "boatyard", "--brief", str(good)))["ok"]
+    staged = ready.root / "companies" / "boatyard" / "data" / cell.BRIEF_NAME
+    assert json.loads(staged.read_text())["goal"] == "Double wholesale"
+    assert stat.S_IMODE(staged.stat().st_mode) == 0o600
+    assert (str(staged), cell.SERVER_UID, cell.SERVER_UID) in ready.system.chowns
+
+
 # --- ports and networks ---------------------------------------------------------------------------------------
 
 
@@ -1011,6 +1029,45 @@ def test_a_rollback_never_replaces_the_database_under_a_running_server(ready, st
     assert (d / "data" / "hub.sqlite").read_text() == "db v2"  # untouched while it may still run
 
 
+@pytest.mark.parametrize("copy", ["interrupted", "whole", "no room for both"])
+def test_a_rollback_swaps_the_database_in_whole_and_drops_litestreams_record(ready, copy, monkeypatch):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    (d / "data" / ".hub.sqlite-litestream").mkdir()  # Litestream's record of the database it follows
+    (ready.tmp / "host-file").write_text("root's file")
+    (d / "data" / ".hub.sqlite.restoring").symlink_to(ready.tmp / "host-file")  # left by the server
+    migrate_then_fail(ready)
+    real_copyfileobj = shutil.copyfileobj
+
+    def copyfileobj(src, dst, *a, **kw):
+        if "/snapshots/" in str(getattr(src, "name", "")) and copy == "interrupted":
+            dst.write(b"db")  # half written, then the disk fills
+            raise OSError(28, "No space left on device")
+        return real_copyfileobj(src, dst, *a, **kw)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copyfileobj)
+    inner = ready.system.run
+
+    def run(argv, **kw):
+        if copy == "no room for both" and "up" in argv and "--project-name" in argv:
+            if envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v2.0.0":
+                ready.system.free = 1000  # the migration took the room: the rollback copies in place
+        return inner(argv, **kw)
+
+    ready.system.run = run
+    answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
+    assert not list((d / "data").glob("*.restoring"))
+    assert (ready.tmp / "host-file").read_text() == "root's file"
+    if copy == "interrupted":
+        assert answer["error"] == "rollback_failed" and "No space left" in answer["detail"]
+        assert (d / "data" / "hub.sqlite").read_text() == "db v2"  # the migrated database, whole
+    else:
+        assert answer["error"] == "update_failed" and answer["version"] == "v1.2.3"
+        assert (d / "data" / "hub.sqlite").read_text() == "db v1"
+        assert not (d / "data" / ".hub.sqlite-litestream").exists()
+
+
 @pytest.mark.parametrize("old_up", ["fails", "unhealthy"])
 def test_a_rollback_says_when_the_old_release_does_not_come_back(ready, old_up):
     ready(*add_args(ready))
@@ -1048,25 +1105,247 @@ def test_add_with_another_release_points_to_update(ready):
 
 
 @pytest.mark.parametrize("step", ["stop", "snapshot"])
-def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, monkeypatch, step):
+def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, step, monkeypatch):
     ready(*add_args(ready))
     d = ready.root / "companies" / "boatyard"
     (d / "data" / "hub.sqlite").write_text("db v1")
     env_before = (d / ".env").read_text()
+    calls_before = len(ready.system.calls)
     if step == "stop":
         ready.system.fail["stop server"] = Result(1, "", "daemon busy")
-    else:
+    else:  # the online copy and then the stopped server's copy both fail
+        ready.system.fail["exec -T server"] = Result(137, "", "")
 
-        def full(*a, **k):
+        def copy2(*a, **kw):
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(cell.shutil, "copy2", full)
+        monkeypatch.setattr(shutil, "copy2", copy2)
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0")
     assert answer["error"] == f"{step}_failed" and "still on v1.2.3" in answer["detail"]
     assert answer["version"] == "v1.2.3" and (d / ".env").read_text() == env_before
     assert record(ready)["version"] == "v1.2.3" and "pending" not in record(ready)
     assert ready.system.calls[-1][-3:] == ["up", "-d", "--remove-orphans"]
+    assert any("stop" in c for c in ready.system.calls[calls_before:])
     assert not (d / "snapshots").exists() or not any((d / "snapshots").iterdir())
+
+
+def _old_snapshots(d, n=cell.SNAPSHOTS_KEPT):
+    names = [f"2026121{i}T000000Z-v1.2.{i}" for i in range(n)]
+    for name in names:
+        (d / "snapshots" / name).mkdir(parents=True)
+        (d / "snapshots" / name / "hub.sqlite").write_text("old")
+    return names
+
+
+def test_an_online_snapshot_killed_by_the_memory_limit_falls_back_to_the_stopped_copy(ready):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    old = _old_snapshots(d)
+    ready.system.fail["exec -T server"] = Result(137, "", "")  # OOM-killed inside the server's cgroup
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
+    assert answer["ok"] and answer["version"] == "v1.3.0" and "exit 137" in answer["online_snapshot_failed"]
+    (snap,) = {p.name for p in (d / "snapshots").iterdir()} - set(old)
+    assert (d / "snapshots" / snap / "hub.sqlite").read_text() == "db v1"
+    assert sorted(p.name for p in (d / "snapshots").iterdir()) == sorted([*old[1:], snap])  # pruned after the copy
+
+
+def test_an_online_snapshot_that_runs_out_of_time_changes_nothing(ready):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    n = len(ready.system.calls)
+    ready.system.fail["exec -T server"] = Result(124, "", "docker: timed out after 300s")
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
+    assert answer["error"] == "snapshot_failed" and "still on v1.2.3" in answer["detail"]
+    assert not any("stop" in c for c in ready.system.calls[n:])  # the copy would take as long, with the server down
+
+
+def test_a_rollback_restores_a_snapshot_whose_commits_are_in_its_wal(ready):
+    import sqlite3
+
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    db = d / "data" / "hub.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)  # as the server leaves it (hubdb)
+    conn.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO items VALUES(1, 'in the wal')")
+    conn.commit()
+    conn.close()
+    assert (d / "data" / "hub.sqlite-wal").stat().st_size > 0
+    ready.system.fail["exec -T server"] = Result(137, "", "")  # the stopped server's copy: database and WAL
+    ready.system.health["boatyard.tico.team"] = 503
+    real = ready.system.run
+
+    def run(argv, **kw):
+        if "up" in argv and "--project-name" in argv:
+            if envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v2.0.0":
+                c = sqlite3.connect(db)
+                c.execute("INSERT INTO items VALUES(2, 'migrated')")
+                c.commit()
+                c.close()
+            else:
+                ready.system.health.clear()
+        return real(argv, **kw)
+
+    ready.system.run = run
+    answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
+    assert answer["error"] == "update_failed" and answer["version"] == "v1.2.3"
+    restored = sqlite3.connect(db)
+    assert restored.execute("SELECT id, name FROM items").fetchall() == [(1, "in the wal")]
+    restored.close()
+
+
+def test_a_failed_snapshot_keeps_the_snapshots_there_were(ready, monkeypatch):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    old = _old_snapshots(d)
+    ready.system.fail["exec -T server"] = Result(137, "", "")
+
+    def copy2(*a, **kw):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
+    assert answer["error"] == "snapshot_failed" and "still on v1.2.3" in answer["detail"]
+    assert sorted(p.name for p in (d / "snapshots").iterdir()) == old
+
+
+def test_the_online_snapshot_timeout_counts_the_wal(ready):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    with open(d / "data" / "hub.sqlite-wal", "wb") as f:
+        f.truncate(10 << 30)  # sparse: 10 GB of WAL beside a tiny database
+    timeouts = []
+    inner = ready.system.run
+
+    def run(argv, **kw):
+        if "exec" in argv:
+            timeouts.append(kw.get("timeout"))
+        return inner(argv, **kw)
+
+    ready.system.run = run
+    assert ready("update", "--company", "boatyard", "--version", "v1.3.0")["ok"]
+    assert len(timeouts) == 1 and timeouts[0] >= 10 * cell.SNAPSHOT_SECONDS_PER_GB
+
+
+def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(ready):
+    import sqlite3
+
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    db_path = d / "data" / "hub.sqlite"
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO items VALUES(1, 'before-upgrade')")
+    conn.commit()
+    conn.close()
+
+    calls_before = len(ready.system.calls)
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0", "--json")
+    assert answer["ok"] and answer["version"] == "v1.3.0"
+    new_calls = ready.system.calls[calls_before:]
+    exec_idx = next(i for i, c in enumerate(new_calls) if "exec" in c and "-T" in c)
+    stop_idx = next(i for i, c in enumerate(new_calls) if "stop" in c)
+    assert exec_idx < stop_idx, "online snapshot must complete before stopping the server"
+    # Verify the online snapshot is a clean standalone SQLite file (no stale -wal/-shm copied).
+    (snap_dir,) = list((d / "snapshots").iterdir())
+    assert sorted(p.name for p in snap_dir.iterdir()) == ["hub.sqlite"]
+    snap_conn = sqlite3.connect(snap_dir / "hub.sqlite")
+    assert snap_conn.execute("SELECT id, name FROM items").fetchall() == [(1, "before-upgrade")]
+    snap_conn.close()
+
+    # Failed upgrade mutates the WAL DB, then rollback restores the clean online snapshot without stale WAL sidecars.
+    ready.system.health["boatyard.tico.team"] = 503
+    real_run = ready.system.run
+
+    def migrating(argv, **kw):
+        if "up" in argv and "--project-name" in argv:
+            env = envfile.parse((d / ".env").read_text())
+            if env["TICO_TAG"] == "v2.0.0":
+                c = sqlite3.connect(db_path)
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("INSERT INTO items VALUES(2, 'bad-migration')")
+                c.commit()
+                c.close()
+            else:
+                ready.system.health.clear()
+        return real_run(argv, **kw)
+
+    ready.system.run = migrating
+    failed = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
+    assert failed["ok"] is False and failed["error"] == "update_failed" and failed["version"] == "v1.3.0"
+    restored = sqlite3.connect(db_path)
+    assert restored.execute("SELECT id, name FROM items").fetchall() == [(1, "before-upgrade")]
+    restored.close()
+    assert not (d / "data" / "hub.sqlite-wal").exists() or (d / "data" / "hub.sqlite-wal").stat().st_size == 0
+
+
+def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(tmp_path):
+    """Run cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL SQLite DB, a page at a time, while a writer never stops
+    committing: the copy keeps to the snapshot it began with, so it does not start over at each commit."""
+    import sqlite3
+    import threading
+
+    db = tmp_path / "hub.sqlite"
+    part = tmp_path / ".snapshot-test.sqlite.part"
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, val TEXT)")
+    conn.executemany("INSERT INTO log VALUES(?, ?)", [(i, f"row-{i}" * 40) for i in range(500)])
+    conn.commit()
+    conn.close()
+
+    stop = threading.Event()
+    writes = []
+
+    def writer():
+        w = sqlite3.connect(db, timeout=30)
+        i = 500
+        while not stop.is_set():
+            w.execute("INSERT INTO log VALUES(?, ?)", (i, f"concurrent-{i}"))
+            w.commit()
+            writes.append(i)
+            i += 1
+        w.close()
+
+    t = threading.Thread(target=writer)
+    t.start()
+    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db))).replace("16 << 20", "4096")
+    try:
+        res = subprocess.run(
+            [sys.executable, "-c", script, str(part), "20"], capture_output=True, text=True, timeout=30
+        )
+    finally:
+        stop.set()
+        t.join(5)
+    assert res.returncode == 0, res.stderr
+    assert part.is_file()
+    check = sqlite3.connect(part)
+    assert check.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    count = check.execute("SELECT count(*) FROM log").fetchone()[0]
+    pages = check.execute("PRAGMA page_count").fetchone()[0]
+    check.close()
+    assert pages > 20 and 500 <= count <= 500 + len(writes)
+
+
+def test_a_snapshot_that_runs_out_of_memory_is_not_kept(tmp_path):
+    import sqlite3
+
+    db, part = tmp_path / "hub.sqlite", tmp_path / ".snapshot-test.sqlite.part"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE log(id INTEGER PRIMARY KEY)")
+    conn.close()
+    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
+    script = script.replace("os.fsync(fd)", "raise MemoryError")
+    res = subprocess.run([sys.executable, "-c", script, str(part), "20"], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 1 and "MemoryError" in res.stderr
+    assert not part.exists()
 
 
 def _cores(host, *names, fresh=()):
@@ -1221,10 +1500,10 @@ def test_an_own_domain_needs_the_flag(ready):
 
 
 def test_an_own_domain_company_can_be_hosted_own(ready):
-    answer = ready(*move_args(ready, "--hosted", "own", slug="tidy", domain="tidy.rocks"))
-    assert answer["ok"] and answer["url"] == "https://tidy.rocks"
-    env = envfile.parse((ready.root / "companies" / "tidy" / ".env").read_text())
-    assert env["TICO_HOSTED"] == "own" and env["TICO_DOMAIN"] == "tidy.rocks"
+    answer = ready(*move_args(ready, "--hosted", "own", slug="acme", domain="portal.acme.example"))
+    assert answer["ok"] and answer["url"] == "https://portal.acme.example"
+    env = envfile.parse((ready.root / "companies" / "acme" / ".env").read_text())
+    assert env["TICO_HOSTED"] == "own" and env["TICO_DOMAIN"] == "portal.acme.example"
     assert env["TICO_AUTH_PROXY"] == "oidc" and len(env["TICO_OWNER_LINK_HASH"]) == 64
 
 
@@ -1378,15 +1657,15 @@ def test_a_new_slug_never_ends_in_visuals(ready):
 def test_tunnel_config_lists_hosts_the_wildcard_misses_first():
     companies = [
         {"domain": "hub.tico.team", "aliases": ["runner.tico.team", "hub.ticofiles.com"]},
-        {"domain": "tidy.rocks", "aliases": ["a.b.tico.team"]},
+        {"domain": "portal.acme.example", "aliases": ["a.b.tico.team"]},
         {"domain": "boatyard.tico.team"},
     ]
     hosts = cell.tunnel_hosts("tico.team", companies)
-    assert hosts == ["a.b.tico.team", "hub.ticofiles.com", "tidy.rocks"]
+    assert hosts == ["a.b.tico.team", "hub.ticofiles.com", "portal.acme.example"]
     text = cell.tunnel_config("tico.team", hosts)
     assert (
         text.index('"hub.ticofiles.com"')
-        < text.index('"tidy.rocks"')
+        < text.index('"portal.acme.example"')
         < text.index('"*.tico.team"')
         < text.index("http_status:404")
     )
@@ -1443,8 +1722,8 @@ def test_a_tunnel_that_fails_to_restart_gets_its_old_routes_back(tunneled):
 
 
 def test_without_a_tunnel_the_routes_are_written_but_nothing_restarts(ready):
-    ready(*move_args(ready, slug="tidy", domain="tidy.rocks"))
-    assert '"tidy.rocks"' in (ready.root / "tunnel" / "cloudflared.yml").read_text()
+    ready(*move_args(ready, slug="acme", domain="portal.acme.example"))
+    assert '"portal.acme.example"' in (ready.root / "tunnel" / "cloudflared.yml").read_text()
     assert restarts(ready, 0) == 0
 
 
@@ -2829,6 +3108,16 @@ def test_set_slack_on_starts_an_isolated_gateway_beside_the_running_server(ready
     assert answer == {"ok": True, "company": "boatyard", "slack": True, "changed": True, "ready_ms": answer["ready_ms"]}
     assert record(ready)["slack"] is True and env_of(ready)["COMPOSE_PROFILES"] == "slack"
     services = services_of(ready)
+    # A slow database upgrade must have the same startup budget even when Compose
+    # waits for server health before launching the gateway.
+    probe = next(
+        line
+        for line in (ROOT / "Dockerfile").read_text().splitlines()
+        if line.startswith("HEALTHCHECK ") and "/healthz" in line
+    )
+    flags = dict(re.findall(r"--([a-z-]+)=(\d+)", probe))
+    grace = int(services["server"]["healthcheck"]["start_period"].removesuffix("s"))
+    assert grace + (int(flags["retries"]) - 1) * int(flags["interval"]) == cell.HEALTH_TIMEOUT
     assert services["server"] == server  # the server's config is the same, so `up -d` does not recreate it
     assert services["slack"] == {
         "mem_limit": cell.SLACK_MEMORY,

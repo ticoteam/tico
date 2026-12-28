@@ -1,7 +1,7 @@
 import { Link, useLocation, type LinkProps } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { Icon, type IconName } from '@/kit/Icon';
-import { isCompany } from './model';
+import { SECTIONS, sectionOf } from './model';
 
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
@@ -14,25 +14,33 @@ interface Mode {
   to: string;
   on: (path: string) => boolean;
 }
-/* The rail's modes after the Assistant's threads (tico/threads Dock draws the Inbox and the Assistant above); Team is a
-   section of its own under them (Team.tsx RailTeam). */
+/* The rail's modes after the Assistant's threads (tico/threads Dock draws the Inbox and the Assistant above): Tasks,
+   then the sections (model.ts SECTIONS), each lit on every page of its own. Team is a section of its own under them (Team.tsx RailTeam). */
 const MODES: Mode[] = [
-  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/roadmap', '/tags', '/needs-you'].some((b) => under(b)(p)) },
-  { id: 'company', label: 'Company', icon: 'company', to: '/company', on: isCompany },
+  { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/tags', '/needs-you'].some((b) => under(b)(p)) },
+  ...SECTIONS.map((s) => ({
+    id: s.id,
+    label: s.label,
+    icon: s.icon,
+    to: s.to,
+    on: (p: string) => sectionOf(p)?.id === s.id,
+  })),
 ];
 
 export interface DeskRailProps {
   can?: (page: string) => boolean;
   counts?: { support?: number };
   onHelp?: () => void;
+  /** Tico support's popover is open: Help shows it pressed, and a press closes it */
+  helpOpen?: boolean;
   /** over Help: the offline bar, or the newer desktop app */
   note?: ReactNode;
   /** under the modes: the Team section (RailTeam), which takes the room left above Help */
   team?: ReactNode;
 }
 
-/** The rail's lower half: Tasks and Company, each a full-width page of its own, the Team section, and Help at the foot. */
-export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team }: DeskRailProps) {
+/** The rail's lower half: Tasks and the sections, each a full-width page of its own, the Team section, and Help at the foot. */
+export function DeskRail({ can = () => true, counts: c = {}, onHelp, helpOpen = false, note, team }: DeskRailProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
   return (
     <>
@@ -40,7 +48,15 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team 
         {MODES.filter((m) => can(m.id)).map((m) => {
           const on = m.on(path);
           return (
-            <Link key={m.id} className={on ? 'desk-mode is-on' : 'desk-mode'} to={to(m.to)} aria-current={on ? 'page' : undefined} data-target={`nav:${m.id}`}>
+            <Link
+              key={m.id}
+              className={on ? 'desk-mode is-on' : 'desk-mode'}
+              to={to(m.to)}
+              aria-current={on ? 'page' : undefined}
+              // lit by its section alone: the router would mark Company on Automations' /company/routines too
+              activeOptions={{ exact: true }}
+              data-target={`nav:${m.id}`}
+            >
               <Icon name={m.icon} />
               <span className="desk-mode-l">{m.label}</span>
             </Link>
@@ -51,10 +67,16 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, note, team 
       <span className="grow" />
       {note}
       {onHelp && (
-        <button type="button" className="desk-mode" aria-label={c.support ? `Tico support, ${c.support} unread` : 'Tico support'} onClick={onHelp}>
+        <button
+          type="button"
+          className={helpOpen ? 'desk-mode is-on' : 'desk-mode'}
+          aria-label={c.support ? `Tico support, ${c.support} unread` : 'Tico support'}
+          aria-expanded={helpOpen}
+          onClick={onHelp}
+        >
           <Icon name="help" />
           <span className="desk-mode-l">Help</span>
-          {c.support ? <span className="desk-n is-quiet">{c.support}</span> : null}
+          {c.support ? <span className="nav-n is-quiet">{c.support}</span> : null}
         </button>
       )}
     </>

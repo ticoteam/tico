@@ -2,9 +2,10 @@
 // (`npm run build`, into build/web) against the ceilings in bundle-budget.json. Run: `npm run check:bundle`.
 //
 // The first load is index.html's own scripts, module preloads and stylesheets, plus everything its entry imports
-// statically, as the Vite manifest (build/web/.vite/manifest.json) lists it: vite.config.ts keeps only the entry's
-// direct imports as preloads, and the browser finds the next level as those arrive, so index.html alone undercounts.
-// A dynamic import() is a later load and is not counted. A library the first load must never carry (a Markdown
+// statically, as the Vite manifest (build/web/.vite/manifest.json) lists it, so a static import index.html does not
+// preload is counted too. A dynamic import() is a later load and is not counted. `jsFiles` caps how many JS files the
+// first load is: vite.config.ts gathers it into a few chunks, and each file more is another request, or another round
+// trip when the browser finds it only after another arrives. A library the first load must never carry (a Markdown
 // parser, a call client, a PDF reader) is named in `forbidden`: by its chunk's file name, by its module path in the
 // manifest, or by a string of its own that survives minification, for when it is folded into a shared chunk.
 //
@@ -127,6 +128,8 @@ export function checkBudget(dir, budget) {
         failures.push({ kind: `${kind}-${key}`, message: `first-load ${kind.toUpperCase()} is ${fmt(totals[kind][key])} ${key}, over its ${fmt(cap)} ceiling` });
     }
   }
+  if (budget.jsFiles != null && totals.js.files > budget.jsFiles)
+    failures.push({ kind: 'js-files', message: `the first load is ${totals.js.files} JS files, over its ceiling of ${budget.jsFiles}` });
   if (budget.stylesheets != null && totals.stylesheetLinks > budget.stylesheets)
     failures.push({ kind: 'stylesheets', message: `index.html links ${totals.stylesheetLinks} stylesheets, over its ceiling of ${budget.stylesheets}` });
 
@@ -155,7 +158,7 @@ export function report({ rows, totals, failures }, budget) {
   const cap = (kind, key) => (budget[kind]?.[key] != null ? ` / ${fmt(budget[kind][key])}` : '');
   out.push(
     '',
-    `first-load JS:  ${totals.js.files} files, ${totals.js.raw} B raw${cap('js', 'raw')}, ${totals.js.gzip} B gzip${cap('js', 'gzip')}`,
+    `first-load JS:  ${totals.js.files} files${budget.jsFiles != null ? ` / ${budget.jsFiles}` : ''}, ${totals.js.raw} B raw${cap('js', 'raw')}, ${totals.js.gzip} B gzip${cap('js', 'gzip')}`,
     `first-load CSS: ${totals.css.files} files, ${totals.css.raw} B raw${cap('css', 'raw')}, ${totals.css.gzip} B gzip${cap('css', 'gzip')}`,
     `stylesheet links in index.html: ${totals.stylesheetLinks}${budget.stylesheets != null ? ` / ${budget.stylesheets}` : ''}`,
   );
@@ -169,7 +172,9 @@ export function report({ rows, totals, failures }, budget) {
     '',
     'How to fix: load what the first page does not need with import() at the point of use (a lazy() component, a',
     "route's lazy component, `await import('...')` in the handler), and never import a feature's exports barrel or a",
-    'heavy library from the shell. Growth the first load really needs: raise the ceiling in web/bundle-budget.json in',
+    'heavy library from the shell. Too many first-load files: a module the page loads at once that is not in the',
+    "`vendor` or `app` chunk (vite.config.ts's codeSplitting groups). Growth the first load really needs: raise the",
+    'ceiling in web/bundle-budget.json in',
     'the same pull request and say why there.',
   );
   return out.join('\n');

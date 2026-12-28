@@ -8,8 +8,6 @@ from types import SimpleNamespace
 from clients.catalog import free_slug, slug_from_name
 
 from . import access as Access
-from . import person_only as CA
-from . import strategy_bot
 from . import bot_access as BA
 from . import models as M
 from . import runner_online
@@ -107,11 +105,12 @@ class SettingsAdmin:
         self.store, self.auth, self.execution = store, auth, execution
         self.models, self.reset_sessions = models, reset_sessions
         self.settings = store.settings
+        self.first_run = None  # the app's Onboarding (backend/app.py): the Assistant's model may start its hand-off
 
     @staticmethod
     def _owner(who):
         if who.role != "owner":
-            raise Problem("forbidden", "Only the owner may change company bot settings", 403)
+            raise Problem("forbidden", "Only the owner may change company agent settings", 403)
 
     def _creator(self, c, who):
         """Who may register a bot: the owner and Admins always; a member unless their create_bots is switched
@@ -125,13 +124,13 @@ class SettingsAdmin:
         if who.role != "human" or not Access.can_create_bots(
             P.person(pid, self._roster(c)), "member", members_allowed=members_allowed
         ):
-            raise Problem("forbidden", "You may not add bots. Ask an owner or an admin to let you", 403)
+            raise Problem("forbidden", "You may not add agents. Ask an owner or an admin to let you", 403)
         limit = Access.load_access(c, self.settings)["member_bot_limit"]
         have = self.counted_bots(c, who.actor)
         if have >= limit:
             raise Problem(
                 "bot_limit",
-                f"You already have {have} active bots, the most a member may have ({limit}). "
+                f"You already have {have} active agents, the most a member may have ({limit}). "
                 "Archive one you no longer need, or ask an admin to raise the limit",
                 409,
             )
@@ -159,7 +158,7 @@ class SettingsAdmin:
             or (report and self.auth.report_manager(c, who, bot, report))
         ):
             return
-        raise Problem("forbidden", "You may change only bots you own or that report up to you", 403)
+        raise Problem("forbidden", "You may change only agents you own or that report up to you", 403)
 
     def as_report_manager(self, who, bot, scope, fn):
         """`fn(c)` run so that a change a manager bot makes to its direct report is recorded as that bot's own, with
@@ -210,7 +209,7 @@ class SettingsAdmin:
         if refused:
             raise Problem(
                 "forbidden",
-                "A bot that manages this one changes only its name and description; "
+                "An agent that manages this one changes only its name and description; "
                 + ", ".join(sorted(refused))
                 + " is for the people who manage it",
                 403,
@@ -221,7 +220,7 @@ class SettingsAdmin:
     def _config(c, bot):
         row = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
         if not row:
-            raise Problem("not_found", "Bot not found", 404)
+            raise Problem("not_found", "Agent not found", 404)
         return row
 
     # The catalog checks a model's effort and harness go through (backend/task_models.py), shared with a task's
@@ -295,14 +294,14 @@ class SettingsAdmin:
                 raise Problem("not_found", "Reports-to person was not found", 404)
             return
         if not H.bot(c, parent):
-            raise Problem("not_found", "Reports-to bot was not found", 404)
+            raise Problem("not_found", "Reports-to agent was not found", 404)
         parent_access = c.execute("SELECT access FROM bot_config WHERE bot=?", (parent,)).fetchone()
         if parent_access and BA.is_private_raw(parent_access["access"]):
-            raise Problem("private_manager", "A private bot cannot have direct reports", 422)
+            raise Problem("private_manager", "A private agent cannot have direct reports", 422)
         seen, current = {bot}, parent
         while current:
             if current in seen:
-                raise Problem("hierarchy", "A bot cannot report to itself or one of its descendants", 422)
+                raise Problem("hierarchy", "An agent cannot report to itself or one of its descendants", 422)
             seen.add(current)
             row = c.execute(
                 f"SELECT bc.reports_to,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (current,)
@@ -417,7 +416,7 @@ class SettingsAdmin:
         if not is_tico(config.get("model")):
             return
         model = models_preset.model_for_bot(c, self.settings, slug, config)
-        choice = providers.MODEL_BY_ID.get(model)
+        choice = providers.accepted(c).get(model)
         if not choice or model == config["model"]:
             return
         effort = self._effort(choice, None, config.get("reasoning_effort"))
@@ -448,7 +447,7 @@ class SettingsAdmin:
         label = (H.bot(c, manager) or {}).get("slug", manager)
         if body.template:
             raise Problem(
-                "template", "A manager bot's new report starts without a template; ask Agent Ops for one", 422
+                "template", "A manager agent's new report starts without a template; ask Agent Ops for one", 422
             )
         reports_to = (H.resolve_bot(c, body.reports_to) or {}).get("id", body.reports_to)
         if reports_to not in (None, "", manager):
@@ -458,7 +457,7 @@ class SettingsAdmin:
         if not self.auth.report_lifecycle(c, who, body.slug, "create", parent=manager):
             raise Problem(
                 "forbidden",
-                "A manager bot adds a report only by asking Agent Ops, and only while its managing is on",
+                "A manager agent adds a report only by asking Agent Ops, and only while its managing is on",
                 403,
             )
         self._report_cap(c, who, "create", f"add a report, {body.display_name},")
@@ -539,7 +538,6 @@ class SettingsAdmin:
         c.execute("RELEASE private_pipelines")
 
     def create_bot(self, c, who, body):
-        CA.gate(c, who.actor, "bots", "add a bot")
         self.validate_template(body.template)
         if body.template == H.AGENT_OPS_SLUG:  # one Agent Ops: never a second under -2
             body = body.model_copy(update={"slug": H.agent_ops_slug(c)})
@@ -561,13 +559,13 @@ class SettingsAdmin:
             return self._restore(c, who, body)
         bot_id = H.new_bot_id(body.slug)
         if existing or (bot_id != body.slug and H.bot(c, bot_id)):  # Agent Ops' slug names its first id
-            raise Problem("duplicate", "That bot slug already exists", 409)
+            raise Problem("duplicate", "That agent slug already exists", 409)
         if not privileged and (
             self.auth.system_bot(body.slug) or body.slug == "assistant" or body.template == H.AGENT_OPS_SLUG
         ):
             # The company's own bots (the Assistant, Agent Ops, the Librarian, the COO) are added by an owner or an Admin.
             raise Problem(
-                "forbidden", "That name is reserved for the company's own bots; ask an owner or an admin", 403
+                "forbidden", "That name is reserved for the company's own agents; ask an owner or an admin", 403
             )
         manager = self._default_manager(c, body)
         if not manager and not privileged and not body.reports_to and body.slug != self.settings.assistant_bot:
@@ -579,11 +577,11 @@ class SettingsAdmin:
         )
         default = providers.load(c, self.settings) if not body.model else {}
         # No model named and no Team default: the Gateway's default (General, Medium), so a bot is never refused for it.
-        choice = self.models.get(body.model or default.get("model") or gateway_tiers.default_model())
+        choice = providers.accepted(c).get(body.model or default.get("model") or gateway_tiers.default_model())
         if not choice:
             raise Problem(
                 "model",
-                "Choose a Team default in Settings > Computers"
+                "Choose a company default in Settings > Agents > Defaults"
                 if not body.model
                 else "Choose one of the supported models",
                 422,
@@ -598,7 +596,7 @@ class SettingsAdmin:
         if body.runner_id and harness in EXTERNAL_HARNESSES:
             raise Problem(
                 "harness",
-                "A bot run by an external agent has no computer; leave the "
+                "An external agent has no computer; leave the "
                 "computer unassigned and give it an agent credential after saving",
                 422,
             )
@@ -620,19 +618,21 @@ class SettingsAdmin:
             )
         else:
             if body.operator and body.operator != pid:
-                raise Problem("forbidden", "You may add bots only under your own name", 403)
+                raise Problem("forbidden", "You may add agents only under your own name", 403)
             operator = pid
             if parent and not self.auth.bot_manager(c, who, body.reports_to):
-                raise Problem("forbidden", "You may put a bot only under a bot you manage, or under yourself", 403)
+                raise Problem(
+                    "forbidden", "You may put an agent only under an agent you manage, or under yourself", 403
+                )
             if runner and not runner["accepts_member_bots"] and runner["owner_id"] != pid:
                 # A member's bot goes on their own computer, or one an admin has opened to members' bots.
                 runner, note = (
                     None,
                     (
-                        "That computer does not take bots members create, so "
+                        "That computer does not take agents members create, so "
                         + body.display_name
                         + " is registered but not placed. Ask an admin to place it, or to let that "
-                        "computer accept members' bots (Settings > Computers)"
+                        "computer accept members' agents (Settings > Computers)"
                     ),
                 )
         if not H.human(c, operator):
@@ -714,9 +714,9 @@ class SettingsAdmin:
             ),
         )
         BS.write(c, bot_id, config, now)
-        from .agent_subscriptions import seed_owner_pool
+        from .first_payer import seed_new
 
-        seed_owner_pool(c, bot_id, operator, who.actor, now)
+        seed_new(c, self.settings, self.auth, bot_id, operator, who.actor, now)
         if body.moved_from.strip():
             from .repositories import note_chosen
 
@@ -758,7 +758,7 @@ class SettingsAdmin:
                     "No computer takes "
                     + body.display_name
                     + " yet, so it is on but not running. Add a computer, or ask an "
-                    "admin to open one to members' bots (Settings > Computers); it starts on its own when one can take it"
+                    "admin to open one to members' agents (Settings > Computers); it starts on its own when one can take it"
                 )
         H.event(
             c,
@@ -796,7 +796,6 @@ class SettingsAdmin:
         """Register a bot with the server, planned, as `who`: the record Agent Ops then builds the repository for.
         Idempotent for the bot's own owners; a slug someone else holds is a 409. The model is the company's
         default until the bot's owner picks one."""
-        CA.gate(c, who.actor, "bots", "add a bot")
         self.validate_template(body.template)
         if body.template == H.AGENT_OPS_SLUG:  # one Agent Ops, under its slug: never a second under -2
             if H.bot(c, H.FLEET_MAINTAINER):
@@ -811,7 +810,7 @@ class SettingsAdmin:
         if not body.slug:
             name = body.display_name or (self.template_name(body.template) if body.template else "")
             if not name.strip():
-                raise Problem("display_name", "Give the bot a name, or a template to take its name from", 422)
+                raise Problem("display_name", "Give the agent a name, or a template to take its name from", 422)
             # A name with no Latin letters falls back to the template's name before plain "bot".
             fallback = (slug_from_name(self.template_name(body.template)) if body.template else "") or "bot"
             body = body.model_copy(update={"slug": self.pick_slug(c, name, fallback), "display_name": name})
@@ -825,9 +824,9 @@ class SettingsAdmin:
                 }
             raise Problem(
                 "duplicate",
-                "That bot slug already exists"
+                "That agent slug already exists"
                 + (
-                    " and is archived; choose a fresh slug for a new bot. Restore only when asked"
+                    " and is archived; choose a fresh slug for a new agent. Restore only when asked"
                     if existing["state"] == "archived"
                     else ""
                 ),
@@ -844,8 +843,8 @@ class SettingsAdmin:
             if named in ("openclaw", "openclaw-own")
             else body.model
         )
-        choice = self.models.get(wanted or company.get("model")) or next(
-            (m for m in self.models.values() if not m.get("deprecated")), None
+        choice = providers.accepted(c).get(wanted or company.get("model")) or next(
+            (m for m in providers.accepted(c).values() if not m.get("deprecated")), None
         )
         if not choice:
             raise Problem("model", "Choose the company's AI provider first (Settings > Providers)", 422)
@@ -962,19 +961,13 @@ class SettingsAdmin:
         return {**self.definition(c, bot), "owners": self._people(c, body.owners)[0], "assignment": None}
 
     def archive(self, c, who, bot, body):
-        CA.gate(c, who.actor, "bots", f"remove {(H.bot(c, bot) or {}).get('slug', bot)}")
-        # The assistant, Agent Ops, the Librarian, the Strategy Owner, the General Manager, the Finance Owner, the Design Owner, the Updates
-        # Owner, the Automations Owner, the Tools Owner and the Loop Agent are built in: nobody archives them, the owner included.
+        # The assistant, Agent Ops, the Librarian, the General Manager, the Tools Owner and the Loop Agent are built in:
+        # nobody archives them, the owner included.
         if bot in (
             self.settings.assistant_bot,
             "botops",
             "librarian",
-            "strategy-owner",
             "general-manager",
-            "finance-owner",
-            H.DESIGN_OWNER,
-            "updates-owner",
-            "automations-owner",
             H.TOOLS_OWNER,
             H.LOOP_AGENT,
         ):
@@ -989,19 +982,9 @@ class SettingsAdmin:
                     if bot == "librarian"
                     else "The General Manager"
                     if bot == "general-manager"
-                    else "The Finance Owner"
-                    if bot == "finance-owner"
-                    else "The Design Owner"
-                    if bot == H.DESIGN_OWNER
-                    else "The Updates Owner"
-                    if bot == "updates-owner"
-                    else "The Automations Owner"
-                    if bot == "automations-owner"
                     else "The Tools Owner"
                     if bot == H.TOOLS_OWNER
                     else "The Loop Agent"
-                    if bot == H.LOOP_AGENT
-                    else "The " + strategy_bot.name(c)
                 )
                 + " is built in to every team and cannot be archived or deleted; you can pause or rename it",
                 409,
@@ -1010,10 +993,10 @@ class SettingsAdmin:
         if not lifecycle:
             self._manager(c, who, bot)
         if self._config(c, bot)["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         if lifecycle:
             if body.successor:
-                raise Problem("forbidden", "A manager bot archives its report without a successor", 403)
+                raise Problem("forbidden", "A manager agent archives its report without a successor", 403)
             self._report_cap(c, who, "archive", f"archive {(H.bot(c, bot) or {}).get('slug', bot)}")
             return self._report_act(
                 c, who, bot, "archive", lambda: archive_bot(c, who.actor, bot, "", revoke_agent=True)
@@ -1027,15 +1010,13 @@ class SettingsAdmin:
         """Bring an archived bot back: to the status it had when it was archived (active, paused or planned),
         else planned. Its routines and computer are not restored; an active bot is placed the way any is."""
         lifecycle = self.auth.report_lifecycle(c, who, bot, "restore")
-        if not lifecycle:
-            CA.gate(c, who.actor, "bots", f"bring back {(H.bot(c, bot) or {}).get('slug', bot)}")
         row = H.bot(c, bot)
         if not row:
-            raise Problem("not_found", "Bot not found", 404)
+            raise Problem("not_found", "Agent not found", 404)
         if not lifecycle:
             self._manager(c, who, bot)
         if row["state"] != "archived":
-            raise Problem("not_archived", "This bot is not archived", 409)
+            raise Problem("not_archived", "This agent is not archived", 409)
         previous = c.execute(
             "SELECT detail FROM events WHERE action='bot.archived' AND target=? ORDER BY created_at DESC LIMIT 1",
             (bot,),
@@ -1047,7 +1028,9 @@ class SettingsAdmin:
             self._report_cap(c, who, "archive", f"restore {(H.bot(c, bot) or {}).get('slug', bot)}")
             person = report_managers.person_above(c, H.actor_id(who.actor))
             if not person:
-                raise Problem("forbidden", "No person manages this manager bot, so no one can bring a report back", 403)
+                raise Problem(
+                    "forbidden", "No person manages this manager agent, so no one can bring a report back", 403
+                )
             person = self.auth.identity_for_actor(c, person)
             return self._report_act(c, who, bot, "restore", lambda: self._restored(c, person, bot, status))
         return self._restored(c, who, bot, status)
@@ -1105,14 +1088,6 @@ class SettingsAdmin:
     AGENT_OPS_OWN_DEFINITION: frozenset[str] = frozenset()
 
     def update_bot(self, c, who, bot, body):
-        asked = body.model_dump(exclude_unset=True, exclude={"expected_revision", "on_behalf_of"})
-        CA.gate(
-            c,
-            who.actor,
-            "instructions",
-            f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s instructions or settings: "
-            + "; ".join(f"{k} to \"{v}\"" for k, v in asked.items()),
-        )
         changed = body.model_fields_set - {"expected_revision", "on_behalf_of"}
         report = self.report_change(c, who, bot, changed)
         own_run = not (who.role == "owner" or self.auth.bot_manager(c, who, bot)) and not report
@@ -1121,7 +1096,7 @@ class SettingsAdmin:
         if own_run and changed - self.AGENT_OPS_OWN_DEFINITION:
             raise Problem(
                 "forbidden",
-                "Agent Ops' own run changes only another bot's contact; "
+                "Agent Ops' own run changes only another agent's contact; "
                 + ", ".join(sorted(changed - self.AGENT_OPS_OWN_DEFINITION))
                 + " is for the people who manage it",
                 403,
@@ -1136,16 +1111,17 @@ class SettingsAdmin:
             self.validate_template(body.template)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         before = self.definition(c, bot)
         values = dict(before)
         for field in body.model_fields_set - {"expected_revision", "on_behalf_of"}:
             values[field] = getattr(body, field)
         values["description"] = values.get("description") or ""
+        values["repo"] = values.get("repo") or ""
         values["reports_to"] = (H.resolve_bot(c, values.get("reports_to")) or {}).get("id", values.get("reports_to"))
         # Lifting a quarantine has its own route and rules (status_set, quarantine/clear).
         if before.get("status") == "quarantined" and values.get("status") != "quarantined":
-            raise Problem("quarantined", "This bot is quarantined; clear the quarantine first", 409)
+            raise Problem("quarantined", "This agent is quarantined; clear the quarantine first", 409)
         self._parent(c, bot, values.get("reports_to"))
         if (
             not own_run
@@ -1158,7 +1134,7 @@ class SettingsAdmin:
             if parent["owner_id"] != H.actor_id(who.actor) and not self.auth.manages(
                 c, who, "bot", values["reports_to"]
             ):
-                raise Problem("forbidden", "The parent bot belongs to a different operator", 403)
+                raise Problem("forbidden", "The parent agent belongs to a different operator", 403)
         if bot == self.settings.assistant_bot and values["thread_mode"] != "personal":
             raise Problem("thread_mode", self.settings.assistant_name + " must use personal rooms", 422)
         mode_changed = values["thread_mode"] != before["thread_mode"]
@@ -1166,7 +1142,7 @@ class SettingsAdmin:
             mode_changed
             and c.execute("SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running')", (bot,)).fetchone()
         ):
-            raise Problem("busy", "Wait for the current bot turn before changing its room type", 409)
+            raise Problem("busy", "Wait for the current agent turn before changing its room type", 409)
         declared = _json(config["config"], {}) or {}
         if values["status"] == "active" and before.get("status") != "active":
             self.ensure_activation(c, who, bot)
@@ -1197,7 +1173,7 @@ class SettingsAdmin:
         if "capture_stream" in body.model_fields_set:
             # A raw provider stream can hold customer text: only an owner turns it on (backend/stream_capture.py).
             if body.capture_stream == "on" and who.role != "owner":
-                raise Problem("forbidden", "Only an owner turns on a bot's stream capture", 403)
+                raise Problem("forbidden", "Only an owner turns on an agent's stream capture", 403)
             if body.capture_stream == "on":
                 declared["capture_stream"] = "on"
             else:
@@ -1290,12 +1266,12 @@ class SettingsAdmin:
         """Give the bot a new slug. Its id stays, so its actor, its references and its history stay with it. A built-in
         bot keeps its slug (code names it by that), and no bot takes a slug or an id another bot answers to."""
         if bot in H.PRODUCT_BOT_SLUGS or bot == self.settings.assistant_bot or self.auth.system_bot(bot):
-            raise Problem("slug", "A built-in bot keeps its slug", 422)
+            raise Problem("slug", "A built-in agent keeps its slug", 422)
         if slug == H.AGENT_OPS_SLUG:
             raise Problem("duplicate", "That slug is Agent Ops'", 409)  # the built-in's, held for it
         other = H.resolve_bot(c, slug)
         if other and other["id"] != bot:
-            raise Problem("duplicate", "That bot slug already exists", 409)
+            raise Problem("duplicate", "That agent slug already exists", 409)
         was = H.bot(c, bot)["slug"]
         H.rename_bot(c, bot, slug)
         H.event(c, who.actor, "bot.renamed", bot, {"from": was, "to": slug})
@@ -1373,6 +1349,8 @@ class SettingsAdmin:
             "VALUES(?,?,?,?,?,?,?,?,?)",
             (change_id, bot, field, encode(before), encode(after), actor, transition_id, H.now(), H.VIA.get() or None),
         )
+        if field == "model" and self.first_run is not None:
+            self.first_run.model_changed(c, bot)
         return change_id
 
     @staticmethod
@@ -1380,9 +1358,9 @@ class SettingsAdmin:
         row = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
         return row["runner_id"] if row else ""
 
-    def _target(self, c, who, bot, body):
+    def _target(self, c, who, bot, body, verified_repository=None):
         if body.kind == "model":
-            choice = self.models.get(body.model)
+            choice = providers.accepted(c).get(body.model)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
             self.refuse_retired(choice)
@@ -1402,7 +1380,7 @@ class SettingsAdmin:
         if not runner or runner["revoked_at"]:
             raise Problem("not_found", "Computer is not registered", 404)
         if who.role != "owner" and runner["owner_id"] != H.actor_id(who.actor):
-            raise Problem("forbidden", "Bot administrators may use only their own registered computers", 403)
+            raise Problem("forbidden", "Agent administrators may use only their own registered computers", 403)
         if not runner_online.is_online(runner["last_seen_at"]):
             raise Problem("runner_not_ready", "The destination computer is offline", 409)
         # A runner reports only on bots already assigned to it, so a bot's first placement has
@@ -1410,7 +1388,7 @@ class SettingsAdmin:
         if c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone():
             readiness = readiness_document(runner["readiness"])
             if readiness.get("schema_version") != 1:
-                raise Problem("runner_not_ready", "Update the destination runner before moving this bot", 409)
+                raise Problem("runner_not_ready", "Update the destination runner before moving this agent", 409)
             # The runner reports what the bot runs on, not what is stored: a bot on the company
             # default stores neither.
             desired = providers.fill(providers.load(c, self.settings), _json(self._config(c, bot)["config"], {}) or {})
@@ -1420,7 +1398,7 @@ class SettingsAdmin:
                 # run the bot's runtime. The move is what makes its runner clone the repository from GitHub,
                 # which is refused when GitHub does not hold that history.
                 if not readiness.get("runtimes"):
-                    raise Problem("runner_not_ready", "Update the destination runner before moving this bot", 409)
+                    raise Problem("runner_not_ready", "Update the destination runner before moving this agent", 409)
                 can = can_run(
                     c,
                     bot,
@@ -1434,7 +1412,9 @@ class SettingsAdmin:
                         "runner_not_ready", can["problem"], 409, extra={"fix": can["fix"], "link": can["link"]}
                     )
                 source = self.execution_assignment(c, bot)
-                blocked = stranded(c, self.store.settings, bot, source, runner["id"]) if source else ""
+                blocked = (
+                    stranded(c, self.store.settings, bot, source, runner["id"], verified_repository) if source else ""
+                )
                 if blocked:
                     raise Problem("repository_unpublished", blocked, 409)
                 return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
@@ -1453,27 +1433,30 @@ class SettingsAdmin:
                 source = self.execution_assignment(c, bot)
                 other = [p for p in detail.get("problems") or [] if p not in MISSING_REPOSITORY]
                 if source and detail.get("repository_present") is False and not other:
-                    blocked = stranded(c, self.store.settings, bot, source, runner["id"])
+                    blocked = stranded(c, self.store.settings, bot, source, runner["id"], verified_repository)
                     if blocked:
                         raise Problem("repository_unpublished", blocked, 409)
-                    if (_reported(c, source, bot)[1]).get("published") is True:
+                    from .execution import revoked_repository
+
+                    if _reported(c, source, bot)[1].get("published") is True or (
+                        verified_repository and verified_repository == revoked_repository(c, self.store.settings, bot)
+                    ):
                         return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
                 raise Problem(
                     "runner_not_ready",
-                    (detail.get("problems") or ["The destination computer is not ready for this bot"])[0],
+                    (detail.get("problems") or ["The destination computer is not ready for this agent"])[0],
                     409,
                 )
         return {"runner_id": runner["id"], "label": runner["label"], "owner_id": runner["owner_id"]}
 
-    def begin(self, c, who, bot, body, undo_change_id=None):
-        CA.gate(c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s model or harness")
+    def begin(self, c, who, bot, body, undo_change_id=None, *, verified_repository=None):
         self._manager(c, who, bot, report="model" if body.kind == "model" else None)
         if body.kind == "model":
             shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before preparing the change", 409)
-        target = self._target(c, who, bot, body)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before preparing the change", 409)
+        target = self._target(c, who, bot, body, verified_repository)
         field = "model" if body.kind == "model" else "placement"
         current = self.snapshot(c, bot, field)
         unchanged = (field == "model" and current == target) or (
@@ -1507,10 +1490,15 @@ class SettingsAdmin:
         # hub asks for no checkpoint turn and rebuilds nothing; a bot that wants what was said
         # before reads it with `tico conversation show`.
         c.execute("UPDATE bot_transitions SET state='prepared',updated_at=? WHERE id=?", (H.now(), transition_id))
-        self._apply(c, who, c.execute("SELECT * FROM bot_transitions WHERE id=?", (transition_id,)).fetchone())
+        self._apply(
+            c,
+            who,
+            c.execute("SELECT * FROM bot_transitions WHERE id=?", (transition_id,)).fetchone(),
+            verified_repository=verified_repository,
+        )
         return self.get(c, who, transition_id)
 
-    def _apply(self, c, who, transition):
+    def _apply(self, c, who, transition, *, verified_repository=None):
         self._manager(c, who, transition["bot"], report=self._transition_scope(transition))
         # begin checked the revision in this same write, just before it made the transition.
         config = self._config(c, transition["bot"])
@@ -1524,7 +1512,7 @@ class SettingsAdmin:
             field == "placement"
             and c.execute("SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running')", (bot,)).fetchone()
         ):
-            raise Problem("busy", "Wait for the current bot turn to finish", 409)
+            raise Problem("busy", "Wait for the current agent turn to finish", 409)
         before = self.snapshot(c, bot, field)
         c.execute("SAVEPOINT apply_bot_transition")
         try:
@@ -1568,7 +1556,11 @@ class SettingsAdmin:
                     )
                 c.execute("UPDATE bot_config SET owner_id=? WHERE bot=?", (runner["owner_id"], bot))
                 self.execution.assign(
-                    c, who, bot, SimpleNamespace(runner_id=runner["id"], expected_generation=generation)
+                    c,
+                    who,
+                    bot,
+                    SimpleNamespace(runner_id=runner["id"], expected_generation=generation),
+                    verified_repository=verified_repository,
                 )
                 c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
             reset = self.reset_sessions(c, bot)
@@ -1633,7 +1625,7 @@ class SettingsAdmin:
         for a page comes without its values."""
         if who.role not in ("owner", "human"):
             raise Problem(
-                "forbidden", "Only the owner, or a person who manages the bot, sees its settings changes", 403
+                "forbidden", "Only the owner, or a person who manages the agent, sees its settings changes", 403
             )
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         owner = who.role == "owner"
@@ -1642,7 +1634,7 @@ class SettingsAdmin:
         bots = None if owner and not bot else self._history_bots(c, who, bot)
         rows = self._history_rows(c, owner, bots, before, limit)
         changes = [self._history_change(c, row, owner) for row in rows[:limit]]
-        actor_names.annotate(c, changes)
+        changes = actor_names.annotate(c, changes)
         # What the page takes besides its changes: its keys, and a cursor as long as an id.
         room = HISTORY_PAGE_BYTES - _bytes({"changes": [], "next_before": H.new_id()})
         for value in changes:
@@ -1678,11 +1670,10 @@ class SettingsAdmin:
         """The page as it is sent: its names are added (they are bytes too), then, while it is over a page, its last
         change goes to the next page. A lone change still over a page comes without its values."""
         while True:
-            page = {
-                "changes": changes,
-                "next_before": changes[-1]["id"] if len(rows) > len(changes) else None,
-            }
-            actor_names.annotate(c, page)
+            page = actor_names.annotate(
+                c,
+                {"changes": changes, "next_before": changes[-1]["id"] if len(rows) > len(changes) else None},
+            )
             if _bytes(page) <= HISTORY_PAGE_BYTES:
                 return page
             if len(changes) > 1:
@@ -1739,8 +1730,8 @@ class SettingsAdmin:
         if not self.may_undo(c, who, change):
             raise Problem(
                 "forbidden",
-                "Only the owner may undo this settings change; a person who manages the bot may "
-                "undo what its manager bot changed, and what their own Assistant changed for them",
+                "Only the owner may undo this settings change; a person who manages the agent may "
+                "undo what its manager agent changed, and what their own Assistant changed for them",
                 403,
             )
 
@@ -1751,7 +1742,7 @@ class SettingsAdmin:
         self._undoer(c, who, change)
         config = self._config(c, change["bot"])
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot settings changed; refresh before undoing", 409)
+            raise Problem("version_conflict", "Agent settings changed; refresh before undoing", 409)
         before, after = _json(change["before"]), _json(change["after"])
         if change["undone_at"] or self.snapshot(c, change["bot"], change["field"]) != after:
             raise Problem("not_latest", "A newer change replaced this value, so it cannot be undone directly", 409)
@@ -1762,7 +1753,7 @@ class SettingsAdmin:
                 "SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running')", (change["bot"],)
             ).fetchone()
         ):
-            raise Problem("busy", "Wait for the current bot turn to finish before undoing", 409)
+            raise Problem("busy", "Wait for the current agent turn to finish before undoing", 409)
         bot = change["bot"]
         if change["field"] == "owners":
             owner_json = None if before is None else encode(before)
@@ -1783,7 +1774,7 @@ class SettingsAdmin:
             if BA.is_private(restored_doc) and BA.has_reports(c, bot):
                 raise Problem(
                     "private_has_reports",
-                    "A private bot cannot have direct reports; reparent its reports first",
+                    "A private agent cannot have direct reports; reparent its reports first",
                     422,
                 )
             c.execute("UPDATE bot_config SET access=?,revision=revision+1 WHERE bot=?", (BA.stored(restored_doc), bot))
@@ -1793,7 +1784,7 @@ class SettingsAdmin:
             H.event(c, who.actor, "settings.undo", bot, {"change": change_id, "field": change["field"]})
             return {"undone": True, "bot": bot, "field": change["field"], "revision": config["revision"] + 1}
         if change["field"] == "model":
-            if before.get("model") not in self.models:
+            if before.get("model") not in providers.accepted(c):
                 raise Problem("not_reversible", "The previous model is no longer in the supported model list", 409)
             return self.begin(
                 c,
@@ -1853,7 +1844,7 @@ class SettingsAdmin:
             )
         if change["field"] == "profile":
             if not (before or {}).get("profile"):
-                raise Problem("not_reversible", "The bot had no profile before this change", 409)
+                raise Problem("not_reversible", "The agent had no profile before this change", 409)
             if before["profile"] == profiles.CUSTOM and self.snapshot(c, bot, "profile")["profile"] != profiles.CUSTOM:
                 raise Problem(
                     "not_reversible",
@@ -1968,7 +1959,7 @@ class SettingsAdmin:
         self._manager(c, who, bot)
         config = self._config(c, bot)
         if config["revision"] != body.revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving access", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving access", 409)
         roster = self._roster(c)
         people = {p["id"] for p in roster.get("people") or []} | {h["id"] for h in H.humans(c)}
         asked = body.model_dump(exclude={"revision"})
@@ -1981,7 +1972,7 @@ class SettingsAdmin:
         if BA.is_private(doc) and BA.has_reports(c, bot):
             raise Problem(
                 "private_has_reports",
-                "A private bot cannot have direct reports; reparent its reports first",
+                "A private agent cannot have direct reports; reparent its reports first",
                 422,
             )
         before = self.snapshot(c, bot, "access")
@@ -2004,7 +1995,7 @@ class SettingsAdmin:
         self._manager(c, who, bot)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         declared = _json(config["config"], {}) or {}
         before = report_managers.switch_on(declared)
         if before == body.manages_reports:
@@ -2023,12 +2014,11 @@ class SettingsAdmin:
         return "model" if transition["kind"] == "model" else None
 
     def set_fallback(self, c, who, bot, body, undo_change_id=None):
-        CA.gate(c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug', bot)}'s fallback model")
         self._manager(c, who, bot)
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         choice_body = body.fallback
         if choice_body is None:
             target = None
@@ -2043,12 +2033,15 @@ class SettingsAdmin:
                 compact = getattr(choice_body, "compact_at", None)
             if not HARNESS_BY_ID.get(harness_id):
                 raise Problem("harness", "Choose one of the supported harnesses", 422)
-            choice = self.models.get(model_id)
+            choice = providers.accepted(c).get(model_id)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
+            # The saved fallback's effort, sent again on the same model, always saves: only a change is checked.
+            saved = self.snapshot(c, bot, "fallback") or {}
+            same = saved.get("model") == choice["id"]
             self.refuse_retired(choice)
             harness = self._harness(choice, harness_id)
-            effort = self._effort(choice, effort_id)
+            effort = self._effort(choice, effort_id, None, saved.get("reasoning_effort") if same else None)
             target = {
                 "harness": harness,
                 "model": choice["id"],
@@ -2091,18 +2084,17 @@ class SettingsAdmin:
         length sent as null clears it, a null effort keeps the held model's effort, and a harness with no model is
         refused. Sending `task_model` as null clears the whole setting, held or not; leaving it out names no model, so on
         the held model it keeps it."""
-        CA.gate(c, who.actor, "cost", f"change the model {(H.bot(c, bot) or {}).get('slug', bot)}'s tasks run on")
         self._manager(c, who, bot, report="task_model")
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         chosen = body.task_model
         before = self.snapshot(c, bot, "task_model")
         # The saved task model: a held row that is it stays editable (Dev 693). A save that sends no model, or the same
         # one, keeps it; a save that picks another held model is still refused.
         kept = (before or {}).get("model") or ""
-        saved = self.models.get(kept) if kept else None
+        saved = providers.accepted(c).get(kept) if kept else None
         held = bool(saved and saved.get("held"))
         # An undo restores the record a save replaced. A record that named no model was the bot's own model, not the held
         # one the save added, so the held rule does not keep the held model for it.
@@ -2119,16 +2111,18 @@ class SettingsAdmin:
         if chosen is None or not (chosen.model or chosen.effort or chosen.compact_at or held):
             target = None
         elif chosen.model:
-            choice = self.models.get(chosen.model)
+            choice = providers.accepted(c).get(chosen.model)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
             self.refuse_retired(choice, kept)
             same = before if held and choice["id"] == kept else {}
+            # The saved task model's effort, sent again, always saves: only a change is checked.
+            prior = (before or {}).get("reasoning_effort") if choice["id"] == kept else None
             harness = self._harness(choice, chosen.harness, same.get("harness"))
             target = {
                 "harness": harness,
                 "model": choice["id"],
-                "reasoning_effort": self._effort(choice, chosen.effort, same.get("reasoning_effort")),
+                "reasoning_effort": self._effort(choice, chosen.effort, same.get("reasoning_effort"), prior),
                 "runtime": runtime_of(harness) or choice["runtime"],
                 "compact_at": task_models.kept_context(chosen, same),
             }
@@ -2139,14 +2133,16 @@ class SettingsAdmin:
             target = {
                 "harness": harness,
                 "model": kept,
-                "reasoning_effort": self._effort(saved, chosen.effort, before.get("reasoning_effort")),
+                "reasoning_effort": self._effort(
+                    saved, chosen.effort, before.get("reasoning_effort"), before.get("reasoning_effort")
+                ),
                 "runtime": runtime_of(harness) or saved["runtime"],
                 "compact_at": task_models.kept_context(chosen, before),
             }
         else:
             if chosen.harness:
                 raise Problem("harness", "Choose a task model to pick a harness for it", 422)
-            own = self.models.get(self.snapshot(c, bot, "model")["model"]) or {}
+            own = providers.accepted(c).get(self.snapshot(c, bot, "model")["model"]) or {}
             target = {
                 "harness": "",
                 "model": "",
@@ -2189,11 +2185,11 @@ class SettingsAdmin:
         the effort or harness it names; a null `model` clears the task's choice, so its runs use the bot's task model
         again. A model the bot's computer cannot run is saved all the same: its runs fall back until it can, and
         `readiness` says so."""
-        row = H.task(c, task_id)
+        row = H.task_untagged(c, task_id)
         if not row:
             raise Problem("not_found", "Task not found", 404)
         if not H.is_bot(row["owner_id"]):
-            raise Problem("owner", "Only a task a bot runs has a model to choose", 422)
+            raise Problem("owner", "Only a task an agent runs has a model to choose", 422)
         bot = H.actor_id(row["owner_id"])
         what = f"change the model task {task_id} runs on"
         current = task_run_models.of(c, task_id)
@@ -2239,26 +2235,24 @@ class SettingsAdmin:
         """Who may set the model a task of `bot`'s runs on: whoever may change the bot's model (the same gate and check
         as set_task_model). A bot never does, not even on its own task. A branch's model is its original's, so its
         tasks answer to the original's managers; the task's choice does not change the branch's definition."""
-        CA.gate(c, who.actor, "cost", what)
         if who.role == "bot":
-            raise Problem("forbidden", "A bot does not choose the model its tasks run on", 403)
+            raise Problem("forbidden", "An agent does not choose the model its tasks run on", 403)
         self._manager(c, who, shared_bots.model_bot(c, bot))
 
     def task_run_choice(self, c, who, bot, what, model, effort=None, harness=None, current=None):
         """A task's own model, checked the way a bot's task model is (task_models.choice_of), for `who` to set on a
         task `bot` runs. `current` is the task's choice a change keeps what it does not name."""
         self._task_run_rights(c, who, bot, what)
-        return task_models.choice_of(model, effort, harness, current=current)
+        return task_models.choice_of(model, effort, harness, current=current, models=providers.accepted(c))
 
     def set_compact_at(self, c, who, bot, body):
         """Where the bot's conversation compacts. The runner passes it every turn, so unlike a model change the
         session is kept: the next turn simply compacts at the new size."""
-        CA.gate(c, who.actor, "cost", f"change where {(H.bot(c, bot) or {}).get('slug', bot)}'s conversation compacts")
         self._manager(c, who, bot)
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         before = self.snapshot(c, bot, "compact_at")
         declared = _json(config["config"], {}) or {}
         if body.compact_at is None:
@@ -2296,7 +2290,7 @@ class SettingsAdmin:
         shared_bots.refuse_copy(c, bot)
         config = self._config(c, bot)
         if config["revision"] != expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         before = self.snapshot(c, bot, key)
         if before == value:
             return {"bot": bot, key: value, "revision": config["revision"]}
@@ -2316,7 +2310,7 @@ class SettingsAdmin:
         self._manager(c, who, bot)
         config = self._config(c, bot)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
         declared = _json(config["config"], {}) or {}
         before = start_places.bot_limit(declared)
         declared[start_places.BOT_KEY] = body.turns_at_once
@@ -2335,14 +2329,15 @@ class SettingsAdmin:
 def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     """Take a bot off the org chart and out of work (#535). Its routines are deleted, queued
     turns canceled and its computer released; open tasks it owns or requested go to `successor`
-    (a bot id) or else its operator; bots reporting to it move up to its own parent. A bot that
-    roots a team hands the team to `successor`, which then reports to nobody. Nothing is
+    (a bot id) or follow the task handover's pipeline, operator and company fallback rules.
+    Bots reporting to it move up to its own parent. A bot that roots a team hands the team
+    to `successor`, which then reports to nobody. Nothing is
     deleted: the rows, tasks and history stay, and the repository is untouched."""
     config = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
     if not config or not H.bot(c, bot):
-        raise Problem("not_found", "Bot not found", 404)
+        raise Problem("not_found", "Agent not found", 404)
     if successor and (successor == bot or not H.bot(c, successor) or H.bot(c, successor).get("state") == "archived"):
-        raise Problem("not_found", "Successor bot not found", 404)
+        raise Problem("not_found", "Successor agent not found", 404)
     moving_reports = [
         r["bot"]
         for r in c.execute(
@@ -2353,9 +2348,12 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     ]
     if successor and BA.is_private_bot(c, successor) and (moving_reports or BA.has_reports(c, bot)):
         raise Problem(
-            "private_manager", "A Private bot cannot have direct reports; choose a non-Private successor", 422
+            "private_manager", "A Private agent cannot have direct reports; choose a non-Private successor", 422
         )
     shared_bots.cascade_archive(c, actor, bot)
+    from . import channel_hooks
+
+    channel_hooks.mail().bot_archived(c, bot)  # its mail setups end: what they set goes back, never looser
     ts, parent = H.now(), config["reports_to"]
     previous = H.bot(c, bot)["state"]
     declared = _json(config["config"], {}) or {}
@@ -2372,7 +2370,9 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         (ts, actor, bot),
     )
     c.execute("DELETE FROM assignments WHERE bot=?", (bot,))
-    from . import task_reads
+    from . import execution_machines, task_reads
+
+    execution_machines.forget_closed(c, bot=bot)
 
     task_reads.status_moved(c, [bot])  # no computer now: its tasks say Paused
     c.execute("UPDATE jobs SET state='canceled' WHERE bot_id=? AND state='queued'", (bot,))
@@ -2440,24 +2440,13 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         if row["bot"] != successor:
             _set_parent(c, actor, row["bot"], successor or fallback_parent, ts)
 
-    heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])
     gone = "bot:" + bot
-    why = f"{H.actor_name(c, gone)} was removed"
-    # Tico gives each open task it owns to the heir, as any reassign is made. One it cannot give stays where it is and
-    # says Paused ("was removed") in the list of whoever can fix it.
-    for task in c.execute("SELECT id FROM tasks WHERE owner_id=? AND status='open'", (gone,)).fetchall():
-        H.attempt(c, H.task_reassign, H.TICO_ACTOR, task["id"], heir, why)
-    # Who asked for a task is not the engine's: it changes here, with its line in the task's history.
-    # The shared Assistant is never a private task's requester (hubdb.refuse_shared_assistant): there its owner asks.
-    owner_heir = H.human_actor(config["owner_id"] or H.default_human(c))
-    for task in c.execute("SELECT * FROM tasks WHERE requester_id=? AND status='open'", (gone,)).fetchall():
-        asker = owner_heir if heir == H.assistant_actor(c) and H.task_private(c, task) else heir
-        H._task_event(c, task["id"], actor, "requester", gone, asker, why)
-        c.execute("UPDATE tasks SET requester_id=?,updated_at=? WHERE id=?", (asker, ts, task["id"]))
+    from . import task_handover
+
+    heir, heirs = task_handover.work(c, actor, bot, "bot:" + successor if successor else None)
     # A sync it answered for passes to someone still here: after its tasks went to the heir, so the heir comes first.
     issue_sync.owner_gone(c, gone)
-    H._recount(c, "bot:" + bot)
-    H._recount(c, heir)
+    H.recount(c, [gone, heir, *sorted(heirs)])
     # Its tasks' reconnect cards retired as they changed hands; a card for its own account on another bot's task too.
     from . import reconnects
 
@@ -2515,7 +2504,7 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
 
 def _set_parent(c, actor, bot, parent, ts):
     if BA.is_private_bot(c, parent):
-        raise Problem("private_manager", "A Private bot cannot have direct reports", 422)
+        raise Problem("private_manager", "A Private agent cannot have direct reports", 422)
     row = BS.one(c, bot)
     declared = _json(row["config"], {}) or {}
     declared["reports_to"] = parent

@@ -23,6 +23,21 @@ describe('the address sign-in comes back to', () => {
     expect(backAddress('/company/routines', '?panel=hook:h1&next=https://evil.example/x')).toBe('/company/routines?panel=hook%3Ah1');
     expect(backAddress('/tasks', '?view=%3Cscript%3E')).toBe('/tasks');
     expect(backAddress('/settings/people', '?open=p2&ticket=tk-1')).toBe('/settings/people?open=p2');
+  });
+
+  it.each([
+    '/library/files?file=file-44dab75accd1&v=3',
+    '/threads/0c6856cd-4ff8-4ea8-a9a0-1fae7077cecc?m=9c501f04-747c-46b3-a52a-9daa89b06c36',
+    '/alignment?goal=goal-12',
+    '/company/risk?risk=risk-7',
+    '/company/listening?watch=w-1&match=m-2',
+    '/library/skills?proposal=p-9',
+  ])('still opens the one thing the link was for: %s', (link) => {
+    const at = new URL(link, 'https://tico.example');
+    expect(backAddress(at.pathname, at.search)).toBe(link);
+  });
+
+  it('is added to the sign-in path', () => {
     expect(signInHref('/auth/login?x=1', '/tasks')).toBe('/auth/login?x=1&next=%2Ftasks');
   });
 });

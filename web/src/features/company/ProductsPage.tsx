@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useIdentities } from '@/data';
+import { FileLink } from '@/conversation/FileLink';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
@@ -104,10 +105,10 @@ export function ProductsPage({ search }: { search: ProductsSearch }) {
                     {p.name}
                   </PanelLink>
                 </td>
-                <td className="t-words">{word('kind', p.kind)}</td>
+                <td className="t-words c-kind">{word('kind', p.kind)}</td>
                 <td className="t-words">{word('status', p.status)}</td>
                 <td className="t-words c-tax">{word('tax_kind', p.tax_kind)}</td>
-                <td className={p.agreements.length ? 't-words' : 't-words is-none'}>{p.agreements.length ? p.agreements.map((a) => a.name).join(', ') : 'None'}</td>
+                <td className={p.agreements.length ? 't-words c-agr' : 't-words is-none c-agr'}>{p.agreements.length ? p.agreements.map((a) => a.name).join(', ') : 'None'}</td>
                 <td className="c-owner">
                   {p.owner_teammate && (
                     <span className="who-cell">
@@ -194,10 +195,10 @@ function ProductRecord({ p }: { p: Product }) {
               {p.agreements.map((a) => (
                 <span key={a.id} className="chip-file">
                   {a.file?.page ? (
-                    <Go to={`/library/${encodeURIComponent(a.file.id)}`}>
+                    <FileLink file={a.file.id}>
                       <Icon name="file" />
                       <span>{a.file.title || a.name}</span>
-                    </Go>
+                    </FileLink>
                   ) : a.file ? (
                     <a href={`/api/v2/files/${encodeURIComponent(a.file.id)}`} target="_blank" rel="noopener">
                       <Icon name="file" />

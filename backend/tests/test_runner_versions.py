@@ -341,7 +341,7 @@ def test_a_hung_docker_updater_that_keeps_heartbeating_is_one_finding(api):
         finding["severity"] == "bad"
         and finding["title"] == "Test Mac's update has made no progress for at least 15 min"
     )
-    assert "1 queued job(s) are assigned to this computer (ops)." in finding["detail"]
+    assert "1 queued job is assigned to this computer (ops)." in finding["detail"]
     assert "`docker compose -f runner.compose.yaml logs updater`" in finding["fix"]
     assert "end the hold by hand as docs/updates.md says (A Docker runner)" in finding["fix"]
     report(api, r, "0.2.6", kind="docker", update={"state": "updating", "target": "0.3.0", "error": ""})
@@ -393,7 +393,7 @@ def test_a_drain_behind_a_turn_that_stopped_moving_points_at_the_turn(api):
     ago(api, "runner_versions", "update_since", 16, r["runner_id"])
     ago(api, "runner_versions", "update_changed_at", 16, r["runner_id"])
     _, stored = check_health(api)  # the runner says none runs: its 0 stands over the server's live count
-    assert "turn(s) still run" not in stored["update_stuck:" + r["runner_id"]]["fix"]
+    assert "still run there" not in stored["update_stuck:" + r["runner_id"]]["fix"]
 
 
 def test_a_stuck_updates_way_out_changing_wakes_its_task_once(api):
@@ -524,8 +524,8 @@ def test_computers_show_which_start_through_the_old_runner_package(api):
         for row in get(api, "computers")["computers"]
     }
     assert starts == {
-        "Old Mac": ("old_package", "Starts through the old runner package"),
-        "New Mac": ("runner_support", "Starts through runner_support"),
+        "Old Mac": ("old_package", "With an old start command"),
+        "New Mac": ("runner_support", "With the current start command"),
         "Before": ("not_reported", "Not reported"),
         "Gone": ("not_reported", "Not reported"),
     }
@@ -578,7 +578,7 @@ def test_a_bot_reads_each_computers_release_and_how_it_starts(api):
     row = next(r for r in get(api, "computers", token=bot)["computers"] if r["id"] == closed["runner_id"])
     assert row["release"] == "0.3.0" and row["version"] == "test"
     assert row["update"]["starts"] == "old_package"
-    assert row["update"]["starts_label"] == "Starts through the old runner package"
+    assert row["update"]["starts_label"] == "With an old start command"
     assert row["update"]["state"] == "current" and row["update"]["update_state"] == "failed"
     assert row["update"]["wanted_release"] == "0.3.0"
     assert "error" not in row["update"]
@@ -720,4 +720,4 @@ def test_computers_explain_the_transitional_step_whenever_a_computer_is_given_it
     assert rows["Silent"]["through"] == "0.6.351"
     assert rows["Silent"]["label"] == "Updating through 0.6.351 first"
     assert rows["Ancient"]["through"] == "0.6.351" and rows["Ancient"]["state"] == "incompatible"
-    assert rows["Ancient"]["label"] == "Incompatible (bots paused); updating through 0.6.351 first"
+    assert rows["Ancient"]["label"] == "Incompatible (agents paused); updating through 0.6.351 first"

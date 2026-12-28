@@ -27,6 +27,16 @@ def test_a_member_reads_a_members_thread_and_a_stranger_gets_404_and_no_listing(
     assert thread["id"] not in str([listed["threads"], listed["attention"], listed["dms"]])
 
 
+def test_preflight_leaves_the_thread_and_direct_message_unchanged(api):
+    thread = new_thread(api, body="Kickoff")
+    data = {"text": "The release is ready."}
+    result = {"dry_run": True, "allowed": True}
+    assert post(api, f"threads/{thread['id']}/messages/dry-run", data, token="ben-test") == result
+    assert post(api, "messages", {**data, "to": "human:ben", "dry_run": True}) == result
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT 1 FROM messages WHERE body=?", (data["text"],)).fetchone() is None
+
+
 def test_search_finds_what_the_viewer_may_read_and_a_hidden_thread_leaves_no_trace(api):
     open_thread = new_thread(api, title="Budget", body="Quarterly budget review moved to Friday")
     new_thread(api, title="Launch", members=(), body="Launch secret for the board")
@@ -281,7 +291,9 @@ def test_a_warn_delivers_a_persons_thread_post_with_the_warning_on_it(ruled):
     got = api.post(f"/api/v2/threads/{thread['id']}/messages", json={"text": GOLD}, headers=headers("cara-test"))
     assert got.status_code == 200 and "held" not in got.json()
     delivered = [m for m in message_in(api, thread["id"]) if "favorite color is gold" in str(m.get("body"))]
-    assert len(delivered) == 1 and delivered[0]["body"].startswith("Warning:")  # the warning heads the recipient's copy
+    assert len(delivered) == 1 and not delivered[0]["body"].startswith("Warning:")
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM events WHERE action='rules.warned'").fetchone()[0] == 1
 
 
 def test_a_group_dm_is_the_open_one_with_exactly_those_people_and_its_first_message_is_posted(api):
@@ -621,3 +633,13 @@ def test_a_call_transcript_is_read_by_the_threads_members_and_by_no_one_else(mee
     outsider = meet.get(f"/api/v2/conversations/{cid}/messages", headers=headers("cara-test"))
     assert outsider.status_code in (403, 404), outsider.text[:200]
     assert SYNTHETIC_SPEECH not in outsider.text
+
+
+def test_malformed_or_overflow_cursors_return_422(api):
+    room = post(api, "threads", {"title": "Cursor test", "members": ["human:ana", "human:ben"]})
+    tid = room["id"]
+    for bad in ("abc", "%20", "-1", "99999999999999999999999"):
+        r_tl = api.get(f"/api/v2/threads/{tid}/timeline?cursor={bad}", headers=headers("ana-test"))
+        assert r_tl.status_code == 422, (bad, r_tl.text)
+        r_search = api.get(f"/api/v2/threads/search?q=hello&before={bad}", headers=headers("ana-test"))
+        assert r_search.status_code == 422, (bad, r_search.text)

@@ -60,6 +60,12 @@ class PostWarning(TypedDict):
     detail: NotRequired[str]
 
 
+@answer
+class ThreadMessagePreview(TypedDict):
+    dry_run: Literal[True]
+    allowed: Literal[True]
+
+
 # The way a send went (backend/delivery.py): steer, queue or defer, and a defer's deadline (null: none).
 @answer
 class SentAs(TypedDict):
@@ -107,6 +113,8 @@ class Message(TypedDict):
     """A notice Tico wrote, as stored (with actor ids); `body` shows names to people"""
     edited_at: NotRequired[str | None]
     """When the author last changed a task comment's text; null when never edited"""
+    withdrawn_at: NotRequired[str | None]
+    """When the author took back the comment's @s: it stays listed and waits on no one. Null when never withdrawn"""
     deleted_at: NotRequired[str | None]
     """When the author deleted a task comment. A delete or retry acknowledgment can include a tombstone with an empty body; deleted comments are never listed"""
     run: NotRequired[MessageRun]

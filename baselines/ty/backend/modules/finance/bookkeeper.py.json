@@ -19,6 +19,72 @@
         "startColumn": 42,
         "endColumn": 60,
         "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 11,
+        "endColumn": 16,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 25,
+        "endColumn": 35,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 31,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 38,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 49,
+        "endColumn": 54,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 41,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 30,
+        "endColumn": 35,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 44,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 50,
+        "endColumn": 56,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 77,
+        "endColumn": 82,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 37,
+        "endColumn": 42,
+        "lineCount": 1
       }
     ]
   }

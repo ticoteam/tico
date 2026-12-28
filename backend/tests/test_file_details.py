@@ -116,10 +116,10 @@ def test_made_from_needs_a_readable_parent_never_loops_and_purge_clears_it(api):
         headers=headers(ops),
     )
     assert missing.status_code == 404, missing.text
-    sql = api.post(
-        "/api/v2/sql", json={"sql": "SELECT * FROM bot_files WHERE id='" + child + "'"}, headers=headers("cara-test")
-    )
-    assert sql.status_code == 200 and source not in sql.text, sql.text  # nor as a bare id through SQL
+    from backend.tests.helpers.sql import query as sql_query
+
+    sql = sql_query(api, "SELECT * FROM bot_files WHERE id='" + child + "'", token="cara-test")
+    assert source not in str(sql), sql  # nor as a bare id through guarded SQL views
 
     post(api, "tags", {"key": "creative"})
     assert tag(api, source, ops, add=["creative"]).status_code == 200

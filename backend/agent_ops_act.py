@@ -10,10 +10,10 @@ Secrets go through Credentials, never arbitrary API request bodies.
 
 from dataclasses import replace
 from fastapi.responses import JSONResponse
-from . import route_policy, team_rules, usage_limits
+from . import comment_cards, comment_lend, pipeline_rights, route_policy, task_calls, team_rules, usage_limits
 from .auth import Identity, delegated_unconfirmed
 from .onboarding import AGENT_OPS
-from . import rooms
+from . import maintenance_limits, rooms
 from .message_via import is_delegated
 from . import settings_catalog
 from clients import gateway as gateway_client
@@ -22,6 +22,7 @@ from .store import H, Problem
 
 import json
 import re
+from typing import Any
 
 
 def request_task(c, auth, who, title, body="", instructions=None):
@@ -70,13 +71,7 @@ LEND_MAX_DAYS = 30
 
 
 def own_run(c, auth, attempt_id):
-    """Whether this Agent Ops run is its own work, with its own wider rights (`Auth.agent_ops_manages`): only a Tico wake
-    from Agent Ops' own schedule, the daily update or a timed automation only the owner (or the product) wrote (a converted
-    routine too, when the routine was theirs). Everything else Tico wakes it with carries words someone else wrote: a service key's or
-    a watcher's task, a stopped job's request, a routine Agent Ops set itself while it worked for someone, a task someone
-    commented on."""
-    from .store import H
-
+    """Whether this run is trusted fleet upkeep: Agent Ops' daily update, Health, or its own routine."""
     turn = (
         c.execute(
             "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=? AND a.bot_id=?",
@@ -92,51 +87,68 @@ def own_run(c, auth, attempt_id):
         return False
     if msg["sender_id"] != H.TICO_ACTOR and not refs.get("automation"):
         return False
-    if any(refs.get(key) for key in OTHERS_WORDS):
+    health_wake = msg["sender_id"] == H.TICO_ACTOR and refs.get("trigger_source") == "check_health"
+    if any(refs.get(key) for key in OTHERS_WORDS if not (key == "comment" and health_wake)):
         return False
     task_id = H.message_task_id(msg)
     if not task_id:
         return msg["sender_id"] == H.TICO_ACTOR and msg["kind"] == "notice" and refs.get("wake") == "update"
     task = H.task(c, task_id)
+    agent_ops = "bot:" + H.FLEET_MAINTAINER
+    if not task or task["owner_id"] != agent_ops or task["requester_id"] not in (H.TICO_ACTOR, agent_ops):
+        return False
+    if health_wake:
+        return _trusted_health_wake(c, auth, msg, task_id)
     if refs.get("automation"):
-        return _owners_automation_task(c, auth, task, refs)
-    return _owners_routine_task(c, auth, task)
+        trusted = _trusted_automation(c, auth, refs)
+    else:
+        source = _tico_task_source(c, task)
+        trusted = source is not None and (source == "check-health" or _trusted_legacy_occurrence(c, auth, task_id))
+    return trusted and _trusted_task_words(c, auth, task_id)
 
 
-def _owners_routine_task(c, auth, task):
-    """A task Tico opened for one of Agent Ops' timed routines, whose every word the owner or the product wrote:
-    the routine (created and since changed only by them), the task itself, and anything said on it."""
-    from .store import H
-
-    tico, agent_ops = H.TICO_ACTOR, "bot:" + H.FLEET_MAINTAINER
-    if not task or task["requester_id"] != tico or task["owner_id"] != agent_ops:
-        return False
+def _tico_task_source(c, task):
+    if not task or task["requester_id"] != H.TICO_ACTOR:
+        return None
     made = c.execute(
-        "SELECT actor FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1", (task["id"],)
+        "SELECT actor,detail FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1",
+        (task["id"],),
     ).fetchone()
-    if not made or made["actor"] != tico:
+    if made and made["actor"] == H.TICO_ACTOR:
+        return H._json(made["detail"], {}).get("source") or ""
+    return None
+
+
+def _trusted_health_wake(c, auth, msg, carrier):
+    # The wake text hides private tasks and truncates long lists. The ledger records every task in this exact wake.
+    task_ids = maintenance_limits.tasks_for_message(c, H.FLEET_MAINTAINER, msg)
+    if carrier not in task_ids:
         return False
-    # An event routine's task carries the event's content (a meeting's notes, say), so only timed and manual runs.
+    for task_id in task_ids:
+        task = H.task(c, task_id)
+        if (
+            _tico_task_source(c, task) != "check-health"
+            or task["owner_id"] != H.bot_actor(H.FLEET_MAINTAINER)
+            or not _trusted_task_words(c, auth, task_id)
+        ):
+            return False
+    return True
+
+
+def _trusted_legacy_occurrence(c, auth, task_id):
+    """An occurrence from before routines ran as automations, with a timed or manual trigger."""
     schedule = c.execute(
         "SELECT o.schedule_id FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule_id "
         "WHERE o.task_id=? AND o.outcome<>'event' AND s.bot=? LIMIT 1",
-        (task["id"], H.FLEET_MAINTAINER),
+        (task_id, H.FLEET_MAINTAINER),
     ).fetchone()
-    if not schedule or not _owners_routine(c, auth, schedule["schedule_id"]):
-        return False
-    return _untouched(c, task, tico)
+    return bool(schedule and _trusted_legacy_routine(c, auth, schedule["schedule_id"]))
 
 
-def _owners_automation_task(c, auth, task, refs):
-    """A task one of Agent Ops' timed automations opened, whose every version and change only the owner (or the product)
-    wrote, not through the Assistant or a token. A converted routine counts only when the routine itself was the
-    owner's (`_owners_routine`): one from a bot.yaml, or one Agent Ops set while it worked for someone, never does."""
-    from .store import H
-
+def _trusted_automation(c, auth, refs):
+    """An Agent Ops schedule with trusted authors and its own run, including a manual Run now."""
     agent_ops = "bot:" + H.FLEET_MAINTAINER
     automation_id = str(refs.get("automation") or "")
-    if not task or task["owner_id"] != agent_ops or task["requester_id"] not in (H.TICO_ACTOR, agent_ops):
-        return False
     row = c.execute(
         "SELECT owner_id, flow, trigger_type FROM automations WHERE id=? AND deleted_at IS NULL", (automation_id,)
     ).fetchone()
@@ -158,61 +170,49 @@ def _owners_automation_task(c, auth, task, refs):
     if isinstance(source, dict) and source.get("kind") == "routine":
         # A routine the cutover moved keeps its old row and its bot; one made as an automation is Agent Ops' (above).
         found = c.execute("SELECT bot FROM schedules WHERE id=?", (source.get("id"),)).fetchone()
-        if (found and found["bot"] != H.FLEET_MAINTAINER) or not _owners_routine(c, auth, source.get("id")):
+        if found and (found["bot"] != H.FLEET_MAINTAINER or not _trusted_legacy_routine(c, auth, source.get("id"))):
             return False
     actors = {r[0] for r in c.execute("SELECT actor FROM automation_versions WHERE automation_id=?", (automation_id,))}
     for r in c.execute("SELECT actor, via FROM audit_log WHERE object=?", ("automation:" + automation_id,)):
-        if r["via"] == "assistant" or str(r["via"] or "").startswith("token:"):
+        if r["via"] not in (None, "", "routine"):
             return False
         actors.add(r["actor"])
-    if not actors or any(a != H.TICO_ACTOR and not _is_owner(c, auth, a) for a in actors):
-        return False
-    return _untouched(c, task, task["requester_id"])
+    return bool(actors) and all(_trusted_writer(c, auth, actor) for actor in actors)
 
 
-def _owners_routine(c, auth, schedule_id):
-    """A routine created through the API and since changed only by the owner (or the product)."""
-    from .store import H
-
+def _trusted_legacy_routine(c, auth, schedule_id):
+    """Check original authorship for pre-cutover schedules. Their history predates automation versions."""
     writers = c.execute(
         "SELECT action,actor,detail FROM events WHERE target=? AND action IN ('routine.created','routine.updated')",
         (schedule_id,),
     ).fetchall()
     if not any(w["action"] == "routine.created" for w in writers):
         return False  # a routine from a bot.yaml: whoever pushed that file wrote it
-    for w in writers:
-        if w["actor"] == H.TICO_ACTOR:
-            continue
-        if H._json(w["detail"], {}).get("via") == "assistant" or not _is_owner(c, auth, w["actor"]):
-            return False
-    return True
+    return all(_trusted_writer(c, auth, w["actor"], H._json(w["detail"], {}).get("via")) for w in writers)
 
 
-def _untouched(c, task, writer):
-    """Nobody but `writer` (who opened it) and Agent Ops changed the task's words or said anything on it."""
-    from .store import H
+def _trusted_task_words(c, auth, task_id):
+    """A trusted wake retains fleet rights after direct Owner or Admin comments whose authorship is intact."""
+    writers = c.execute(
+        "SELECT actor_id,via FROM history_events WHERE subject_type='task' AND subject_id=? AND kind IN ('title','body') "
+        "UNION SELECT sender_id,coalesce(nullif(json_extract(refs,'$.via'),''), "
+        "json_extract(refs,'$.assistant'),json_extract(refs,'$.slack'),json_extract(refs,'$.routing'),"
+        "json_extract(refs,'$.live_meeting'),edited_at) FROM message_refs "
+        "WHERE ref_task_id=? AND sender_id NOT IN (?,?)",
+        (task_id, task_id, H.TICO_ACTOR, "bot:" + H.FLEET_MAINTAINER),
+    )
+    return all(_trusted_writer(c, auth, actor, via) for actor, via in writers)
 
-    agent_ops = "bot:" + H.FLEET_MAINTAINER
-    if c.execute(
-        "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? AND kind IN ('title','body') "
-        "AND actor_id NOT IN (?,?) LIMIT 1",
-        (task["id"], writer, H.TICO_ACTOR),
-    ).fetchone():
+
+def _trusted_writer(c, auth, actor, via=None):
+    if via:
         return False
-    said = c.execute(
-        "SELECT 1 FROM message_refs m WHERE m.ref_task_id=? AND m.sender_id NOT IN (?,?,?) LIMIT 1",
-        (task["id"], H.TICO_ACTOR, agent_ops, writer),
-    ).fetchone()
-    return not said
-
-
-def _is_owner(c, auth, actor):
-    from .store import H, Problem
-
+    if actor == H.TICO_ACTOR:
+        return True
     if not H.is_human(actor):
         return False
     try:
-        return auth.identity_for_actor(c, actor).role == "owner"
+        return auth.bot_admin(auth.identity_for_actor(c, actor))
     except Problem:
         return False
 
@@ -258,9 +258,10 @@ def lend_lapsed(c, task):
     origin = cited_message(c, task.get("request_id"))  # their message, or the call turn they spoke
     if origin and origin["sender_id"] == requester:
         spoke.append(origin["created_at"])
+    # `+m.sender_id`: the task's few messages, by its index (messages_ref_task_id), not every message the requester sent.
     comment = c.execute(
         "SELECT max(m.created_at) FROM message_refs m WHERE m.ref_task_id=? "
-        "AND m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
+        "AND +m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
         "AND coalesce(json_extract(m.refs,'$.via'),'') IN ('','token') AND json_extract(m.refs,'$.assistant') IS NULL",
         (task["id"], requester),
     ).fetchone()[0]
@@ -615,11 +616,11 @@ def _place(path):
         what = "its repository access" if parts[2:3] == ["repositories"] else "its settings"
         return "#/bot/" + slug + "/more", slug, what
     if parts[0] == "repositories":
-        return "#/settings/general/set-repos", "", "Settings > General › Repositories"
+        return "#/settings/general/set-repos", "", "Settings > General > Repositories"
     if parts[0] == "tasks" and len(parts) > 1 and parts[1]:
         return "#/task/" + parts[1], "", "the task"
     if parts[0] == "credentials":
-        return "#/tools/keys?show=credentials", "", "Tools > Keys"
+        return "#/tools/keys?show=credentials", "", "Library > Apps"
     if parts[0] == "computers":
         return "#/settings", "", "Settings > Computers"
     return "#/settings", "", "Settings"
@@ -638,9 +639,7 @@ def mail_settings_hint(bot, slug=""):
     return (
         "A person who manages "
         + bot
-        + " turns its mail sending on in Settings > Bots > "
-        + bot
-        + " > Mail sending, or with `tico bot mail "
+        + " turns its mail sending on in its Settings, or with `tico bot mail "
         + (slug or bot)
         + " --send`"
     )
@@ -673,7 +672,7 @@ def fix(path, code, status, acting, names, base=""):
         # request lends it: say who gives that access.
         text = (
             "The task's bot needs write access to that repository: an owner or admin gives it in Settings > "
-            "General › Repositories; then Agent Ops can add the worktree itself"
+            "General > Repositories; then Agent Ops can add the worktree itself"
         )
         link = "#/settings/general/set-repos"
     elif code == "on_behalf_of":
@@ -749,6 +748,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         `new_task`: the reference is the request a task is being filed from. `carry`: the call is one a bot's hand-off
         (carried_request) makes with the person's rights (agent_ops_act.carried_lends); otherwise it keeps the bot's.
         """
+        if who.via == comment_lend.VIA:
+            return who  # already the commenter, lent and checked for this request (act_for_requester)
         if who.via in tools_delegation.DELEGATE_VIAS and who.role == "bot" and not who.attempt_id:
             if ref in ("turn", "default"):
                 return who
@@ -852,6 +853,11 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             others_comment = False
             if task and task_id and initial:
                 refs = initial.get("refs") or {}
+                if refs.get("comment") and initial.get("edited_at"):
+                    # The same rule as a comment's lend (comment_lend.why_not): changed words ask for nothing.
+                    raise Problem("on_behalf_of", "That comment was edited after it asked; ask the person again", 403)
+                if refs.get("comment") and own_run(c, auth, who.attempt_id):
+                    return who  # Health's follow-up is its own wake and lends nobody's identity.
                 relayed = is_delegated(refs) or any(refs.get(key) for key in ("assistant", "slack", "routing"))
                 if (
                     refs.get("comment")
@@ -1411,9 +1417,205 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         )
         return bool(row and run and run["task_id"] and row["owner_id"] == who.actor and row["id"] == run["task_id"])
 
+    def lent_by_comment(request, who, ref):
+        """The person whose own comment on this task started the bot's run, acting through it on this task's own state
+        (backend/comment_lend.py), or None when the call is not one a comment can lend (Agent Ops then goes on to its
+        own rules). A bot other than Agent Ops whose comment lends nothing is refused with why."""
+        named = comment_lend.task_ref(request.method, normalize(request.url.path) or request.url.path)
+        if not named or who.role != "bot" or who.via or not who.attempt_id:
+            return None
+        token = H.DELEGATION.set(None)
+        origin_token = H.DELEGATION_ORIGIN.set(None)
+        try:
+            with store.read() as c:
+                task_id = auth.resolve_task(c, who, named)
+                acting = comment_lend.lend(c, auth, who, task_id, ref)
+            card = lent_card(request, acting, task_id)
+            if card is not None:
+                return card  # nothing runs: a card in the task's thread does it on a tap (backend/comment_cards.py)
+            request.state.delegation = H.DELEGATION.get()
+            request.state.delegation_origin = H.DELEGATION_ORIGIN.get()
+        finally:
+            H.DELEGATION.reset(token)
+            H.DELEGATION_ORIGIN.reset(origin_token)
+        return acting
+
+    def could(c, actor, row):
+        """Whether `actor` could change `row`'s own state themselves: on the roster now, and someone who works the task
+        (task_calls.can_work, the check the task routes make of a person, so whether their Close button shows)."""
+        try:
+            auth.fresh_identity(c, auth.identity_for_actor(c, actor))
+        except Problem:
+            return False
+        return task_calls.can_work(c, actor, row)
+
+    def post_card(c, kind, to, comment, row, method, path, body, action, button, below, shown, own=False):
+        """The card itself, in the task's own thread, for `to` to tap, in the server's words (backend/comment_cards.py).
+        `shown`: what it lists for its owner alone; `own`: its tap is the person's own click (comment_cards.OWN)."""
+        question, line = comment_cards.words(c, kind, to, comment["sender_id"], comment, action, below)
+        card = create_proposal(
+            c,
+            settings,
+            auth.identity_for_actor(c, to),
+            H.conversation(c, row["conversation_id"]),
+            AGENT_OPS,
+            button,
+            method,
+            path,
+            body,
+            what=question,
+            routes=app.routes,
+            line=line,
+            shown=shown,
+            comment=comment["id"],
+            own_click=own,
+        )
+        return JSONResponse(comment_cards.told(c, to, card))
+
+    def lent_card(request, acting, task_id):
+        """The card a task-state call lent by a person's comment gets instead of running (comment_cards.plan): an OK card
+        for one person who could do it, or the commenter's Confirm card for a close that would close open sub-tasks too.
+        None when the call runs as the commenter, or when no one could do it (the route then refuses it)."""
+        method, path = request.method, normalize(request.url.path) or request.url.path
+        body = parse_body(getattr(request, "_body", b""))
+        body = {k: v for k, v in body.items() if k != "on_behalf_of"} if isinstance(body, dict) else {}
+        with store.transaction() as c:
+            row = H.task(c, task_id)
+            comment = H.message(c, (H.DELEGATION.get() or {}).get("cited") or "")
+            planned = (
+                row
+                and comment
+                and comment_cards.plan(
+                    c,
+                    row,
+                    acting.actor,
+                    path,
+                    body,
+                    pipeline_rights.company_owner(c),
+                    lambda actor, task: could(c, actor, task),
+                )
+            )
+            if not planned or not planned[1]:
+                return None
+            if getattr(request.state, "write_preview", False):
+                raise Problem("confirm_required", "This change would require a person's confirmation", 403)
+            kind, to, below = planned
+            if not path.rstrip("/").endswith("/unsnooze"):
+                # The route takes a call with no version as one on the task as it is now; so does the card made from it
+                # (an unsnooze takes none).
+                body = {**body, "version": body.get("version") or row["version"]}
+            if comment_cards.closes(c, row, path, body):
+                # Its tap closes exactly what it lists, or nothing: a sub-task filed since is never closed unseen.
+                body = {**body, "closes_too": [t["id"] for t in below]}
+            action, button = comment_cards.task_action(c, row, path, body, below)
+            shown = comment_cards.listed(below)
+            return post_card(c, kind, to, comment, row, method, path, body, action, button, below, shown)
+
+    def cited_card(request, who, ref):
+        """A Confirm card for the person whose own comment on a task started this bot's run, when the bot cites it for a
+        call it cannot lend (a delete, a send or a spend a card can carry): in that task's thread, run on their own tap.
+        An OK on exactly what was asked gets a line under the comment that opens its ask (comment_cards.ok_note). None
+        when no comment lends anything here, the call names another task, or no card can carry it."""
+        method, path = request.method, normalize(request.url.path)
+        if method in ("GET", "HEAD", "OPTIONS") or not path or who.role != "bot" or who.via or not who.attempt_id:
+            return None
+        if path == API + "assistant/batch":
+            return None  # one card, one call: a batch's steps are never carried on a comment's card
+        body = parse_body(getattr(request, "_body", b""))
+        body = {k: v for k, v in body.items() if k != "on_behalf_of"} if isinstance(body, dict) else {}
+        own = method == "POST" and bool(comment_cards.OWN.fullmatch(path))
+        bound = method == "POST" and bool(comment_cards.BOUND.fullmatch(path))
+        delete = method == "DELETE" and assistant_valid(method, path, settings, AGENT_OPS)
+        if secret_in_request(method, path, body) or not (own or bound or delete):
+            return None
+        if getattr(request.state, "write_preview", False):
+            raise Problem("confirm_required", "This change would require a person's confirmation", 403)
+        with store.transaction() as c:
+            comment = comment_lend.started_by(c, who)
+            task_id = H.message_task_id(comment) if comment else None
+            if not comment or not task_id or comment_lend.why_not(c, who, task_id, ref):
+                return None
+            named = re.match(API + r"tasks/([^/]+)", path)
+            try:
+                if named and auth.resolve_task(c, who, named.group(1)) != task_id:
+                    return None  # a comment reaches its own task only
+            except Problem:
+                return None
+            row = H.task(c, task_id)
+            if own and comment_cards.ANSWER.fullmatch(path) and str(body.get("value") or "").strip().lower() == "ok":
+                # An OK answered by the plain route on an ask bound to exactly what was asked is that same bound OK.
+                from . import task_asks
+
+                bound = task_asks.bound(c, path.rstrip("/").split("/")[-2])
+            if bound:
+                # An OK on exactly what was asked is given only once the person has opened it themselves (task_asks
+                # preview): its card under the comment opens that ask, and no card may skip the opening.
+                if note := comment_cards.ok_note(c, row, comment, path.rstrip("/").split("/")[-2]):
+                    return JSONResponse(note)
+                raise Problem(
+                    "person_only",
+                    f"That OK is on exactly what was asked, so {H.actor_name(c, comment['sender_id'])} opens it and gives "
+                    "it on the ask itself, where it is waiting for them: say so in one line. Nothing changed.",
+                    403,
+                )
+            from .assistant import describe
+
+            owner = auth.identity_for_actor(c, comment["sender_id"])  # the card's owner: what they may read is named
+            action, detail = comment_cards.other_action(
+                c, auth, owner, method, path, body, describe(c, method, path, body)[0]
+            )
+            cited: Any = {"cited": comment["id"]}  # the card's origin cites the comment (assistant.create_proposal)
+            token = H.DELEGATION.set(cited)
+            try:
+                return post_card(
+                    c,
+                    "confirm",
+                    comment["sender_id"],
+                    comment,
+                    row,
+                    method,
+                    path,
+                    body,
+                    action,
+                    "OK" if own and comment_cards.ANSWER.fullmatch(path) else "Confirm",
+                    [],
+                    detail,
+                    own=own,
+                )
+            finally:
+                H.DELEGATION.reset(token)
+
+    def commented_turn(request, who):
+        """Whether this is a call a comment lends (a task-state route) on the very task whose person's comment started
+        the run."""
+        named = comment_lend.task_ref(request.method, normalize(request.url.path) or request.url.path)
+        if not named or not who.attempt_id:
+            return False
+        with store.read() as c:
+            try:
+                return not comment_lend.why_not(c, who, auth.resolve_task(c, who, named), "turn")
+            except Problem:
+                return False
+
     def act_for_requester(request, ref):
         """Apply the requester's identity before the route checks its normal permissions."""
         who = request.state.identity
+        commented = None
+        if who.actor != "bot:" + AGENT_OPS:
+            commented = lent_by_comment(request, who, ref)
+        elif ref in ("turn", "default") and commented_turn(request, who):
+            # Agent Ops on the task a person's own comment started its run on: the same scoped lend, citing the comment.
+            commented = lent_by_comment(request, who, "turn")
+            if commented is not None and not isinstance(commented, JSONResponse):
+                # The team's rules for what Agent Ops does for a person (delegated_bots_direct off: a Confirm card) still apply.
+                with store.read() as c:
+                    card = person_card(c, request, commented, parse_body(getattr(request, "_body", b"")))
+                if card is not None:
+                    return card, None
+        if isinstance(commented, JSONResponse):
+            return commented, None  # its card (backend/comment_cards.py)
+        if commented is not None:
+            return None, commented  # the route checks the change with the commenter's own rights
         if who.actor != "bot:" + AGENT_OPS:
             # The Tools Owner on a Tools change (backend/tools_delegation.py), else nobody but Agent Ops.
             tools = tools_delegation.route(request.method, request.url.path)
@@ -1425,6 +1627,9 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             if not tools:
                 if ref == "default":
                     return None, None  # a bot's own Tools change, with its own rights
+                card = cited_card(request, who, ref)
+                if card is not None:
+                    return card, None  # what a person's comment asked for that needs their own tap
                 raise Problem(
                     "forbidden",
                     "Only Agent Ops, and the Tools Owner for a Tools change, act on a person's behalf: ask either in your "
@@ -1440,16 +1645,40 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         # Runs on an executor thread: the delegation record is read back here and set again for the route.
         token = H.DELEGATION.set(None)
         origin_token = H.DELEGATION_ORIGIN.set(None)
+        cited, late = False, None
         try:
             with store.read() as c:
                 try:
                     acting = delegated_identity(c, who, ref, carry=carried_lends(request.method, request.url.path))
                 except Problem as refused:
+                    if refused.status == 403 and refused.code == "on_behalf_of":
+                        # Not the requester's own words: a person's own comment on this task still lends their rights.
+                        try:
+                            commented = lent_by_comment(request, who, ref)
+                        except Problem:
+                            commented = None
+                        if isinstance(commented, JSONResponse):
+                            return commented, None
+                        if commented is not None:
+                            # The same rule as the `turn` path above: delegated_bots_direct off is a Confirm card.
+                            card = person_card(c, request, commented, parse_body(getattr(request, "_body", b"")))
+                            return (card, None) if card is not None else (None, commented)
+                        cited = True  # what a comment cannot lend may still be its writer's card (`cited_card`)
                     if refused.status != 403 or ref not in ("turn", "default") or not ends_own_task(c, who, request):
-                        raise
-                    # its own task, ended with its own rights; the route does not weigh a body citation again
-                    request.state.own_rights = True
-                    return None, None
+                        if not cited:
+                            raise
+                        late = refused
+                    else:
+                        # its own task, ended with its own rights; the route does not weigh a body citation again
+                        request.state.own_rights = True
+                        return None, None
+            if late is not None:
+                # A delete or an OK a person's comment asked Agent Ops for, as for any bot: that person's card, outside the
+                # read above (it writes).
+                card = cited_card(request, who, ref)
+                if card is not None:
+                    return card, None
+                raise late
             request.state.delegation = H.DELEGATION.get()
             request.state.delegation_origin = H.DELEGATION_ORIGIN.get()
         finally:
@@ -1567,6 +1796,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             from . import automations
 
             automations.deletable(c, acting, aid)  # refused at once (404, 403, a built-in 409)
+        if getattr(request.state, "write_preview", False):
+            raise Problem("confirm_required", "This change would require a person's confirmation", 403)
         with store.transaction() as w:
             card = propose_card(
                 w,

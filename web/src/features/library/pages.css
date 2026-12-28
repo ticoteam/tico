@@ -1,8 +1,13 @@
-/* a library page's own head and body (LibraryPage), and who sees it (PageActionDialog) */
+/* a library page's body (LibraryPage), and who sees it (PageActionDialog) */
 .page-meta {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-1) var(--s-2);
+  min-height: 28px;
+  padding: 0 var(--page-x) var(--s-1);
+  font-size: var(--t-sm);
+  color: var(--muted);
 }
 
 .page-body-frame {

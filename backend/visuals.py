@@ -935,13 +935,16 @@ def linked(fid, version, title="", kind=None, unembedded=()):
 
 
 def _record_clean_version(c, who, files, fid, version, digest, size, mime):
+    from . import file_library
     from .store import H
     from .blobs import register
 
     item = register(c, who, digest, size, version["name"], mime)
-    number = c.execute("SELECT current_version FROM bot_files WHERE id=?", (fid,)).fetchone()[0] + 1
+    current, title = c.execute("SELECT current_version,title FROM bot_files WHERE id=?", (fid,)).fetchone()
+    number = current + 1
     files.insert_task_version(c, fid, number, item["id"], digest, size, version["name"], mime, who.actor, H.now())
     c.execute("UPDATE bot_files SET current_version=?,last_activity_at=? WHERE id=?", (number, H.now(), fid))
+    file_library.index(c, fid, number, title, "", later=True)  # the background pass reads the cleaned words
     files.activity(
         c,
         fid,
@@ -1342,18 +1345,22 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             )
         if not (full and on_host(request, visual_origin)):
             return gone
-    rule = policy(kind, ancestors, sealed=app)
     if kind in ("page", "svg"):
         data = blobs.get(blob["digest"])
         # An app's live tags stay unfilled: it reads only through its bridge, cut to its writer's reach (page_apps).
-        if kind == "page" and not part and not app and has_live(text := data.decode("utf-8", errors="replace")):
+        text = data.decode("utf-8", errors="replace") if kind == "page" and not part and not app else ""
+        is_live = bool(text) and has_live(text)
+        # Seal live pages too (opaque origin, no allow-same-origin), so sibling frames on visual_origin cannot read filled DOM.
+        rule = policy(kind, ancestors, sealed=app or is_live)
+        if is_live:
             # Filled in for this reader alone, with what they may see now: checked again in this read, so access
             # taken away since the read above is honoured before any live tag is filled.
             with _snapshot(store, auth) as c:
                 checked = readable(c, auth, files, actor, task_actor, fid, number)
                 if not checked:
                     return gone
-                data = fill_live(text, c, checked[0], auth, files).encode("utf-8")
+                writer = token_reader(c, auth, checked[2]["actor"])
+                data = fill_live(text, c, checked[0], auth, files, key, visual_origin, writer).encode("utf-8")
         if bridge:
             from .page_apps import nonce, with_bridge
 
@@ -1365,6 +1372,7 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
             headers={**_headers(rule), "Content-Length": str(len(data))},
         )
         return response
+    rule = policy(kind, ancestors, sealed=app)
     response = deliver(request, blobs, blob, True)
     response.headers.update(_headers(rule, disposition(mime)))
     return response

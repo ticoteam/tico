@@ -56,7 +56,9 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
     sql, args = "SELECT * FROM audit_log WHERE 1=1", []
     if versions:
         sql += " AND (json_extract(after,'$.version') IS NOT NULL OR json_extract(before,'$.version') IS NOT NULL)"
-    for column, value in (("object", obj), ("actor", actor)):
+    # One object has a few dozen rows and one person up to half a million, so with both the unary plus keeps the page off
+    # the actor's index: until that index had statistics the planner preferred it (1 to 30 s for one object's history).
+    for column, value in (("object", obj), ("+actor" if obj else "actor", actor)):
         if value:
             sql += f" AND {column}=?"
             args.append(value)
@@ -76,9 +78,18 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
             "(SELECT value FROM json_each(?))",
         )
         args.append(json.dumps(sorted(inboxes)))
+
+        # A person's read state and the instruction authorizing it are private, even on a shared thread.
+        sql += (
+            " AND NOT (object GLOB 'thread:*' AND via IS 'assistant' AND actor<>?"
+            " AND coalesce(json_extract(after,'$.action'), '') IN ('read','read-all'))"
+        )
+        args.append(who.actor)
     if before:
         at, _, row_id = before.partition("|")
-        sql += " AND (created_at<? OR (created_at=? AND id<?))"
+        # The bound on its own lets the page seek its place in the time index; the OR alone read and sorted every row
+        # older than the cursor (27 s a page on a 1.2M-row log).
+        sql += " AND created_at<=? AND (created_at<? OR id<?)"
         args += [at, at, row_id]
     limit = max(1, min(int(limit or LIMIT), 200))
     found = [_row(r) for r in c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1))]
@@ -102,7 +113,7 @@ router = api_routing.router()
         "Team",
         "listAudit",
         "Who changed caps, spend, groups and automations, newest first (owner: company; others: their own). "
-        "Conversation intake and outside thread changes also require inbox access.",
+        "Conversation intake and outside thread changes also require inbox access. Assistant thread reads are personal.",
         "AuditPage",
     ),
 )

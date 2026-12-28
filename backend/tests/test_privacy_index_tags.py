@@ -38,7 +38,7 @@ def _attach_event(c, tag, detail):
 @pytest.fixture
 def store(tmp_path):
     s = Store(Settings(db_path=tmp_path / "hub.sqlite"))
-    s.initialize(seed_market=False)
+    s.initialize()
     with s.transaction() as c:
         _task(c, "secret", 1)  # bob may not read it
         _task(c, "plain", 0)

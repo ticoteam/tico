@@ -152,6 +152,8 @@ export interface Hook {
   /** The address without its secret; '' for a built-in one. */
   url: string;
   builtin?: boolean;
+  /** Its optional second address through Tico Gateway, without the secret; null when it has none. */
+  relay?: { address_prefix: string } | null;
   created_by?: string | null;
   last_received?: string | null;
   received_24h?: number;
@@ -272,6 +274,8 @@ export interface StageRule {
   stages: string[];
   stage_names?: string[];
   scope: 'stage' | 'pipeline' | 'company';
+  /** A rule on one task: it acts on that task only. */
+  target_id?: string | null;
   event: string;
   timer?: { kind?: string; hours?: number } | null;
   cond?: Record<string, unknown> | null;

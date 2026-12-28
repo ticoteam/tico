@@ -70,6 +70,7 @@ MAX_BODY = 25 * 1024 * 1024
 MCP_READS = frozenset(
     (
         'initialize',
+        'server/discover',  # what the 2026-07-28 protocol asks in place of initialize: versions, capabilities, name
         'ping',
         'tools/list',
         'resources/list',
@@ -89,7 +90,7 @@ GATE_READ_ONLY = {}
 MAX_LISTING = 4 * 1024 * 1024
 MAX_NAMES = 5000
 TTL = 12 * 3600  # a watcher's or an agent's token; a run's lasts exactly as long as its attempt
-TIMEOUT = httpx.Timeout(120.0, connect=10.0, pool=10.0)
+TIMEOUT = httpx.Timeout(300.0, connect=10.0, pool=10.0)
 RESOLVE_BUDGET = 10.0
 # Never forwarded either way: hop-by-hop headers, the caller's own sign-in, and what a proxy in front of Tico added.
 HOP = frozenset(
@@ -348,11 +349,11 @@ def logged_path(rest, query):
 def address_problem(base_url, name):
     """Why a tool's address cannot be called through the proxy, by its spelling alone (no lookup), or ''."""
     if not base_url:
-        return f'{name} has no API address. Set its address on Tools > {name}.'
+        return f'{name} has no API address. Set its address in Library > Apps > {name}.'
     try:
         egress.check(base_url)
     except egress.Blocked as exc:
-        return f'{name}\'s API address is refused: {exc.reason}. Change it on Tools > {name}.'
+        return f'{name}\'s API address is refused: {exc.reason}. Change it in Library > Apps > {name}.'
     return ''
 
 
@@ -364,7 +365,9 @@ def pinned(url, name):
     try:
         address = egress.address_for(parts, budget=RESOLVE_BUDGET)
     except egress.Blocked as exc:
-        raise egress.Blocked(f'{name}\'s API address is refused: {exc.reason}. Change it on Tools > {name}.') from None
+        raise egress.Blocked(
+            f'{name}\'s API address is refused: {exc.reason}. Change it in Library > Apps > {name}.'
+        ) from None
     host = parts.hostname + (f':{parts.port}' if parts.port else '')
     return httpx.URL(url).copy_with(host=address), host, parts.hostname
 
@@ -466,14 +469,14 @@ def read_only_detail(who, name, mcp=''):
     if mcp.startswith('the MCP tool '):
         return (
             f"{who}'s level on {name} is Read, and {mcp} is not marked read-only by its server. If it only reads, an "
-            f'administrator can mark it Only reads in Tools > {name}; otherwise set Read and write.'
+            f'administrator can mark it Only reads in Library > Apps > {name}; otherwise set Read and write.'
         )
     if mcp:
         return (
-            f"{who}'s level on {name} is Read: GET calls and MCP calls that only read, and {mcp} may write. "
+            f"{who}'s level on {name} is Read: only reads are allowed, and {mcp} may write. "
             'Add a read key or set Read and write.'
         )
-    return f"{who}'s level on {name} is Read: only GET calls. Add a read key or set Read and write."
+    return f"{who}'s level on {name} is Read: this call may write. Add a read key or set Read and write."
 
 
 def refused(status, code, detail):
@@ -503,12 +506,17 @@ def _services(request: Request) -> Services:
 
 @router.api_route(PREFIX + '{tool_id}/{path:path}', methods=METHODS, include_in_schema=False)
 async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
+    from . import api_tools
+
     app = request.app
     store = deps.store
     vault = _services(request).vault
     loop = asyncio.get_running_loop
 
-    def record(tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None):
+    def record(
+        tool_id, credential_id, subject, level, method, path, status, result, detail, began, gate=None, can_retest=False
+    ):
+        retest = False
         with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
             c.execute(
                 'INSERT INTO tool_calls(id,tool_id,credential_id,actor,bot,access_level,method,path,status_code,'
@@ -534,8 +542,12 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                 from . import reconnect_tasks
 
                 record_use(c, subject, 'credential.proxied_call', credential_id, {'tool': tool_id}, windowed=True)
-                reconnect_tasks.called(c, tool_id, status)  # Key rejected opens its Reconnect task, Working ends it
+                if can_retest and status == 401 and detail != api_tools.MISSING_SCOPE:
+                    retest = api_tools.should_retest(c, tool_id, credential_id)
+                if not retest:
+                    reconnect_tasks.called(c, tool_id, status)
             rule_links.record(c, gate)  # the write's rule check, in the same transaction as its row (in a savepoint)
+        return retest
 
     def gated(subject, tool_id, name, method, body, calls, key, unread, hinted, marked):
         """The write's rule check. A retry under an Idempotency-Key is checked again, never let through on its first
@@ -581,8 +593,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                     'This tool token has ended with the run it was made for. A new run gets a new one.',
                     None,
                 ), None
-            from . import api_tools
-
             name = tool['name'] or tool_id
             tool_id = tool['id']
             auth = None
@@ -660,6 +670,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         scrub_text(detail, secrets),
         began,
         checked.pop('found', None),
+        credential['kind'] != 'oauth' and api_tools._checked_today(tool, credential),
     )
     size = request.headers.get('content-length', '')
     if size.isdigit() and int(size) > MAX_BODY:
@@ -675,7 +686,8 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     # Read authorization parses a Read caller's POST whatever its size, as before; other POSTs are parsed up to 1 MB.
     # What the gate takes of that parse is `gate_calls`, below.
     small = total <= rule_links.MAX_JUDGED
-    calls = rpc_calls(b''.join(chunks)) if method == 'POST' and (small or ready['reads_only']) else None
+    post_body = b''.join(chunks) if method == 'POST' and (small or ready['reads_only']) else None
+    calls = rpc_calls(post_body) if post_body is not None else None
     url = tool['base_url'].rstrip('/') + '/' + rest.lstrip('/')
     # Everything before forwarding reads the address without the key's own query parameters (`without_key`): the key
     # goes in only after the gate. So a tool whose key goes in the query has an exact MCP address too.
@@ -686,9 +698,23 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     mcp = rule_links.mcp_endpoint(tool, seen)
     # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
     marked = ready['marked'] if mcp else frozenset()
-    if ready['reads_only'] and method == 'POST':
-        # A POST passes at Read only as MCP calls that only read.
-        write = mcp_write(tool_id, calls, marked=marked) if calls is not None else 'not MCP'
+    path = urlsplit(seen).path
+    content_types = request.headers.getlist('content-type')
+    graphql_body = (
+        post_body
+        if path == '/graphql'
+        and small
+        and len(content_types) == 1
+        and content_types[0].lower().split(';', 1)[0].strip() == 'application/json'
+        and not request.headers.get('content-encoding')
+        else None
+    )
+    vendor_read = TS.vendor_read(tool.get('service'), method, path, seen, graphql_body=graphql_body)
+    if ready['reads_only'] and method == 'POST' and not vendor_read:
+        # Other POSTs pass at Read only as MCP calls that only read.
+        write = (
+            mcp_write(tool_id, calls, marked=marked) if calls is not None and (path != '/graphql' or mcp) else 'not MCP'
+        )
         if write:
             detail = read_only_detail(ready['who'], ready['name'], '' if calls is None else write)
             await log(403, 'refused', detail)
@@ -717,7 +743,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         return refused(403, 'tool_address', exc.reason)
     if (
         method not in SAFE
-        and not TS.vendor_read(tool.get('service'), method, urlsplit(seen).path, seen)
+        and not vendor_read
         and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
     ):
         # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,
@@ -758,7 +784,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             name = tool['name'] or tool_id
             again = isinstance(exc, mcp_connect.SignInNeeded)
             detail = (
-                f'{name} needs a new sign-in: Tools > {name} > Sign in.'
+                f'{name} needs a new sign-in: Library > Apps > {name}.'
                 if again
                 else f'{name}\'s sign-in server did not answer ({exc.reason}).'
             )
@@ -789,8 +815,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         ),
         stream=True,
     )
-    from . import api_tools
-
     try:
         upstream = await forward(key)
         if upstream.status_code == 401 and credential['kind'] == 'oauth':
@@ -808,7 +832,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                 name = tool['name'] or tool_id
                 await client.aclose()
                 await log(401, 'refused', f'{name} needs a new sign-in')
-                return refused(401, 'tool_sign_in', f'{name} needs a new sign-in: Tools > {name} > Sign in.')
+                return refused(401, 'tool_sign_in', f'{name} needs a new sign-in: Library > Apps > {name}.')
             secrets = secrets_of(key, '')
             upstream = await forward(key)
         # A 401's first bytes are read before its row is written, so the row can say whether the reply names a missing
@@ -829,7 +853,10 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     scoped = upstream.status_code == 401 and api_tools.said_missing_scope(
         upstream.headers.get('www-authenticate', ''), b''.join(ahead)
     )
-    await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    retest = await log(upstream.status_code, 'sent', api_tools.MISSING_SCOPE if scoped else '')
+    if retest:
+        check_auth = (auth['headers'], auth['query']) if auth else None
+        await loop().run_in_executor(None, api_tools.retest_key, store, tool, credential, key, check_auth)
     headers = [
         (name, scrub_text(value, secrets))
         for name, value in upstream.headers.multi_items()

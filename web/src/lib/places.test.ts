@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { boardSearch, closeTask, forgetPlaces, holdList, NEEDS_YOU, nextInList, noteList, notePlace, OVER_PAGE } from './places';
+import { boardSearch, closeTask, forgetPlaces, holdList, NEEDS_YOU, nextInList, noteList, notePlace, othersListed, OVER_PAGE } from './places';
 
 /* Closing the task open over a page leaves the page as it was; an answer goes on to the row below in the list it was
    opened from. */
@@ -32,6 +32,15 @@ describe('boardSearch', () => {
   it('keeps the board’s own words, never a task open over it', () => {
     notePlace('/tasks/p1', '', { view: 'list', task: 12, list: 'p1', 'task.tab': 'details' });
     expect(boardSearch('p1')).toEqual({ view: 'list' });
+  });
+});
+
+describe('othersListed', () => {
+  it('says nothing until the list is read, then how many rows stand beside the open task', () => {
+    noteList({ pipeline: 'p1', open: '7', rows: [], pending: true });
+    expect(othersListed()).toBeUndefined();
+    noteList({ pipeline: 'p1', open: '7', rows: [{ id: 't7', n: '7' }, { id: 't8', n: '8' }] });
+    expect(othersListed()).toBe(1);
   });
 });
 

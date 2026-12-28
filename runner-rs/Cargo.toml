@@ -4,7 +4,7 @@ version = "0.5.4"
 edition = "2021"
 rust-version = "1.89"
 description = "The Tico local runner (step 1: the chat path)"
-license-file = "../LICENSE"
+license = "Apache-2.0"
 publish = false
 
 [[bin]]
@@ -15,7 +15,7 @@ path = "src/main.rs"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "signal", "net", "fs"] }
 # rustls without a bundled provider: every client gets crate::tls's ring config, so aws-lc-rs is never built.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2"] }
-rusqlite = { version = "=0.41.1", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
@@ -50,3 +50,10 @@ strip = true
 opt-level = 3
 # Unwind, not abort: a bug in one turn ends that turn's task (saved as interrupted), not the runner and every turn.
 panic = "unwind"
+
+[lints.clippy]
+await_holding_lock = "deny"
+dbg_macro = "deny"
+let_underscore_future = "deny"
+todo = "deny"
+unimplemented = "deny"

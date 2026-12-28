@@ -3,9 +3,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadAllActions, registry, type Ctx } from '@/actions';
 import { queryClient } from '@/data';
 import type { SearchHit } from '@/search/define';
-import { countsQuery, docsListQuery, skillsQuery, toolsQuery, typesQuery } from './queries';
+import { countsQuery, docsListQuery, fileQuery, skillsQuery, toolsQuery, typesQuery } from './queries';
 import { contactsFind, docsFind, filesFind, skillsFind, toolsFind } from './search';
 import { contactsOpen, filesOpen } from './actions';
+import { viewing } from './viewing';
 
 // every area's actions, as Search loads them on its first open
 beforeAll(async () => {
@@ -58,7 +59,12 @@ describe('library search', () => {
       asked.push(new URL(url, 'http://x').pathname);
       // a copy of the same file on another task reads the same: one row
       if (url.startsWith('/api/v2/files/search'))
-        return json({ results: [{ id: 'f1', title: 'frost-dates.csv', updated_at: '2026-01-02T10:00:00Z' }, { id: 'f9', title: 'frost-dates.csv' }] });
+        return json({
+          results: [
+            { id: 'f1', title: 'frost-dates.csv', updated_at: '2026-01-02T10:00:00Z', excerpt: 'Last frost 12 April' },
+            { id: 'f9', title: 'frost-dates.csv' },
+          ],
+        });
       if (url.startsWith('/api/v2/entities/find/person')) return json({ rows: [{ id: 'c1', name: 'Robin Frost', type: 'person' }] });
       if (url.startsWith('/api/v2/entities/find/organization')) return json({ rows: [{ id: 'c2', name: 'Frost Farms', type: 'organization' }] });
       return json({});
@@ -67,6 +73,7 @@ describe('library search', () => {
     const contacts = await contactsFind.find('frost', sig());
     expect(runs(files)).toEqual([['frost-dates.csv', { id: 'files.open', input: { file: 'f1' } }]]);
     expect(files[0]!.meta).toBeTruthy(); // when it changed, as Docs show
+    expect(files[0]!.excerpt).toBe('Last frost 12 April'); // the words it was found by
     expect(contacts.map((h) => [h.title, h.meta, h.run])).toEqual([
       ['Robin Frost', 'Person', { id: 'contacts.open', input: { contact: 'c1', type: 'person' } }],
       ['Frost Farms', 'Organization', { id: 'contacts.open', input: { contact: 'c2', type: 'organization' } }],
@@ -76,7 +83,7 @@ describe('library search', () => {
     expect([...files, ...contacts].every(valid)).toBe(true);
   });
 
-  it('opens a file or a contact from any page, and keeps the page’s own words when already on it', async () => {
+  it('opens a file over any page and a contact in Contacts, each keeping the page’s own words when already on it', async () => {
     const at = (where: string) => {
       const root = createRootRoute();
       const pages = ['library/files', 'library/contacts', 'threads/$thread'].map((path) => createRoute({ getParentRoute: () => root, path }));
@@ -84,8 +91,12 @@ describe('library search', () => {
       return { ctx: { router, queryClient, via: 'search' } as Ctx, here: () => [router.state.location.pathname, router.state.location.search] };
     };
     const away = at('/threads/t1?chat=agent:helper');
+    queryClient.setQueryData(fileQuery('f1').queryKey, { id: 'f1', title: 'Frost dates', name: 'frost.pdf', mime: 'application/pdf' } as never);
     await filesOpen.run(away.ctx, { file: 'f1' });
-    expect(away.here()).toEqual(['/library/files', { file: 'f1' }]);
+    // a file found from Search opens over the page it was found on, never in Files
+    expect(away.here()).toEqual(['/threads/t1', { chat: 'agent:helper' }]);
+    expect(viewing.get()).toMatchObject({ file: 'f1', name: 'Frost dates', full: { mime: 'application/pdf' } });
+    viewing.set(null);
     await contactsOpen.run(away.ctx, { contact: 'c2', type: 'organization' });
     expect(away.here()).toEqual(['/library/contacts', { type: 'organization', panel: 'c2' }]);
 

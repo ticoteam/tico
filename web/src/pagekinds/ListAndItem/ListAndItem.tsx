@@ -6,6 +6,7 @@ import { IconButton } from '@/kit/IconButton';
 import { EditableTitle, headFills, PageHead, PageTabs, SkRows, StateBody } from '@/pagekinds/_parts';
 import type { PageBaseProps, PageTab } from '@/pagekinds/types';
 import { useSheet } from '@/shell';
+import { showPageName } from '@/tico/pageName';
 
 export interface ListAndItemProps extends PageBaseProps {
   /** At the top of the list column, under the head: the search field (`label.search.search-wide`). */
@@ -49,7 +50,6 @@ export function ListAndItem({
   state = 'ready',
   empty,
   reads,
-  onRetry,
   noAccess,
   ...head
 }: ListAndItemProps) {
@@ -66,7 +66,7 @@ export function ListAndItem({
   return (
     <main className={cls} aria-label={head.title}>
       <section className="tl" aria-label={listLabel ?? head.title}>
-        <FillContext value={headFills({ state, empty, reads, onRetry })}>
+        <FillContext value={headFills({ state, empty, reads })}>
           <PageHead {...head} />
           {search}
           {tabs && tabs.length > 0 && <PageTabs tabs={tabs} label={`${head.title} pages`} after={tabsAfter} />}
@@ -76,7 +76,6 @@ export function ListAndItem({
           title={head.title}
           empty={empty}
           reads={reads}
-          onRetry={onRetry}
           skeleton={
             <div className="tl-list" aria-hidden="true">
               <SkRows rows={9} />
@@ -110,6 +109,8 @@ export function ListAndItem({
 
 export interface ItemHeadProps {
   title: string;
+  /** This head is the page's only one (a thread's page): its title is the page's h1, and its name (tico/pageName). */
+  page?: boolean;
   /** `<kind>:<id>` for Tico's flights. */
   target?: string;
   /** Where a phone's back button goes: the list. Shown only on a phone. */
@@ -135,8 +136,10 @@ export interface ItemHeadProps {
 }
 
 /** The open item's head, one bar tall, its title in one line. */
-export function ItemHead({ title, target, back, lead, status, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
+export function ItemHead({ title, page, target, back, lead, status, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
   const sheet = useSheet();
+  const Title = page ? 'h1' : 'h2';
+  useEffect(() => (page ? showPageName(title) : undefined), [page, title]);
   const itemKey = target ?? title;
   const [ownFor, setOwnFor] = useState<string | null>(null);
   const [synced, setSynced] = useState({ key: itemKey, stale: false });
@@ -177,9 +180,9 @@ export function ItemHead({ title, target, back, lead, status, actions, more, onR
         </Link>
       )}
       {lead}
-      <h2 data-target={target} title={title} className={onRename ? 'is-editable' : undefined} onClick={onRename ? () => setEditing(true) : undefined}>
+      <Title data-target={target} title={title} className={onRename ? 'is-editable' : undefined} onClick={onRename ? () => setEditing(true) : undefined}>
         {title}
-      </h2>
+      </Title>
       {status && <span className="head-status">{status}</span>}
       <span className="grow" />
       {actions}

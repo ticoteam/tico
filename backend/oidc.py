@@ -806,35 +806,37 @@ def _brand(settings):
     )
 
 
-def _page(settings, status, title, message, action=None):
-    button = ""
+# The app's own greys and shapes (web/src/styles/tokens.css): these pages are drawn before the app is there to style them.
+PAGE_CSS = (
+    ":root{color-scheme:light dark;--ground:#e9e9e9;--sheet:#fff;--ink:#111;--line:#cecece;--fill:#111;--on-fill:#fff}"
+    "@media(prefers-color-scheme:dark){:root{--ground:#0b0b0b;--sheet:#1a1a1a;--ink:#f2f2f2;--line:#3a3a3a;"
+    "--fill:#f0f0f0;--on-fill:#111}.on-light{display:none}}"
+    "@media(prefers-color-scheme:light){.on-dark{display:none}}"
+    "*{box-sizing:border-box}"
+    "body{font:16px/1.5 system-ui,sans-serif;background:var(--ground);color:var(--ink);margin:0;padding:1rem;"
+    "display:grid;place-items:center;min-height:100vh;min-height:100dvh}"
+    "main{width:100%;max-width:26rem;padding:2rem;background:var(--sheet);border-radius:14px;overflow-wrap:break-word}"
+    ".brand{margin:0 0 1.25rem;font-weight:700;font-size:1.25rem}.logo{height:1.75rem;width:auto;display:block}"
+    "h1{font-size:1.25rem;line-height:1.2;margin:0 0 .5rem}p{margin:0;text-wrap:pretty}"
+    ".acts{margin:1.25rem 0 0;display:flex;flex-wrap:wrap;gap:.5rem}"
+    ".b{display:grid;place-items:center;min-height:44px;padding:0 1rem;border:0;border-radius:8px;font:inherit;"
+    "font-weight:500;text-decoration:none;background:var(--fill);color:var(--on-fill);cursor:pointer}"
+    ".b.is-plain{background:none;color:inherit;box-shadow:inset 0 0 0 1px var(--line)}"
+    ".b:hover{opacity:.88}.b:disabled{opacity:.45;cursor:default}"
+    ".b:focus-visible{outline:2px solid var(--ink);outline-offset:2px}"
+)
+
+
+def _page(settings, status, title, message, action=None, form=""):
+    """A page of its own with one message, then a link (`action`: its address and words) or a form of its own (HTML)."""
     if action:
-        button = '<p><a class="b" href="' + html.escape(action[0]) + '">' + html.escape(action[1]) + "</a></p>"
+        form = f'<p class="acts"><a class="b" href="{html.escape(action[0])}">{html.escape(action[1])}</a></p>'
     body = (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
         + brand_icons.HEAD
-        + "<title>"
-        + html.escape(title)
-        + " - "
-        + html.escape(settings.app_name)
-        + "</title>"
-        "<style>body{font:16px/1.5 system-ui,sans-serif;background:#f6f6f4;color:#1c1c1a;margin:0;"
-        "display:grid;place-items:center;min-height:100vh}main{max-width:26rem;padding:2rem;background:#fff;"
-        "border-radius:12px;box-shadow:0 1px 8px #0002;margin:1rem}h1{font-size:1.25rem;margin:0 0 .5rem}"
-        ".b{display:inline-block;padding:.6rem 1rem;background:#1c1c1a;color:#fff;border-radius:8px;"
-        "text-decoration:none}.brand{margin:0 0 1.25rem;font-weight:700;font-size:1.25rem}.logo{height:1.75rem;width:auto;display:block}"
-        ".on-dark{display:none}@media(prefers-color-scheme:dark){body{background:#151514;color:#eee}"
-        "main{background:#222}.b{background:#eee;color:#111}.on-light{display:none}.on-dark{display:block}}"
-        "</style></head><body><main>"
-        + _brand(settings)
-        + "<h1>"
-        + html.escape(title)
-        + "</h1><p>"
-        + message
-        + "</p>"
-        + button
-        + "</main></body></html>"
+        + f"<title>{html.escape(title)} - {html.escape(settings.app_name)}</title><style>{PAGE_CSS}</style></head>"
+        + f"<body><main>{_brand(settings)}<h1>{html.escape(title)}</h1><p>{message}</p>{form}</main></body></html>"
     )
     return HTMLResponse(body, status_code=status)
 

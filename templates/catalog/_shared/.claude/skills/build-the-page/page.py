@@ -7,7 +7,7 @@
     python3 page.py render FILE_ID --kind KIND [--out DIR]    the published page, checked again and drawn at 390 and 1280 px
     python3 page.py kit    PAGE.html                          hints on its page kit tags (any page, a widget too); never fails
 
-KIND is bug-spec, screen-spec, change-spec, validation, review, qa or release. Standard library only.
+KIND is bug-spec, screen-spec, change-spec, validation, review, qa, release or plan. Standard library only.
 """
 
 import argparse
@@ -23,7 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-KINDS = ("bug-spec", "screen-spec", "change-spec", "validation", "review", "qa", "release")
+KINDS = ("bug-spec", "screen-spec", "change-spec", "validation", "review", "qa", "release", "plan")
 # The sections each kind must have, by id. Every page is a title, one line saying what it is, the contents, then its
 # sections, each an H2 (SKILL.md, "The eight rules"). Other sections are the template's too, kept when they say something.
 SECTIONS = {
@@ -34,6 +34,7 @@ SECTIONS = {
     "review": ("findings", "checked", "head", "not-checked"),
     "qa": ("strip", "plan", "proof", "how", "risk", "findings", "head", "reviews", "not-checked"),
     "release": ("changelog", "confidence", "plan", "risks", "tasks"),
+    "plan": ("focus", "now", "metrics", "not-doing"),
 }
 MAX_RISKS = 3
 TILES = 4  # a QA page's verdict strip: criteria, checks, review findings, risk
@@ -52,6 +53,7 @@ PAGE_WORDS = {
     "review": 1800,
     "qa": 1800,
     "release": 1500,
+    "plan": 900,
 }
 # What only the team reads: a changelog entry is for customers.
 INTERNAL = re.compile(r"(?<![\w&])#\d+\b|\b(PR|pull request|commit|refactor(ed|ing)?|migration)\b", re.I)
@@ -68,6 +70,12 @@ DESC = re.compile(r"</h1>\s*<p\b[^>]*\bclass=\"[^\"]*\bdesc\b[^\"]*\"[^>]*>(.*?)
 TOC = re.compile(r"<nav\b[^>]*\bclass=\"[^\"]*\btoc\b[^\"]*\"[^>]*>(.*?)</nav>", re.S | re.I)
 H2_SECTION = re.compile(r"<section\b[^>]*\bid=\"([^\"]+)\"[^>]*>\s*<h2\b", re.I)
 FORM = re.compile(r"<(form|input|select|textarea|button)\b", re.I)
+# CSS-only radio toggles (outside any <form>) that switch change-map steps or proof tabs without JS.
+UI_TAB = re.compile(
+    r"<input\b(?=(?:[^>\"']|\"[^\"]*\"|'[^']*')*\btype\s*=\s*[\"']?radio\b)"
+    r"(?=(?:[^>\"']|\"[^\"]*\"|'[^']*')*\bclass\s*=\s*[\"'][^\"']*\bui-tab\b)[^>]*>",
+    re.I,
+)
 PICTURE = re.compile(r"data:image/(png|jpeg|webp);base64,", re.I)
 FIGURE = re.compile(r"<figure\b(?:[^>\"]|\"[^\"]*\")*>(.*?)</figure>", re.S | re.I)
 # Attribute values may hold ">" (an arrow is written "1: 600,120 -> 420,500"), so a tag runs to the first ">" outside quotes.
@@ -99,7 +107,7 @@ KIT_TAGS = {
     "tico-badge": ("tone",),
 }
 KIT_VALUES = {("tico-chart", "kind"): ("bars", "line"), ("tico-badge", "tone"): ("warn", "strong")}
-LIVE_TAGS = ("tico-tasks", "tico-task", "tico-files", "tico-kpi")
+LIVE_TAGS = ("tico-tasks", "tico-task", "tico-files")
 ANY_ATTR = re.compile(r"^(id|class|style|title|hidden|lang|dir|role|slot|data-[\w-]+|aria-[\w-]+)$")
 KIT_TAG = re.compile(r"<(tico-[\w-]+)\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
 TAG_ATTR = re.compile(r"""([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
@@ -325,7 +333,7 @@ def shape_problems(text):
             out.append(
                 f'a paragraph of {len(said)} words ("{" ".join(said[:6])} ..."): split it into bullets, one line each'
             )
-    if FORM.search(text):
+    if FORM.search(UI_TAB.sub("", text)):
         out.append("a form or a button: the page asks for nothing; what to OK is plain from what the page is")
     return out
 

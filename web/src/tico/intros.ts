@@ -1,4 +1,5 @@
 import type { ChatMessage } from '@/conversation';
+import { decodePart } from '@/lib/decode';
 
 /* Each page's first-visit intro (plan: setup walkthrough v4, Part 3): one plain message from Tico in its chat, and up to
    three spotlights on the page's own elements. It plays once per person per page (preference intros.seen) and again on
@@ -16,9 +17,6 @@ export interface Intro {
   beats?: readonly Beat[];
 }
 
-/* The Agent bar open beside the page, or its tucked edge when it is folded. */
-const AGENT_BAR: Beat = { sel: '.pane.chat-2, .shell-edge[data-edge="chat"]', label: 'Talk to its agent' };
-
 export const INTROS: Readonly<Record<string, Intro>> = {
   tasks: {
     line: 'Everything your agents made, in order of what moves the goal.',
@@ -27,11 +25,10 @@ export const INTROS: Readonly<Record<string, Intro>> = {
       { sel: '[data-target="tasks:new"]', label: 'Ask for something new' },
     ],
   },
-  strategy: { line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR] },
-  products: { line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
-  risk: { line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
-  market: { line: 'Your market, and what buyers say about it everywhere.', beats: [AGENT_BAR] },
-  contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR] },
+  products: { line: 'What you sell, watched by an agent.' },
+  risk: { line: 'What could stop you winning, found before it bites.' },
+  listening: { line: 'What customers say everywhere, sorted into themes.' },
+  contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.' },
   finance: {
     line: 'Bring in your books. Get a P&L, and give agents budgets.',
     beats: [{ sel: '.page-tabs a[href*="tab=budgets"]', label: 'Agents spend only what you budget' }],
@@ -59,8 +56,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   company: { line: 'Your company at a glance. Each section has its own agent.' },
   pipeline: { line: 'Shape how work moves: its stages, and who does each.' },
   inbox: { line: 'Everything that waits on you across tasks, threads and mail, one card at a time.' },
-  improve: { line: 'Your company org chart with proposed improvements highlighted for you to accept or dismiss.' },
-  roadmap: { line: 'What comes now, next and later, and what shipped.' },
+  improve: { line: 'Changes applied to how the company runs, with Undo.' },
   alignment: { line: 'Every teammate’s goals and newest update, on the org chart.' },
   permissions: { line: 'See who can access people, agents, tools, keys, and company rules in one place.' },
   tags: { line: 'Tags gather tasks from every pipeline.' },
@@ -73,10 +69,10 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   settings: { line: 'Company settings: people, agents, plans, billing. Your own settings are under your name.' },
 };
 
-const COMPANY = new Set(['strategy', 'products', 'risk', 'market', 'finance', 'rules', 'routines', 'usage']);
+const COMPANY = new Set(['products', 'risk', 'listening', 'finance', 'rules', 'routines', 'usage']);
 const LIBRARY = new Set(['contacts', 'tools', 'skills', 'files', 'docs', 'pages']);
 const THREAD_TABS = new Set(['catch-up', 'mail', 'messaging']);
-const SINGLE = new Set(['calendar', 'improve', 'inbox', 'roadmap', 'learned']);
+const SINGLE = new Set(['calendar', 'improve', 'inbox', 'learned']);
 
 /** The intro an address has: an INTROS key, `who` for a teammate's page (agent or person, from the directory), or
     null (a task, a thread, a doc, a call, and `/`, which only passes on to Tasks). A page's tabs are its own. */
@@ -116,12 +112,7 @@ export function introKey(path: string): string | null {
 /** Whose page `/team/<who>` is: the address's part, decoded. */
 export function teamWho(path: string): string | undefined {
   const m = /^(?:\/next)?\/team\/([^/]+)\/?$/.exec(path);
-  if (!m) return undefined;
-  try {
-    return decodeURIComponent(m[1]!);
-  } catch {
-    return m[1];
-  }
+  return m ? decodePart(m[1]!) : undefined;
 }
 
 /* ---------------------------------------------------------------- what is playing */

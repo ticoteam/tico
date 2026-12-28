@@ -1,2 +1,2 @@
-export { LimitsPage } from './LimitsPage';
-export { limitsCatalogQuery, loadLimits, type LimitsSearch } from './queries';
+export { LimitsBody } from './LimitsPage';
+export { limitsCatalogQuery, loadLimits, type LimitsSearch } from './routing';

@@ -1,5 +1,7 @@
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { queryClient, type Actor } from '@/data';
+import type { IconName } from '@/kit/Icon';
+import { railPage, sectionOf } from '@/shell/desk/model';
 import type { Lead } from './define';
 
 /* What the providers share. Features import it as `@/search/helpers` (with `@/search/define` and `@/search/results`),
@@ -8,6 +10,22 @@ import type { Lead } from './define';
 
 /** Hits a group shows at most. */
 export const HITS = 8;
+
+const MARKS: Record<string, IconName> = {
+  fleet: 'fleet',
+  inbox: 'inbox',
+  'needs-you': 'inbox',
+  tasks: 'tasks',
+  task: 'tasks',
+  threads: 'threads',
+  updates: 'updates',
+  settings: 'gear',
+};
+/** A page's icon: its section's in the menu; none where the menu has none (a teammate). */
+export const pageIcon = (to: string): IconName | undefined => {
+  const path = to.split(/[?#]/)[0]!;
+  return sectionOf(path)?.icon ?? MARKS[railPage(path)];
+};
 
 /** A server search through the one cache. When the person types on, the abort cancels the read. */
 export async function fetchFor<T, K extends QueryKey>(options: FetchQueryOptions<T, Error, T, K>, signal: AbortSignal): Promise<T> {

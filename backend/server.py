@@ -10,6 +10,7 @@ import signal
 import socket
 import sys
 import subprocess
+import sysconfig
 import threading
 from typing import TYPE_CHECKING
 
@@ -59,6 +60,18 @@ def _freeze_startup_heap():
 
     gc.collect()
     gc.freeze()
+
+
+def require_free_threading():
+    """Fail closed when a free-threaded Python (the image's: Dockerfile python-ft) has the GIL on. A C extension without
+    free-threading support turns it back on when imported, silently, and every request would queue behind one lock
+    again. PYTHON_GIL=1 (or -X gil=1) is an operator turning it on on purpose; a standard build (a checkout's python3)
+    always has it and is left alone."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") == 1 and sys._is_gil_enabled() and sys.flags.gil != 1:
+        raise RuntimeError(
+            "the GIL came back on while the app imported: a C extension in the venv does not support free threading. "
+            "Install a release of it that does, or set PYTHON_GIL=1 to run with the GIL"
+        )
 
 
 class _FreezeAfterStartup(_UvicornServer):

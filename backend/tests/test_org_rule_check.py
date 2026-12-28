@@ -15,7 +15,6 @@ import pytest
 from backend import bot_settings as BS
 from backend import decision_slots as CS
 from backend import org_rule_check as K
-from backend import roadmaps
 from backend import threads, updates
 from backend.auth import Identity
 from backend.names import SUPPORT_ACTOR, SUPPORT_NAME
@@ -347,7 +346,7 @@ def test_warn_delivers_with_a_line_and_a_named_reviewer_round_trips(ruled):
     got = say(api, "Our favorite color is gold")
     assert "held" not in got and got["rule_warning"]
     body = sql(api, "SELECT body FROM messages WHERE body LIKE '%favorite color is gold%'")[0]["body"]
-    assert body.startswith("Warning:")
+    assert not body.startswith("Warning:") and "favorite color is gold" in body
     assert len(events(api, "rules.warned")) == 1
 
 
@@ -605,7 +604,8 @@ def test_a_held_write_nobody_decides_for_a_day_is_kept_unsent_and_its_bot_is_tol
     assert bodies(api, "gold") == []  # the held text is written nowhere
     # The bot that wrote it is told, not the person it was for.
     told = sql(api, "SELECT body FROM notes WHERE to_actor='bot:ops' AND from_actor=?", (H.TICO_ACTOR,))
-    assert len(told) == 1 and "was not sent" in told[0]["body"] and "24 hours" in told[0]["body"]
+    assert len(told) == 1 and "24 hours" in told[0]["body"]
+    assert told[0]["body"].startswith("Your held chat message was not sent")
     assert sweep_holds(api) == []  # decided once
 
 
@@ -911,10 +911,10 @@ def test_sql_shows_a_watched_live_run_tool_steps_but_not_its_said_text(ruled):
     with api.app.state.store.transaction() as c:
         hubdb.delta_append(c, "bot:ops", aid, "favorite color is blue")
 
-    def read(sql):
-        res = api.post("/api/v2/sql", json={"sql": sql}, headers=headers())
-        assert res.status_code == 200, res.text
-        return json.dumps(res.json())
+    from backend.tests.helpers.sql import query as sql_query
+
+    def read(statement):
+        return json.dumps(sql_query(api, statement))
 
     events_sql = f"SELECT kind, payload FROM attempt_events WHERE attempt_id='{aid}'"
     assert "blue" not in read(events_sql) and '"tool"' in read(events_sql)
@@ -956,13 +956,42 @@ def test_a_late_result_a_block_rule_holds_is_filed_as_its_note_and_sql_masks_a_l
             ("favorite color is blue", json.dumps({"text": "favorite color is blue", "outcome": "completed"}), aid),
         )
         c.execute("UPDATE attempts SET summary='favorite color is blue' WHERE id=?", (aid,))
-    res = api.post(
-        "/api/v2/sql",
-        json={"sql": f"SELECT a.state, a.final_text, a.result, a.summary FROM attempts a WHERE a.id='{aid}'"},
-        headers=headers(),
+    from backend.tests.helpers.sql import query as sql_query
+
+    res = json.dumps(
+        sql_query(api, f"SELECT a.state, a.final_text, a.result, a.summary FROM attempts a WHERE a.id='{aid}'")
     )
-    assert res.status_code == 200, res.text
-    assert "blue" not in res.text and "expired" in res.text and "completed" in res.text
+    assert "blue" not in res and "expired" in res and "completed" in res
+
+
+def test_sql_masks_exactly_the_live_runs_the_python_rule_hides_without_reading_every_attempt(ruled):
+    from backend.tests.helpers.sql import query
+
+    api, _ = ruled
+    color_rule(api)
+    _, _, attempt = setup_attempt(api)
+    aid, said = attempt["id"], "favorite color is blue"
+    result = {"text": said, "outcome": "completed"}
+    read = f"SELECT final_text, result, summary FROM attempts WHERE id='{aid}'"
+    hidden = 0
+    for bot in ("ops", "cpo"):
+        for state in (*K.UNSETTLED, "completed", "failed", None):
+            with api.app.state.store.transaction() as c:
+                # A run with no state is one recorded with no lease, so it has no job either.
+                c.execute(
+                    "UPDATE attempts SET bot_id=?, state=?, job_id=CASE WHEN ? IS NOT NULL THEN job_id END, "
+                    "final_text=?, result=?, summary=? WHERE id=?",
+                    (bot, state, state, said, json.dumps(result), said, aid),
+                )
+                hides = K.hides_run(c, dict(c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()))
+            hidden += hides
+            text, answer, summary = query(api, read)["rows"][0]
+            assert (text, summary) == ((None, None) if hides else (said, said)), (bot, state)
+            assert json.loads(answer) == ({"outcome": "completed"} if hides else result), (bot, state)
+    assert hidden == len(K.UNSETTLED)
+    # Neither the masks nor the settled check may read a whole table to answer for one run.
+    plan = [str(row[-1]) for row in query(api, "EXPLAIN QUERY PLAN " + read)["rows"]]
+    assert not [step for step in plan if step.startswith(("SCAN main.attempts", "SCAN main.read_index"))], plan
 
 
 def test_send_anyway_of_a_reply_rechecks_where_it_may_go(ruled):
@@ -1210,6 +1239,29 @@ def send_anyway(api, hold_id, expected=200):
     return r.json()
 
 
+def test_a_session_upload_held_for_its_file_replays_with_the_attachment(ruled):
+    api, _ = ruled
+    rule(
+        api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "if_broken": "escalate", "reviewer": "ben"}
+    )
+    tid = task_for_ops(api)["id"]
+    contents = b"Our favorite color is red."
+    response = api.post(
+        f"/api/v2/uploads/tasks/{tid}/comments",
+        data={"to": "bot:ops"},
+        files=[("files", ("note.txt", contents, "text/plain"))],
+        headers=headers(key="held-session-upload"),
+    )
+    assert response.status_code == 200, response.text
+    hold = response.json()["held"]
+    assert not get(api, f"tasks/{tid}/comments?session=bot:ops")["comments"]
+
+    assert send_anyway(api, hold["id"])["hold"]["state"] == "sent"
+    [comment] = get(api, f"tasks/{tid}/comments?session=bot:ops")["comments"]
+    [attachment] = comment["refs"]["attachments"]
+    assert api.get(attachment["url"], headers=headers("ops-test")).content == contents
+
+
 def test_send_anyway_runs_the_route_as_the_run_which_may_carry_private_work(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
@@ -1454,8 +1506,7 @@ def test_the_send_queue_checks_a_bots_own_email_against_the_rules(ruled, monkeyp
         return
     [row] = sql(api, "SELECT raw, content_sha256, classification FROM outbound_email WHERE id=?", (sent["id"],))
     text = base64.urlsafe_b64decode(row["raw"] + "=" * (-len(row["raw"]) % 4)).decode()
-    assert "Warning:" in text and "favorite color is gold" in text
-    assert json.loads(row["classification"])["source_sha256"] != row["content_sha256"]
+    assert "Warning:" not in text and "favorite color is gold" in text
     # A person's own email is not checked.
     post(api, "email/sends", {"mailbox": BOX, "raw": mime(body="Our favorite color is gold, says Ana.")})
     assert len(judge.calls) == 1

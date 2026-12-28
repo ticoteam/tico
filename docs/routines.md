@@ -33,7 +33,7 @@ runs on its own, see [System routines](system-routines.md).
   that owner's automations, and a request from someone who may change them whose flow sets a task model or compaction they may not set
   (a person who may change it and may set that model approves it). Agent Ops saves what it makes off unless the request
   said to turn it on.
-  An agent's tool profile only decides which tools it is offered; the server checks rights on every save.
+  The server checks rights on every save.
 
 ## Before a due date
 
@@ -76,7 +76,9 @@ payroll run, a renewal or a board report gets its task in time:
 **Automations** opens on a list of every automation you may see, Tico's own jobs included (trigger **System job**).
 Filter by trigger, status, team and owner on the left; pick a range (5m, 1h, 24h, 7d) at the top for each row's runs,
 failures, cost and trend. The **Runs** tab shows every run in that range, newest first, with what started it and how it
-ended. A built-in automation can't be edited or deleted; only the top of the org can turn one off.
+ended. When teammate Read or company-wide operations access is your only grant, run history shows status, timing,
+and cost. Trigger content and step outputs require the automation’s existing run-detail access. Mail intake uses
+its inbox permissions. A built-in automation can't be edited or deleted; only the top of the org can turn one off.
 
 ```
 tico automation recent-runs [--range 1h] [--status failed] [--trigger system|listening] [--owner O]
@@ -152,12 +154,11 @@ or `{"action": "drop"}`. Whoever may change the automation may do either.
 
 `tico event-types` (`tico_event_types`, `GET /api/v2/event-types`) lists every event name with its description and an
 example payload; `--group` narrows it. Some that bots use: `meeting.ready` (a team meeting with a transcript is imported;
-see [Meetings](meetings.md)), `release.published`, `market.insight.urgent`, `strategy.published` and `market.briefing`
-(see [Market briefing](market-briefing.md)). An event fires an automation only once something emits it.
+see [Meetings](meetings.md)), `release.published` and `strategy.published`. An event fires an automation only once something emits it.
 
 ## Webhooks
 
-An incoming webhook (Automations → Incoming webhooks) gives an address anything can POST to. An automation with a
+An incoming webhook (Automations → Routines → Webhooks) gives an address anything can POST to. An automation with a
 Webhook trigger runs on each call; add `filters` to the trigger (for example `webhook.type` is `invoice.paid`) to act on
 some calls only. Signatures, presets, the hourly limit, kept calls and **Run again** are on [Webhooks](webhooks.md).
 Recipes: [GitHub](webhooks-github.md), [Stripe](webhooks-stripe.md), [Zapier, Make and n8n](webhooks-zapier-make-n8n.md).

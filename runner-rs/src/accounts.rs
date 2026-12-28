@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 
 use crate::env::Env;
 use crate::util::text_of;
@@ -173,7 +173,7 @@ pub(crate) fn keep_if_current(
 }
 
 /// Keep `account` as what `profile` is signed in to for `runtime`, stamped now. A login that is now another account
-/// (email or kind) without signing out between drops the usage windows kept for the last one.
+/// (email or kind) without signing out between drops the usage windows and the model list kept for the last one.
 pub fn remember(profile: &str, runtime: &str, account: Value) {
     let mut account = account;
     if let Some(m) = account.as_object_mut() {
@@ -202,6 +202,7 @@ pub fn remember(profile: &str, runtime: &str, account: Value) {
         });
     if switched {
         crate::profiles::forget_windows(profile, runtime);
+        crate::hosts::forget_reported_models(runtime, profile);
     }
 }
 
@@ -344,11 +345,11 @@ async fn opened(
 ) -> Option<(
     tokio::process::Child,
     tokio::process::ChildStdin,
-    tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    crate::lines::Lines<tokio::process::ChildStdout>,
 )> {
     let mut child = app_server(exe, env).spawn().ok()?;
     let (mut stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = crate::lines::lines(stdout);
     crate::subscription_refresh::rpc(
         &mut stdin,
         &mut lines,
@@ -580,15 +581,10 @@ mod tests {
             .into_iter()
             .collect();
         let command = app_server(std::path::Path::new("/tools/codex"), &env);
-        let command = command.as_std();
-        assert_eq!(command.get_program(), crate::isolation::SETPRIV);
-        let args: Vec<String> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
         assert_eq!(
-            args,
+            crate::isolation::switched(command.as_std()),
             [
+                crate::isolation::SETPRIV.into(),
                 format!("--reuid={uid}"),
                 "--regid=10002".into(),
                 "--clear-groups".into(),
@@ -598,7 +594,7 @@ mod tests {
                 "app-server".into()
             ]
         );
-        assert!(command.get_envs().any(|(k, v)| k == "CODEX_HOME"
+        assert!(command.as_std().get_envs().any(|(k, v)| k == "CODEX_HOME"
             && v == Some(std::ffi::OsStr::new("/subscriptions/acme/codex"))));
     }
 

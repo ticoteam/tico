@@ -32,6 +32,9 @@ class State:
                 CREATE TABLE IF NOT EXISTS attempts(
                   id TEXT PRIMARY KEY, payload TEXT NOT NULL, phase TEXT NOT NULL,
                   completion TEXT, ack INTEGER NOT NULL DEFAULT 0);
+                -- Heartbeats only need unfinished rows. A constant key preserves rowid order.
+                CREATE INDEX IF NOT EXISTS attempts_unfinished ON attempts(1)
+                  WHERE phase NOT IN ('synced','historical');
                 CREATE TABLE IF NOT EXISTS events(
                   attempt_id TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL,
                   payload TEXT NOT NULL, PRIMARY KEY(attempt_id,seq));

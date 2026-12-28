@@ -20,8 +20,7 @@ def related(task, kind, direction=None):
 # ----------------------------------------------------------------------------- rank
 
 
-def test_done_and_closed_tasks_stay_as_their_requester_left_them(api):
-    """Done records the stage's work finished; a bot cannot reopen what a person closed; a person reopens with a why."""
+def test_done_records_its_timestamp_and_a_bot_can_resume_a_closed_task(api):
     from backend.tests.helpers.task_moves_routes import as_bot
 
     bot = as_bot(api, "ops")
@@ -37,10 +36,8 @@ def test_done_and_closed_tasks_stay_as_their_requester_left_them(api):
         headers=headers(bot),
         json={"to": "reopen", "why": "Archived 40, final.", "version": closed["version"]},
     )
-    assert late.status_code == 409 and late.json()["error"] == "task_needs_person", late.text
-    # What the bot has to add still lands, as a comment, and the person can still reopen it.
-    post(api, f"tasks/{task['id']}/comments", {"text": "Archived 40, final."}, token=bot)
-    reopened = post(api, "tasks/" + task["id"] + "/move", {"to": "reopen", "why": "One more pass"})
+    assert late.status_code == 200, late.text
+    reopened = late.json()["task"]
     assert reopened["status"] == "open" and reopened["closed_at"] is None
 
 
@@ -213,18 +210,13 @@ def test_comments_reach_whom_they_name_and_edits_or_deletes_wake_nobody(api, sub
 
 
 # ----------------------------------------------------------------------------- movers
-def test_only_a_mover_changes_lane_or_labels_on_someone_elses_task(api):
+def test_a_teammate_changes_plain_labels_and_keeps_mover_limits(api):
     task = post(api, "tasks", {"owner": "cmo", "title": "Draft the newsletter", "body": "x"})
-    post(
-        api,
-        "tasks/" + task["id"],
-        {"version": task["version"], "labels": ["newsletter"]},
-        token="priya-test",
-        expected=403,
-    )
-    post(api, "tasks/" + task["id"] + "/done", {"version": task["version"]}, token="priya-test", expected=403)
-    ok = post(api, "tasks/" + task["id"], {"version": task["version"], "labels": ["newsletter"]}, token="ben-test")
+    path = "tasks/" + task["id"]
+    ok = post(api, path, {"version": task["version"], "labels": ["newsletter"]}, token="priya-test")
     assert ok["labels"] == ["newsletter"]
+    post(api, path, {"version": ok["version"], "lane": "company"}, token="priya-test", expected=403)
+    post(api, path + "/done", {"version": ok["version"]}, token="priya-test", expected=403)
     assert get(api, "tasks/" + task["id"], token="priya-test")["mover"] is False
     assert get(api, "tasks/" + task["id"], token="ben-test")["mover"] is True
     # the owner of a task still marks their own done, mover or not
@@ -330,13 +322,13 @@ def test_tag_owner_movers_and_stale_versions(api):
     mine = post(api, "tags", {"key": "my-checklist"}, token="priya-test")["tag"]
     assert mine["owner"] == "human:priya"
     task = post(api, "tasks", {"owner": "priya", "title": "Review the checklist", "body": "Read it."})
-    post(
+    tagged = post(
         api,
         "tasks/" + task["id"],
         {"version": task["version"], "labels": [mine["key"]]},
         token="priya-test",
-        expected=403,
     )
+    assert tagged["labels"] == [mine["key"]]
 
 
 # ----------------------------------------------------------------------------- task pipelines
@@ -428,7 +420,9 @@ def test_hidden_descendants_stay_hidden_in_details_lists_trees_sql_and_counts(ap
     detail = get(api, 'tasks/' + parent['id'], token=token)['task']
     assert detail['children_summary']['total'] == detail['parts']['total'] == 0
     assert child['id'] not in {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
-    assert [child['id']] not in post(api, 'sql', {'sql': 'SELECT id FROM tasks'}, token=token)['rows']
+    from backend.tests.helpers.sql import query as sql_query
+
+    assert [child['id']] not in sql_query(api, 'SELECT id FROM tasks', token=token)['rows']
 
 
 def test_a_list_carries_a_links_set_columns_not_its_record_or_write_time(api):
@@ -460,11 +454,46 @@ def test_people_can_change_visible_task_links_but_bots_need_task_rights(api):
         worktree = H.task_link(c, 'human:ana', task['id'], 'https://example.com/tree', kind='worktree')
     post(api, path, {'remove': worktree['id']}, token='priya-test', expected=403)
     token = bot_token(api, 'ops')
-    post(api, path, {'url': 'https://example.com/plan'}, token=token, expected=403)
-    link = post(api, path, {'url': 'https://example.com/work'})['links'][-1]
-    post(api, path, {'remove': link['id']}, token=token, expected=403)
-    # A session link follows the same rights: any person who sees the task, a bot only with task rights.
-    post(api, path, {'url': 'codex resume abc123', 'kind': 'session'}, token=token, expected=403)
+    # Active workspace bots can add/remove plain url/doc/issue links on non-private company tasks, and bare domains get https://.
+    bot_link = post(api, path, {'url': 'app.acme.example/clients/123'}, token=token)['links'][-1]
+    assert bot_link['url'] == 'https://app.acme.example/clients/123'
+    post(api, path, {'remove': bot_link['id']}, token=token)
+    # Low-risk metadata edits (due, size, labels_add/labels_remove) from a bot skip seen_version; full-list labels,
+    # note, and title still enforce version.
+    v_before = get(api, 'tasks/' + task['id'])['task']['version']
+    post(api, 'tasks/' + task['id'], {'due': '2026-12-10T00:00:00Z', 'version': v_before}, token=token)
+    merged = post(api, 'tasks/' + task['id'], {'size': 3, 'version': v_before}, token=token)
+    assert merged['size'] == 3 and merged['due_at'] == '2026-12-10T00:00:00Z'
+    labeled = post(api, 'tasks/' + task['id'], {'labels_add': ['triage'], 'version': v_before}, token=token)
+    labeled2 = post(api, 'tasks/' + task['id'], {'labels_add': ['urgent'], 'version': v_before}, token=token)
+    assert set(labeled2['labels']) == {'triage', 'urgent'} and 'triage' in labeled['labels']
+    removed = post(api, 'tasks/' + task['id'], {'labels_remove': ['triage'], 'version': v_before}, token=token)
+    assert removed['labels'] == ['urgent']
+    post(api, 'tasks/' + task['id'], {'labels': ['wipe'], 'labels_add': ['x']}, token=token, expected=422)
+    post(api, 'tasks/' + task['id'], {'labels': ['wipe'], 'version': v_before}, token=token, expected=409)
+    post(api, 'tasks/' + task['id'], {'title': 'Stale title', 'version': v_before}, token=token, expected=409)
+    post(api, 'tasks/' + task['id'], {'note': 'Stale note', 'version': v_before}, token=token, expected=409)
+    # Unsafe schemes and non-domains (including bare filenames) are refused.
+    for bad in ('javascript:alert(1)', 'not a url', 'README.md'):
+        post(api, path, {'url': bad}, token=token, expected=422)
+    # PR, session, and worktree links and private tasks keep their stricter task-control requirement for bots.
+    post(api, path, {'url': 'github.com/acme/app/pull/7'}, token=token, expected=403)
+    post(api, path, {'url': 'codex resume bot123', 'kind': 'session'}, token=token, expected=403)
+    post(api, path, {'remove': worktree['id']}, token=token, expected=403)
+    priv = post(api, 'tasks', {'owner': 'cpo', 'title': 'Private links', 'body': 'x', 'private': True})
+    post(api, f'tasks/{priv["id"]}/readers', {'add': ['bot:ops']})
+    post(api, f'tasks/{priv["id"]}/links', {'url': 'https://example.com/secret'}, token=token, expected=403)
+    # Responder bots (which answer external chat) cannot edit or link company tasks.
+    with api.app.state.store.transaction() as c:
+        from backend import bot_settings as BS, profiles as P
+
+        BS.update(c, 'ops', {'profile': P.RESPONDER})
+    try:
+        post(api, path, {'url': 'https://example.com/from-responder'}, token=token, expected=403)
+        post(api, 'tasks/' + task['id'], {'due': '2026-12-12T00:00:00Z'}, token=token, expected=403)
+    finally:
+        with api.app.state.store.transaction() as c:
+            BS.update(c, 'ops', {'profile': P.DOER})
     session = post(api, path, {'url': 'codex resume abc123', 'kind': 'session'}, token='priya-test')['links'][-1]
     assert (session['kind'], session['url']) == ('session', 'session:codex resume abc123')
     assert json.loads(session['detail']) == {'primary': False, 'harness': 'codex', 'thread_id': 'abc123'}

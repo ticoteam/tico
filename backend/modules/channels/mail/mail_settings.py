@@ -5,8 +5,8 @@ policy (backend/modules/channels/mail/email_sending.py), set only by a person.
 or Ask first). There are no forward targets any more: a forward is a send, decided and approved like any other, and a
 bot's bot.yaml asks for nothing (its `outbound_send` and `forward_to` keys are ignored).
 
-Only a person sets the value: the owner, or a human who manages the bot (`Auth.bot_manager`), signed in or with their
-own personal token. A bot, Agent Ops (in its own run or acting for a person) and the Assistant are refused.
+Only a person who manages the bot sets the value. Enabling sending without approval also requires company admin
+access.
 """
 
 import re
@@ -76,9 +76,13 @@ def update(c, auth, who, bot, body):
     if body.forward_to:
         raise Problem("forward_to", RETIRED_FORWARDS, 422)
     if body.outbound_send is not None:
-        from .email_sending import PolicyUpdate, update_policy
+        from .email_sending import PolicyUpdate, saved, update_policy
 
-        update_policy(c, who, "bot:" + bot, PolicyUpdate(mode="on_their_own" if body.outbound_send else "ask_first"))
+        scope = "bot:" + bot
+        if body.outbound_send and not auth.bot_admin(who):
+            raise Problem("forbidden", "Only a company admin enables sending without approval", 403)
+        if body.outbound_send or saved(c, scope).get("mode") != "never":
+            update_policy(c, who, scope, PolicyUpdate(mode="on_their_own" if body.outbound_send else "ask_first"))
         H.event(c, who.actor, "bot.mail_settings", bot, {"outbound_send": body.outbound_send})
     return view(c, bot)
 

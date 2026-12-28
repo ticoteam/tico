@@ -6,54 +6,38 @@ import { Link } from '@/kit/Link';
 import { Markdown } from '@/kit/Markdown';
 import { PictureViewer } from '@/kit/PictureViewer';
 import { Viewer } from '@/kit/Viewer';
-import { csvRows, fileKind, safeFrame, type FileKind } from '@/lib';
+import { FileFull, FileWords, isCardKind, type CardKind } from '@/conversation/FileCard';
+import { fileKind, safeFrame, type FileKind } from '@/lib';
 import { ReadFault } from '@/pagekinds';
-import { size } from './parts';
+import { size, unTitled } from './parts';
 import { PdfView } from './PdfView';
-import { fileQuery, fileTextQuery, fileUrl, fileVersionsQuery, heldFileQuery } from './queries';
+import { docQuery, fileQuery, fileTextQuery, fileUrl, fileVersionsQuery, heldFileQuery } from './queries';
 import { viewing, type Viewing } from './viewing';
 import './library.css';
 
 /* A file wherever it opens (the old app's viewer.ts and file-review.ts): Files, a task's tab or Details, an email's
    attachment, a link in a chat. Whatever it is, it shows here or says what it is and offers it: a picture, a video or
-   a sound with the browser's own controls, a PDF as one scroll of its pages (PdfView), a web page in a sandbox,
-   Markdown as reading text, other text as it is. Office files and the rest show their name and size, with Download. */
+   a sound with the browser's own controls, a PDF as one scroll of its pages (PdfView), a web page in a sandbox, and
+   words, a sheet, a diff or a zip's names as a chat shows them (conversation/FileCard's FileFull: read only so far, and
+   it says where it stops). Office files and the rest show their name and size, with Download: nothing falls through to
+   a frame of its own address. */
 
-type View = 'image' | 'video' | 'audio' | 'pdf' | 'html' | 'markdown' | 'csv' | 'text' | 'office' | 'none';
+type View = Exclude<FileKind, 'docx' | 'xlsx'>;
 
-/** How each kind shows here. A kind with no face of its own yet shows as text when it is words, else as its name with
-    Download: nothing falls through to a frame of its own address. */
-const VIEW: Record<FileKind, View> = {
-  image: 'image',
-  video: 'video',
-  audio: 'audio',
-  pdf: 'pdf',
-  html: 'html',
-  markdown: 'markdown',
-  csv: 'csv',
-  tsv: 'text',
-  text: 'text',
-  diff: 'text',
-  ics: 'text',
-  vcf: 'text',
-  eml: 'none',
-  zip: 'none',
-  docx: 'office',
-  xlsx: 'office',
-  office: 'office',
-  none: 'none',
+const viewOf = (mime: string, kind: string | undefined, name: string): View => {
+  const k = fileKind(mime, name, kind);
+  return k === 'docx' || k === 'xlsx' ? 'office' : k;
 };
-
-const viewOf = (mime: string, kind: string | undefined, name: string): View => VIEW[fileKind(mime, name, kind)];
-
-const AS_TEXT = new Set<View>(['html', 'markdown', 'csv', 'text']);
 
 /** What a chat's own file address serves inline, so these load from it as they show (a video plays as it arrives)
     rather than being read whole first. */
 const STREAMS = new Set<View>(['image', 'video', 'audio', 'pdf']);
 
 /** The type a file is held as when its address says nothing (an attachment): its own, else what its name says. */
-const HELD_TYPE: Partial<Record<View, string>> = { pdf: 'application/pdf', html: 'text/plain', markdown: 'text/plain', csv: 'text/plain', text: 'text/plain' };
+const HELD_TYPE: Partial<Record<View, string>> = { pdf: 'application/pdf' };
+
+/** Words, and what a sheet or a zip holds, scroll on the page; text to read lies on a sheet of paper on the desk. */
+const placeOf = (k: CardKind) => (k === 'csv' || k === 'tsv' || k === 'diff' || k === 'zip' ? 'fv-main' : 'fv-desk is-paper');
 
 /** An HTML file is shown, never run: no scripts, its own origin, links open a new tab (viewer.ts htmlPreviewFrame), and
     it loads nothing from anywhere (lib/safeFrame). */
@@ -161,10 +145,11 @@ export function useBlobUrl(blob: Blob | null | undefined): string | undefined {
 /** One file's face, by its type, else its name. */
 export function Preview({ id = '', version = 0, mime, kind, title, url, name, size: bytes, link, held = false, streams = false, signable = false, poster }: PreviewProps) {
   const view = viewOf(mime, kind, name ?? title);
-  const asText = AS_TEXT.has(view);
-  const shows = view !== 'office' && view !== 'none';
-  const reads = held && !(streams && STREAMS.has(view));
-  const words = useQuery({ ...fileTextQuery(id, version), enabled: !link && !held && asText });
+  const card = isCardKind(view) ? view : null;
+  const asText = view === 'html' || card !== null;
+  const reads = held && !(streams && (card || STREAMS.has(view)));
+  const shows = view !== 'office' && view !== 'none' && !(view === 'zip' && reads);
+  const words = useQuery({ ...fileTextQuery(id, version), enabled: !link && !held && view === 'html' });
   const kept = useQuery({ ...heldFileQuery(url, HELD_TYPE[view] ?? mime, asText), enabled: !link && reads && shows });
   const keptSrc = useBlobUrl(kept.data?.blob);
   if (link) {
@@ -183,12 +168,18 @@ export function Preview({ id = '', version = 0, mime, kind, title, url, name, si
     );
   }
   if (!shows) return <Unshown name={name || title} bytes={bytes} url={url} office={view === 'office' && !held} />;
+  if (card && !reads) return <FileFull key={url} kind={card} url={url} name={name || title} size={bytes} className={placeOf(card)} />;
   const read = reads ? kept : words;
   if (read.isError) return <ReadFault what="This file" reads={[read]} />;
   const src = reads ? keptSrc : url;
   if (asText) {
     const text = held ? kept.data?.text : words.data;
-    return text === undefined ? null : <TextPreview text={text} view={view} title={title} url={url} />;
+    if (text === undefined) return null;
+    return card ? (
+      <FileWords kind={card} url={url} name={name || title} className={placeOf(card)} text={text} total={bytes ?? text.length} truncated={false} />
+    ) : (
+      <PageFrame text={text} title={title} url={url} />
+    );
   }
   if (!src) return null;
   if (view === 'image')
@@ -197,12 +188,14 @@ export function Preview({ id = '', version = 0, mime, kind, title, url, name, si
         <img className="fv-img" src={src} alt={title} />
       </div>
     );
-  if (view === 'video')
+  if (view === 'video') {
+    const videoSrc = !poster && !src.includes('#') ? `${src}#t=0.001` : src;
     return (
       <div className="fv-desk">
-        <video className="fv-img" src={src} poster={poster ?? undefined} controls aria-label={title} />
+        <video className="fv-img" src={videoSrc} poster={poster ?? undefined} controls playsInline preload="metadata" aria-label={title} />
       </div>
     );
+  }
   if (view === 'audio')
     return (
       <div className="fv-desk">
@@ -236,52 +229,9 @@ function Unshown({ name, bytes, url, office = false }: { name: string; bytes?: n
   );
 }
 
-function TextPreview({ text, view, title, url }: { text: string; view: View; title: string; url: string }) {
-  if (view === 'html') {
-    const page = safeFrame(text);
-    return page === null ? <Unshown name={title} url={url} /> : <iframe className="fv-frame" srcDoc={page} title={title} sandbox={HTML_SANDBOX} referrerPolicy="no-referrer" />;
-  }
-  // Text reads as a sheet of paper on the desk, as an image does (files.js textView).
-  if (view === 'markdown')
-    return (
-      <div className="fv-desk is-paper">
-        <article className="fv-paper read">
-          <Markdown text={text} />
-        </article>
-      </div>
-    );
-  if (view === 'csv') {
-    const cells = csvRows(text);
-    return (
-      <div className="fv-main">
-        <table className="table">
-          <thead>
-            <tr>
-              {cells[0]?.map((c, i) => (
-                <th key={i}>{c}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {cells.slice(1).map((r, i) => (
-              <tr key={i}>
-                {r.map((c, j) => (
-                  <td key={j}>{c}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-  return (
-    <div className="fv-desk is-paper">
-      <article className="fv-paper">
-        <pre className="fv-text t-code">{text}</pre>
-      </article>
-    </div>
-  );
+function PageFrame({ text, title, url }: { text: string; title: string; url: string }) {
+  const page = safeFrame(text);
+  return page === null ? <Unshown name={title} url={url} /> : <iframe className="fv-frame" srcDoc={page} title={title} sandbox={HTML_SANDBOX} referrerPolicy="no-referrer" />;
 }
 
 /** A file in a frame of its own, for a page that is not the library's (a task's tab, an email's attachment). */
@@ -365,13 +315,45 @@ function FullFile({ v }: { v: Viewing & { full: NonNullable<Viewing['full']> } }
   );
 }
 
+/** A Library doc in the full-screen layer, as reading text; Open in Library goes to it there, to change it. */
+function FullDoc({ v }: { v: Viewing }) {
+  const doc = useQuery(docQuery(v.file));
+  const close = () => viewing.set(null);
+  return (
+    <Viewer
+      open
+      onClose={close}
+      title={doc.data?.title || v.name}
+      meta="Doc"
+      actions={
+        <Link className="ib" href={`/library/${encodeURIComponent(v.file)}`} aria-label="Open in Library" title="Open in Library" onClick={close}>
+          <Icon name="popout" />
+        </Link>
+      }
+    >
+      {doc.isError ? (
+        <ReadFault what="This doc" reads={[doc]} />
+      ) : doc.data ? (
+        <div className="lib fv-embed">
+          <div className="fv-desk is-paper">
+            <article className="fv-paper read">
+              <Markdown text={unTitled(doc.data.body, doc.data.title)} />
+            </article>
+          </div>
+        </div>
+      ) : null}
+    </Viewer>
+  );
+}
+
 const pictureOf = (v: Viewing) => !v.full || viewOf(v.full.mime, v.full.kind, v.full.name || v.name) === 'image';
 
-/** Mounted once at the app's root: the picture `files.view` opened, full size over the page (any other file opens as
-    its page in Files), or any file `files.preview` opened, in the full-screen layer. */
+/** Mounted once at the app's root: the file `files.view`, `files.open` (away from Files) or `files.preview` opened,
+    over the page (a picture full size, anything else in the full-screen layer), or the doc `docs.preview` did. */
 export function FileViewerHost() {
   const v = useSyncExternalStore(viewing.subscribe, viewing.get, viewing.get);
   if (!v) return null;
+  if (v.doc) return <FullDoc v={v} />;
   if (v.full && !pictureOf(v)) return <FullFile v={{ ...v, full: v.full }} />;
   const src = v.full?.url ?? fileUrl(v.file, v.version);
   return <PictureViewer pictures={[{ src, name: v.name }]} at={0} onAtChange={(at) => at == null && viewing.set(null)} />;

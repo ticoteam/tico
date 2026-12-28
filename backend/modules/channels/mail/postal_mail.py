@@ -1,4 +1,4 @@
-"""Physical mail (Tico Mail), the install's side (docs/physical-mail.md).
+"""Physical mail (Tico Mail), the install's side (docs/dev/physical-mail.md).
 
 A scanned letter reaches the company one of two ways, and each is a provider here:
 
@@ -579,7 +579,7 @@ class PostalMail:
         )
 
     def one_pass(self):
-        # each drain is one run of Physical mail (Settings > Routines)
+        # each drain is one run of Physical mail (Automations > Routines)
         from backend import system_routines as SR
 
         SR.pass_of(

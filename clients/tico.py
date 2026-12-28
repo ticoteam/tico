@@ -1,21 +1,18 @@
-"""Small stdlib HTTP client usable by existing bot environments."""
+"""Small stdlib HTTP client usable by existing bot environments.
+
+Its connections stay open between requests (clients/keepalive.py). The network stack (urllib.request, http.client, ssl)
+loads with the first Client, not with this module, so a CLI line that only parses or prints help never loads it.
+"""
 
 import contextlib
 import os
-import mimetypes
 import json
-import hashlib
 import ipaddress
-import random
 import re
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
-import uuid
+import weakref
 from pathlib import Path
-
-from clients.gateway import DATA_SERVICES, DATA_TIMEOUT
 
 
 def _sleep(seconds):
@@ -24,6 +21,7 @@ def _sleep(seconds):
 
 
 CLIENT_VERSION = "0.2.1"
+RETRY_FOR = 60  # seconds one request waits in all for the server's Retry-After, as the web app does (api/client.ts)
 TOOL_HEADER = "X-Tico-Tool"
 
 
@@ -59,18 +57,17 @@ def inbound_wait_timeout(method, path, body, default, *, query=None):
     return max(default, wait + 10)
 
 
-DATA_POSTS = frozenset(f"/api/v2/gateway/data/{service}" for service in DATA_SERVICES)
-
-
 def gateway_data_timeout(method, path, default):
     """Give the Gateway time to submit a job or finish a synchronous email check."""
-    if method == "POST" and path in DATA_POSTS:
-        return max(default, DATA_TIMEOUT + 10)
-    return default
+    prefix = "/api/v2/gateway/data/"
+    if method != "POST" or not path.startswith(prefix):
+        return default
+    from clients.gateway import DATA_SERVICES, DATA_TIMEOUT  # only for a Gateway data call: it loads the gateway client
+
+    return max(default, DATA_TIMEOUT + 10) if path[len(prefix) :] in DATA_SERVICES else default
 
 
-# Routes the server answers only after a chain of model calls (backend/judge.py CHAIN_SECONDS, 25 s, for decisions):
-# their callers wait past it.
+# Leave time for the server to finish slow model calls.
 SLOW_POSTS = frozenset(
     {"/api/v2/decisions", "/api/v2/gateway/search", "/api/v2/gateway/fetch", "/api/v2/gateway/digest"}
 )
@@ -130,9 +127,11 @@ def http_failure(exc, key):
     )
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # A Cloudflare login redirect is an auth failure, not a destination for credentials.
+def retry_after(headers):
+    """The seconds a Retry-After header asks for, or None when there is none to read."""
+    try:
+        return max(0.0, float(headers.get("Retry-After")))
+    except (AttributeError, TypeError, ValueError):
         return None
 
 
@@ -155,8 +154,24 @@ class Client:
         self.url, self.token, self.timeout, self.retries = url.rstrip("/"), token, timeout, retries
         if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
             raise ValueError("Use the Tico origin URL without credentials, path, query, or fragment")
-        self.opener = urllib.request.build_opener(NoRedirect())
+        from clients import keepalive
+
+        self._pool = keepalive.Pool()
+        self.opener = keepalive.opener(self._pool)
+        # A Client dropped without close() still closes its idle sockets at once: the opener and its handlers hold each
+        # other, so they wait for the cycle collector.
+        weakref.finalize(self, self._pool.close)
         self._next_tool = None
+
+    def close(self):
+        """Close the connections kept open for the next request; a later request opens a new one."""
+        self._pool.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     @contextlib.contextmanager
     def tool_call(self, name, door="local"):
@@ -178,8 +193,15 @@ class Client:
         binary=False,
         raw=None,
         delegate=False,
-        limit=20_000_000,
+        limit=50_000_000,
     ):
+        import hashlib
+        import random
+        import ssl
+        import urllib.error
+        import urllib.request
+        import uuid
+
         if not path.startswith("/api/v2/"):
             raise ValueError("Use a versioned Tico API path")
         key = key or str(uuid.uuid4())
@@ -225,6 +247,10 @@ class Client:
         timeout = inbound_wait_timeout(method, path, body, self.timeout)
         timeout = gmail_read_timeout(method, path, timeout)
         timeout = gateway_data_timeout(method, path, timeout)
+        if path.startswith("/api/v2/social/"):
+            from clients.gateway import SOCIAL_TIMEOUT
+
+            timeout = max(timeout, SOCIAL_TIMEOUT + 10)
         if method == "POST" and path in SLOW_POSTS:
             timeout = max(timeout, SLOW_WAIT)
         if hasattr(data, "read"):
@@ -234,10 +260,14 @@ class Client:
         if method == "GET" and binary and VIDEO_CONTENT.fullmatch(path):
             timeout = max(timeout, VIDEO_CONTENT_WAIT)
         retries = 0 if method == "POST" and path in ONCE_POSTS else self.retries
+        waited = 0.0
         for attempt in range(retries + 1):
+            asked = None  # the seconds the answer's Retry-After asks for
             if hasattr(data, "seek"):
                 data.seek(0)
             req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+            # A request sent once rides a connection of its own: a reused one the server closed just then would fail it.
+            setattr(req, "fresh", not retries)  # noqa: B010 - the pool reads it; Request does not declare it
             try:
                 with self.opener.open(req, timeout=timeout) as response:
                     if binary:
@@ -256,13 +286,19 @@ class Client:
                         target = exc.headers.get("Location", "")
                         parsed = urllib.parse.urlsplit(target)
                         signed = urllib.parse.parse_qs(parsed.query)
+                        # Tico file hosting uses e/k/s; gateway video can use CloudFront's signed query.
+                        signed_link = {"e", "k", "s"} <= signed.keys() or {
+                            "Signature",
+                            "Expires",
+                            "Key-Pair-Id",
+                        } <= signed.keys()
                         digest = exc.headers.get("X-Content-SHA256", "")
                         if (
                             parsed.scheme != "https"
                             or not parsed.netloc
                             or parsed.username
                             or parsed.password
-                            or not {"Signature", "Expires", "Key-Pair-Id"} <= signed.keys()
+                            or not signed_link
                             or not re.fullmatch(r"[0-9a-f]{64}", digest)
                         ):
                             raise APIError("file_integrity", "Tico returned an invalid file redirect") from exc
@@ -270,7 +306,9 @@ class Client:
                         download = urllib.request.Request(
                             target, headers={"User-Agent": "Tico-Client/" + CLIENT_VERSION}
                         )
-                        with self.opener.open(download, timeout=self.timeout) as response:
+                        # A file host's connection is pooled only as the API's would be.
+                        setattr(download, "fresh", not retries)  # noqa: B010 - the pool reads it; Request does not declare it
+                        with self.opener.open(download, timeout=timeout) as response:
                             data = response.read(limit + 1)
                             if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:
                                 raise APIError(
@@ -278,7 +316,8 @@ class Client:
                                 ) from exc
                             return data
                     failure = http_failure(exc, key)
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                    asked = retry_after(exc.headers)
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLEOFError):
                 failure = APIError(
                     "unavailable",
                     "Tico could not confirm this request; retry with the same operation ID",
@@ -291,9 +330,13 @@ class Client:
                     "Tico returned an invalid API response; check the endpoint and sign-in configuration",
                     operation_id=key,
                 )
-            if not failure.retryable or attempt == retries:
+            pause = max(min(2**attempt, 5), asked or 0) + random.random() * 0.2
+            waited += pause
+            # Sooner than it says, or on a 429 that says no time (a day's allowance used), it would only refuse again.
+            hopeless = waited > RETRY_FOR if asked is not None else failure.status == 429
+            if not failure.retryable or attempt == retries or hopeless:
                 raise failure
-            _sleep(min(2**attempt, 5) + random.random() * 0.2)
+            _sleep(pause)
 
     def bearer(self):
         """The token to send. Persistent harnesses retain a reference (`tico-file:PATH`), never an expired per-turn
@@ -311,6 +354,10 @@ class Client:
     def stream(self, path, query=None, last_event_id=None, timeout=60):
         """Open a server-sent event stream (GET /api/v2/events) and return the open response; read it by lines. An
         HTTP refusal raises APIError as `request` does; a network failure raises APIError `unavailable` (retryable)."""
+        import ssl
+        import urllib.error
+        import urllib.request
+
         filtered = {k: v for k, v in (query or {}).items() if v not in (None, "")}
         url = self.url + "/api/v2/" + path.lstrip("/") + ("?" + urllib.parse.urlencode(filtered) if filtered else "")
         headers = {
@@ -326,7 +373,7 @@ class Client:
         except urllib.error.HTTPError as exc:
             with exc:
                 raise http_failure(exc, None) from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLEOFError):
             raise APIError("unavailable", "Tico's event stream could not be reached", retryable=True) from None
 
     def get(self, path, /, **query):  # positional: a query may carry its own "path" (file-approvals does)
@@ -383,6 +430,9 @@ class MultipartBody:
     """A replayable iterable; each retry opens the same files and uses bounded reads."""
 
     def __init__(self, files, fields):
+        import mimetypes
+        import uuid
+
         boundary = "tico-" + uuid.uuid4().hex
         self.content_type = "multipart/form-data; boundary=" + boundary
         self.parts = []

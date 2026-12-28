@@ -13,7 +13,7 @@ moved ones too) through `_H()` when it runs, so a test that patches `H.resolve_a
 from typing import Any, cast
 
 from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
+from .hubdb_core import TICO_ACTOR, hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 actor_id = _core.actor_id
@@ -52,12 +52,6 @@ __all__ = [
 ]
 
 
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
-
-
 def _actor_exists(conn: Any, actor: Any):
     H = _H()
     kind = actor_kind(actor)
@@ -74,35 +68,48 @@ def _actor_exists(conn: Any, actor: Any):
     return False
 
 
-def _writer(conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None):
-    """Rule 1: the actor must be someone hubdb knows, outside a bot quarantine or a held turn."""
+def writer_refusal(
+    conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None
+) -> tuple[str, str, str | None] | None:
+    """Check writer eligibility without recording a refusal or changing a hold."""
     H = _H()
     if not actor_kind(actor):
-        H.refuse(conn, str(actor), "identity", f"{actor!r} is not an actor")
+        return "identity", f"{actor!r} is not an actor", None
     if not H._actor_exists(conn, actor):
-        H.refuse(conn, actor, "identity", f"{actor} is not on the roster")
-    if is_bot(actor) and cast("dict[str, Any]", H.bot(conn, actor_id(actor)) or {}).get("state") == "quarantined":
-        timing = H.quarantine_resumes(conn, actor_id(actor))
+        return "identity", f"{actor} is not on the roster", None
+    if not is_bot(actor):
+        return None
+    from . import task_quarantine
+
+    Q: Any = task_quarantine
+    attempt_id = H.RUN.get() or attempt_id
+    slug = actor_id(actor)
+    if cast("dict[str, Any]", H.bot(conn, slug) or {}).get("state") == "quarantined" and not Q.human_turn(
+        conn, attempt_id, H.quarantine_hold(conn, slug)
+    ):
+        timing = H.quarantine_resumes(conn, slug)
         release = "a human clears it"
         if timing["auto"]:
             at = H.parse_ts(timing.get("resumes_at"))
             release = "it resumes " + (at.strftime("%Y-%m-%d %H:%M UTC") if at else "after its cooldown")
-        H.refuse(conn, actor, "quarantined", f"{H.actor_name(conn, actor)} is quarantined; {release}")
-    if is_bot(actor):
-        from . import task_quarantine
+        return "quarantined", f"{H.actor_name(conn, actor)} is quarantined; {release}", None
+    hold = Q.for_attempt(conn, {"id": attempt_id}) if attempt_id else None
+    target_hold = None if hold else Q.for_task(conn, slug, task_id or H.REFUSAL_TASK.get())
+    if hold or (target_hold and not Q.human_turn(conn, attempt_id, target_hold)):
+        return (
+            "quarantined",
+            "This task or chat is held after repeated refusals; it resumes after "
+            "its cooldown or when a person clears quarantine. Other tasks can continue",
+            task_id,
+        )
+    return None
 
-        attempt_id = H.RUN.get() or attempt_id
-        hold = cast(Any, task_quarantine).for_attempt(conn, {"id": attempt_id}) if attempt_id else None
-        hold = hold or cast(Any, task_quarantine).for_task(conn, actor_id(actor), task_id or H.REFUSAL_TASK.get())
-        if hold:
-            H.refuse(
-                conn,
-                actor,
-                "quarantined",
-                "This task or chat is held after repeated refusals; it resumes after "
-                "its cooldown or when a person clears quarantine. Other tasks can continue",
-                task=task_id,
-            )
+
+def _writer(conn: Any, actor: Any, task_id: Any = None, attempt_id: Any = None):
+    """Rule 1: the actor must be someone hubdb knows, outside a bot quarantine or a held turn."""
+    if refusal := writer_refusal(conn, actor, task_id, attempt_id):
+        rule, detail, refused_task = refusal
+        _H().refuse(conn, actor if actor_kind(actor) else str(actor), rule, detail, task=refused_task)
     return actor
 
 
@@ -195,7 +202,7 @@ def target_inactive(conn: Any, slug: Any, state: Any, sender: Any = None):
     )
 
 
-def held_note(conn: Any, target: Any):
+def held_note(conn: Any, target: Any, message: Any = None):
     """What the sender of a kept message reads when its bot is paused or quarantined; else None."""
     H = _H()
     if not is_bot(target):
@@ -204,6 +211,11 @@ def held_note(conn: Any, target: Any):
     state = cast("dict[str, Any]", H.bot(conn, slug) or {}).get("state")
     if state not in H.HELD_STATES:
         return None
+    if state == "quarantined" and H.typed_by_person(message):
+        from . import holds
+
+        if H.quarantine_hold(conn, slug) and not holds.get(conn, holds.PAUSED, "bot", slug):
+            return None
     return f"{H.actor_name(conn, target)} {H.back_when(conn, slug, state)}. Your message is kept for when it is back; no need to resend it."
 
 
@@ -277,44 +289,31 @@ def task_taking_refusal(
     task: Any = None,
 ):
     """A bot a person syncs in from another platform reads only its chat with them, so a task for it would
-    sit open with nobody to work it: it is refused with what to do instead. So is a task its profile says it does
-    not take (backend/profiles.py): none for a Responder, only review and QA requests for a Reviewer, only its
-    watcher's for a Monitor. Returns (rule, why) or None without recording a refusal, so automatic assignment
-    can skip an ineligible bot. `title`, `parent` and `labels` say what is being filed, `task` which existing task is
-    being given; `routine` is a routine's own run."""
+    sit open with nobody to work it: it is refused with what to do instead. So is a Responder (`takes == "none"` in
+    backend/profiles.py), which never sees tasks. Other profiles (`reviewer`, `monitor`, `custom`) are descriptive
+    defaults for UI, pulling and Health rather than hard assignment blockers. Returns (rule, why) or None without
+    recording a refusal, so automatic assignment can skip an ineligible bot. `title`, `parent` and `labels` say what
+    is being filed, `task` which existing task is being given; `routine` is a routine's own run."""
     H = _H()
     if not is_bot(target) or not H._has_table(conn, "bot_config"):
         return
     from .harnesses import SYNCED_HARNESSES, resolve_harness  # pyright: ignore[reportUnknownVariableType]
 
-    row = H._one(
-        conn,
-        f"SELECT b.display_name,{H.BS.CONFIG} AS config FROM bots b JOIN bot_config bc ON bc.bot=b.id {H.BS.JOIN} "
-        "WHERE b.id=?",
-        (actor_id(target),),
-    )
-    if row and cast(Any, resolve_harness)(H._json(row["config"], {}) or {}) in SYNCED_HARNESSES:
+    row = H.bot(conn, target)
+    declared = H._one(conn, H.BS.ONE_SQL, (actor_id(target),)) if row else None  # read as BS.one shares it
+    if not row or not declared:
+        return
+    config = H._json(declared["config"], {}) or {}
+    if cast(Any, resolve_harness)(config) in SYNCED_HARNESSES:
         name = row["display_name"] or actor_id(target)
         return (
             "external-bot",
             f"{name} works on another platform and only syncs its chat here, so it "
             "never sees tasks. Write to it in its chat, or give this task to a bot that runs in Tico.",
         )
-    if row:
-        from . import profiles
+    from . import profiles
 
-        return cast(Any, profiles).refusal(
-            conn,
-            row["display_name"] or actor_id(target),
-            H._json(row["config"], {}) or {},
-            actor,
-            title,
-            parent,
-            routine,
-            owner=target,
-            labels=labels,
-            task=task,
-        )
+    return cast(Any, profiles).refusal(row["display_name"] or actor_id(target), config)
 
 
 def _takes_tasks(
@@ -416,7 +415,7 @@ def _agent_ops_only(conn: Any, actor: Any, target: Any):
         actor,
         "agent-ops-only",
         "The Health Monitor gives its fixes to Agent Ops, not to a person: file it with "
-        "`tico task create --owner botops` (or hand a task to it with `tico task update <id> --owner botops`), and "
+        "`tico task create --owner botops` (or hand a task to it with `tico task reassign <id> botops`), and "
         "Agent Ops decides who to ask",
     )
 
@@ -425,7 +424,7 @@ def default_human(conn: Any):
     """Who an unaddressed human item goes to: the roster's `default_user`, else its first
     person. The environment configures this in registry/people.yaml, never here."""
     H = _H()
-    if H._one(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_metadata'"):
+    if H._has_table(conn, "registry_metadata"):
         row = H._one(conn, "SELECT value FROM registry_metadata WHERE key='people'")
         pid = str(cast("dict[str, Any]", H._json(row["value"], {}) if row else {}).get("default_user") or "")
         if pid and H.human(conn, pid):

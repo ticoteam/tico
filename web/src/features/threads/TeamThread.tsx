@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Conversation, MessageBones, type ChatMessage } from '@/conversation';
+import { ChatBones, Conversation, type ChatMessage } from '@/conversation';
 import { useDirectory } from '@/data';
 import { callCard } from '@/features/calls/exports';
 import { groupsQuery, teamSlug } from '@/features/team/routing';
@@ -47,6 +47,8 @@ export function teamCard(m: ChatMessage) {
 export interface TeamThreadProps {
   /** The team: its group id, or its address key `team:<name>` (features/team teamSlug). */
   who: string;
+  /** The message a link names: the thread opens on it. */
+  message?: string;
 }
 
 /**
@@ -54,7 +56,7 @@ export interface TeamThreadProps {
  * cards in the timeline. The meetings are the thread's own call messages; the updates are read from Updates and set
  * among them by time.
  */
-export function TeamThread({ who }: TeamThreadProps) {
+export function TeamThread({ who, message }: TeamThreadProps) {
   const groups = useQuery(groupsQuery);
   const group = groups.data?.find((g) => teamSlug(g.name) === who || g.id === who);
   const thread = useQuery({ ...teamThreadQuery(group?.id ?? ''), enabled: !!group });
@@ -77,7 +79,7 @@ export function TeamThread({ who }: TeamThreadProps) {
       <ReadFault what="This thread" reads={[groups, thread]} />
     );
   if (groups.data && !group) return <Empty icon="people" title="No such team" />;
-  if (!thread.data) return <MessageBones />;
+  if (!thread.data) return <ChatBones page />;
   const t = thread.data;
-  return <Conversation key={t.id} id={t.id} variant="page" title={group?.name} card={teamCard} canPost={t.me?.can_post !== false} readOnly={readOnlyOf(t)} extra={extra} />;
+  return <Conversation key={t.id} id={t.id} variant="page" focus={message} title={group?.name} card={teamCard} canPost={t.me?.can_post !== false} readOnly={readOnlyOf(t)} extra={extra} />;
 }

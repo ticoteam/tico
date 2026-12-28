@@ -96,56 +96,6 @@ SCHEMAS.update(
             "description": "Unread in each open DM with one teammate, by that teammate's actor "
             "(first page only; {} after)",
         },
-        "ThreadRail": obj(
-            {
-                "pinned": items(ref("ThreadView")),
-                "threads": items(ref("ThreadView")),
-                "catch_up": {
-                    "type": ["integer", "null"],
-                    "description": "Catch up's count, at most 99 (first page only; null after)",
-                },
-                "catch_up_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "The root ids `catch_up` counts, at most 99 (first page only; "
-                    "[] after): a client keeps the set from the live stream",
-                },
-                "unread": items(ref("ThreadRailUnread")),
-                "dms": ref("ThreadDmCounts"),
-                "next_cursor": "n",
-                "seq": {
-                    "type": "integer",
-                    "description": "The live change number this first page is as of (first page only): a stream that "
-                    "resumes from it (`GET /api/v2/events?after=`) carries every change since",
-                },
-            },
-            ["pinned", "threads", "catch_up", "catch_up_ids", "dms", "next_cursor"],
-        ),
-        "ThreadRailUnread": {
-            **obj(
-                {
-                    "id": "s",
-                    "title": "s",
-                    "name": "s",
-                    "audience": "s",
-                    "dm_with": items(obj({"actor": "s", "name": "s"})),
-                    "dm_with_count": "i",
-                    "home_actor": {"type": ["string", "null"], "description": "The bot or person whose Home it is"},
-                    "new_count": "i",
-                    "new_count_partial": {
-                        "type": "boolean",
-                        "description": "new_count stopped at the per-load budget of messages checked: the thread "
-                        "holds at least that many new messages the viewer may read",
-                    },
-                    "mention": "b",
-                    "task_id": {"type": ["string", "null"]},
-                    "last_message_at": {"type": ["string", "null"]},
-                },
-                required=["id", "audience", "new_count", "new_count_partial", "mention"],
-            ),
-            "description": "A Catch up item the rail does not hold (a 1:1 DM, a Home, a task's thread), in Catch up's "
-            "order: mentions first, then newest activity (first page only; [] after)",
-        },
         "ThreadBrowse": obj(
             {"threads": items({"allOf": [ref("ThreadView"), obj({"member_count": "i"})]}), "next_cursor": "n"}
         ),
@@ -258,6 +208,10 @@ SCHEMAS.update(
                 "body": "n",
                 "created_at": "s",
                 "edited_at": "n",
+                "withdrawn_at": {
+                    "type": ["string", "null"],
+                    "description": "When its author took back its @s; it stays in the thread and waits on no one",
+                },
                 "revision": "i",
                 "refs": "o",
                 "deleted": "b",
@@ -311,8 +265,9 @@ SCHEMAS.update(
                 "name": "s",
                 "state": {
                     "type": "string",
-                    "enum": ["up_next", "cant_reply", "working", "replied", "no_reply", "stopped"],
+                    "enum": ["up_next", "cant_reply", "working", "deferred", "replied", "no_reply", "stopped"],
                     "description": "What became of the wake: waiting, stopped by something (`fix`), its run going, "
+                    "waiting for the agent's next turn or digest (`deferred`, optionally with `until`), "
                     "or how that run ended (`replied` and `no_reply` kept a minute; `stopped` until retried, superseded or its task ends)",
                 },
                 "detail": "s",
@@ -364,9 +319,28 @@ SCHEMAS.update(
             },
             required=["wake_id", "retry_id", "job_id", "state", "at"],
         ),
+        "ThreadLeftRunning": obj(
+            {
+                "actor": "s",
+                "name": "s",
+                "run_id": {"type": "string", "description": "The finished run, which `POST /bots/{bot}/stop` takes"},
+                "since": "s",
+                "stopping": {
+                    "type": "boolean",
+                    "description": "A Stop was asked for and its computer has not ended it",
+                },
+            },
+            required=["actor", "name", "run_id", "since", "stopping"],
+        ),
         "ThreadBotStatus": obj(
             {
                 "bots": items(ref("ThreadBotStatusRow")),
+                "left_running": {
+                    "type": "array",
+                    "items": ref("ThreadLeftRunning"),
+                    "description": "Finished runs that left a command running on their computer, for a reader who may "
+                    "stop the bot",
+                },
                 "version": {
                     "type": "integer",
                     "description": "The seq of the root's newest status change when read (0 before any): a client "
@@ -404,15 +378,16 @@ SCHEMAS.update(
                 "thread": ref("ThreadView"),
                 "breadcrumb": items(ref("ThreadCrumb")),
                 "messages": items({"type": "object"}),
-                "task_activity": {
-                    **items(ref("ChatTaskActivity")),
-                    "description": "In a person's direct chat with a bot, readable task excerpts in this page's seq window",
-                },
                 "next_cursor": "n",
                 "bot_status": {
                     "type": "array",
                     "items": ref("ThreadBotStatusRow"),
                     "description": "First page only: the bots the root waits on, as `GET .../bot-status` gives them",
+                },
+                "left_running": {
+                    "type": "array",
+                    "items": ref("ThreadLeftRunning"),
+                    "description": "First page only: as `GET .../bot-status` gives it",
                 },
                 "bot_status_version": {"type": "integer", "description": "First page only: `bot_status`'s `version`"},
                 "read_marks": {
@@ -427,7 +402,16 @@ SCHEMAS.update(
         "ThreadMembers": obj(
             {
                 "members": items(
-                    obj({"actor": "s", "role": "s", "added_by": "n", "created_at": "s"}, required=["actor", "role"])
+                    obj(
+                        {
+                            "actor": "s",
+                            "name": {"type": "string", "description": "A linked Slack channel's name"},
+                            "role": "s",
+                            "added_by": "n",
+                            "created_at": "s",
+                        },
+                        required=["actor", "role"],
+                    )
                 ),
                 "next_cursor": "n",
             },

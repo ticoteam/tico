@@ -24,6 +24,7 @@ from . import (
     dns as dnsmod,
     envfile,
     hosted,
+    local,
     owned,
     remote,
     route53,
@@ -59,6 +60,7 @@ class Deps:
     latest_release: Callable[[], str] = lambda: _latest_release()
     checkout_version: Callable[[], str] = lambda: checkout_version()
     server_release: Callable[[str], str] = lambda url: _server_release(url)
+    install_dir: Callable[[], Path] = lambda: Path(__file__).resolve().parent.parent
 
 
 def _local_compose() -> bytes | None:
@@ -291,6 +293,7 @@ def gather_identity(io: IO, args, s: Settings, dry: bool) -> None:
         "Owner email (must be the account you will sign in with)",
         validate=lambda v: bool(st.EMAIL_RE.match(v)),
     )
+    saved_provider = s.decisions_provider
     a.get(
         "decisions_provider",
         "Model key for the server's own decisions (openai, anthropic, gemini; blank to skip)",
@@ -298,6 +301,8 @@ def gather_identity(io: IO, args, s: Settings, dry: bool) -> None:
         choices=None,
         flag="--decisions-provider",
     )
+    if s.decisions_provider != saved_provider:
+        s.decisions_key = ""  # the last run's key is another provider's
     if s.decisions_provider:
         if s.decisions_provider not in contract.DECISIONS_KEYS:
             raise MissingInput("--decisions-provider must be openai, anthropic or gemini")
@@ -610,6 +615,9 @@ def plan_lines(s: Settings, zone: dnsmod.Zone | None, records: list[dnsmod.Recor
             else ""
         )
     )
+    off = [key for name, key in st.PRIVACY.items() if getattr(s, name) == contract.PRIVACY_OFF[key]]
+    if off:
+        add("Privacy: turned off on the server with " + ", ".join(f"{k}={contract.PRIVACY_OFF[k]}" for k in off))
     add(
         "Verify: HTTPS certificate, /healthz, sign-in redirect, server container up"
         + (", runner hostname" if s.runner() else "")
@@ -841,6 +849,7 @@ def _r53_client(profile: str, single_attempt: bool = False):
 
 def run(args, io: IO, deps: Deps) -> int:
     dry = args.dry_run
+    st.refuse_offline_invite(args)
     domain_hint = (args.domain or "").lower()
     saved, saved_env = state.load(domain_hint) if domain_hint else ({}, "")
     s = st.from_saved(saved, saved_env) if saved else Settings()
@@ -850,7 +859,8 @@ def run(args, io: IO, deps: Deps) -> int:
     s.inbound_key = os.environ.get("TICO_INBOUND_KEY", "") or s.inbound_key
     s.inbound_url = os.environ.get("TICO_INBOUND_URL", "") or s.inbound_url
     io.say("tico setup" + (" (dry run: nothing will be created or changed)" if dry else ""))
-    io.say(USAGE_NOTICE + " Details: PRIVACY.md in the Tico repository.")
+    if not getattr(args, "offline", False):
+        io.say(USAGE_NOTICE + " Details: PRIVACY.md in the Tico repository.")
     if saved:
         io.say(f"Resuming from the last run for {domain_hint} (secrets kept in {state.home() / domain_hint}).")
     strict = owned.strict(awsmod.asset_prefix(getattr(args, "asset_prefix", None), saved))
@@ -864,9 +874,10 @@ def run(args, io: IO, deps: Deps) -> int:
         found, found_env = state.load(asked.domain)
         found = state.record(found)
         if not found or not (strict or owned.strict(found.get("asset_prefix", ""))):
-            # A default-prefix install's prompted domain keeps today's behaviour, but never turns Support back on.
-            if found.get("support") == "off":
-                asked.support = "off"
+            # A default-prefix install's prompted domain keeps today's behaviour, but never drops a saved opt-out.
+            for name, key in st.PRIVACY.items():
+                if found.get(name) == contract.PRIVACY_OFF[key]:
+                    setattr(asked, name, found[name])
             return asked
         saved = found
         again = st.from_saved(found, found_env)
@@ -885,6 +896,7 @@ def run(args, io: IO, deps: Deps) -> int:
     if strict:
         _strict_start(args, s, saved, dry)
     hosted.gather(args, s, dry)
+    st.gather_privacy(args, s)
     st.gather_runtime(args, s)
     gather_identity(io, args, s, dry)
     gather_backup(io, args, s, dry)
@@ -1475,13 +1487,39 @@ def offer_support(io: IO, args, s: Settings, what: str, checks=(), error: str = 
 
 def show(io: IO, checks: list[verify.Check]) -> None:
     for c in checks:
-        io.say(f"  [{'ok' if c.ok else 'FAIL'}] {c.name}: {c.detail}")
+        io.say(f"  [{'FAIL' if not c.ok else 'ok' if c.checked else 'not checked'}] {c.name}: {c.detail}")
         if not c.ok and c.hint:
             io.say(f"         fix: {c.hint}")
 
 
+def _doctor_local(args, io: IO, deps: Deps, install: local.Install) -> int:
+    io.say(f"tico setup doctor for {install.url}")
+    checks = local.run_all(install, deps.local_shell())
+    show(io, checks)
+    if all(c.ok for c in checks):
+        return 0
+    if not any(c.name.startswith(("Computer", "Agent", "Owner")) for c in checks):
+        io.say("  Computers and agents were not checked: the server has to answer first.")
+    if not install.support:
+        return 1
+    # What the team called its computers and agents stays out of the request, as its own name does.
+    called = [c.name.partition(" ")[2] for c in checks if c.name.startswith(("Computer ", "Agent "))]
+    support.offer(
+        io,
+        "tico setup doctor (local install)",
+        checks,
+        domains=support.domains_of(install.owner_email),
+        names=[install.team, *called],
+        version=support.bundle_version(),
+        args=args,
+    )
+    return 1
+
+
 def doctor(args, io: IO, deps: Deps) -> int:
     domain = (args.domain or "").lower()
+    if not domain and (install := local.find(deps.install_dir())):
+        return _doctor_local(args, io, deps, install)
     if not domain:
         known = state.known_domains()
         if len(known) != 1:

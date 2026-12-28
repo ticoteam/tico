@@ -14,11 +14,6 @@ SHARED = "shared"
 # they open beside it; distinct from the room the person's tasks for the assistant bot land in, so their history is
 # only what they said to it.
 ASSISTANT_ROOM = "assistant"
-# The owner's earlier chat with the Strategy Owner (backend/strategy_bot.py), from when the owner had it in place of an
-# Assistant room: one per company, belonging to the owner seat, history now (read-only under "Earlier chats",
-# backend/assistant.py). No new message goes to it; a transfer of ownership still moves it to the new owner. Its stored
-# value stays "ceo": the rows stored so far carry it.
-STRATEGY_ROOM = "ceo"
 # A message a person sent by hand (no `via`) or with their personal token ("token"): their own words. Anything else
 # was written in their name by the Assistant, Agent Ops, a relay or a tool (hubdb._write_message refs.via).
 OWN_VIA = (None, "", "token")
@@ -154,6 +149,37 @@ def assistant_root(c, conversation_id):
     if root.get("scope") != PERSONAL or root.get("room_key") != ASSISTANT_ROOM:
         return None
     return None if room.get("closed_at") or root.get("closed_at") else root
+
+
+def assistant_origin(conn):
+    """The Assistant room of the active turn, a cited call in that room, or the card just confirmed."""
+    run = H.RUN.get()
+    if run:
+        row = conn.execute(
+            "SELECT a.bot_id, m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (run,),
+        ).fetchone()
+        if row and H.bot_actor(row["bot_id"]) == H.assistant_actor(conn):
+            room = assistant_root(conn, row["conversation_id"])
+            person = pinned_person(conn, run) if not room else ""
+            if person:
+                from types import SimpleNamespace
+
+                from . import assistant
+
+                spoken = assistant.call_turn(conn, SimpleNamespace(attempt_id=run, actor=person))
+                said = assistant.cited_message(conn, spoken["cited"]) if spoken else None
+                room = assistant_root(conn, said["conversation_id"]) if said else None
+            if room:
+                return room["id"]
+    origin = H.DELEGATION_ORIGIN.get() or {}
+    if origin.get("kind") == "confirm_card" and origin.get("cited"):
+        card = conn.execute("SELECT conversation_id FROM assistant_actions WHERE id=?", (origin["cited"],)).fetchone()
+        room = assistant_root(conn, card["conversation_id"]) if card else None
+        if room:
+            return room["id"]
+    return None
 
 
 def main_assistant_room(c, person):
@@ -372,21 +398,7 @@ def personal_attempt(c, assistant_bot, attempt_id):
 
 
 def session_config(conversation, bot, config):
-    """The config a turn is handed. In the owner's earlier Strategy Owner chat (a turn queued there before it became
-    history) it keys its session on that conversation
-    (clients/sessions.py, `session: task`), so the owner's chat is one session and the Strategy Owner's goals session (its
-    regular checks and goal work) another, and neither shares the other's context. The bot's own `session` setting
-    never applies here: `session: bot` would put the owner's chat on the thread its goals session and other bots'
-    messages use. Every runner reads `session` from the turn it is handed, so none needs to know this room."""
-    from .strategy_bot import SLUG
-
-    if (
-        bot == SLUG
-        and conversation
-        and conversation.get("scope") == PERSONAL
-        and conversation.get("room_key") == STRATEGY_ROOM
-    ):
-        return {**(config or {}), "session": "task"}
+    """The config a turn is handed. Every runner reads `session` from the turn it is handed."""
     return config
 
 
@@ -423,19 +435,20 @@ def _entries(c):
     return result
 
 
-def thread_mode(c, bot, row=None):
+def thread_mode(c, bot, row=None, config=None):
     """The main assistant is structurally personal; CPO is shared before registry republish.
-    `row` is the bot's bot_config row when the caller has read it already."""
+    `row` is the bot's bot_config row when the caller has read it already, and `config` that row's config parsed."""
     if bot == "assistant":
         return PERSONAL
-    row = (
-        row
-        or c.execute(
-            f"SELECT bc.thread_mode,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (bot,)
-        ).fetchone()
-    )
-    config = json.loads(row["config"] or "{}") if row else {}
-    value = str((row["thread_mode"] if row else None) or config.get("thread_mode") or "").strip().lower()
+    stored = row or read_cache.one(c, "SELECT thread_mode FROM bot_config WHERE bot=?", (bot,))
+    mode = stored["thread_mode"] if stored else None
+    if not mode:
+        # Most bots have the column, so the declaration is read and parsed only for one that does not.
+        if config is None:
+            declared = row or (BS.one(c, bot) if stored else None)
+            config = json.loads(declared["config"] or "{}") if declared else {}
+        mode = config.get("thread_mode")
+    value = str(mode or "").strip().lower()
     if value in (PERSONAL, SHARED):
         return value
     return SHARED if bot == "cpo" else PERSONAL
@@ -463,31 +476,22 @@ def shared_member(c, auth, actor, bot):
 def shared_member_bots(c, auth, actor, slugs):
     """The slugs in `slugs` whose shared room `actor` is a member of: `shared_member_ids` answered for
     `actor` alone, for every bot at once. The roster and configs are read once (not per bot), the access rows
-    in one statement, and the read check runs only for `actor`, only where the bot's read is not open to everyone."""
+    from the cached configs, and the read check runs only for `actor`, only where the bot's read is not open
+    to everyone."""
     slugs = list(dict.fromkeys(slugs))
     if not slugs or not str(actor).startswith("human:"):
         return set()
     actor_id = H.actor_id(actor)
     # Read only below: the snapshot's own roster and configurations, never copied (read_cache.value).
-    people, configs = roster(c, shared=True), entries(c, shared=True)
+    people = roster(c, shared=True)
     owner_email = auth.owner_email
     owner = next((p["id"] for p in people["people"] if str(p.get("email") or "").lower() == owner_email), None)
-    stored = {}
-    for start in range(0, len(slugs), 500):
-        part = slugs[start : start + 500]
-        stored.update(
-            {
-                row["bot"]: row["access"]
-                for row in c.execute(
-                    "SELECT bot,access FROM bot_config WHERE bot IN (" + ",".join("?" * len(part)) + ")", part
-                )
-            }
-        )
+    if owner == actor_id:
+        return set(slugs)
+    configs = entries(c, shared=True)
+    stored = {row["bot"]: row["access"] for row in read_cache.configs(c)}
     found, needs_read = set(), []
     for slug in slugs:
-        if owner == actor_id:
-            found.add(slug)
-            continue
         if actor_id not in {p["id"] for p in P.primary_users(slug, people, configs)}:
             continue
         if slug in stored and not A.document(stored[slug])["read"]["everyone"]:

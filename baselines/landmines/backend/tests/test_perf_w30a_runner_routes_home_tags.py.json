@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w30a_runner_routes_home_tags.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

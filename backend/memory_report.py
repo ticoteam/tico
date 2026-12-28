@@ -1,9 +1,10 @@
 """A computer's memory report (`POST /api/v2/bots/{bot}/memory/report`), kept only so older runners never fail.
 
 A bot's memory is its repository: git holds every change to `memory/` and `knowledge/`, and nothing on the server
-keeps a second copy. Runners from v0.6.0 still report each memory commit; the route reads nothing and stores
-nothing. It answers `{"recorded": 0}` rather than an empty 204 because those runners parse every success as JSON
-and log anything else as a failed report (runner-rs/src/client.rs).
+keeps a second copy. Runners up to v0.6.584 still report each memory commit; the route reads nothing and
+stores nothing. It can go once the server is more than `MAX_RUNNER_LAG` releases past the last runner that reports
+(docs/runner-wire-contract.md). It answers `{"recorded": 0}` rather than an empty 204 because those runners parse
+every success as JSON and log anything else as a failed report (runner-rs/src/client.rs).
 """
 
 from fastapi import Request

@@ -2,8 +2,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
+import { fmtDate, fmtWhen } from '@/lib';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, useActorIdentity } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useFace } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -16,27 +17,34 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import type { MotionChoice } from '@/motion';
-import { Section } from '@/pagekinds';
+import { Section, SkRows } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
-import { Repositories, TeamIcon } from './Company';
+import { PendingSection, Repositories, TeamIcon } from './Company';
+import { CompanyLink } from './CompanyLink';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
 import { TicoSection } from './Desktop';
 import { NoticeSwitch } from './Notices';
+import { firstTry } from './main';
 import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving';
 import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
+import { Privacy } from './Privacy';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
-import { Foot, Line, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
+import { Foot, Line, PendingSwitch, SwitchLine, RowFace, Verb, act, useAgentFaces, useFaces } from './parts';
+import { ThemePicker } from './ThemePicker';
 import {
   accessQuery,
   supportAccessQuery,
   type AccessFull,
   directorySyncQuery,
   humansQuery,
+  myAssistantQuery,
   pageOwnersQuery,
+  repositoriesQuery,
   screeningQuery,
   supportQuery,
   tokensQuery,
+  usageCountQuery,
   type AccessPerson,
   type DirectoryCredentials,
   type DirectoryPreview,
@@ -59,11 +67,18 @@ export function General() {
   const owners = useQuery(pageOwnersQuery);
   const c = config.data;
   const pages = Object.entries(owners.data?.pages ?? {});
+  const admin = access.data?.you === 'owner' || access.data?.you === 'admin';
+  // each part below shows once those above it have answered: nothing is pushed down as it is read or pressed
+  const repositories = useQuery({ ...repositoriesQuery, retry: false, enabled: !!access.data });
+  const count = useQuery({ ...usageCountQuery, retry: false, enabled: access.data?.you === 'owner' });
+  const ownersIn = !firstTry(access) && !firstTry(owners);
+  const repositoriesIn = ownersIn && !firstTry(repositories);
   return (
     <>
       <Section name="Company" target="setting:company">
         <Facts label="Company">
-          {access.data?.you === 'owner' && c ? <CompanyName name={c.company_name} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
+          {c && (access.data?.you === 'owner' || access.isLoading) ? <CompanyName name={c.company_name} waits={!access.data} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
+          {access.isLoading && <Line label="Icon">…</Line>}
           {access.data && <TeamIcon owner={access.data.you === 'owner'} />}
           {c?.public_url && (
             <Line label="Address">
@@ -72,20 +87,27 @@ export function General() {
           )}
         </Facts>
       </Section>
-      {access.data && (
+      {/* Version and update are known from config. Keep them above the optional sections that arrive later. */}
+      <TicoSection version={c?.version} update={c?.update} owner={me.isLoading ? null : me.data?.role === 'owner'} />
+      {access.isLoading && supportOn(c) && <PendingSection />}
+      {access.data && supportOn(c) && (
         <Section name="Agents" target="setting:reports">
           <Facts label="Agents">
             <SwitchLine
               label="Reports to Tico support"
-              checked={access.data.rules.bot_reports_direct !== false}
+              detail="Agents and Health Monitor send reports to Tico support without waiting in Needs you."
+              checked={!!access.data.rules.bot_reports_direct || !!access.data.rules.health_monitor_reports}
               onChange={(on) => void act('settings.reportsDirect', { on })}
             />
           </Facts>
         </Section>
       )}
-      {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
-      {access.data && <Repositories admin={access.data.you === 'owner' || access.data.you === 'admin'} owner={access.data.you === 'owner'} />}
-      <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />
+      {owners.isLoading && <PendingSection />}
+      {ownersIn && pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
+      {ownersIn && access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
+      {repositoriesIn && access.data?.you === 'owner' && <Privacy />}
+      {/* last: its read asks Tico's own servers and may take half a minute */}
+      {repositoriesIn && !firstTry(count) && admin && <CompanyLink />}
     </>
   );
 }
@@ -127,7 +149,7 @@ function PageOwners({ pages, canChange }: { pages: [string, PageOwnerRow][]; can
     );
   };
   return (
-    <Section name="Page owners" count={set.length || undefined}>
+    <Section name="Page owners" count={set.length || undefined} target="setting:page-owners">
       <Facts label="Page owners">
         {set.map(line)}
         {rest.length > 0 && (
@@ -172,7 +194,7 @@ function OwnerDialog({ p, ownerName, onClose }: { p: AccessPerson; ownerName: st
       description={`${p.name} becomes the owner now. You lose the owner's controls.`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -219,7 +241,7 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
       description={`${p.email} stops working here at once. Set up the new address in your sign-in provider first.`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -236,12 +258,17 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
   );
 }
 
-function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdit: boolean; youOwn: boolean; ownerName: string }) {
+/** `canMail`: this server mails invites (`invite_email`); `invited`: one was sent before (`invites`). */
+function PersonOpen(props: { p: AccessPerson; mayEdit: boolean; youOwn: boolean; ownerName: string; canMail: boolean; invited: boolean }) {
+  const { p, mayEdit, youOwn, ownerName, canMail, invited } = props;
   const [confirm, setConfirm] = useState(false);
   const [handing, setHanding] = useState<'owner' | 'email' | null>(null);
   // Only the owner sees these: hand the company over, or change their own sign-in address.
   const mayHand = youOwn && !p.owner && !!p.email && (p.can_sign_in ?? p.sign_in);
   const myEmail = youOwn && p.owner;
+  // `sign_in` is whether sign-in is allowed (on by default), not whether they have signed in: anyone who may sign in can
+  // be sent an invite, when this server mails them.
+  const mayInvite = mayEdit && !p.owner && canMail && (p.can_sign_in ?? p.sign_in);
   return (
     <>
       <Facts label={p.name}>
@@ -265,13 +292,18 @@ function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdi
             (ROLE[p.owner ? 'owner' : p.role] ?? p.role)
           )}
         </Line>
+        {p.role === 'member' && (
+          <Line label="Permissions">
+            <Link to="/team/$who" params={{ who: p.id }} search={{ tab: 'settings' }}>Open person settings</Link>
+          </Line>
+        )}
         <LabelValue label="Signs in">{p.sign_in ? 'Yes' : 'Not yet'}</LabelValue>
       </Facts>
       {((mayEdit && !p.owner) || mayHand || myEmail) && (
         <Foot open>
-          {mayEdit && !p.owner && !p.sign_in && (
+          {mayInvite && (
             <Verb onClick={() => void act('settings.resendInvite', { person: p.id }).then((ok) => ok && toast({ text: 'Invite sent', kind: 'done' }))}>
-              Send invite again
+              {invited ? 'Send invite again' : 'Send invite'}
             </Verb>
           )}
           {mayHand && <Verb onClick={() => setHanding('owner')}>Make owner</Verb>}
@@ -309,7 +341,7 @@ function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) 
       description={moves ? 'They can no longer sign in. This also happens:' : 'They can no longer sign in. Their tasks and messages stay.'}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           {seen.isError && (
@@ -344,7 +376,7 @@ function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) 
               {plan.bots.length > 0 && (
                 <>
                   {' '}
-                  {plan.bots.length === 1 ? '1 bot loses its model: ' : `${plan.bots.length} bots lose their model: `}
+                  {plan.bots.length === 1 ? '1 agent loses its model: ' : `${plan.bots.length} agents lose their model: `}
                   {plan.bots.map((b, i) => (
                     <span key={b.id}>
                       {i > 0 && ', '}
@@ -401,7 +433,7 @@ export function People({ open }: { open?: string }) {
                 aria-expanded={open === p.id}
                 title={p.name}
               >
-                <Avatar kind="person" name={p.name} decorative />
+                <RowFace actor={`human:${p.id}`} name={p.name} />
                 <span className="row-title">{p.name}</span>
                 <span className="row-sub">{p.email}</span>
                 <span className="row-cell">{ROLE[p.owner ? 'owner' : p.role] ?? p.role}</span>
@@ -411,7 +443,14 @@ export function People({ open }: { open?: string }) {
             return open === p.id ? (
               <div key={p.id} className="open">
                 {row}
-                <PersonOpen p={p} mayEdit={mayEdit} youOwn={v.you === 'owner'} ownerName={owner?.name ?? 'yourself'} />
+                <PersonOpen
+                  p={p}
+                  mayEdit={mayEdit}
+                  youOwn={v.you === 'owner'}
+                  ownerName={owner?.name ?? 'yourself'}
+                  canMail={!!v.invite_email}
+                  invited={!!v.invites[p.id]}
+                />
               </div>
             ) : (
               row
@@ -540,7 +579,7 @@ function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) =
     toast({ text: r.did ?? 'Synced', kind: 'done' });
     if ((r.out as DirectorySynced | undefined)?.applied) setPreview(null);
   };
-  const last = v.last.at ? `${v.last.ok === false ? 'Failed' : 'Synced'}, ${new Date(v.last.at).toLocaleString('en-US')}` : 'Never';
+  const last = v.last.at ? `${v.last.ok === false ? 'Failed' : 'Synced'}, ${fmtWhen(v.last.at)}` : 'Never';
   return (
     <Section name="Directory sync" defaultOpen={!!v.source} target="setting:directory-sync">
       <Facts label="Directory sync">
@@ -585,7 +624,7 @@ function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) =
         description={p ? `${p.adds.length} join, ${p.updates.length} change, ${p.restores.length} come back, ${p.leaves.length} leave.` : ''}
         actions={
           <>
-            <Button variant="quiet" onClick={() => setPreview(null)}>
+            <Button onClick={() => setPreview(null)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!any || (needs && !reviewed)} onClick={() => apply()}>
@@ -603,12 +642,6 @@ function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) =
 }
 
 // ---------------------------------------------------------------- Account (you, this device, your tokens)
-
-const THEMES = [
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Light' },
-  { value: 'system', label: 'System' },
-] as const;
 
 const MOTIONS = [
   { value: 'system', label: 'System' },
@@ -649,7 +682,7 @@ function Tokens() {
   return (
     <Section
       name="API tokens"
-      count={live.length}
+      count={tokens.data && live.length}
       target="setting:tokens"
       actions={
         tokens.data?.can_create !== false && (
@@ -661,7 +694,7 @@ function Tokens() {
             trigger={<Button icon="plus">Make token</Button>}
             actions={
               <>
-                <Button variant="quiet" onClick={() => setMaking(false)}>
+                <Button onClick={() => setMaking(false)}>
                   Cancel
                 </Button>
                 <Button variant="primary" busy={busy} disabled={!label.trim()} onClick={() => make()}>
@@ -678,7 +711,9 @@ function Tokens() {
         )
       }
     >
-      {live.length === 0 ? (
+      {tokens.isPending ? (
+        <SkRows rows={2} />
+      ) : live.length === 0 ? (
         <Empty title="No tokens" />
       ) : (
         <>
@@ -691,8 +726,8 @@ function Tokens() {
           {live.map((t) => (
             <div key={t.id} className="row g-tok" data-target={`token:${t.id}`} title={t.label}>
               <span className="row-title">{t.label}</span>
-              <span className="row-cell">{new Date(t.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
-              <span className="row-cell">{t.last_used_at ? new Date(t.last_used_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Never'}</span>
+              <span className="row-cell">{fmtDate(t.created_at)}</span>
+              <span className="row-cell">{t.last_used_at ? fmtDate(t.last_used_at) : 'Never'}</span>
               <span className="hl-act">
                 <Verb quiet onClick={() => setRevoking({ id: t.id, label: t.label })}>
                   Revoke
@@ -711,7 +746,7 @@ function Tokens() {
         description="Anything using it stops at once."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setRevoking(null)}>
+            <Button onClick={() => setRevoking(null)}>
               Cancel
             </Button>
             <Button
@@ -753,22 +788,34 @@ function Tokens() {
   );
 }
 
+const ASK_FIRST = { label: 'Ask before acting', detail: 'Your Assistant shows a Confirm card first.' };
+
 export function Account() {
   const me = useQuery(meQuery);
-  const actor = useActorIdentity(me.data?.id);
+  const face = useFace(me.data?.id, me.data?.email);
   const humans = useQuery(humansQuery);
+  const myAssistant = useQuery({ ...myAssistantQuery, retry: false });
+  const [savingAskFirst, setSavingAskFirst] = useState(false);
   const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');
   const mine = humans.data?.find((p) => me.data && p.id === bare(me.data.id));
-  const name = actor?.name ?? me.data?.email ?? '';
+  const askFirst = typeof myAssistant.data?.ask_first === 'boolean' ? myAssistant.data.ask_first : undefined;
+  const toggleAskFirst = async (on: boolean) => {
+    setSavingAskFirst(true);
+    try {
+      await act('settings.assistantAskFirst', { askFirst: on });
+    } finally {
+      setSavingAskFirst(false);
+    }
+  };
   return (
     <>
       <Section name="You" target="setting:you">
         <Facts label="You">
           <Line label="Face">
-            <Avatar kind="person" name={name} hue={actor?.hue} size={28} decorative />
+            <Avatar {...face} size={28} decorative />
           </Line>
-          <LabelValue label="Name">{name}</LabelValue>
+          <LabelValue label="Name">{face.blank ? '' : face.name}</LabelValue>
           <LabelValue label="Email">{me.data?.email}</LabelValue>
           {mine && (
             <SwitchLine
@@ -779,6 +826,18 @@ export function Account() {
             />
           )}
           {mine && <NoticeSwitch on={mine.notify_browser === true} />}
+          {/* these lines arrive after the rest: their places are kept, so Sign out never moves under a press */}
+          {humans.isLoading && ['Daily email summary', 'Notifications'].map((label) => <PendingSwitch key={label} label={label} />)}
+          {myAssistant.isLoading && <PendingSwitch {...ASK_FIRST} />}
+          {askFirst !== undefined && (
+            <SwitchLine
+              {...ASK_FIRST}
+              target="setting:assistant_ask_first"
+              checked={askFirst}
+              disabled={savingAskFirst}
+              onChange={(on) => void toggleAskFirst(on)}
+            />
+          )}
         </Facts>
         <Foot>
           <Verb onClick={() => void run('settings.signOut', {}, { via: 'click' })}>Sign out</Verb>
@@ -786,8 +845,8 @@ export function Account() {
       </Section>
       <Section name="This device" target="setting:device">
         <Facts label="This device">
-          <Line label="Theme" target="setting:theme">
-            <Segmented label="Theme" options={THEMES} value={theme} onValueChange={(t) => void act('settings.setTheme', { theme: t })} />
+          <Line label="Appearance" target="setting:theme">
+            <ThemePicker theme={theme} choose={(t) => void act('settings.setTheme', { theme: t })} />
           </Line>
           <Line label="Motion" target="setting:motion">
             <Segmented label="Motion" options={MOTIONS} value={motion} onValueChange={(m) => void act('settings.setMotion', { motion: m })} />

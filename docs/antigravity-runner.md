@@ -36,15 +36,20 @@ conversation's session log (`antigravity-cli/conversations/<id>.db`, read only):
 cache reads as input. What `agy` says refusing a request is passed on scrubbed and cut short, never its raw data.
 
 A turn signs in with the computer's own Google account, or with an Antigravity plan. Every `agy` Tico starts for a
-Google sign-in is told it runs over SSH with file storage (`antigravity.toml` `[env]`, T3 Code's
-antigravityEnvironment), so the sign-in is a file in its home (`antigravity-cli/antigravity-oauth-token`), never the
-keychain or keyring that a runner started as a background service (launchd, systemd) cannot reach. The computer's own
+Google sign-in forces file-based token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, required on macOS `agy 1.5.16+`
+and `1.5.30+` unified sessions where `SSH_CONNECTION` and `AGY_ACP_FORCE_FILE_STORAGE=1` alone still read the host
+Keychain, while keeping `SSH_CONNECTION` and `AGY_ACP_FORCE_FILE_STORAGE=1` for older 1.5 and Linux runtimes;
+`antigravity.toml` `[env]`, T3 Code's `antigravityEnvironment`), so the sign-in stays in files of its home
+(`antigravity-cli/antigravity-oauth-token-unified` + `antigravity-oauth-token-unified-session` for unified sign-ins, or
+`antigravity-cli/antigravity-oauth-token` for legacy sign-ins), never the keychain or keyring that a runner started as a
+background service (launchd, systemd) cannot reach or that another app on the machine shares. The computer's own
 is in the bot user's `~/.gemini`, signed in from Settings > Computers; a sign-in kept in the keychain before this is
 not read, so such a computer asks to be signed in once more. Sign out there starts `agy acp` on that home and sends it
 ACP's `logout` (when its `initialize` offers one), then checks the sign-in is gone; Switch account is not offered.
-A plan is added in Settings > Providers > Add > Antigravity plan. Connect runs `agy acp --login` on one of your
-computers, in a home of its own, so it prints Google's link, reads the code the page shows (or the page's whole
-address) and writes its sign-in to a file there; it counts once a short `agy acp` there (`initialize`, `authenticate`,
+A plan is added in Settings > Providers > Add > Antigravity plan. Connect prefers `agy login --no-browser` (falling back
+to `agy acp --login` on older `agy` builds that predate `agy login`) on an idle computer in an isolated home of its own,
+so it prints Google's link, reads the code the page shows (or the page's whole address) and writes its sign-in to files
+there; it counts once a short `agy acp` there (`initialize`, `authenticate`,
 `session/new`) starts a session that offers a model. As in T3 Code, Connect has five minutes in all: an `agy` that has
 said nothing after 90 seconds, or shown no Google link 30 seconds after it first did (broken IPv6 is a common cause),
 is only said to be slow, and the same goes for the session check. A failed Connect says why: Antigravity did not
@@ -56,8 +61,9 @@ person's own is named, with the release to update to). With no online computer t
 Connect turns Antigravity on for their computer (or the company's shared cloud computer) and the page waits while it
 installs. A plan is never pasted, and the API takes its sign-in from Connect only. Each turn on a plan gets a
 `GEMINI_HOME` of its own holding only that file (mode 600) and links to the bot's own `~/.gemini` rules, skills and
-conversations, so a move between plans resumes the same conversation; its conversation summaries (a SQLite file, which
-a link cannot share) do not carry across plans. No Gemini or Google key, nor the computer's Application Default Credentials (`AGY_ADC_AUTH`), reaches it; a token it refreshes
+conversations, so a move between plans resumes the same conversation. `agy`'s list of them
+(`conversation_summaries.db`) is linked too: at startup it reads the whole file of every conversation the list is
+missing. No Gemini or Google key, nor the computer's Application Default Credentials (`AGY_ADC_AUTH`), reaches it; a token it refreshes
 during the turn, or while it is kept after it, is masked before anything it says is kept; without the file in place
 it is not started. The home is removed once `agy` has exited (a kept one, below, when it is stopped), and any left by a
 stopped runner when it starts again. The file holds the plan's refresh token, so, as for a ChatGPT plan, a bot paid by
@@ -75,7 +81,7 @@ least 8). The hub still claims, starts and completes each message; only the proc
 say `warm: true`. The thread's next turn goes straight to `session/prompt` there, setting the model and thinking level
 on the live session first when they changed. The runner releases a kept process after 2 minutes unused (checked every 15 seconds, so a plan removed meanwhile
 can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. Its background work keeps it
-longer: a command, schedule or child agent still running, below, up to the keeper's 4 hours (checked every 2 minutes),
+longer: a command, schedule or child agent still running, below, up to the keeper's 4 hours (checked every 2 minutes) unless a person stops it or its task closes (below),
 and a late reply, from its first words or a permission it asks, through its wake, to the turn that wake starts, up to
 30 minutes), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
 differently (another home, environment, folder or MCP servers, or another plan or a sign-in the plan was handed again:
@@ -100,7 +106,12 @@ goes on in the same conversation. A permission `agy` asks for then is held unans
 when the hub wakes no one (the task is done or closed), it is refused. What `agy` says once its wake went starts the
 next turn's reply. Anything else it asks is
 refused and the rest of what it says is dropped. A plan turn's `agy` keeps its own home and sign-in while it is kept; the next turn on the plan,
-though handed a home of its own, goes on there. Stopping a turn sends
+though handed a home of its own, goes on there. While a command, schedule or child agent a finished turn left still runs, the agent's DM says "Still running in the
+background" to people who manage the agent, with a Stop, and `POST /api/v2/bots/{bot}/stop` takes that run. Stop, or
+closing the task whose own session it is, ends the kept process and its process group within seconds, for Codex too
+(`backend/kept_sessions.py`, the heartbeat's `kept_sessions` and `end_kept`); the next message resumes the conversation
+in a new one. Closing a task leaves alone a session the bot's other work shares. A program that detached itself (a
+daemon) is not counted as running, so it shows no Stop and goes at the idle release. Stopping a turn sends
 `session/cancel`: when `agy` ends the prompt as cancelled within 15 seconds, its process stays; otherwise it is stopped.
 The runner keeps each thread's conversation ID locally (`state/agy/<bot>/`, readable by
 the runner only) and a new process resumes it with `session/resume`, so a kept process that exited is replaced by one

@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w36e_owner_cache_shape.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

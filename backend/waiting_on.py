@@ -160,8 +160,8 @@ def person_for(conn: "sqlite3.Connection", row: Row) -> str | None:
     above its Manager on the org chart (C16), else the company owner, else the person who has been here longest.
     Anyone on the way who left, was removed or cannot sign in is skipped, and on a private task anyone who cannot read
     it. A private task then falls to whoever asked for it, else a person on its reader list, a group's by its members
-    now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. A Monitor's ask and the
-    Quiet floor (never_stuck.quiet_floor) ask this same person.
+    now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. A Monitor's ask asks this
+    same person (the Quiet floor, never_stuck.quiet_floor, never asks a person).
     One person's Needs you reads only `candidates`: a new way this names a person must be added there."""
     from . import hubdb
 
@@ -298,9 +298,10 @@ def _bot_owner(conn: "sqlite3.Connection", bot: object) -> str | None:
     if not is_bot(bot):
         return None
     found = read_cache.one(conn, _OWNER_SQL, (actor_id(bot),))  # `_blocked_bots` reads every bot's together
-    if not found or not found[0]:
+    owner_id = found["owner_id"] if found else None  # by name: Health primes this statement with whole bot_config rows
+    if not owner_id:
         return None
-    owner = str(found[0]) if is_human(found[0]) else human_actor(found[0])
+    owner = str(owner_id) if is_human(owner_id) else human_actor(owner_id)
     return owner if R.active_person(conn, owner) else None
 
 
@@ -358,12 +359,14 @@ def _turn(
     ask: bool = False,
     seen: dict[str, str | None] | None = None,
     about: str | None = None,
+    shown: bool = False,
 ) -> Wait:
     """The wait for something `who` has to do: a person's turn, a bot's turn, or Paused when that bot cannot run. A
-    Paused wait's line is the cause as a sentence: "Builder has no computer"."""
+    Paused wait's line is the cause as a sentence: "Builder has no computer". `shown`: see `of`."""
     if not who or is_human(who):
         return Wait(PERSON, who, line, requirement_id, since, ask=ask, about=about)
-    cause = task_wakes.cannot_run(conn, who, seen) or task_wakes.task_cause(conn, row["id"], who)
+    stopped = task_wakes.shown_cause(conn, row["id"], who, seen) if shown else task_wakes.cannot_run(conn, who, seen)
+    cause = stopped or task_wakes.task_cause(conn, row["id"], who)
     if cause:
         from . import holds
 
@@ -545,10 +548,12 @@ def of(
     row: Row,
     seen: dict[str, str | None] | None = None,
     standings: Sequence[R.Standing] | None = None,
+    shown: bool = False,
 ) -> list[Wait]:
     """`waiting_on` for a task already read with `task_engine.task()`. `seen` keeps "can this bot run" for one pass
     over many tasks; without it, the snapshot keeps them (`_seen`). `standings` saves reading them again when the
-    caller has them.
+    caller has them. `shown`: for a reader, so an agent's usage limit is Paused only on a task whose own turn it holds
+    (task_wakes.shown_cause); the engine's passes, which wake and pick by the agent, leave it out.
     One person's Needs you reads only `candidates`: a new way this names a person must be added there."""
     seen = _seen(conn) if seen is None else seen
     stage = row["stage"]
@@ -616,7 +621,7 @@ def of(
             # A PR that conflicts before Merge is the bot's that built it, whoever has the stage (pr_conflicts). While
             # the stage waits on a person's answer it is held for them: nobody's turn, and their ask says so (`needs`).
             if not pr_conflicts.held(standing):
-                out.append(_turn(conn, row, standing.on or has, line, None, since, False, seen))
+                out.append(_turn(conn, row, standing.on or has, line, None, since, False, seen, shown=shown))
             continue
         if standing.state == R.WAITING and merge_order.is_order(requirement):
             # It goes after a task that has not merged: that task's, like a filed task; nobody is woken (merge_order).
@@ -653,7 +658,7 @@ def of(
                     continue
                 readable = [who for who in everyone if not E.not_shared(conn, row, who)]
                 for who in readable or [None]:
-                    asked = _turn(conn, row, who, line, requirement["id"], since, True, seen)
+                    asked = _turn(conn, row, who, line, requirement["id"], since, True, seen, shown=shown)
                     out.append(replace(asked, shared=True) if who and asked.state == PERSON else asked)
                 continue
             named = standing.on or person_for(conn, row)
@@ -666,7 +671,7 @@ def of(
                 line = _share_line(conn, (named,))
                 out.append(Wait(PERSON, person_for(conn, row), line, requirement["id"], since, share=(named,)))
                 continue
-            out.append(_turn(conn, row, named, line, requirement["id"], since, True, seen))
+            out.append(_turn(conn, row, named, line, requirement["id"], since, True, seen, shown=shown))
         elif by_hand or asked:
             continue  # in a by-hand stage nobody is chased for what is not met
         elif standing.fix and is_bot(has):
@@ -677,7 +682,7 @@ def of(
             if on_filed(requirement["id"], since):
                 continue
             # Not met: whoever has the task's work has this too.
-            out.append(_turn(conn, row, has, line, requirement["id"], since, False, seen, standing.about))
+            out.append(_turn(conn, row, has, line, requirement["id"], since, False, seen, standing.about, shown))
     # A task blocked by one it depends on waits on that alone (below): no room in the next stage is read for it.
     blockers = task_depends.blockers(conn, str(row["id"]))
     if by_hand and not unmet and not blockers and E.not_held_by_hand(conn, row):
@@ -810,14 +815,39 @@ def on_person_many(conn: "sqlite3.Connection", waits: Mapping[str, Sequence[Wait
         return set()
     seen = _seen(conn)
     out: set[str] = set()
-    for task_id, owner, snoozed in conn.execute(
-        "SELECT t.id, t.owner_id, EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id "
-        "AND s.ended_at IS NULL) FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?))",
-        (json.dumps(asked),),
-    ).fetchall():
-        row: Row = {"owner_id": owner, "snooze": snoozed or None}
-        if on_person(conn, row, waits[str(task_id)], seen):
-            out.add(str(task_id))
+    cache = read_cache.cache(conn)
+    remaining: list[str] = []
+    if cache is not None:
+        full_sql, snooze_sql = _TASK_READS[0][0], _TASK_READS[2][0]
+        for task_id in asked:
+            skey = ("one", snooze_sql, (task_id,))
+            if skey not in cache:
+                remaining.append(task_id)
+                continue
+            fkey, slim_key = ("one", full_sql, (task_id,)), ("one", SLIM_TASK_SQL, (task_id,))
+            if fkey in cache:
+                trow = cache[fkey]
+            elif slim_key in cache:
+                trow = cache[slim_key]
+            else:
+                remaining.append(task_id)
+                continue
+            if trow is None:
+                continue
+            row: Row = {"owner_id": trow["owner_id"], "snooze": cache[skey] or None}
+            if on_person(conn, row, waits[task_id], seen):
+                out.add(task_id)
+    else:
+        remaining = asked
+    if remaining:
+        for task_id, owner, snoozed in conn.execute(
+            "SELECT t.id, t.owner_id, EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id "
+            "AND s.ended_at IS NULL) FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?))",
+            (json.dumps(remaining),),
+        ).fetchall():
+            row = {"owner_id": owner, "snooze": snoozed or None}
+            if on_person(conn, row, waits[str(task_id)], seen):
+                out.add(str(task_id))
     return out
 
 
@@ -834,6 +864,7 @@ SLIM_TASK_COLUMNS = (
     "id,owner_id,requester_id,status,conversation_id,private,readers,"
     "pipeline_id,stage_id,assignee_id,version,created_at,live_meeting_id"
 )
+SLIM_TASK_COL_NAMES = tuple(SLIM_TASK_COLUMNS.split(","))
 SLIM_TASK_SQL = f"SELECT {SLIM_TASK_COLUMNS} FROM tasks WHERE id=?"
 
 # task_engine.task()'s reads, word for word, so `prime` can seed them.
@@ -856,7 +887,9 @@ _TASK_READS = (
 
 def prime_slim_tasks(conn: "sqlite3.Connection", rows: Iterable[Any]) -> None:
     """Seed SLIM_TASK_SQL in this snapshot without putting partial rows into SELECT * caches."""
-    read_cache.prime(conn, SLIM_TASK_SQL, {(str(row["id"]),): row for row in rows})
+    read_cache.prime(
+        conn, SLIM_TASK_SQL, {(str(row["id"]),): read_cache.projected(row, SLIM_TASK_COL_NAMES) for row in rows}
+    )
 
 
 def _engine_task(conn: "sqlite3.Connection", raw: Any) -> Row | None:
@@ -872,14 +905,44 @@ def _engine_task(conn: "sqlite3.Connection", raw: Any) -> Row | None:
     return row
 
 
+def _prime_reads(conn: "sqlite3.Connection", values: dict[Any, Any], ids: list[str], reads: Any) -> None:
+    """Seed these `_TASK_READS` for the tasks `ids`: one statement a read however many (the ids go in as one JSON list)."""
+    for one_sql, many_sql, column in reads:
+        unread = [task_id for task_id in ids if ("one", one_sql, (task_id,)) not in values]
+        if unread:
+            found: dict[str, Any] = {}
+            listed = (json.dumps(unread),)
+            for row in conn.execute(many_sql % "SELECT value FROM json_each(?)", listed).fetchall():
+                found.setdefault(str(row[column]), row)
+            read_cache.prime(conn, one_sql, {(task_id,): found.get(task_id) for task_id in unread})
+
+
+def _prime_engine_rows(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
+    """Seed `task_engine.task()` (the row, its open visit and snooze, its stage and pipeline) and the untagged row
+    `task_engine.shut_out` reads, for these tasks: a few statements in all. Nothing outside a snapshot."""
+    values = read_cache.cache(conn)
+    ids = sorted({str(task_id) for task_id in task_ids if task_id})
+    if values is None or not ids:
+        return
+    from . import hubdb as H
+
+    H.prime_tasks(conn, ids, with_tags=False)  # TASK_SQL and TASK_ROW_SQL, which is _TASK_READS[0][0]
+    _prime_reads(conn, values, ids, _TASK_READS[1:])
+    stored = [values.get(("one", _TASK_READS[0][0], (task_id,))) for task_id in ids]
+    E.prime_parts(conn, (r["stage_id"] for r in stored if r), (r["pipeline_id"] for r in stored if r))
+
+
 _PRIMED = ("waiting_on.prime",)  # the tasks whose waits this snapshot has read already
+_PRIMED_REVIEWS = ("waiting_on.prime.reviews",)  # those of them read with `reviews`
 
 
-def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False) -> dict[str, Row]:
+def prime(
+    conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False, reviews: bool = False
+) -> dict[str, Row]:
     """Read many tasks as `task_engine.task()` and `task_requirements.standings` read each one, a few statements in
     all, for the reads of each task that follow in this snapshot: a list of waits costs what one task's does. Gives
     the tasks it read, by id (none where nothing is kept for the snapshot). `slim=True` reads only SLIM_TASK_COLUMNS
-    for unread tasks and reuses any already-primed full or slim row."""
+    for unread tasks and reuses any already-primed full or slim row. `reviews`: task_requirements._prime_pages."""
     import sqlite3
 
     values = read_cache.cache(conn)
@@ -904,14 +967,7 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
         reads = _TASK_READS[1:]
     else:
         reads = _TASK_READS
-    for one_sql, many_sql, column in reads:
-        unread = [task_id for task_id in ids if ("one", one_sql, (task_id,)) not in values]
-        if unread:  # one statement however many (the ids go in as one JSON list)
-            found: dict[str, Any] = {}
-            listed = (json.dumps(unread),)
-            for row in conn.execute(many_sql % "SELECT value FROM json_each(?)", listed).fetchall():
-                found.setdefault(str(row[column]), row)
-            read_cache.prime(conn, one_sql, {(task_id,): found.get(task_id) for task_id in unread})
+    _prime_reads(conn, values, ids, reads)
     # Their stages and pipelines, which `task_engine.task()` reads by id: one statement a table.
     if slim:
         stored = [
@@ -929,11 +985,19 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
     primed: set[str] = values.setdefault(_PRIMED, set())
     fresh = [row for row in rows if str(row["id"]) not in primed]
     returned = {str(row["id"]): row for row in rows}
+    # A task primed without `reviews` has only those left to read: R.prime reads nothing the snapshot already keeps.
+    primed_reviews: set[str] = values.setdefault(_PRIMED_REVIEWS, set())
+    again = (
+        [row for row in rows if str(row["id"]) in primed and str(row["id"]) not in primed_reviews] if reviews else []
+    )
+    if fresh or again:
+        R.prime(conn, [*fresh, *again], reviews=reviews)
+    if reviews:
+        primed_reviews.update(returned)
     rows = fresh
     ids = [str(row["id"]) for row in rows]
     if not ids:
         return returned
-    R.prime(conn, rows)
     task_wakes.prime_holds(conn, ids)  # each task's worktree wait and held run: a bot's turn may be Paused on it
     task_depends.prime(conn, ids)  # the tasks each depends on that are still open
     # Whether a task filed each person's request in a by-hand stage that moves requests on (task_engine.not_held_by_hand).
@@ -985,15 +1049,15 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
     return returned
 
 
-def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> dict[str, list[Wait]]:
-    """`waiting_on` for each task of a list, by task id."""
+def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str], shown: bool = False) -> dict[str, list[Wait]]:
+    """`waiting_on` for each task of a list, by task id. `shown`: see `of`."""
     ids = list(task_ids)
     read = prime(conn, ids, slim=True)
     seen = _seen(conn)  # "can this bot run", once for the whole list
     out: dict[str, list[Wait]] = {}
     for task_id in ids:
         row = read[task_id] if task_id in read else E.task(conn, task_id)
-        out[task_id] = of(conn, row, seen) if row else []
+        out[task_id] = of(conn, row, seen, shown=shown) if row else []
     return out
 
 
@@ -1124,29 +1188,19 @@ def _blocked_bots(conn: "sqlite3.Connection", person: str, company: bool) -> set
     """The bots that cannot run whose fixer (`_fixer`) is `person`: the bots they own, and for the company's person
     every bot (a cause that stops them all, an owner who left), and every bot a task or a stage still names that has
     no `bots` row (task_wakes: "was removed", which only the company's person fixes)."""
+    owners = {str(row["bot"]): row["owner_id"] for row in read_cache.configs(conn)}
     if company:
         bots = [str(found[0]) for found in conn.execute(_NAMED_BOTS).fetchall()]
     else:
-        bots = [
-            str(found[0])
-            for found in conn.execute(
-                "SELECT bot FROM bot_config WHERE owner_id IN (?, ?)", (person, actor_id(person))
-            ).fetchall()
-        ]
+        bots = [bot for bot, owner in owners.items() if owner in (person, actor_id(person))]
     actors = [f"bot:{bot}" for bot in bots]
     task_wakes.prime_bots(conn, actors)
-    # Each bot that cannot run asks who owns it (`_fixer`): every one's owner in one statement.
-    owners = (
-        {}
-        if not bots
-        else {
-            str(found[0]): (found[1],)
-            for found in conn.execute(
-                "SELECT bot, owner_id FROM bot_config WHERE bot IN (SELECT value FROM json_each(?))", _listed(bots)
-            ).fetchall()
-        }
+    # Each bot that cannot run asks who owns it (`_fixer`): every one's owner is primed together.
+    read_cache.prime(
+        conn,
+        _OWNER_SQL,
+        {(bot,): read_cache.one_col("owner_id", owners[bot]) if bot in owners else None for bot in bots},
     )
-    read_cache.prime(conn, _OWNER_SQL, {(bot,): owners.get(bot) for bot in bots})
     seen = _seen(conn)
     out: set[str] = set()
     for bot in actors:
@@ -1263,12 +1317,7 @@ def candidates(conn: "sqlite3.Connection", person: str, shots: bool = False) -> 
             ).fetchall()
         }
         found |= set(paged)
-        found |= {
-            str(row[0])
-            for row in conn.execute(
-                "SELECT task_id FROM task_links WHERE kind='pr' AND state IN ('open', 'draft') AND mergeable='conflict'"
-            ).fetchall()
-        }
+        found |= set(pr_conflicts.all_conflicts(conn))
         managed = {
             str(row[0])
             for row in conn.execute(
@@ -1352,10 +1401,13 @@ def _asks_by(rows: Iterable[Any]) -> dict[str, list[Row]]:
     return out
 
 
-def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]) -> bool:
+def _falls(
+    conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]
+) -> bool | None:
     """Whether an open task may fall to its person (`person_for`) in `of`: nobody owns it, or its owner left (`holder`);
     or a requirement on it waits on nobody it names, or on someone who may not read this private task (`_ladder_ask`);
-    or it is private and its next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
+    or it is private and its next stage's owner, or someone that stage asks, may not read it (`_shut_out_ahead`).
+    None when only that last check, which reads the task whole, can tell."""
     owner = row["owner_id"]
     if not owner:
         return True
@@ -1372,7 +1424,12 @@ def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], vis
     plain = E.plain_next(conn, {**row, "stage": stage})
     if not plain or plain["kind"] != "work":
         return False
-    full = E.task(conn, str(row["id"]))
+    return None
+
+
+def _shut_out_ahead(conn: "sqlite3.Connection", task_id: str) -> bool:
+    """Whether the private task's next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
+    full = E.task(conn, task_id)
     ahead = E.next_stage(conn, full) if full else None
     return bool(full and ahead and E.shut_out(conn, full, ahead))
 
@@ -1412,7 +1469,12 @@ def _ladder_tasks(
                 _listed(str(row["visit_id"]) for row in rows if row["visit_id"]),
             ).fetchall()
         )
-    return {str(row["id"]) for row in rows if _falls(conn, row, asks, visit_asks)}
+    private = [row for row in rows if row["owner_id"] and (row["private"] is None or bool(row["private"]))]
+    E.prime_parts(conn, (row["stage_id"] for row in private), (row["pipeline_id"] for row in private))
+    falls = {str(row["id"]): _falls(conn, row, asks, visit_asks) for row in rows}
+    # The tasks only a whole read settles (`_shut_out_ahead`) are read together, not a few statements each.
+    _prime_engine_rows(conn, [task_id for task_id, fell in falls.items() if fell is None])
+    return {task_id for task_id, fell in falls.items() if fell or (fell is None and _shut_out_ahead(conn, task_id))}
 
 
 def _reads(conn: "sqlite3.Connection", person: str, row: Row) -> bool:
@@ -1436,7 +1498,7 @@ def needs(
     """Needs you, for one person, oldest first: only what someone asks of them. Each OK or answer that names them is its
     own entry (`kind` "ask"). A task whose own work is theirs, with nothing asked of them, is not listed: it lives in
     Tasks, and so does a task of theirs that others depend on (its row says "Blocks #307"). A stalled task stays with its
-    bot: its Monitors and the Quiet floor ask a person in a comment that @mentions them, in their Inbox's Threads. Two things a person must fix before anything can move are listed too: a private task
+    bot: its Monitors may ask a person in a comment that @mentions them, in their Inbox's Threads (the Quiet floor never does). Two things a person must fix before anything can move are listed too: a private task
     that waits on someone who may not open it, once, for the person who can let them in (`kind` "task", its wait's
     `share`); and a bot that cannot run, one entry per cause (`kind` "paused") for the person who can fix it, with the
     tasks it holds up, not one per task; a cause the company's Owner fixes first (Connect GitHub, `Wait.fix`) is
@@ -1656,12 +1718,10 @@ def _lists(
     from . import approval_asks
 
     cards = paid_renders.cards(conn) if shots else {}
-    # What each task's linked PRs' reviews covered (task_requirements._new_heads, which a page's ask reads): Needs you's
-    # lists alone, where every candidate is read; a pass that reads no page would pay for it.
-    R.prime_reviews(conn, task_ids)
     # The engine's slim rows: no body, acceptance or checkpoint, which no wait reads. An entry names its task by number
-    # and title, read beside them in one statement.
-    read = prime(conn, task_ids, slim=True)
+    # and title, read beside them in one statement. `reviews`: what the linked PRs' reviews covered, which a page's ask
+    # reads (task_requirements._new_heads); a pass that reads no page would pay for it.
+    read = prime(conn, task_ids, slim=True, reviews=True)
     names = _numbers_and_titles(conn, task_ids)
     # Each Paused entry's bots and tasks, as sets beside its ordered lists: a cause many tasks share is looked up once.
     members: dict[tuple[str, str], tuple[set[str], set[str]]] = {}

@@ -14,8 +14,11 @@ Four constants of this section stay in hubdb.py, since each reads a hubdb name a
 
 import json
 import re
+import threading
 from collections.abc import Callable
 from typing import Any, cast
+
+from .hubdb_core import hub as _H
 
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
@@ -76,12 +79,6 @@ __all__ = [
 ]
 
 
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
-
-
 BOT_SQL = "SELECT * FROM bots WHERE id=?"
 
 
@@ -121,6 +118,11 @@ def rename_bot(conn: Any, bot_id: Any, new_slug: Any):
 def bots(conn: Any, state: Any = None):
     """Every bot, or those in `state`, ordered by slug: each a dict of the caller's own. Every bot's row is shared
     between requests until a bot changes (row_clock.bots), and a state is picked from it."""
+    return [dict(row) for row in _bot_rows(conn) if not state or row["state"] == state]
+
+
+def _bot_rows(conn: Any) -> Any:
+    """Every bot's shared row, never to be changed."""
     H = _H()
     from .read_cache import cache, prime, rows  # pyright: ignore[reportUnknownVariableType]
     from .row_clock import BOTS
@@ -131,7 +133,7 @@ def bots(conn: Any, state: Any = None):
         # Every bot, once a snapshot: each bot() lookup that follows reads none.
         cast(Any, prime)(conn, H.BOT_SQL, {(row["id"],): row for row in found})
         values[("bots primed",)] = True
-    return [dict(row) for row in found if not state or row["state"] == state]
+    return found
 
 
 def bot_roster(conn: Any) -> list[dict[str, Any]]:
@@ -147,8 +149,16 @@ def bot_roster(conn: Any) -> list[dict[str, Any]]:
 
 def archived_bots(conn: Any) -> frozenset[str]:
     """The archived bots' ids, picked from H.bots' shared rows: a page that asks reads every bot's row anyway (and its
-    bot() lookups come from them), so its own read of the archived ones was one statement more."""
-    return frozenset(bot["id"] for bot in bots(conn, state="archived"))
+    bot() lookups come from them), so its own read of the archived ones was one statement more. Picked once a snapshot:
+    a permission check over every bot asks it once per bot (Auth.manages)."""
+    from .read_cache import value
+
+    return value(
+        conn,
+        ("archived_bots",),
+        lambda: frozenset(row["id"] for row in _bot_rows(conn) if row["state"] == "archived"),
+        shared=True,
+    )
 
 
 # The Tico account a person signed in with (backend/oidc.py `person`): matched by the sign-in only, never sent out.
@@ -642,15 +652,21 @@ def tasks(
     for fragment, values in match:
         where.append("(" + fragment + ")")
         args += list(values)
+    wanted = [status] if status and isinstance(status, str) else list(status or ())
     if q and q.strip():
         query = q.strip()[:1000]
         if re.fullmatch(r"#\d+", query):
             where.append("number=?")
             args.append(int(query[1:]) if len(query) <= 10 else -1)
         else:
-            for word in query.split():
-                where.append("instr(lower(title),lower(?))>0")
-                args.append(word)
+            # Titles are read from tasks_title_search alone, never from the wide rows; the status narrows that read.
+            words = query.split()
+            inner = ["title IS NOT NULL"]  # the index's own condition: SQLite uses it only for a read that has it
+            if wanted:
+                inner.append(f"status IN ({','.join('?' * len(wanted))})")
+            inner += ["instr(lower(title),lower(?))>0"] * len(words)
+            where.append(f"id IN (SELECT id FROM tasks WHERE {' AND '.join(inner)})")
+            args += [*wanted, *words]
     if member:
         where.append(H.TRo.member_sql(role))
         args += [member] + ([role] if role else [])
@@ -690,7 +706,6 @@ def tasks(
         )
         args.append(str(label).strip().lower())
     if status:
-        wanted = [status] if isinstance(status, str) else list(status)
         # The finished list's hot path uses a matching partial index (tasks_finished_lane_time). The values are fixed
         # constants, while every other caller remains parameterized.
         if tuple(wanted) == ("done", "closed"):
@@ -780,12 +795,38 @@ def tasks(
     return rows
 
 
+_TASK_COLUMNS_LOCK = threading.Lock()
+
+
+def _task_columns_cache(conn: Any) -> dict[Any, tuple[str, ...]] | None:
+    """Per-store `{pool_file: (col, ...)}` cache on the store's pooled connection class, separate from `tables_seen`.
+    Returns None for non-pooled connections so callers fall back cleanly to `PRAGMA table_info(tasks)`."""
+    if getattr(conn, "pool_file", None) is None or getattr(conn, "tables_seen", None) is None:
+        return None
+    cls = type(conn)
+    cache: dict[Any, tuple[str, ...]] | None = getattr(cls, "task_columns_seen", None)
+    if cache is None:
+        with _TASK_COLUMNS_LOCK:
+            cache = getattr(cls, "task_columns_seen", None)
+            if cache is None:
+                cache = {}
+                cast(Any, cls).task_columns_seen = cache
+    return cache
+
+
 def _task_columns(conn: Any, leave_out: Any) -> str:
     """The select list of a task row without the columns `leave_out` names: `*` when it names none."""
     if not leave_out:
         return "*"
+    cache = _task_columns_cache(conn)
+    pool_file = conn.pool_file if cache is not None else None
+    cols = cache.get(pool_file) if cache is not None else None
+    if cols is None:
+        cols = tuple(str(row[1]) for row in conn.execute("PRAGMA table_info(tasks)"))
+        if cache is not None and cols:
+            cache[pool_file] = cols
     left = set(leave_out)
-    return ",".join(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(tasks)") if row[1] not in left)
+    return ",".join(f'"{col}"' for col in cols if col not in left)
 
 
 def _kept_task_rows(conn: Any, found: Any, partial: bool = False):
@@ -794,15 +835,19 @@ def _kept_task_rows(conn: Any, found: Any, partial: bool = False):
     rows just read, 0.7-1.3 s of a busy server's /api/v2/tasks (Nov 19). A `partial` row (read without some columns)
     answers only the slim read, never a `SELECT *` one, whose callers may read any column."""
     H = _H()
-    from .read_cache import cache, prime
+    from .read_cache import cache, prime, projected
 
     if cast(Any, cache)(conn) is not None:
         # A row with no id answers no one-task read (`id=?` never matches NULL).
         kept = {(row["id"],): row for row in found if row["id"] is not None}
         if partial:
-            from .waiting_on import SLIM_TASK_SQL
+            from .waiting_on import SLIM_TASK_COL_NAMES, SLIM_TASK_SQL
 
-            cast(Any, prime)(conn, SLIM_TASK_SQL, kept)
+            cast(Any, prime)(
+                conn,
+                SLIM_TASK_SQL,
+                {key: projected(row, SLIM_TASK_COL_NAMES) for key, row in kept.items()},
+            )
         else:
             for statement in H._TASK_ROW_READS:
                 cast(Any, prime)(conn, statement, kept)

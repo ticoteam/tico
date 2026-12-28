@@ -100,7 +100,7 @@ def strict_dep(p, ec2, iam, ssm, ids=None, save=lambda: None):
 
 def hub_plan(**kw):
     """A strict-mode plan: --asset-prefix hub, a new install's id."""
-    base = dict(domain="hub.hotmicapp.com", front_door="caddy", region="us-west-2", name="hotmic", prefix="hub")
+    base = dict(domain="hub.beta.example", front_door="caddy", region="us-west-2", name="beta", prefix="hub")
     return aws.plan_aws(**{**base, "install_id": INSTALL, **kw})
 
 
@@ -290,19 +290,19 @@ def test_hub_backup_storage_takes_name_and_otherwise_the_saved_one(monkeypatch):
 # --- --asset-prefix hub -------------------------------------------------------------------------------------------
 
 HUB = aws.Names("hub")
-TICO_TAGS = [{"Key": "ManagedBy", "Value": "tico-setup"}, {"Key": "tico-setup-name", "Value": "hotmic"}]
-HUB_TAGS = [{"Key": "ManagedBy", "Value": "hub-setup"}, {"Key": "hub-setup-name", "Value": "hotmic"}]
+TICO_TAGS = [{"Key": "ManagedBy", "Value": "tico-setup"}, {"Key": "tico-setup-name", "Value": "beta"}]
+HUB_TAGS = [{"Key": "ManagedBy", "Value": "hub-setup"}, {"Key": "hub-setup-name", "Value": "beta"}]
 INSTALL = "0123456789abcdef"
 HUB_ID, TICO_ID = aws.Names("hub", INSTALL), aws.Names("tico", INSTALL)  # a new install's: tags carry its id
-HUB_OURS = HUB_ID.tags("hotmic")
+HUB_OURS = HUB_ID.tags("beta")
 # What a strict install recorded making (its journal, saved as aws_ids), for the hub resources of two_installs.
 HUB_IDS = {
     "instance": "i-hub",
     "eip": "eip-hub",
     "sg": "sg-hub",
-    "role": "AROAhub-hotmic",
-    "profile": "AIPAhub-hotmic",
-    "param": "/hub/hotmic/env",
+    "role": "AROAhub-beta",
+    "profile": "AIPAhub-beta",
+    "param": "/hub/beta/env",
     "volumes": ["vol-root"],  # the launch's own root volume and primary network interface (as test_destroy_never_* has)
     "enis": ["eni-root"],
 }
@@ -354,38 +354,38 @@ def test_the_longest_names_fit_every_aws_limit(prefix):
 def test_hub_server_names_tags_and_policies():
     p = hub_plan()
     d, ec2, iam, ssm = deployed(p)
-    named = HUB_OURS + [{"Key": "Name", "Value": "hub-hotmic"}]
+    named = HUB_OURS + [{"Key": "Name", "Value": "hub-beta"}]
     (sg,) = ec2.called("create_security_group")
-    assert (sg["GroupName"], sg["Description"], sg["TagSpecifications"][0]["Tags"]) == ("hub-hotmic", "Server", named)
+    assert (sg["GroupName"], sg["Description"], sg["TagSpecifications"][0]["Tags"]) == ("hub-beta", "Server", named)
     assert ec2.called("allocate_address")[0]["TagSpecifications"][0]["Tags"] == named
     (run,) = ec2.called("run_instances")
     assert [t["Tags"] for t in run["TagSpecifications"]] == [named, named, named]
-    assert run["IamInstanceProfile"] == {"Name": "hub-hotmic"}
-    assert iam.called("create_role")[0]["RoleName"] == "hub-hotmic"
+    assert run["IamInstanceProfile"] == {"Name": "hub-beta"}
+    assert iam.called("create_role")[0]["RoleName"] == "hub-beta"
     (inline,) = iam.called("put_role_policy")
     assert inline["PolicyName"] == "hub-env"
     assert [s["Resource"] for s in json.loads(inline["PolicyDocument"])["Statement"]] == [
-        f"arn:aws:ssm:us-west-2:{ACCOUNT}:parameter/hub/hotmic/env",
+        f"arn:aws:ssm:us-west-2:{ACCOUNT}:parameter/hub/beta/env",
     ]
-    assert iam.called("create_instance_profile") == [{"InstanceProfileName": "hub-hotmic", "Tags": HUB_OURS}]
-    assert ssm.called("put_parameter")[0]["Name"] == d.param_name == "/hub/hotmic/env"
+    assert iam.called("create_instance_profile") == [{"InstanceProfileName": "hub-beta", "Tags": HUB_OURS}]
+    assert ssm.called("put_parameter")[0]["Name"] == d.param_name == "/hub/beta/env"
     assert ssm.called("put_parameter")[0]["Tags"] == HUB_OURS and not ssm.called("add_tags_to_resource")
     text = "\n".join(p.lines())
-    assert "Security group hub-hotmic:" in text and "IAM role hub-hotmic " in text
-    assert "SSM SecureString /hub/hotmic/env" in text and "ManagedBy=hub-setup, hub-setup-name=hotmic" in text
+    assert "Security group hub-beta:" in text and "IAM role hub-beta " in text
+    assert "SSM SecureString /hub/beta/env" in text and "ManagedBy=hub-setup, hub-setup-name=beta" in text
     assert "tico" not in text.lower()
     # The boot script reads the prefixed parameter, which is the one the role may read.
     script = remote.bootstrap_script(
         os_family="ubuntu",
-        domain="hub.hotmicapp.com",
+        domain="hub.beta.example",
         front_door="caddy",
         compose=None,
         compose_url="https://example.invalid/compose.yaml",
         env_param=(d.param_name, "us-west-2"),
     )
-    assert "aws ssm get-parameter --region us-west-2 --name /hub/hotmic/env " in script
+    assert "aws ssm get-parameter --region us-west-2 --name /hub/beta/env " in script
     runner = runner_setup.bootstrap_script(os_family="ubuntu", tag="latest", env_param=(d.param_name, "us-west-2"))
-    assert "--name /hub/hotmic/env " in runner
+    assert "--name /hub/beta/env " in runner
 
 
 class FilteredEC2(fakes.FakeEC2):
@@ -490,28 +490,28 @@ def test_hub_discover_and_destroy_find_only_hub_tagged_resources():
             return {"TagList": HUB_TAGS}
 
     iam, ssm = Iam(), Ssm()
-    found = aws.discover(ec2, iam, ssm, "hotmic", HUB)
+    found = aws.discover(ec2, iam, ssm, "beta", HUB)
     assert found == {
         "instance": ["i-hub"],
         "elastic-ip": ["eip-hub"],
         "security-group": ["sg-hub"],
-        "iam-role": ["hub-hotmic"],
-        "ssm-parameter": ["/hub/hotmic/env"],
+        "iam-role": ["hub-beta"],
+        "ssm-parameter": ["/hub/beta/env"],
     }
-    assert asked == ["hub-hotmic", "/hub/hotmic/env"]
-    assert aws.addresses(ec2, "hotmic", HUB) == {"203.0.113.9"}
+    assert asked == ["hub-beta", "/hub/beta/env"]
+    assert aws.addresses(ec2, "beta", HUB) == {"203.0.113.9"}
     assert all(
         {"Name": "tag:ManagedBy", "Values": ["hub-setup"]} in f
-        and {"Name": "tag:hub-setup-name", "Values": ["hotmic"]} in f
+        and {"Name": "tag:hub-setup-name", "Values": ["beta"]} in f
         for f in ec2.filters
     )
     assert "tico" not in json.dumps(ec2.filters)
     aws.destroy(ec2, iam, ssm, found, say=lambda m: None, sleep=lambda s: None, names=HUB)
-    assert iam.called("delete_role_policy") == [{"RoleName": "hub-hotmic", "PolicyName": "hub-env"}]
+    assert iam.called("delete_role_policy") == [{"RoleName": "hub-beta", "PolicyName": "hub-env"}]
     assert ec2.called("terminate_instances") == [{"InstanceIds": ["i-hub"]}]
     # The default never sees the hub install, and a re-run with hub never reuses the tico one.
-    assert aws.discover(ec2, fakes.FakeIAM(), fakes.FakeSSM(), "hotmic")["instance"] == ["i-tico"]
-    p = aws.plan_aws(domain="hub.hotmicapp.com", front_door="caddy", region="us-west-2", name="hotmic", prefix="hub")
+    assert aws.discover(ec2, fakes.FakeIAM(), fakes.FakeSSM(), "beta")["instance"] == ["i-tico"]
+    p = aws.plan_aws(domain="hub.beta.example", front_door="caddy", region="us-west-2", name="beta", prefix="hub")
     d = aws.Deployer(p, ec2, fakes.FakeIAM(), fakes.FakeSSM(), ACCOUNT, say=lambda m: None, sleep=lambda s: None)
     assert d.find_instance()["InstanceId"] == "i-hub" and d.ensure_sg() == "sg-hub" and d.ensure_eip()[0] == "eip-hub"
 
@@ -527,13 +527,11 @@ def two_installs():
         {"AllocationId": "eip-hub", "PublicIp": "203.0.113.9", "Tags": HUB_TAGS},
     ]
     iam = IAM()
-    iam.roles = {"tico-hotmic": TICO_TAGS, "hub-hotmic": HUB_TAGS}
-    iam.profiles = {
-        n: {"Tags": tags, "Roles": [n]} for n, tags in (("tico-hotmic", TICO_TAGS), ("hub-hotmic", HUB_TAGS))
-    }
+    iam.roles = {"tico-beta": TICO_TAGS, "hub-beta": HUB_TAGS}
+    iam.profiles = {n: {"Tags": tags, "Roles": [n]} for n, tags in (("tico-beta", TICO_TAGS), ("hub-beta", HUB_TAGS))}
 
     ssm = fakes.FakeSSM()
-    ssm.params = {"/tico/hotmic/env": TICO_TAGS, "/hub/hotmic/env": HUB_TAGS}
+    ssm.params = {"/tico/beta/env": TICO_TAGS, "/hub/beta/env": HUB_TAGS}
     d = fakes.deps()
     d.aws_clients = lambda region, profile: (ec2, iam, ssm, ACCOUNT)
     return d, ec2, iam, ssm
@@ -554,40 +552,40 @@ def deleted(ec2, iam, ssm):
 @pytest.mark.parametrize(
     ("argv", "prefix", "other"),
     [
-        (["--name", "hotmic", "--asset-prefix", "tico", "--aws-region", "us-east-1"], "tico", "hub"),
-        (["--name", "hotmic", "--asset-prefix", "hub", "--aws-region", "us-east-1"], "hub", "tico"),
+        (["--name", "beta", "--asset-prefix", "tico", "--aws-region", "us-east-1"], "tico", "hub"),
+        (["--name", "beta", "--asset-prefix", "hub", "--aws-region", "us-east-1"], "hub", "tico"),
         (
-            ["--domain", "hub.hotmicapp.com", "--asset-prefix", "hub"],
+            ["--domain", "hub.beta.example", "--asset-prefix", "hub"],
             "hub",
             "tico",
         ),  # the saved install's account, region
         # saved before the flag (and the account) existed: named in full
         (
-            ["--domain", "old.example.com", "--name", "hotmic", "--asset-prefix", "tico", "--aws-region", "us-east-1"],
+            ["--domain", "old.example.com", "--name", "beta", "--asset-prefix", "tico", "--aws-region", "us-east-1"],
             "tico",
             "hub",
         ),
     ],
 )
 def test_destroy_deletes_only_the_install_of_its_own_prefix(argv, prefix, other):
-    hub = {"domain": "hub.hotmicapp.com", "aws_name": "hotmic", "asset_prefix": "hub", "target": "aws"}
-    state.save("hub.hotmicapp.com", hub | {"aws_account_id": ACCOUNT, "aws_region": "us-east-1"})
-    state.save("old.example.com", {"domain": "old.example.com", "aws_name": "hotmic"})
+    hub = {"domain": "hub.beta.example", "aws_name": "beta", "asset_prefix": "hub", "target": "aws"}
+    state.save("hub.beta.example", hub | {"aws_account_id": ACCOUNT, "aws_region": "us-east-1"})
+    state.save("old.example.com", {"domain": "old.example.com", "aws_name": "beta"})
     d, ec2, iam, ssm = two_installs()
     code, out = go(["destroy", *argv, "--yes"], deps=d)
     if prefix == "hub":  # strict mode: never by the prefix and name tags alone, without a saved install id
         assert code == 2 and "nothing was deleted" in out and "Check by hand" in out, out
         assert not any(deleted(ec2, iam, ssm).values())
         return
-    assert code == 0 and f"Tagged {prefix}-setup-name=hotmic in us-east-1:" in out, out
+    assert code == 0 and f"Tagged {prefix}-setup-name=beta in us-east-1:" in out, out
     assert deleted(ec2, iam, ssm) == {
         "instances": [f"i-{prefix}"],
         "eips": [f"eip-{prefix}"],
         "sgs": [f"sg-{prefix}"],
-        "roles": [f"{prefix}-hotmic"],
-        "profiles": [f"{prefix}-hotmic"],
-        "policies": [(f"{prefix}-hotmic", f"{prefix}-env")],
-        "params": [f"/{prefix}/hotmic/env"],
+        "roles": [f"{prefix}-beta"],
+        "profiles": [f"{prefix}-beta"],
+        "policies": [(f"{prefix}-beta", f"{prefix}-env")],
+        "params": [f"/{prefix}/beta/env"],
     }
     assert other not in json.dumps(ec2.filters)
 
@@ -611,17 +609,15 @@ def test_hub_backup_names():
         == s3.called("create_bucket")[0]["CreateBucketConfiguration"]["Tags"]
         == HUB_ID.tags("acme")
     )
-    lines = "\n".join(backup.aws_plan_lines("hub.hotmicapp.com", "us-west-2", ACCOUNT, HUB, "hotmic"))
-    assert f"S3 bucket hub-backup-hub-hotmicapp-com-{ACCOUNT} in us-west-2" in lines
-    assert (
-        "IAM user hub-backup-hotmic allowed" in lines and f"to s3://hub-backup-hub-hotmicapp-com-{ACCOUNT}/hub" in lines
-    )
+    lines = "\n".join(backup.aws_plan_lines("hub.beta.example", "us-west-2", ACCOUNT, HUB, "beta"))
+    assert f"S3 bucket hub-backup-hub-beta-example-{ACCOUNT} in us-west-2" in lines
+    assert "IAM user hub-backup-beta allowed" in lines and f"to s3://hub-backup-hub-beta-example-{ACCOUNT}/hub" in lines
     assert "tico" not in lines.lower()
 
 
 # --- a whole hub install, its re-runs, runner, doctor, backup-storage and destroy, against fake AWS ------------------
 
-DOMAIN, ZONE, HOTMIC_ACCOUNT = "hub.hotmicapp.com", "hotmicapp.com", "803561570732"
+DOMAIN, ZONE, BETA_ACCOUNT = "hub.beta.example", "beta.example", "210987654321"
 
 
 class Spy:
@@ -648,7 +644,7 @@ def hub_world():
     r = fakes.FakeResolver({(DOMAIN, dns.A): ["203.0.113.9"]}, {ZONE: fakes.R53_NS})
     d = fakes.deps()
     d.resolver, d.public_resolvers = r, (lambda: [("Google", r)])
-    d.aws_clients = lambda region, profile: (Spy(ec2, log), Spy(iam, log), Spy(ssm, log), HOTMIC_ACCOUNT)
+    d.aws_clients = lambda region, profile: (Spy(ec2, log), Spy(iam, log), Spy(ssm, log), BETA_ACCOUNT)
     d.aws_s3 = lambda region, profile: Spy(s3, log)
     d.route53_client = lambda profile: Spy(r53, log)
     return d, ec2, iam, ssm, s3, log
@@ -671,7 +667,7 @@ def hub_args(tmp_path, *extra):
         "--client-id",
         "cid.apps.googleusercontent.com",
         "--owner-email",
-        "me@hotmicapp.com",
+        "me@beta.example",
         *extra,
     ]
 
@@ -702,15 +698,15 @@ ON_SERVER_TICO = re.compile(
 
 def test_a_hub_install_sends_no_tico_in_any_aws_name_tag_path_policy_or_bucket(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     code, out = go(argv, deps=d)
     assert code == 0, out
     assert state.load(DOMAIN)[0]["asset_prefix"] == "hub"
     code, out = go(argv, deps=d)  # the re-run, naming its prefix again
     assert code == 0 and "already exists; reusing it" in out, out
     code, out = go(["destroy", "--domain", DOMAIN, "--dns", "--yes", "--asset-prefix", "hub"], deps=d)
-    assert code == 0 and "Tagged hub-setup-name=hotmic in us-west-2:" in out, out
-    assert "IAM user (hub-backup-hotmic)" in out
+    assert code == 0 and "Tagged hub-setup-name=beta in us-west-2:" in out, out
+    assert "IAM user (hub-backup-beta)" in out
     sent = {name for name, _ in log}
     for want in (
         "create_security_group",
@@ -740,14 +736,14 @@ def test_a_hub_install_sends_no_tico_in_any_aws_name_tag_path_policy_or_bucket(t
                     s = ON_SERVER_TICO.sub("", s)
                 assert "tico" not in s.lower(), (name, key, s[:300])
     user_data = "\n".join(on_server)
-    assert "--name /hub/hotmic/env " in user_data and "/tico/hotmic" not in user_data
+    assert "--name /hub/beta/env " in user_data and "/tico/beta" not in user_data
     install = state.load(DOMAIN)[0]["install_id"]  # buckets under another prefix end in the install id
-    assert f"TICO_BACKUP_URL=s3://hub-backup-hub-hotmicapp-com-{install}/hub" in user_data
+    assert f"TICO_BACKUP_URL=s3://hub-backup-hub-beta-example-{install}/hub" in user_data
 
 
 def test_later_runs_read_the_saved_prefix_and_refuse_another(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     before = len(log)
     for argv in (
         hub_args(tmp_path, "--asset-prefix", "tico"),
@@ -764,7 +760,7 @@ def test_later_runs_read_the_saved_prefix_and_refuse_another(tmp_path):
     assert (
         go(["backup-storage", "--domain", DOMAIN, "--aws-region", "us-west-2", "--asset-prefix", "hub"], deps=d)[0] == 0
     )
-    assert iam.called("create_user")[-1]["UserName"] == "hub-backup-hotmic"
+    assert iam.called("create_user")[-1]["UserName"] == "hub-backup-beta"
     # The runner of that server: its plan uses the saved prefix.
     code, out = go(
         [
@@ -794,9 +790,9 @@ def test_a_first_hub_run_that_fails_at_backup_keeps_the_prefix_for_its_retry(tmp
         raise ClientError("AccessDenied")
 
     d.aws_s3 = lambda region, profile: type("S3", (S3,), {"put_bucket_policy": staticmethod(refused)})()
-    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)
+    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)
     assert code == 1 and "Could not create the backup storage" in out
-    assert "backup-storage --domain hub.hotmicapp.com --aws-region us-west-2 --name hotmic --asset-prefix hub" in out
+    assert "backup-storage --domain hub.beta.example --aws-region us-west-2 --name beta --asset-prefix hub" in out
     assert state.load(DOMAIN)[0]["asset_prefix"] == "hub"
 
 
@@ -857,7 +853,7 @@ def test_a_runner_takes_its_own_servers_prefix_not_another_servers_runner_of_the
     old = {"server_url": "https://a.example", "label": "b1", "target": "aws", "aws_region": "us-west-2"}
     old |= {"aws_profile": "", "instance_id": "i-a", "name": "runner-b1"}  # from before the flag: tico
     state.save_runner("runner-b1", old)
-    state.save(DOMAIN, {"domain": DOMAIN, "aws_name": "hotmic", "asset_prefix": "hub"})
+    state.save(DOMAIN, {"domain": DOMAIN, "aws_name": "beta", "asset_prefix": "hub"})
     d, ec2, iam, ssm, s3, log = hub_world()
     argv = ["runner", "--non-interactive", "--cloud", "aws", "--server-url", f"https://{DOMAIN}", "--label", "b1"]
     argv += ["--aws-region", "us-west-2", "--asset-prefix", "hub"]
@@ -867,7 +863,7 @@ def test_a_runner_takes_its_own_servers_prefix_not_another_servers_runner_of_the
     assert ssm.called("put_parameter")[0]["Name"] == "/hub/runner-b1/env"
     runners = {r["server_url"]: r for r in state.load_runners()}
     assert runners["https://a.example"] == old and runners[f"https://{DOMAIN}"]["asset_prefix"] == "hub"
-    # Another hub server's runner b1 in that region would be hub.hotmicapp.com's runner: refused before any AWS call.
+    # Another hub server's runner b1 in that region would be hub.beta.example's runner: refused before any AWS call.
     state.save("c.example.com", {"domain": "c.example.com", "aws_name": "c", "asset_prefix": "hub"})
     before = len(log)
     argv[argv.index(f"https://{DOMAIN}")] = "https://c.example.com"
@@ -881,21 +877,21 @@ def test_a_name_other_than_the_domains_saved_one_is_refused_before_any_aws_call(
     clients = d.aws_clients
     opened = []
     d.aws_clients = lambda region, profile: opened.append(region) or clients(region, profile)
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     before = (len(log), len(opened))
-    msg = f"{DOMAIN} is set up with --name hotmic"
+    msg = f"{DOMAIN} is set up with --name beta"
     for argv in (
         hub_args(tmp_path, "--asset-prefix", "hub", "--name", "production"),
         ["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--name", "production", "--yes"],
     ):
         code, out = go(argv, deps=d)
-        assert code == 2 and msg in out and "Leave --name out or pass --name hotmic" in out, out
+        assert code == 2 and msg in out and "Leave --name out or pass --name beta" in out, out
     assert (len(log), len(opened)) == before
     # Saved before install ids: destroy takes --name as it always has.
     state.save("old.example.com", {"domain": "old.example.com", "target": "aws", "aws_instance_id": "i-1"})
     code, out = go(["destroy", "--domain", "old.example.com", "--name", "legacy", "--yes"], deps=d)
     assert code == 0 and "Nothing tagged ManagedBy=tico-setup, tico-setup-name=legacy" in out, out
-    code, out = go(["destroy", "--domain", "old.example.com", "--name", "hotmic", "--yes"], deps=d)
+    code, out = go(["destroy", "--domain", "old.example.com", "--name", "beta", "--yes"], deps=d)
     assert code == 2 and "made with --asset-prefix hub" in out, out  # review 5, case 1: the name is the hub install's
 
 
@@ -904,18 +900,18 @@ READS = ("describe_", "list_", "get_", "head_")
 
 def test_an_ssm_parameter_setup_did_not_make_is_refused_before_any_write(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    ssm.params["/hub/hotmic/env"] = []  # someone else's, untagged
-    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)
-    assert code == 2 and "SSM parameter /hub/hotmic/env already exists and was not made by this setup" in out, out
+    ssm.params["/hub/beta/env"] = []  # someone else's, untagged
+    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)
+    assert code == 2 and "SSM parameter /hub/beta/env already exists and was not made by this setup" in out, out
     assert "Pick another --name or --asset-prefix." in out
     assert [n for n, _ in log if not n.startswith(READS)] == []
     # The deployer on its own never overwrites or tags it either.
     dep = strict_dep(hub_plan(domain=DOMAIN), ec2, iam, ssm)
-    with pytest.raises(MissingInput, match="SSM parameter /hub/hotmic/env"):
+    with pytest.raises(MissingInput, match="SSM parameter /hub/beta/env"):
         dep.put_env("X=1\n")
     assert not ssm.called("put_parameter") and not ssm.called("add_tags_to_resource")
     # A missing one is created without overwrite, tagged in the same call.
-    del ssm.params["/hub/hotmic/env"]
+    del ssm.params["/hub/beta/env"]
     dep.put_env("X=1\n")
     (put,) = ssm.called("put_parameter")
     assert put["Overwrite"] is False and put["Tags"] == HUB_OURS
@@ -923,9 +919,9 @@ def test_an_ssm_parameter_setup_did_not_make_is_refused_before_any_write(tmp_pat
 
 def test_an_iam_role_setup_did_not_make_is_refused_before_any_write(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    iam.roles["hub-hotmic"] = [{"Key": "team", "Value": "production"}]
-    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)
-    assert code == 2 and "IAM role hub-hotmic already exists and was not made by this setup" in out, out
+    iam.roles["hub-beta"] = [{"Key": "team", "Value": "production"}]
+    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)
+    assert code == 2 and "IAM role hub-beta already exists and was not made by this setup" in out, out
     assert [n for n, _ in log if not n.startswith(READS)] == []
 
 
@@ -934,49 +930,47 @@ PRODUCTION = [{"Key": "team", "Value": "production"}]
 
 def test_an_instance_profile_setup_did_not_make_is_refused_and_never_deleted(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    iam.profiles["hub-hotmic"] = {"Tags": [], "Roles": ["production-app"]}
-    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)
-    assert code == 2 and "IAM instance profile hub-hotmic already exists and was not made by this setup" in out, out
+    iam.profiles["hub-beta"] = {"Tags": [], "Roles": ["production-app"]}
+    code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)
+    assert code == 2 and "IAM instance profile hub-beta already exists and was not made by this setup" in out, out
     assert [n for n, _ in log if not n.startswith(READS)] == []
     # ensure_role on its own refuses it too, rather than handing it to EC2.
     dep = strict_dep(hub_plan(domain=DOMAIN), ec2, iam, ssm)
-    with pytest.raises(MissingInput, match="IAM instance profile hub-hotmic"):
+    with pytest.raises(MissingInput, match="IAM instance profile hub-beta"):
         dep.ensure_role()
     assert not iam.called("add_role_to_instance_profile")
     # A tagged one holding another role is not ours either.
-    iam.profiles["hub-hotmic"] = {"Tags": HUB_TAGS, "Roles": ["production-app"]}
-    with pytest.raises(MissingInput, match="IAM instance profile hub-hotmic"):
+    iam.profiles["hub-beta"] = {"Tags": HUB_TAGS, "Roles": ["production-app"]}
+    with pytest.raises(MissingInput, match="IAM instance profile hub-beta"):
         dep.ensure_role()
     # Destroy leaves a profile its install did not make, and the role with it.
-    iam.roles["hub-hotmic"] = HUB_ID.tags("hotmic")
-    for tags in ([], PRODUCTION, HUB_TAGS, HUB_ID.tags("hotmic")):
+    iam.roles["hub-beta"] = HUB_ID.tags("beta")
+    for tags in ([], PRODUCTION, HUB_TAGS, HUB_ID.tags("beta")):
         iam.calls.clear()
-        held = ["production-app"] if tags == HUB_ID.tags("hotmic") else []
-        iam.profiles["hub-hotmic"] = {"Tags": tags, "Roles": held}
+        held = ["production-app"] if tags == HUB_ID.tags("beta") else []
+        iam.profiles["hub-beta"] = {"Tags": tags, "Roles": held}
         out = []
         owned.destroy(
             ec2,
             iam,
             ssm,
-            {"iam-role": ["hub-hotmic"]},
+            {"iam-role": ["hub-beta"]},
             say=out.append,
             sleep=lambda s: None,
             names=HUB_ID,
-            name="hotmic",
-            ids={"role": "AROAhub-hotmic"},
+            name="beta",
+            ids={"role": "AROAhub-beta"},
         )
         assert not iam.called("delete_instance_profile") and not iam.called("remove_role_from_instance_profile")
-        assert "left alone: IAM instance profile hub-hotmic was not made by this install" in "\n".join(out)
+        assert "left alone: IAM instance profile hub-beta was not made by this install" in "\n".join(out)
 
 
 def test_a_profile_setup_made_without_its_role_gets_it_on_a_rerun():
     iam = IAM()
-    iam.profiles["hub-hotmic"] = {"Tags": HUB_OURS, "Roles": []}  # an earlier run stopped between the two calls
-    dep = strict_dep(hub_plan(domain=DOMAIN), fakes.FakeEC2(), iam, fakes.FakeSSM(), ids={"profile": "AIPAhub-hotmic"})
-    assert dep.ensure_role() == "hub-hotmic"
-    assert iam.called("add_role_to_instance_profile") == [
-        {"InstanceProfileName": "hub-hotmic", "RoleName": "hub-hotmic"}
-    ]
+    iam.profiles["hub-beta"] = {"Tags": HUB_OURS, "Roles": []}  # an earlier run stopped between the two calls
+    dep = strict_dep(hub_plan(domain=DOMAIN), fakes.FakeEC2(), iam, fakes.FakeSSM(), ids={"profile": "AIPAhub-beta"})
+    assert dep.ensure_role() == "hub-beta"
+    assert iam.called("add_role_to_instance_profile") == [{"InstanceProfileName": "hub-beta", "RoleName": "hub-beta"}]
 
 
 def test_a_route53_record_setup_did_not_make_is_refused_and_changed_by_hand(tmp_path):
@@ -986,7 +980,7 @@ def test_a_route53_record_setup_did_not_make_is_refused_and_changed_by_hand(tmp_
     r53 = d.route53_client("")._inner
     production = {"Name": f"{DOMAIN}.", "Type": "A", "TTL": 60, "ResourceRecords": [{"Value": "198.51.100.50"}]}
     r53.records = [dict(production)]
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     code, out = go(argv, deps=d)
     assert code == 2 and f"Route 53 already has A {DOMAIN} -> 198.51.100.50" in out, out
     assert "by hand" in out and "--replace-dns" not in out and [n for n, _ in log if not n.startswith(READS)] == []
@@ -1020,7 +1014,7 @@ def test_an_alias_or_cname_at_the_hostname_is_refused_too(tmp_path):
     ):
         d, ec2, iam, ssm, s3, log = hub_world()
         d.route53_client("")._inner.records = [existing]
-        code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)
+        code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)
         assert code == 2 and f"Route 53 already has {existing['Type']} {DOMAIN}" in out, out
         assert [n for n, _ in log if not n.startswith(READS)] == []
 
@@ -1086,13 +1080,13 @@ class StopAtPlan(fakes.CaptureIO):
 
 def test_a_prompted_domain_restores_its_whole_saved_install(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     io = StopAtPlan(interactive=True, answers=["", DOMAIN])  # the target's default, then the domain
     code, out = go(["--asset-prefix", "hub"], deps=d, io=io)
     assert code == 1 and "Stopped; nothing was changed." in out, out
     assert f"Resuming from the last run for {DOMAIN}" in out
-    assert "Security group hub-hotmic:" in out and "SSM SecureString /hub/hotmic/env" in out, out
-    assert "hub-hub-hotmicapp-com" not in out
+    assert "Security group hub-beta:" in out and "SSM SecureString /hub/beta/env" in out, out
+    assert "hub-hub-beta-example" not in out
 
 
 # --- Codex's second review -----------------------------------------------------------------------------------------
@@ -1100,18 +1094,18 @@ def test_a_prompted_domain_restores_its_whole_saved_install(tmp_path):
 
 def test_an_install_keeps_its_aws_account_and_region_and_destroy_never_guesses_them(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     saved = state.load(DOMAIN)[0]
-    assert (saved["aws_account_id"], saved["aws_region"]) == (HOTMIC_ACCOUNT, "us-west-2")
+    assert (saved["aws_account_id"], saved["aws_region"]) == (BETA_ACCOUNT, "us-west-2")
     # Another account (the same tags could be another install there) or another region: refused before any call.
     d.aws_clients = lambda region, profile: (Spy(ec2, log), Spy(iam, log), Spy(ssm, log), "999999999999")
     log.clear()
     code, out = go(hub_args(tmp_path, "--asset-prefix", "hub"), deps=d)
-    assert code == 2 and f"set up in AWS account {HOTMIC_ACCOUNT}" in out, out
+    assert code == 2 and f"set up in AWS account {BETA_ACCOUNT}" in out, out
     code, out = go(["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--yes"], deps=d)
-    assert code == 2 and f"set up in AWS account {HOTMIC_ACCOUNT}" in out, out
+    assert code == 2 and f"set up in AWS account {BETA_ACCOUNT}" in out, out
     assert not [c for c, _ in log if not c.startswith(READS)]
-    d.aws_clients = lambda region, profile: (Spy(ec2, log), Spy(iam, log), Spy(ssm, log), HOTMIC_ACCOUNT)
+    d.aws_clients = lambda region, profile: (Spy(ec2, log), Spy(iam, log), Spy(ssm, log), BETA_ACCOUNT)
     code, out = go([*hub_args(tmp_path, "--asset-prefix", "hub"), "--aws-region", "us-east-1"], deps=d)
     assert code == 2 and "in us-west-2" in out and "cannot change" in out, out
     code, out = go(
@@ -1125,22 +1119,22 @@ def test_destroy_without_a_saved_install_id_works_as_before():
     # Codex review 3, case 11: an older install's destroy, and HQ's state-free day-7 command, refused (dry run too).
     # Without a saved install id, destroy fills in the name, prefix and region as it always has, and the dry run lists.
     d, ec2, iam, ssm = two_installs()
-    state.save("old.example.com", {"domain": "old.example.com", "aws_name": "hotmic", "target": "aws"})  # no account
+    state.save("old.example.com", {"domain": "old.example.com", "aws_name": "beta", "target": "aws"})  # no account
     code, out = go(["destroy", "--domain", "old.example.com", "--dry-run"], deps=d)
     assert code == 0 and "instance: i-tico" in out and "Dry run: nothing was deleted." in out, out
     assert deleted(ec2, iam, ssm)["instances"] == []
-    code, out = go(["destroy", "--name", "hotmic", "--yes"], deps=d)
+    code, out = go(["destroy", "--name", "beta", "--yes"], deps=d)
     assert code == 0 and deleted(ec2, iam, ssm)["instances"] == ["i-tico"], out  # the default prefix's, never i-hub
 
 
 def test_an_install_saved_before_the_account_was_adopts_it_once_after_the_tag_proof(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     saved = state.load(DOMAIN)[0]
     del saved["aws_account_id"]
     state.save(DOMAIN, saved)
     assert go(hub_args(tmp_path, "--asset-prefix", "hub"), deps=d)[0] == 0
-    assert state.load(DOMAIN)[0]["aws_account_id"] == HOTMIC_ACCOUNT
+    assert state.load(DOMAIN)[0]["aws_account_id"] == BETA_ACCOUNT
 
 
 def test_a_runner_and_backup_storage_keep_their_aws_account(monkeypatch):
@@ -1150,15 +1144,15 @@ def test_a_runner_and_backup_storage_keep_their_aws_account(monkeypatch):
     argv = ["runner", "--non-interactive", "--yes", "--cloud", "aws", "--server-url", "https://other.example"]
     argv += ["--label", "b1", "--aws-region", "us-west-2", "--asset-prefix", "hub"]
     assert go(argv, deps=d)[0] == 0
-    assert state.load_runners()[0]["aws_account_id"] == HOTMIC_ACCOUNT
+    assert state.load_runners()[0]["aws_account_id"] == BETA_ACCOUNT
     bs = ["backup-storage", "--domain", "laptop.example.com", "--aws-region", "us-west-2", "--asset-prefix", "hub"]
-    assert go(bs, deps=d)[0] == 0 and state.load_backup("laptop.example.com")["aws_account_id"] == HOTMIC_ACCOUNT
+    assert go(bs, deps=d)[0] == 0 and state.load_backup("laptop.example.com")["aws_account_id"] == BETA_ACCOUNT
     d.aws_clients = lambda region, profile: (Spy(ec2, log), Spy(iam, log), Spy(ssm, log), "999999999999")
     log.clear()
     code, out = go(argv, deps=d)
-    assert code == 2 and f"set up in AWS account {HOTMIC_ACCOUNT}" in out, out
+    assert code == 2 and f"set up in AWS account {BETA_ACCOUNT}" in out, out
     code, out = go(bs, deps=d)
-    assert code == 2 and f"set up in AWS account {HOTMIC_ACCOUNT}" in out, out
+    assert code == 2 and f"set up in AWS account {BETA_ACCOUNT}" in out, out
     code, out = go([*bs[:4], "us-east-1", "--asset-prefix", "hub"], deps=d)
     assert code == 2 and "set up in us-west-2" in out, out
     assert not [c for c, _ in log if not c.startswith(READS)]
@@ -1203,7 +1197,7 @@ def test_a_boto3_too_old_to_tag_a_bucket_at_creation_stops_before_making_one():
 
 def saved_install(domain="x.example.com", prefix="hub", **extra):
     """A whole install saved with an install id, as a new install saves it."""
-    rec = {"domain": domain, "target": "aws", "aws_name": "hotmic", "aws_region": "us-east-1", "asset_prefix": prefix}
+    rec = {"domain": domain, "target": "aws", "aws_name": "beta", "aws_region": "us-east-1", "asset_prefix": prefix}
     state.save(domain, {**rec, "aws_account_id": ACCOUNT, "install_id": INSTALL, "aws_ids": HUB_IDS, **extra})
     return ["destroy", "--domain", domain, "--yes", *(["--asset-prefix", prefix] if prefix != "tico" else [])]
 
@@ -1229,7 +1223,7 @@ def test_destroy_never_terminates_an_instance_that_would_take_something_setup_di
             assert deleted(ec2, iam, ssm)["instances"] == []
             with pytest.raises(MissingInput, match=prod):  # and again right before the terminate call itself
                 owned.destroy(
-                    ec2, iam, ssm, {"instance": ["i-hub"]}, print, None, names=HUB_ID, name="hotmic", ids=HUB_IDS
+                    ec2, iam, ssm, {"instance": ["i-hub"]}, print, None, names=HUB_ID, name="beta", ids=HUB_IDS
                 )
         else:
             assert code == 0 and deleted(ec2, iam, ssm)["instances"] == ["i-hub"], out
@@ -1241,15 +1235,15 @@ def test_a_role_or_backup_user_replaced_between_the_proof_and_the_write_is_never
     p = hub_plan(domain=DOMAIN)
     for replacement in ({"RoleId": "AROAOTHER", "Tags": HUB_OURS}, {"RoleId": "AROAOTHER", "Tags": PRODUCTION}):
         iam = IAM()
-        iam.roles["hub-hotmic"] = {"RoleId": "AROAFIRST", "Tags": HUB_OURS}
+        iam.roles["hub-beta"] = {"RoleId": "AROAFIRST", "Tags": HUB_OURS}
         dep = strict_dep(p, fakes.FakeEC2(), iam, fakes.FakeSSM(), ids={"role": "AROAFIRST"})
         dep.preflight()  # proven: setup's role
-        iam.roles["hub-hotmic"] = replacement  # deleted and made again by someone else
-        with pytest.raises((MissingInput, SystemExit), match="hub-hotmic"):
+        iam.roles["hub-beta"] = replacement  # deleted and made again by someone else
+        with pytest.raises((MissingInput, SystemExit), match="hub-beta"):
             dep.ensure_role()
         assert not iam.called("attach_role_policy") and not iam.called("put_role_policy")
     ssm = fakes.FakeSSM(param_tags=HUB_OURS)  # an existing parameter is overwritten, never re-tagged
-    strict_dep(p, fakes.FakeEC2(), IAM(), ssm, ids={"param": "/hub/hotmic/env"}).put_env("A=1")
+    strict_dep(p, fakes.FakeEC2(), IAM(), ssm, ids={"param": "/hub/beta/env"}).put_env("A=1")
     assert ssm.called("put_parameter")[0]["Overwrite"] and not ssm.called("add_tags_to_resource")
     s3, iam = S3(), IAM()
     real_get = iam.get_user
@@ -1291,7 +1285,7 @@ def test_a_record_made_between_the_read_and_the_write_is_never_overwritten():
 def test_a_matching_record_setup_did_not_make_is_left_alone_and_never_deleted(tmp_path):
     d, ec2, iam, ssm, s3, log = hub_world()
     r53 = d.route53_client("")._inner
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     r53.fail = True  # the first run cannot reach Route 53, so the person adds the record by hand
     assert go(argv, deps=d)[0] == 0 and state.load(DOMAIN)[0].get("dns_records", []) == []
     manual = {"Name": f"{DOMAIN}.", "Type": "A", "TTL": 3600, "ResourceRecords": [{"Value": "203.0.113.9"}]}
@@ -1349,19 +1343,19 @@ def test_runner_records_of_servers_that_slug_alike_never_share_a_file():
 
 def test_a_role_without_a_profile_or_beside_someone_elses_is_modelled_and_handled_apart():
     ec2, ssm = fakes.FakeEC2(), fakes.FakeSSM()
-    ours = HUB_ID.tags("hotmic")
+    ours = HUB_ID.tags("beta")
     iam = fakes.FakeIAM(role_tags=ours, profile_tags=None)  # setup's role; its profile was never made
-    assert owned.instance_profile(iam, "hub-hotmic") is None
-    kw = dict(say=print, sleep=lambda s: None, names=HUB_ID, name="hotmic", ids={"role": "AROAhub-hotmic"})
-    owned.destroy(ec2, iam, ssm, {"iam-role": ["hub-hotmic"]}, **kw)
-    assert iam.called("delete_role") == [{"RoleName": "hub-hotmic"}] and not iam.called("delete_instance_profile")
+    assert owned.instance_profile(iam, "hub-beta") is None
+    kw = dict(say=print, sleep=lambda s: None, names=HUB_ID, name="beta", ids={"role": "AROAhub-beta"})
+    owned.destroy(ec2, iam, ssm, {"iam-role": ["hub-beta"]}, **kw)
+    assert iam.called("delete_role") == [{"RoleName": "hub-beta"}] and not iam.called("delete_instance_profile")
     with pytest.raises(fakes._Exc.NoSuchEntityException):
-        iam.get_instance_profile(InstanceProfileName="hub-hotmic")  # still none: never made up from the role's tags
+        iam.get_instance_profile(InstanceProfileName="hub-beta")  # still none: never made up from the role's tags
     iam = fakes.FakeIAM(role_tags=ours, profile_tags=PRODUCTION)  # someone else's profile of that name
-    owned.destroy(ec2, iam, ssm, {"iam-role": ["hub-hotmic"]}, **kw)
+    owned.destroy(ec2, iam, ssm, {"iam-role": ["hub-beta"]}, **kw)
     assert not iam.called("delete_role") and not iam.called("delete_instance_profile")
-    dep = strict_dep(hub_plan(domain=DOMAIN), ec2, iam, ssm, ids={"role": "AROAhub-hotmic"})
-    with pytest.raises(MissingInput, match="IAM instance profile hub-hotmic"):
+    dep = strict_dep(hub_plan(domain=DOMAIN), ec2, iam, ssm, ids={"role": "AROAhub-beta"})
+    with pytest.raises(MissingInput, match="IAM instance profile hub-beta"):
         dep.preflight()
 
 
@@ -1370,22 +1364,22 @@ def test_two_installs_sharing_a_prefix_and_name_never_touch_each_others_resource
     # Codex review 3, case 1: the prefix and name tags alone let a second domain reuse the first's server and env, and
     # another region rewrite its (global) IAM role. The install id, saved before the first write, tells them apart.
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     first = state.load(DOMAIN)[0]
-    other = "hub2.hotmicapp.com"
+    other = "hub2.beta.example"
     r = fakes.FakeResolver({(DOMAIN, dns.A): ["203.0.113.9"], (other, dns.A): ["203.0.113.9"]}, {ZONE: fakes.R53_NS})
     d.resolver, d.public_resolvers = r, (lambda: [("Google", r)])
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     argv[argv.index(DOMAIN)] = other
     argv[argv.index("us-west-2")] = region
     if region != "us-west-2":  # EC2 and SSM are regional; IAM is global, so only the role and profile are shared
         west, east = d.aws_clients, (FilteredEC2(), fakes.FakeSSM())
         d.aws_clients = lambda r, p: (
-            west(r, p) if r == "us-west-2" else (*map(Spy, (east[0], iam, east[1]), [log] * 3), HOTMIC_ACCOUNT)
+            west(r, p) if r == "us-west-2" else (*map(Spy, (east[0], iam, east[1]), [log] * 3), BETA_ACCOUNT)
         )
     before = len(log)
     code, out = go(argv, deps=d)
-    what = "SSM parameter /hub/hotmic/env" if region == "us-west-2" else "IAM role hub-hotmic"
+    what = "SSM parameter /hub/beta/env" if region == "us-west-2" else "IAM role hub-beta"
     assert code == 2 and f"{what} already exists and was not made by this setup" in out, out
     writes = [n for n, _ in log[before:] if not n.startswith(("describe_", "get_", "list_", "head_"))]
     assert not [n for n in writes if n in ("put_parameter", "put_role_policy", "attach_role_policy", "run_instances")]
@@ -1399,7 +1393,7 @@ def test_a_new_hub_installs_buckets_end_in_its_install_id_and_an_existing_name_i
     # Codex review 3, case 3: us-east-1's CreateBucket answers success for a bucket this account holds, and resets its
     # ACLs. Names ending in the install id are held by no one else, and a name head_bucket finds is never created.
     names = aws.Names("hub", "0123456789abcdef")
-    assert names.backup_bucket("hub.hotmicapp.com", ACCOUNT) == "hub-backup-hub-hotmicapp-com-0123456789abcdef"
+    assert names.backup_bucket("hub.beta.example", ACCOUNT) == "hub-backup-hub-beta-example-0123456789abcdef"
     long = names.backup_bucket("x" * 60 + ".example.com", ACCOUNT)
     assert len(long) <= 63 and long.endswith("-0123456789abcdef")
     assert (
@@ -1429,7 +1423,7 @@ def test_a_create_whose_answer_was_lost_is_known_for_its_own_on_the_retry_and_de
             raise ConnectionError("read timeout")
 
     r53.change_resource_record_sets = answer_lost
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     with pytest.raises(ConnectionError):
         go(argv, deps=d)
     (made,) = r53.records
@@ -1450,8 +1444,8 @@ def id_install():
     d, ec2, iam, ssm = two_installs()
     for rows in (ec2.instances, ec2.sgs, ec2.eips):
         rows[1]["Tags"] = HUB_OURS
-    iam.roles["hub-hotmic"], iam.profiles["hub-hotmic"]["Tags"] = HUB_OURS, HUB_OURS
-    ssm.params["/hub/hotmic/env"] = HUB_OURS
+    iam.roles["hub-beta"], iam.profiles["hub-beta"]["Tags"] = HUB_OURS, HUB_OURS
+    ssm.params["/hub/beta/env"] = HUB_OURS
     return d, ec2, iam, ssm
 
 
@@ -1459,27 +1453,27 @@ def test_destroy_reads_each_resource_again_right_before_deleting_it():
     # Codex review 3, case 5: a parameter replaced after it was listed was deleted. Each resource is read again right
     # before its delete, in order, and deleted only while it carries the install's tags and recorded id.
     d, ec2, iam, ssm = id_install()
-    found = aws.discover(ec2, iam, ssm, "hotmic", names=HUB_ID)
+    found = aws.discover(ec2, iam, ssm, "beta", names=HUB_ID)
     assert found == {
         "instance": ["i-hub"],
         "elastic-ip": ["eip-hub"],
         "security-group": ["sg-hub"],
-        "iam-role": ["hub-hotmic"],
-        "ssm-parameter": ["/hub/hotmic/env"],
+        "iam-role": ["hub-beta"],
+        "ssm-parameter": ["/hub/beta/env"],
     }
     # The install recorded another allocation: it is not this install's, and nothing is deleted.
     with pytest.raises(MissingInput, match="Elastic IP eip-hub carries this install's tags.*nothing was deleted"):
-        owned.destroy(ec2, iam, ssm, found, print, None, names=HUB_ID, name="hotmic", ids={**HUB_IDS, "eip": "eip-o"})
+        owned.destroy(ec2, iam, ssm, found, print, None, names=HUB_ID, name="beta", ids={**HUB_IDS, "eip": "eip-o"})
     assert not any(deleted(ec2, iam, ssm).values())
-    ssm.params["/hub/hotmic/env"] = PRODUCTION  # replaced since it was listed
+    ssm.params["/hub/beta/env"] = PRODUCTION  # replaced since it was listed
     ec2.sgs[1]["Tags"] = HUB_TAGS  # retagged without the install id
     out = []
-    owned.destroy(ec2, iam, ssm, found, say=out.append, sleep=lambda s: None, names=HUB_ID, name="hotmic", ids=HUB_IDS)
+    owned.destroy(ec2, iam, ssm, found, say=out.append, sleep=lambda s: None, names=HUB_ID, name="beta", ids=HUB_IDS)
     gone = deleted(ec2, iam, ssm)
     assert gone["params"] == gone["sgs"] == [] and gone["instances"] == ["i-hub"] and gone["eips"] == ["eip-hub"]
-    assert gone["roles"] == ["hub-hotmic"]
+    assert gone["roles"] == ["hub-beta"]
     said = "\n".join(out)
-    for what in ("SSM parameter /hub/hotmic/env", "security group sg-hub"):
+    for what in ("SSM parameter /hub/beta/env", "security group sg-hub"):
         assert f"left alone: {what}" in said, said
     # A role replaced (same tags, another RoleId) after the first delete step keeps its policies.
     d, ec2, iam, ssm = id_install()
@@ -1487,26 +1481,24 @@ def test_destroy_reads_each_resource_again_right_before_deleting_it():
 
     def replaced(**kw):
         real(**kw)
-        iam.roles["hub-hotmic"] = {"RoleId": "AROAPRODUCTION", "Tags": HUB_ID.tags("hotmic")}
+        iam.roles["hub-beta"] = {"RoleId": "AROAPRODUCTION", "Tags": HUB_ID.tags("beta")}
 
     iam.detach_role_policy = replaced
     out = []
-    owned.destroy(
-        ec2, iam, ssm, {"iam-role": ["hub-hotmic"]}, out.append, None, names=HUB_ID, name="hotmic", ids=HUB_IDS
-    )
+    owned.destroy(ec2, iam, ssm, {"iam-role": ["hub-beta"]}, out.append, None, names=HUB_ID, name="beta", ids=HUB_IDS)
     assert not iam.called("delete_role_policy") and not iam.called("delete_role")
-    assert "left alone: IAM role hub-hotmic" in "\n".join(out)
+    assert "left alone: IAM role hub-beta" in "\n".join(out)
 
 
 def test_destroy_finishes_an_install_interrupted_before_its_inline_policy():
     # Codex review 3, case 14: deleting an inline policy the role never got raises NoSuchEntity, as IAM does.
     d, ec2, iam, ssm = id_install()
-    iam.no_policy.add("hub-hotmic")
+    iam.no_policy.add("hub-beta")
     with pytest.raises(fakes._Exc.NoSuchEntityException):
-        iam.delete_role_policy(RoleName="hub-hotmic", PolicyName="hub-env")
+        iam.delete_role_policy(RoleName="hub-beta", PolicyName="hub-env")
     code, out = go(saved_install(), deps=d)
-    assert code == 0 and deleted(ec2, iam, ssm)["roles"] == ["hub-hotmic"], out
-    assert deleted(ec2, iam, ssm)["params"] == ["/hub/hotmic/env"]
+    assert code == 0 and deleted(ec2, iam, ssm)["roles"] == ["hub-beta"], out
+    assert deleted(ec2, iam, ssm)["params"] == ["/hub/beta/env"]
 
 
 def test_an_elastic_ip_attached_to_another_server_is_never_moved_or_released():
@@ -1537,14 +1529,14 @@ def test_a_role_replaced_with_the_same_tags_gets_no_write_on_a_re_run(tmp_path):
     # Codex review 3, case 7: the RoleId captured in preflight was dropped with its Deployer. It is saved with the
     # install now, and every run and destroy compares it.
     d, ec2, iam, ssm, s3, log = hub_world()
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     assert go(argv, deps=d)[0] == 0
     saved = state.load(DOMAIN)[0]
-    assert saved["aws_ids"]["role"] == "AROANEWhub-hotmic" and saved["aws_ids"]["instance"] == "i-1"
-    iam.roles["hub-hotmic"] = {"RoleId": "AROAREPLACED", "Tags": iam.roles["hub-hotmic"]["Tags"]}
+    assert saved["aws_ids"]["role"] == "AROANEWhub-beta" and saved["aws_ids"]["instance"] == "i-1"
+    iam.roles["hub-beta"] = {"RoleId": "AROAREPLACED", "Tags": iam.roles["hub-beta"]["Tags"]}
     before = len(iam.called("put_role_policy"))
     code, out = go(argv, deps=d)
-    assert code == 2 and "IAM role hub-hotmic" in out, out
+    assert code == 2 and "IAM role hub-beta" in out, out
     assert len(iam.called("put_role_policy")) == before and not iam.called("attach_role_policy")[1:]
 
 
@@ -1587,7 +1579,7 @@ def test_a_security_group_left_without_its_ingress_gets_it_on_the_retry():
     (call,) = ec2.called("authorize_security_group_ingress")
     assert [(r["FromPort"], r["IpProtocol"]) for r in call["IpPermissions"]] == [(80, "tcp")]
     # The default prefix keeps main's behaviour: an existing group is used as it is.
-    old = aws.plan_aws(domain=DOMAIN, front_door="caddy", region="us-east-1", name="hotmic")
+    old = aws.plan_aws(domain=DOMAIN, front_door="caddy", region="us-east-1", name="beta")
     ec2 = fakes.FakeEC2()
     ec2.sgs = [{"GroupId": "sg-tico", "Tags": TICO_TAGS}]
     aws.Deployer(old, ec2, IAM(), fakes.FakeSSM(), ACCOUNT, say=print, sleep=lambda s: None).ensure_sg()
@@ -1627,7 +1619,7 @@ STOPS = [
 
 @pytest.mark.parametrize("stop", STOPS)
 def test_a_hub_install_in_us_east_1_stopped_anywhere_finishes_on_a_plain_retry_and_destroys(tmp_path, stop):
-    # The HotMic install as it will run: a clean account but for production, --asset-prefix hub --name hotmic in
+    # The Beta install as it will run: a clean account but for production, --asset-prefix hub --name beta in
     # us-east-1. Each write in turn is done by AWS but its answer is lost; the same command again finishes the install
     # with no manual step, and destroy --dns removes the server, its IAM, SSM and DNS, keeping the backup bucket.
     d, ec2, iam, ssm, s3, log = hub_world()
@@ -1657,11 +1649,11 @@ def test_a_hub_install_in_us_east_1_stopped_anywhere_finishes_on_a_plain_retry_a
             },
         )()
 
-    d.aws_clients = lambda region, profile: (*(lossy(c) for c in clients(region, profile)[:3]), HOTMIC_ACCOUNT)
+    d.aws_clients = lambda region, profile: (*(lossy(c) for c in clients(region, profile)[:3]), BETA_ACCOUNT)
     d.aws_s3 = lambda region, profile: lossy(region_s3(region, profile))
     r53 = d.route53_client(None)
     d.route53_client = lambda profile: lossy(r53)
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic", "--backup", "aws")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta", "--backup", "aws")
     argv[argv.index("us-west-2")] = "us-east-1"
     try:
         code, out = go(argv, deps=d)
@@ -1674,13 +1666,13 @@ def test_a_hub_install_in_us_east_1_stopped_anywhere_finishes_on_a_plain_retry_a
         code, out = go([*argv, "--confirm-dns", DOMAIN], deps=d)
     assert code == 0, out
     saved = state.load(DOMAIN)[0]
-    assert saved["aws_region"] == "us-east-1" and saved["aws_account_id"] == HOTMIC_ACCOUNT and saved["dns_records"]
+    assert saved["aws_region"] == "us-east-1" and saved["aws_account_id"] == BETA_ACCOUNT and saved["dns_records"]
     assert len([i for i in ec2.instances if i.get("State", {}).get("Name") != "terminated"]) == 1
     code, out = go(["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--dns", "--yes"], deps=d)
     assert code == 0 and "  left alone: " not in out and "Left alone" not in out, out
     gone = deleted(ec2, iam, ssm)
-    assert len(gone["instances"]) == 1 and gone["roles"] == ["hub-hotmic"] and gone["params"] == ["/hub/hotmic/env"]
-    assert gone["eips"] and gone["sgs"] and gone["profiles"] == ["hub-hotmic"]
+    assert len(gone["instances"]) == 1 and gone["roles"] == ["hub-beta"] and gone["params"] == ["/hub/beta/env"]
+    assert gone["eips"] and gone["sgs"] and gone["profiles"] == ["hub-beta"]
     assert not r53.records  # the A record setup made is gone
     assert not s3.called("delete_bucket")  # the backup copy stays
 
@@ -1694,7 +1686,7 @@ def test_lost_cut_short_or_edited_state_never_adopts_or_deletes_what_carries_the
     monkeypatch.setenv("TICO_ENROLL_CODE", "one-time-code")
     monkeypatch.setattr(runner_setup, "_verify", lambda *a: 0)
     d, ec2, iam, ssm, s3, log = hub_world()
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     assert go(argv, deps=d)[0] == 0
     good = state.load(DOMAIN)[0]
     kinds = ("instance", "eip", "sg", "role", "profile", "param", "backup_bucket", "backup_user")
@@ -1722,9 +1714,9 @@ def test_lost_cut_short_or_edited_state_never_adopts_or_deletes_what_carries_the
         assert len(writes()) == before, (kind, writes()[before:])
     # Edited: another domain's state given this install's id, without its ids.
     other = {k: v for k, v in good.items() if k not in ("aws_ids", "dns_records", "dns_zone_id")}
-    state.save("hub2.hotmicapp.com", {**other, "domain": "hub2.hotmicapp.com"})
+    state.save("hub2.beta.example", {**other, "domain": "hub2.beta.example"})
     before = len(writes())
-    code, out = go(["destroy", "--domain", "hub2.hotmicapp.com", "--asset-prefix", "hub", "--yes"], deps=d)
+    code, out = go(["destroy", "--domain", "hub2.beta.example", "--asset-prefix", "hub", "--yes"], deps=d)
     assert code == 2 and "nothing was deleted" in out, out
     # Lost or corrupt: no install id to prove anything with.
     (state.home() / DOMAIN / "state.json").write_text("{not json")
@@ -1741,7 +1733,7 @@ def test_lost_cut_short_or_edited_state_never_adopts_or_deletes_what_carries_the
     assert code == 2 and "was not made by this setup" in out, out
     marker.with_suffix(".moved").rename(marker)
     (state.home() / DOMAIN / "state.json").write_text("{not json")
-    code, out = go(["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--name", "hotmic", "--yes"], deps=d)
+    code, out = go(["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--name", "beta", "--yes"], deps=d)
     assert code == 2 and "Check by hand" in out, out
     assert len(writes()) == before, writes()[before:]
     # A runner whose saved record lost its ids, and backup storage whose record lost the user's.
@@ -1800,16 +1792,16 @@ def test_backup_storage_holds_to_the_server_installs_record_of_its_user(tmp_path
     # Review 4, finding 4: backup-storage checked only backup.json. Without it, a user deleted and made again with the
     # same tags got the policy and a key; and the two records may disagree.
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     made = state.load(DOMAIN)[0]["aws_ids"]["backup_user"]
-    user = iam.users["hub-backup-hotmic"]
-    iam.users["hub-backup-hotmic"] = {**user, "UserId": "AIDAREMADE"}  # deleted and made again, same tags
+    user = iam.users["hub-backup-beta"]
+    iam.users["hub-backup-beta"] = {**user, "UserId": "AIDAREMADE"}  # deleted and made again, same tags
     bs = ["backup-storage", "--domain", DOMAIN, "--asset-prefix", "hub", "--aws-region", "us-west-2"]
     keys = len(iam.called("create_access_key"))
     code, out = go(bs, deps=d)
-    assert code == 2 and "IAM user hub-backup-hotmic" in out, out
+    assert code == 2 and "IAM user hub-backup-beta" in out, out
     assert len(iam.called("create_access_key")) == keys and len(iam.called("put_user_policy")) == 1
-    iam.users["hub-backup-hotmic"] = user
+    iam.users["hub-backup-beta"] = user
     state.save_backup(DOMAIN, {**state.load_backup(DOMAIN), "aws_ids": {"backup_user": "AIDAOTHER"}})
     before = len(log)
     code, out = go(bs, deps=d)
@@ -1862,7 +1854,7 @@ def test_a_refused_route53_batch_leaves_no_pending_record_and_a_lost_answer_is_a
     d, ec2, iam, ssm, s3, log = hub_world()
     r53 = d.route53_client("")._inner
     real = r53.change_resource_record_sets
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     for err in (Refused("InvalidChangeBatch"), Refused("Throttling")):
 
         def refuse(**kw):
@@ -1917,21 +1909,21 @@ def test_an_instance_profile_role_or_backup_user_is_read_again_right_before_each
             return out
 
         setattr(iam, hook, then)
-        with pytest.raises((MissingInput, SystemExit), match="hub-hotmic"):
+        with pytest.raises((MissingInput, SystemExit), match="hub-beta"):
             strict_dep(p, fakes.FakeEC2(), iam, fakes.FakeSSM(), ids=ids).ensure_role()
         assert not iam.called("add_role_to_instance_profile")
 
     def other_profile(iam):
-        iam.profiles["hub-hotmic"]["InstanceProfileId"] = "AIPAOTHER"
+        iam.profiles["hub-beta"]["InstanceProfileId"] = "AIPAOTHER"
 
     def other_role(iam):
-        iam.roles["hub-hotmic"] = {"RoleId": "AROAOTHER", "Tags": HUB_OURS}
+        iam.roles["hub-beta"] = {"RoleId": "AROAOTHER", "Tags": HUB_OURS}
 
     deploy(IAM(), {}, "create_instance_profile", other_profile)  # made, then deleted and made again
     deploy(IAM(), {}, "put_role_policy", other_role)
     iam = IAM()  # the re-run branch: an earlier run made the profile but stopped before adding the role
-    iam.roles["hub-hotmic"] = {"RoleId": "AROAFIRST", "Tags": HUB_OURS}
-    iam.profiles["hub-hotmic"] = {"Tags": HUB_OURS, "Roles": [], "InstanceProfileId": "AIPAFIRST"}
+    iam.roles["hub-beta"] = {"RoleId": "AROAFIRST", "Tags": HUB_OURS}
+    iam.profiles["hub-beta"] = {"Tags": HUB_OURS, "Roles": [], "InstanceProfileId": "AIPAFIRST"}
     deploy(iam, {"role": "AROAFIRST", "profile": "AIPAFIRST"}, "put_role_policy", other_role)
 
     d, ec2, iam, ssm = id_install()
@@ -1939,15 +1931,13 @@ def test_an_instance_profile_role_or_backup_user_is_read_again_right_before_each
 
     def removed(**kw):
         real(**kw)
-        iam.profiles["hub-hotmic"]["InstanceProfileId"] = "AIPAPRODUCTION"  # replaced right after
+        iam.profiles["hub-beta"]["InstanceProfileId"] = "AIPAPRODUCTION"  # replaced right after
 
     iam.remove_role_from_instance_profile = removed
     out = []
-    owned.destroy(
-        ec2, iam, ssm, {"iam-role": ["hub-hotmic"]}, out.append, None, names=HUB_ID, name="hotmic", ids=HUB_IDS
-    )
+    owned.destroy(ec2, iam, ssm, {"iam-role": ["hub-beta"]}, out.append, None, names=HUB_ID, name="beta", ids=HUB_IDS)
     assert iam.called("remove_role_from_instance_profile") and not iam.called("delete_instance_profile")
-    assert "left alone: IAM instance profile hub-hotmic" in "\n".join(out)
+    assert "left alone: IAM instance profile hub-beta" in "\n".join(out)
 
     for keys in ([], [{"AccessKeyId": "AKIA1", "CreateDate": 1}, {"AccessKeyId": "AKIA2", "CreateDate": 2}]):
         s3, iam = S3(), IAM()
@@ -2023,7 +2013,7 @@ def test_iam_reads_right_after_a_create_wait_out_iam_lag_and_a_lost_launch_answe
         p, ec2, IAM(), fakes.FakeSSM(), ids={}, save=lambda: saved.append(json.loads(json.dumps(first.ids)))
     )
     with pytest.raises(ConnectionError):
-        first.launch("#!/bin/bash\n", "hub-hotmic", "sg-1")
+        first.launch("#!/bin/bash\n", "hub-beta", "sg-1")
     ec2.run_instances = real
     ec2.describe_instances = lambda **kw: {"Reservations": []}  # lagging: the instance is not listed yet
     again = strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids=saved[-1])
@@ -2038,7 +2028,7 @@ def test_destroy_dns_deletes_the_recorded_records_after_the_server_is_already_go
     # (or after the server was removed by hand) never deleted the DNS records this install recorded making.
     d, ec2, iam, ssm, s3, log = hub_world()
     r53 = d.route53_client("")._inner
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     assert len(r53.records) == 1 and state.load(DOMAIN)[0]["dns_records"]
     code, out = go(["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--yes"], deps=d)
     assert code == 0 and len(r53.records) == 1, out
@@ -2053,10 +2043,10 @@ def test_destroy_dns_deletes_the_recorded_records_after_the_server_is_already_go
 
 def test_a_strict_install_stays_strict_when_its_state_is_lost_or_corrupt_or_the_flag_is_left_out(tmp_path):
     # Codex review 5, case 1: with state.json corrupt, a retry without --asset-prefix took the default path and overwrote
-    # and re-tagged a foreign /tico/hotmic/env. A mode marker, saved before the first AWS write and keyed by domain and
+    # and re-tagged a foreign /tico/beta/env. A mode marker, saved before the first AWS write and keyed by domain and
     # by name, makes every later command for either refuse instead of falling back to the default path.
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     kept = state.home() / DOMAIN / "state.json"
     good = kept.read_text()
     writes = lambda: [n for n, _ in log if not n.startswith(("describe_", "get_", "head_", "list_"))]  # noqa: E731
@@ -2067,16 +2057,16 @@ def test_a_strict_install_stays_strict_when_its_state_is_lost_or_corrupt_or_the_
             kept.write_text(broken)
         before = len(writes())
         for argv in (
-            hub_args(tmp_path, "--name", "hotmic"),  # the flag left out
+            hub_args(tmp_path, "--name", "beta"),  # the flag left out
             hub_args(tmp_path),
-            hub_args(tmp_path, "--asset-prefix", "tico", "--name", "hotmic"),
+            hub_args(tmp_path, "--asset-prefix", "tico", "--name", "beta"),
             ["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--yes"],
-            ["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--name", "hotmic", "--yes"],
+            ["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--name", "beta", "--yes"],
             ["backup-storage", "--domain", DOMAIN, "--asset-prefix", "hub", "--aws-region", "us-west-2"],
         ):
             code, out = go(argv, deps=d)
             assert code != 0 and "made with --asset-prefix hub" in out, (argv, out)
-        code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)
+        code, out = go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)
         assert code != 0 and "refusing" in out, out  # never a second install over the lost one
         assert (
             len(writes()) == before
@@ -2084,14 +2074,14 @@ def test_a_strict_install_stays_strict_when_its_state_is_lost_or_corrupt_or_the_
             or all(kw["Name"].startswith("/hub/") for kw in ssm.called("put_parameter"))
         )
         kept.write_text(good)
-    other = hub_args(tmp_path, "--name", "hotmic")  # another domain, the same name, no flag
-    other[other.index(DOMAIN)] = "other.hotmicapp.com"
+    other = hub_args(tmp_path, "--name", "beta")  # another domain, the same name, no flag
+    other[other.index(DOMAIN)] = "other.beta.example"
     code, out = go(other, deps=d)
     assert code != 0 and "made with --asset-prefix hub" in out, out
     assert all(kw["Name"].startswith("/hub/") for kw in ssm.called("put_parameter"))
-    code, out = go(hub_args(tmp_path, "--name", "hotmic"), deps=d)  # its state intact: the flag must be named again
+    code, out = go(hub_args(tmp_path, "--name", "beta"), deps=d)  # its state intact: the flag must be named again
     assert code == 2 and "Run the command again with --asset-prefix hub" in out, out
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
 
 
 def test_state_is_bound_to_its_install_and_a_remote_shell_proves_its_server_first(tmp_path):
@@ -2099,13 +2089,13 @@ def test_state_is_bound_to_its_install_and_a_remote_shell_proves_its_server_firs
     # owner-link trusted an edited instance id. State is bound to its domain and install; before any remote shell, the
     # instance is read and must carry the install's id tag, be the recorded instance, in the recorded account.
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     good = state.load(DOMAIN)[0]
-    copy = "copy.hotmicapp.com"
+    copy = "copy.beta.example"
     state.save(copy, dict(good))
     writes = lambda: [n for n, _ in log if not n.startswith(READS)]  # noqa: E731
     before = len(writes())
-    again = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    again = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     again[again.index(DOMAIN)] = copy
     destroy = ["destroy", "--domain", copy, "--asset-prefix", "hub", "--yes"]
     for argv in (again, destroy, ["doctor", "--domain", copy, "--non-interactive"]):
@@ -2160,7 +2150,7 @@ def test_a_route53_create_that_may_have_landed_stays_pending_and_is_never_adopte
         raise retried
 
     r53.change_resource_record_sets = landed_then_retried
-    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    argv = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     try:
         code = go(argv, deps=d)[0]
     except Refused:
@@ -2209,7 +2199,7 @@ def test_the_backup_bucket_is_proved_again_right_before_each_of_its_writes(write
     setattr(s3, write, replaced)
     with pytest.raises(MissingInput, match="S3 bucket hub-backup-"):
         owned.create_s3(
-            s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="hotmic", names=HUB_ID, ids=ids
+            s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="beta", names=HUB_ID, ids=ids
         )
     later = BACKUP_WRITES[BACKUP_WRITES.index(write) + 1 :]
     assert not any(s3.called(w) for w in later), [w for w in later if s3.called(w)]
@@ -2219,10 +2209,10 @@ def test_the_backup_bucket_is_proved_again_right_before_each_of_its_writes(write
     assert reads and all(r["ExpectedBucketOwner"] == ACCOUNT for r in reads)
     # A bucket with this install's tags that it never recorded making gets no write either.
     s3, iam = S3(), IAM()
-    s3.tagsets[HUB_ID.backup_bucket(DOMAIN, ACCOUNT)] = HUB_ID.tags("hotmic")
+    s3.tagsets[HUB_ID.backup_bucket(DOMAIN, ACCOUNT)] = HUB_ID.tags("beta")
     with pytest.raises(MissingInput, match="never recorded making it"):
         owned.create_s3(
-            s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="hotmic", names=HUB_ID, ids={}
+            s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="beta", names=HUB_ID, ids={}
         )
     assert not any(s3.called(w) for w in BACKUP_WRITES)
 
@@ -2233,25 +2223,25 @@ def test_a_create_intent_without_a_token_matches_only_its_own_name_and_type():
     p = hub_plan(domain=DOMAIN, region="us-east-1")
     ec2 = fakes.FakeEC2()
     ec2.sgs = [{"GroupId": "sg-prod", "GroupName": "production-web", "Tags": HUB_OURS}]
-    ids = {"intents": {"sg": {"name": "hub-hotmic"}}}
+    ids = {"intents": {"sg": {"name": "hub-beta"}}}
     with pytest.raises(MissingInput, match="sg-prod"):
         strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids=ids).ensure_sg()
     assert not ec2.called("authorize_security_group_ingress") and "sg" not in ids
     # Its own name and type: the create that landed.
-    ec2.sgs[0]["GroupName"] = "hub-hotmic"
+    ec2.sgs[0]["GroupName"] = "hub-beta"
     assert strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids=ids).ensure_sg() == "sg-prod" and ids["sg"] == "sg-prod"
     # Another kind's intent of the same name proves nothing, and an intent never matches a resource with no name.
-    assert not owned.recorded({"intents": {"eip": {"name": "hub-hotmic"}}}, "sg", "sg-prod", name="hub-hotmic")
-    assert not owned.recorded({"intents": {"sg": {"name": "hub-hotmic"}}}, "sg", "sg-prod")
-    eip = {"AllocationId": "eip-prod", "PublicIp": "198.51.100.1", "Tags": HUB_ID.tags("hotmic", "production-ip")}
+    assert not owned.recorded({"intents": {"eip": {"name": "hub-beta"}}}, "sg", "sg-prod", name="hub-beta")
+    assert not owned.recorded({"intents": {"sg": {"name": "hub-beta"}}}, "sg", "sg-prod")
+    eip = {"AllocationId": "eip-prod", "PublicIp": "198.51.100.1", "Tags": HUB_ID.tags("beta", "production-ip")}
     ec2.eips = [eip]
     with pytest.raises(MissingInput, match="eip-prod"):
-        strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids={"intents": {"eip": {"name": "hub-hotmic"}}}).ensure_eip()
+        strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids={"intents": {"eip": {"name": "hub-beta"}}}).ensure_eip()
     # Destroy holds to it too: a tagged group of another name is not the one the intent made.
     ec2.sgs[0]["GroupName"] = "production-web"
     with pytest.raises(MissingInput, match="security group sg-prod"):
         owned.refuse_unrecorded(
-            ec2, IAM(), {"security-group": ["sg-prod"]}, HUB_ID, "hotmic", {"intents": {"sg": {"name": "hub-hotmic"}}}
+            ec2, IAM(), {"security-group": ["sg-prod"]}, HUB_ID, "beta", {"intents": {"sg": {"name": "hub-beta"}}}
         )
 
 
@@ -2265,15 +2255,15 @@ def test_the_volume_and_network_interface_a_launch_made_are_journalled_and_nothi
     d.launch_or_reuse(d.prepare(), "#!/bin/bash\n")
     assert ids["volumes"] == ["vol-1"] and ids["enis"] == ["eni-1"]
     ec2 = d.ec2
-    assert owned.foreign_attached(ec2, ["i-1"], "hotmic", HUB_ID, ids) == []
+    assert owned.foreign_attached(ec2, ["i-1"], "beta", HUB_ID, ids) == []
     attach = [{"InstanceId": "i-1", "DeleteOnTermination": True}]
     ec2.volumes.append({"VolumeId": "vol-tagged", "Tags": HUB_OURS, "Attachments": attach})
     ec2.enis.append({"NetworkInterfaceId": "eni-tagged", "TagSet": HUB_OURS, "Attachment": attach[0]})
     with pytest.raises(MissingInput, match="vol-tagged, eni-tagged"):
-        owned.refuse_foreign_attached(ec2, ["i-1"], "hotmic", HUB_ID, ids)
+        owned.refuse_foreign_attached(ec2, ["i-1"], "beta", HUB_ID, ids)
     # An instance found by its journalled ClientToken (its launch answer lost) gets its own journalled on the retry.
     again = {k: v for k, v in ids.items() if k not in ("instance", "volumes", "enis")}
-    again["intents"] = {"instance": {"name": "hub-hotmic", "token": ec2.instances[0]["ClientToken"]}}
+    again["intents"] = {"instance": {"name": "hub-beta", "token": ec2.instances[0]["ClientToken"]}}
     d2 = strict_dep(hub_plan(), ec2, IAM(), fakes.FakeSSM(), ids=again)
     d2.launch_or_reuse(d2.prepare(), "#!/bin/bash\n")
     assert again["instance"] == "i-1" and again["volumes"] == ["vol-1"] and again["enis"] == ["eni-1"]
@@ -2303,7 +2293,7 @@ class KeyedIAM(IAM):
 def test_only_an_access_key_this_install_recorded_making_is_ever_deleted():
     # Codex review 5, case 8: with two keys, the older was deleted whoever made it. Keys setup makes are journalled as
     # made; only one of those is deleted, and two keys it never recorded are refused for a by-hand check.
-    user = "hub-backup-hotmic"
+    user = "hub-backup-beta"
     base = {"backup_user": f"AIDA{user}"}
     for keys, recorded_keys, gone in (
         ([("AKIAFOREIGN", 1), ("AKIAOURS", 2)], ["AKIAOURS"], "AKIAOURS"),
@@ -2316,7 +2306,7 @@ def test_only_an_access_key_this_install_recorded_making_is_ever_deleted():
         bucket = HUB_ID.backup_bucket(DOMAIN, ACCOUNT)
         s3.tagsets[bucket], ids["backup_bucket"] = HUB_OURS, bucket
         run = lambda: owned.create_s3(  # noqa: E731
-            s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="hotmic", names=HUB_ID, ids=ids
+            s3, iam, domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="beta", names=HUB_ID, ids=ids
         )
         if gone is None:
             with pytest.raises(MissingInput, match="AKIAA, AKIAB"):
@@ -2352,7 +2342,7 @@ def test_an_elastic_ip_is_released_only_when_a_fresh_read_shows_it_associated_wi
             out.append,
             slept.append,
             names=HUB_ID,
-            name="hotmic",
+            name="beta",
             ids=HUB_IDS,
         )
         assert (deleted(ec2, iam, ssm)["eips"] == ["eip-hub"]) == released, (association, out)
@@ -2373,7 +2363,7 @@ def test_an_elastic_ip_is_released_only_when_a_fresh_read_shows_it_associated_wi
         print,
         lambda s: None,
         names=HUB_ID,
-        name="hotmic",
+        name="beta",
         ids=HUB_IDS,
     )
     assert deleted(ec2, iam, ssm)["eips"] == ["eip-hub"]
@@ -2445,7 +2435,7 @@ def test_a_recorded_instance_missing_from_a_listing_is_read_by_its_id_and_never_
     first = strict_dep(
         p, ec2, IAM(), fakes.FakeSSM(), ids={}, save=lambda: saved.append(json.loads(json.dumps(first.ids)))
     )
-    iid = first.launch("#!/bin/bash\n", "hub-hotmic", "sg-1")
+    iid = first.launch("#!/bin/bash\n", "hub-beta", "sg-1")
     token = ec2.called("run_instances")[0]["ClientToken"]
     assert saved[-1]["instance"] == iid and saved[-1]["instance_token"] == token  # kept for the install's life
     ec2.hide(iid, 99)  # every listing misses it; a describe by its id finds it
@@ -2481,7 +2471,7 @@ def test_a_recorded_instance_missing_from_a_listing_is_read_by_its_id_and_never_
     d = strict_dep(p, ec2, iam, ssm, ids=ids)
     d.launch_or_reuse({"sg": "sg-1", "alloc": ""}, "#!/bin/bash\n")
     ec2.terminate_instances = lambda **kw: [i.update(State={"Name": "terminated"}) for i in ec2.instances]
-    owned.destroy(ec2, iam, ssm, {"instance": ["i-1"]}, print, lambda s: None, HUB_ID, "hotmic", ids)
+    owned.destroy(ec2, iam, ssm, {"instance": ["i-1"]}, print, lambda s: None, HUB_ID, "beta", ids)
     assert ids["deleted"] == {"instance": ["i-1"]}
     d = strict_dep(p, ec2, iam, ssm, ids=ids)
     assert d.launch_or_reuse({"sg": "sg-1", "alloc": ""}, "#!/bin/bash\n") == ("i-2", True)
@@ -2514,8 +2504,8 @@ def test_a_recorded_elastic_ip_missing_from_a_listing_is_read_by_its_id_and_neve
         if how == "made":
             d.ensure_eip()
         else:
-            ids["intents"] = {"eip": {"name": "hub-hotmic", "type": "eip"}}
-            ec2.allocate_address(Domain="vpc", TagSpecifications=[{"Tags": HUB_ID.tags("hotmic", "hub-hotmic")}])
+            ids["intents"] = {"eip": {"name": "hub-beta", "type": "eip"}}
+            ec2.allocate_address(Domain="vpc", TagSpecifications=[{"Tags": HUB_ID.tags("beta", "hub-beta")}])
             d.preflight()
         assert ids["eip"] == "eipalloc-1"
         ec2.hide("eipalloc-1", 99)  # every listing misses it from now on
@@ -2538,7 +2528,7 @@ def test_a_recorded_elastic_ip_missing_from_a_listing_is_read_by_its_id_and_neve
     d = strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids=ids)
     d.ensure_eip()
     owned.destroy(
-        ec2, IAM(), fakes.FakeSSM(), {"elastic-ip": ["eipalloc-1"]}, print, lambda s: None, HUB_ID, "hotmic", ids
+        ec2, IAM(), fakes.FakeSSM(), {"elastic-ip": ["eipalloc-1"]}, print, lambda s: None, HUB_ID, "beta", ids
     )
     assert ids["deleted"] == {"eip": ["eipalloc-1"]} and not ec2.eips
     assert strict_dep(p, ec2, IAM(), fakes.FakeSSM(), ids=ids).ensure_eip()[0] == "eipalloc-1"
@@ -2632,14 +2622,14 @@ def test_every_recorded_resource_is_read_by_its_id_and_a_gone_one_is_never_made_
 
     # Deleted by this install's own destroy (journalled first): a re-run makes each anew, and records the new ids.
     ec2.hidden = {}
-    found = aws.discover(ec2, iam, ssm, "hotmic", HUB_ID)
+    found = aws.discover(ec2, iam, ssm, "beta", HUB_ID)
     stop = ec2.terminate_instances  # frees the address, as EC2 does
     ec2.terminate_instances = lambda **kw: (
         [stop(**kw)] + [i.update(State={"Name": "terminated"}) for i in ec2.instances]
     )
     ec2.release_address = lambda **kw: ec2.eips.clear()
     ec2.delete_security_group = lambda **kw: ec2.sgs.clear()
-    owned.destroy(ec2, iam, ssm, found, print, lambda s: None, HUB_ID, "hotmic", ids)
+    owned.destroy(ec2, iam, ssm, found, print, lambda s: None, HUB_ID, "beta", ids)
     assert set(ids["deleted"]) >= {"instance", "eip", "sg", "role", "profile", "param"}, ids["deleted"]
     d = strict_dep(p, ec2, iam, ssm, ids=ids)
     d.preflight()
@@ -2649,7 +2639,7 @@ def test_every_recorded_resource_is_read_by_its_id_and_a_gone_one_is_never_made_
 
     # S3 and the backup user: a recorded bucket or user found gone is refused, never created again.
     s3, iam = S3(), IAM()
-    kw = dict(domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="hotmic", names=HUB_ID)
+    kw = dict(domain=DOMAIN, region="us-west-2", account_id=ACCOUNT, name="beta", names=HUB_ID)
     ids = {}
     owned.create_s3(s3, iam, ids=ids, **kw)
     for key, remove in (("backup_bucket", lambda: s3.tagsets.clear()), ("backup_user", lambda: iam.users.clear())):
@@ -2671,12 +2661,12 @@ def test_every_command_that_changes_a_strict_install_must_name_its_prefix_again(
     monkeypatch.setenv("TICO_ENROLL_CODE", "one-time-code")
     monkeypatch.setattr(runner_setup, "_verify", lambda *a: 0)
     d, ec2, iam, ssm, s3, log = hub_world()
-    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic"), deps=d)[0] == 0
+    assert go(hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta"), deps=d)[0] == 0
     state.save(DOMAIN, {**state.load(DOMAIN)[0], "auth": "owner-link"})
     runner = ["runner", "--non-interactive", "--yes", "--cloud", "aws", "--server-url", f"https://{DOMAIN}"]
     runner += ["--label", "b1", "--aws-region", "us-west-2"]
     commands = [
-        hub_args(tmp_path, "--name", "hotmic"),
+        hub_args(tmp_path, "--name", "beta"),
         ["destroy", "--domain", DOMAIN, "--dns", "--yes"],
         ["backup-storage", "--domain", DOMAIN, "--aws-region", "us-west-2"],
         runner,
@@ -2719,10 +2709,10 @@ def test_runner_doctor_proves_the_runners_box_before_any_shell_on_it(monkeypatch
     assert checked, io.text  # its own box: a shell runs the check
     clients = d.aws_clients
     for edit, account in (
-        ({"instance_id": "i-prod"}, HOTMIC_ACCOUNT),  # another actor's box named in the record
+        ({"instance_id": "i-prod"}, BETA_ACCOUNT),  # another actor's box named in the record
         ({}, "999999999999"),  # the credentials are another account's
         ({"instance_id": "i-prod", "aws_account_id": "999999999999"}, "999999999999"),  # both edited to match
-        ({"install_id": ""}, HOTMIC_ACCOUNT),  # nothing to prove it with
+        ({"install_id": ""}, BETA_ACCOUNT),  # nothing to prove it with
     ):
         state.save_runner(key, {**good, **edit})
         d.aws_clients = lambda r, p, account=account: (*clients(r, p)[:3], account)
@@ -2738,20 +2728,20 @@ def test_runner_doctor_proves_the_runners_box_before_any_shell_on_it(monkeypatch
 
 
 def test_a_default_install_keeps_working_beside_a_strict_install_of_the_same_name(tmp_path, monkeypatch):
-    # Codex review 6, part 2, case 1: after a hub install named hotmic, the existing tico install named hotmic on the
+    # Codex review 6, part 2, case 1: after a hub install named beta, the existing tico install named beta on the
     # same computer could no longer re-run or be destroyed: the name marker refused it, and named a prefix its own saved
     # state refuses. A default-path command whose domain has its own saved default state is that install's.
     monkeypatch.setenv("TICO_ENROLL_CODE", "one-time-code")
     monkeypatch.setattr(runner_setup, "_verify", lambda *a: 0)
     d, ec2, iam, ssm, s3, log = hub_world()
-    tico = "tico.hotmicapp.com"
+    tico = "tico.beta.example"
     r = fakes.FakeResolver({(DOMAIN, dns.A): ["203.0.113.9"], (tico, dns.A): ["203.0.113.9"]}, {ZONE: fakes.R53_NS})
     d.resolver, d.public_resolvers = r, (lambda: [("Google", r)])
-    default = hub_args(tmp_path, "--name", "hotmic")
+    default = hub_args(tmp_path, "--name", "beta")
     default[default.index(DOMAIN)] = tico
     code, out = go(default, deps=d)
     assert code == 0 and state.load(tico)[0].get("asset_prefix", "tico") == "tico", out
-    hub = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "hotmic")
+    hub = hub_args(tmp_path, "--asset-prefix", "hub", "--name", "beta")
     code, out = go(hub, deps=d)
     assert code == 0, out
     # The default install, named by its domain: re-run, backup storage, a runner of it, destroy.
@@ -2767,12 +2757,12 @@ def test_a_default_install_keeps_working_beside_a_strict_install_of_the_same_nam
     assert code == 0 and "already exists; reusing it" in out, out
     # By name alone (no saved state names the install meant), the name marker still refuses.
     before = len(log)
-    code, out = go(["destroy", "--name", "hotmic", "--yes"], deps=d)
+    code, out = go(["destroy", "--name", "beta", "--yes"], deps=d)
     assert code == 2 and "Run the command again with --asset-prefix hub" in out, out
     assert len(log) == before
     code, out = go(["destroy", "--domain", tico, "--yes"], deps=d)
-    assert code == 0 and "Tagged tico-setup-name=hotmic in us-west-2:" in out, out
+    assert code == 0 and "Tagged tico-setup-name=beta in us-west-2:" in out, out
     assert all(not kw["Name"].startswith("/hub/") for kw in ssm.called("delete_parameter"))
     assert all(kw["RoleName"].startswith("tico-") for kw in iam.called("delete_role"))
     code, out = go(["destroy", "--domain", DOMAIN, "--asset-prefix", "hub", "--dns", "--yes"], deps=d)
-    assert code == 0 and "Tagged hub-setup-name=hotmic in us-west-2:" in out, out
+    assert code == 0 and "Tagged hub-setup-name=beta in us-west-2:" in out, out

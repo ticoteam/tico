@@ -1,7 +1,6 @@
 import { createContext, use, type ComponentProps, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
 import { usePress, type PressHandler } from './press';
-import './Button.css';
 
 export type ButtonVariant = 'plain' | 'primary' | 'quiet';
 

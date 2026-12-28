@@ -28,6 +28,8 @@ ENROLLMENTS_PATH = (
 COMPUTERS_PATH = (
     "/api/v2/operations"  # GET, owner auth: {"machines": [{label, last_seen_at, revoked_at}], "server_time"}
 )
+# GET, a person's auth: {"agents": [{bot, name, can_run, online, computer, problem, fix}]} (backend/health.py)
+AGENTS_RUN_PATH = "/api/v2/health/agents"
 ONLINE_SECONDS = 120  # a computer is online when the server heard from it this recently (backend/runner_online.py)
 
 HEALTH_PATH = "/healthz"
@@ -47,6 +49,13 @@ OIDC_HOSTS = {"google": "accounts.google.com", "microsoft": "login.microsoftonli
 
 KEY_ALLOWED_DOMAIN = "TICO_OIDC_ALLOWED_DOMAINS"  # comma-separated
 DECISIONS_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY"}
+# A provider's key alone turns nothing on: the server decides with it only when TICO_DECIDE_PROVIDER names the provider,
+# in backend/decide_own.py's words.
+KEY_DECIDE_PROVIDER = "TICO_DECIDE_PROVIDER"
+DECIDE_PROVIDERS = {"openai": "openai", "anthropic": "anthropic", "gemini": "google"}
+# What the server sends to Tico unless told not to (PRIVACY.md): each switch and the value that turns it off.
+PRIVACY_OFF = {"TICO_SUPPORT": "off", "TICO_TELEMETRY": "off", "DO_NOT_TRACK": "1", "TICO_UPDATE_CHECK": "off"}
+OFF_WORDS = ("off", "0", "false", "no", "disabled")  # what the server reads as off (backend/census.py)
 
 SECRET_KEYS = frozenset(
     {
@@ -61,6 +70,7 @@ SECRET_KEYS = frozenset(
         "TICO_VISUAL_SECRET",
         "TICO_COMPANY_FILE_B64",  # an older release's starter plan, still in that install's .env
         "TICO_MEET_API_SECRET",
+        "TICO_LIVE_GEMINI_KEY",
         "TICO_OBSERVABILITY_ID_SECRET",
         *DECISIONS_KEYS.values(),
     }
@@ -105,10 +115,11 @@ ENV_ORDER = (
     "TICO_SETUP_HANDOFF_HASH",
     "TICO_INSTALL_PRESET",
     "TICO_MODELS_PRESET",
-    "TICO_SUPPORT",
+    *PRIVACY_OFF,
     "TICO_GATEWAY_INVITE",
     "TICO_INBOUND_KEY",
     "TICO_INBOUND_URL",
+    KEY_DECIDE_PROVIDER,
     *DECISIONS_KEYS.values(),
     "TICO_UPDATER_URL",
     "TICO_TAG",
@@ -117,6 +128,7 @@ ENV_ORDER = (
 OWNER_LINK_PATH = "/auth/owner-link"
 DATA_DIR = "/data"
 DATABASE = DATA_DIR + "/hub.sqlite"
+LOCAL_OWNER_TOKEN = DATA_DIR + "/local-owner.token"  # docker/entrypoint.sh writes it on an install with no sign-in
 
 
 def profiles(front_door: str, updater: bool) -> str:

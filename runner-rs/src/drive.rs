@@ -70,6 +70,15 @@ pub fn from_person(message: &Value) -> bool {
     text_of(&message["from_actor"]).starts_with("human:")
 }
 
+/// Whether the turn may use the start place kept for people, by the server's own rule (backend/hubdb_message_refs.py
+/// in_person_name_sql): a person's message, or Tico's carrier of one.
+pub fn in_person_name(message: &Value) -> bool {
+    from_person(message)
+        || (message["sender_id"] == "keeper"
+            && !message["refs"]["carries"].is_null()
+            && text_of(&message["refs"]["from"]).starts_with("human:"))
+}
+
 /// How long a turn whose lease is lost keeps reading what its harness already said. A model that finished while this
 /// computer was asleep has its whole answer waiting in the pipe; one still working is not waited for.
 const SALVAGE: Duration = if cfg!(test) {
@@ -166,6 +175,9 @@ impl Runner {
         }
     }
 
+    /// `steered`: inputs steered into a turn whose host has not recorded them yet (Codex), acknowledged once it does and
+    /// carried if the turn ends first (`settle_steers`). The caller settles what is left however the drive ends: a
+    /// deadline fails it and a drain cancels it.
     #[allow(clippy::too_many_arguments)]
     // `settle!` applies a step the same way wherever it ends; before the last `break` some of what it sets is not read.
     #[allow(unused_assignments)]
@@ -176,6 +188,7 @@ impl Runner {
         mut turn: String,
         segment: &mut Segment,
         carried: &mut BTreeMap<String, Value>,
+        steered: &mut BTreeMap<String, Value>,
         auth_rejected: &mut Option<(String, String)>,
         goal: &mut GoalRun,
     ) -> Result<Drove, Fail> {
@@ -266,7 +279,7 @@ impl Runner {
                     let shown = if last.chars().count() <= 300 { last.clone() } else { last.chars().take(299).collect::<String>() + "…" };
                     let note = format!("Goal paused after {n} tries without progress{}", if last.is_empty() { String::new() } else { format!(": {shown}") });
                     if goal_running {
-                        self.state.append(aid, "goal", &json!({"goal_id": goal_id, "revision": revision, "status": "paused", "note": note}))?;
+                        self.state.append_off(aid, "goal", json!({"goal_id": goal_id, "revision": revision, "status": "paused", "note": note})).await?;
                     }
                     goal.paused = Some(note);
                     goal_running = false;
@@ -284,7 +297,11 @@ impl Runner {
                 let done: Result<Asked, Fail> = $done;
                 let done = match done {
                     Ok(heard) if !heard.messages.is_empty() => self
-                        .steer_inputs(aid, host, thread, &turn, carried, &heard.messages)
+                        .steer_inputs(aid, host, thread, &turn, carried, steered, &heard.messages)
+                        .await
+                        .map(|()| heard),
+                    Ok(heard) => self
+                        .settle_steers(aid, host, steered, carried, false)
                         .await
                         .map(|()| heard),
                     done => done,
@@ -310,7 +327,7 @@ impl Runner {
                         if e.api.as_ref().is_some_and(|a| a.code == "stale_lease") {
                             // Refused before the renewer heard: the same lost lease, read out the same way, from now: a
                             // harness found gone further down this pass is waited on, not given up (Dev 242 R1 delta).
-                            d.flags.lost.store(true, Ordering::SeqCst);
+                            d.flags.lose();
                             salvage.get_or_insert_with(|| Instant::now() + SALVAGE);
                         } else if e.api.as_ref().is_none_or(|a| !a.retryable) {
                             return Err(e);
@@ -344,6 +361,7 @@ impl Runner {
                                         thread,
                                         &turn,
                                         carried,
+                                        steered,
                                         &heard.messages,
                                     )
                                     .await;
@@ -386,7 +404,10 @@ impl Runner {
                 });
             }
             if let Some(line) = self.drain.due(aid, Instant::now()) {
-                let _ = self.state.append(aid, "status", &json!({"yielded": line}));
+                let _ = self
+                    .state
+                    .append_off(aid, "status", json!({"yielded": line}))
+                    .await;
                 end_step!();
                 if retry.is_none() {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
@@ -470,13 +491,22 @@ impl Runner {
                             "Tico runner: {}: {aid}: {text}",
                             crate::turn_limits::CATEGORY
                         ));
-                        let _ = self.state.append(
+                        let _ = self.state.append_off(
                             aid,
                             "diagnostic",
-                            &json!({"category": crate::turn_limits::CATEGORY, "end_reason": text}),
-                        );
+                            json!({"category": crate::turn_limits::CATEGORY, "end_reason": text}),
+                        ).await;
                         event["error"] = json!(text);
                         event["limit"] = json!(false);
+                        event["class"] = if crate::follow::feature("turn_memory_limit") {
+                            json!(crate::turn_limits::CATEGORY)
+                        } else {
+                            Value::Null
+                        };
+                        event["code"] = Value::Null;
+                        event["retryable"] = Value::Null;
+                        event["auth_rejected"] = Value::Null;
+                        event["auth_retry"] = Value::Null;
                     }
                 }
                 if !STREAMED.contains(&kind.as_str()) {
@@ -492,7 +522,7 @@ impl Runner {
                         // A local save error must not discard a completed answer queued behind this event.
                         // Settlement retries the save outside the cancellable drive and retains completed work.
                         if self.confirm_thread(f, &session).await.is_err() {
-                            let _ = self.state.append(aid, "diagnostic", &json!({"text": "Session is running; local session state could not be saved. Settlement will retry the save."}));
+                            let _ = self.state.append_off(aid, "diagnostic", json!({"text": "Session is running; local session state could not be saved. Settlement will retry the save."})).await;
                         }
                     }
                     continue;
@@ -502,6 +532,9 @@ impl Runner {
                     let fresh = event_turn != turn;
                     turn = event_turn.clone();
                     if fresh {
+                        // The turn before it has ended: a steer it never recorded is carried. An acknowledgement the
+                        // hub refuses (a lost lease) does not end the drive; the attempt's result settles it.
+                        let _ = self.settle_steers(aid, host, steered, carried, true).await;
                         // Codex starts a new turn for each continuation of an unmet goal.
                         let last = reply
                             .trim()
@@ -511,6 +544,7 @@ impl Runner {
                             .to_string();
                         self.write_rows(d, &mut rows).await?;
                         stuck!(scrub(&last), goals::MAX_CODEX_GOAL_TRIES);
+                        reply.clear();
                     }
                 }
                 if !event_turn.is_empty() && event_turn != turn && !goal_running {
@@ -567,7 +601,7 @@ impl Runner {
                         let mut row = scrubbed(d.redactor, &event).into_owned();
                         row["goal_id"] = g["id"].clone();
                         row["revision"] = revision.clone();
-                        self.state.append(aid, "goal", &row)?;
+                        self.state.append_off(aid, "goal", row.clone()).await?;
                         goal_running = event["status"] == "active" && pausing.is_none();
                         goal_run |= goal_running;
                     }
@@ -609,6 +643,18 @@ impl Runner {
                     acted = true;
                 }
                 if kind == "tool" {
+                    // A top-level tool call makes the preceding assistant text progress. A tool finishing
+                    // in the background (or a subagent's own call) cannot invalidate the bot's reply.
+                    if !truthy(event.get("parent_id"))
+                        && match event["phase"].as_str() {
+                            Some(phase) => phase == "tool_execution_start",
+                            None => event["status"]
+                                .as_str()
+                                .is_none_or(|status| status == "started"),
+                        }
+                    {
+                        reply.clear();
+                    }
                     tool_ran = true;
                     // Kept on the turn's flags too, so a drive that fails after this still says a tool ran.
                     d.flags.tool_ran.store(true, Ordering::SeqCst);
@@ -632,8 +678,10 @@ impl Runner {
                 }
                 if kind == "diagnostic" && event["background_wait"].is_object() {
                     // What ending the wait saved: the rest of the run's time, which the wait would have held.
-                    event["background_wait"]["minutes_saved"] =
-                        json!(d.limit.saturating_duration_since(Instant::now()).as_secs() / 60);
+                    let remaining = d.limit.saturating_duration_since(Instant::now());
+                    event["background_wait"]["minutes_saved"] = json!(remaining.as_secs() / 60);
+                    event["background_wait"]["until"] =
+                        json!(crate::util::epoch_s() + remaining.as_secs_f64());
                 }
                 if STREAMED.contains(&kind.as_str()) {
                     // The attempt's model requests, over every harness it ran (a fallback's add on).
@@ -652,10 +700,7 @@ impl Runner {
                         mark("first_text", aid);
                     }
                     // A progress line (Claude 5.1+'s narration before a tool call) is shown, never taken as the reply.
-                    if kind == "message"
-                        && !truthy(event.get("progress"))
-                        && (truthy(event.get("final")) || reply.is_empty())
-                    {
+                    if kind == "message" && !truthy(event.get("progress")) {
                         reply = text_of(&clean["text"]);
                     }
                     let saved = if kind == "turn_failed" {
@@ -677,11 +722,9 @@ impl Runner {
                     };
                     if outcome == "interrupted" {
                         // This is a host's acknowledged end, unlike losing its connection or timing out.
-                        self.state.append(
-                            aid,
-                            "diagnostic",
-                            &json!({"interruption_complete": true}),
-                        )?;
+                        self.state
+                            .append_off(aid, "diagnostic", json!({"interruption_complete": true}))
+                            .await?;
                     }
                     // A goal that runs across turns is not continued once the lease is lost.
                     complete = salvage.is_some()
@@ -723,14 +766,13 @@ impl Runner {
                         (limited, capacity, continues) = (false, false, true);
                         resets_at = None;
                     }
-                    // A sign-in the runtime could not renew refuses the turn before it starts, so the job can go
-                    // back in the queue; `acted` guards a token that died after the bot had done something.
-                    let rejected = truthy(event.get("auth_rejected"))
-                        || hosts::is_auth_rejected_on(d.runtime, &error);
-                    if rejected {
+                    // An explicit account-verification step still goes to sign-in repair. Error wording alone
+                    // cannot park a shared login. Structured HTTP failures travel in the failure record above.
+                    let verify = event["verify_url"].is_string();
+                    if verify {
                         *auth_rejected = Some((d.runtime.to_string(), scrub(&error)));
                     }
-                    retryable = truthy(event.get("auth_retry")) && !acted && !rejected;
+                    retryable = truthy(event.get("auth_retry")) && !acted && !verify;
                     complete = true;
                 }
             }
@@ -756,11 +798,13 @@ impl Runner {
                             outcome = "interrupted".into();
                         }
                         Err(e) => {
-                            self.state.append(
-                                aid,
-                                "diagnostic",
-                                &json!({"text": format!("The goal could not be cleared: {e}")}),
-                            )?;
+                            self.state
+                                .append_off(
+                                    aid,
+                                    "diagnostic",
+                                    json!({"text": format!("The goal could not be cleared: {e}")}),
+                                )
+                                .await?;
                             outcome = "completed".into();
                             complete = true;
                         }
@@ -771,6 +815,8 @@ impl Runner {
                 // An input the step read is steered, or carried into the next turn as it would have been a step
                 // earlier.
                 settle_step!();
+                // The turn has ended: a steer it never recorded was dropped with it, and is carried like a refused one.
+                let _ = self.settle_steers(aid, host, steered, carried, true).await;
             }
             if complete
                 && outcome == "completed"
@@ -855,7 +901,10 @@ impl Runner {
                 let (_, failed) = retry.take().unwrap();
                 // Empty input: the prompt is already in the thread, and is never sent twice.
                 match host.start_turn(thread, "", d.effort).await {
-                    Ok(t) => turn = t,
+                    Ok(t) => {
+                        turn = t;
+                        reply.clear();
+                    }
                     Err(_) => {
                         // A start Codex may have read may have begun a turn there: no fallback may take it again.
                         if matches!(host, Host::Codex(c) if c.turn_sent()) {
@@ -1017,7 +1066,7 @@ pub(crate) fn model_requests(event: &Value) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hosts::claude::ClaudeHost;
     use std::sync::atomic::AtomicBool;
@@ -1064,15 +1113,16 @@ mod tests {
     }
 
     /// The hub's answer to an events upload: all of them taken.
-    fn events_taken(body: &Value) -> (&'static str, Value) {
+    pub(crate) fn events_taken(body: &Value) -> (&'static str, Value) {
         (
             "200 OK",
             json!({"ack_seq": body["events"].as_array().and_then(|e| e.last()).map_or(json!(0), |l| l["seq"].clone())}),
         )
     }
 
-    /// A hub that keeps each request as "<path> <JSON body>" and answers it with `answer(path, body)`.
-    async fn hub_answering(
+    /// A hub that keeps each request as "<path> <JSON body>" and answers it with `answer(path, body)`; an empty status
+    /// loses the answer: the hub took the request and the connection closes without a reply.
+    pub(crate) async fn hub_answering(
         answer: impl Fn(&str, &Value) -> (&'static str, Value) + Send + Sync + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
         hub_answering_after(|_| Duration::ZERO, answer).await
@@ -1133,6 +1183,9 @@ mod tests {
                     kept.lock().unwrap().push(format!("{path} {body}"));
                     let (status, answer) = answer(&path, &body);
                     tokio::time::sleep(delay(&path)).await;
+                    if status.is_empty() {
+                        return;
+                    }
                     let answer = answer.to_string();
                     let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
                     let _ = socket.write_all(response.as_bytes()).await;
@@ -1165,6 +1218,7 @@ mod tests {
         Flags {
             lost: AtomicBool::new(lost),
             stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(lost),
             stop_reason: Mutex::new(None),
             done: AtomicBool::new(false),
             harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -1307,6 +1361,7 @@ mod tests {
             paused: None,
             tries_key: ("acme".into(), thread.into()),
         };
+        let mut steered = BTreeMap::new();
         let mut rejected = None;
         let drove = tokio::time::timeout(
             within,
@@ -1316,12 +1371,17 @@ mod tests {
                 turn.into(),
                 &mut segment,
                 &mut carried,
+                &mut steered,
                 &mut rejected,
                 &mut goal,
             ),
         )
         .await
         .expect("the drive ends");
+        // As the turn does once its host has ended (execute/turn.rs).
+        let _ = runner
+            .settle_steers("acme-late", host, &mut steered, &mut carried, true)
+            .await;
         (drove, carried, goal, rejected)
     }
 
@@ -1430,6 +1490,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tool_call_discards_the_candidate_and_only_the_latest_text_can_be_the_reply() {
+        let (url, _) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        for finish_text in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+            let mut events = vec![
+                json!({"kind": "message", "text": "Still waiting for the checks."}),
+                json!({"kind": "tool", "status": "started"}),
+            ];
+            if finish_text {
+                events.extend([
+                    json!({"kind": "message", "text": "Reading the results."}),
+                    json!({"kind": "message", "text": "All checks passed."}),
+                    json!({"kind": "tool", "status": "completed"}),
+                ]);
+            }
+            events.push(json!({"kind": "turn_completed", "status": "completed"}));
+            for mut event in events {
+                event["thread_id"] = json!("th-1");
+                event["turn_id"] = json!("turn-1");
+                tx.send(event).unwrap();
+            }
+            let drove = drive_turn(&runner, &host, &mut rx, &flags(true), "th-1")
+                .await
+                .unwrap();
+            assert_eq!(
+                drove.reply,
+                if finish_text {
+                    "All checks passed."
+                } else {
+                    ""
+                }
+            );
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
     async fn a_harness_s_own_reset_and_sign_in_failure_reach_the_run() {
         // Fields hosts::failure set on the event decide, though no text rule knows these words.
         let (url, _seen) = lapsed_hub().await;
@@ -1469,7 +1568,7 @@ mod tests {
         tx.send(
             json!({"kind": "turn_failed", "thread_id": "th-a", "turn_id": "turn-1", "limit": false,
                        "auth_retry": false, "class": "permission_error", "auth_rejected": true,
-                       "error": "Your Claude session could not be verified."}),
+                       "code": "authentication_failed", "error": "Your Claude session could not be verified."}),
         )
         .unwrap();
         let (drove, _, _, rejected) = drive_rejected(
@@ -1487,13 +1586,8 @@ mod tests {
         .await;
         let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
         assert_eq!((drove.outcome.as_str(), drove.retryable), ("failed", false));
-        assert_eq!(
-            rejected,
-            Some((
-                "claude".into(),
-                "Your Claude session could not be verified.".into()
-            ))
-        );
+        assert_eq!(rejected, None);
+        assert_eq!(drove.failure.unwrap()["code"], "authentication_failed");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1644,6 +1738,7 @@ mod tests {
                 &mut rx,
                 "turn".into(),
                 &mut segment,
+                &mut BTreeMap::new(),
                 &mut BTreeMap::new(),
                 &mut None,
                 &mut goal,
@@ -2523,7 +2618,15 @@ mod tests {
         ];
         let mut carried = BTreeMap::new();
         runner
-            .steer_inputs("acme-late", &host, &th, &turn, &mut carried, &messages)
+            .steer_inputs(
+                "acme-late",
+                &host,
+                &th,
+                &turn,
+                &mut carried,
+                &mut BTreeMap::new(),
+                &messages,
+            )
             .await
             .unwrap_or_else(|e| panic!("refused: {}", e.text));
         assert_eq!(carried.keys().collect::<Vec<_>>(), ["m-1", "m-2"]);
@@ -2546,6 +2649,146 @@ mod tests {
         codex.finish_turn().await;
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(fake).ok();
+    }
+
+    /// A person's message steered into a running Codex turn, then Stop: it counts as delivered only once Codex records
+    /// it (a userMessage item with the id sent as clientUserMessageId), so one the Stop dropped (`unread`) is not
+    /// acknowledged and stays carried, which the result reports undelivered (T3 Code 7ad756c5ca). `ends`: the turn
+    /// ends on its own right after the steer, and no one presses Stop.
+    async fn steered_into_codex(
+        unread: bool,
+        ends: bool,
+    ) -> (Drove, BTreeMap<String, Value>, Vec<String>, Vec<Value>) {
+        let message = json!({"id": "m-9", "body": "Also add Q3.", "from_actor": "human:ana"});
+        let (url, seen) = hub_answering(move |path, body| {
+            if path.ends_with("/inputs") {
+                ("200 OK", json!({"messages": [message.clone()]}))
+            } else {
+                events_taken(body)
+            }
+        })
+        .await;
+        let (runner, dir) = runner_at(&url);
+        let (fake, mut env) = crate::hosts::codex::tests::kept_rig("codex-steer-read");
+        if unread {
+            env.insert("FAKE_STEER_UNREAD".into(), "1".into());
+        }
+        if ends {
+            env.insert("FAKE_STEER_ENDS".into(), "1".into());
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let codex = crate::hosts::codex::CodexHost::on_home(env, tx, None);
+        codex.start().await.unwrap();
+        let th = codex
+            .start_thread("acme", &crate::hosts::Settings::default())
+            .await
+            .unwrap();
+        let turn = codex.start_turn(&th, "LONG", None).await.unwrap();
+        let host = Host::Codex(codex.clone());
+        assert!(host.supports_steer());
+        let f = Arc::new(flags(false));
+        let stopper = f.clone();
+        let calls = fake.clone();
+        let feed = tokio::spawn(async move {
+            while !crate::hosts::codex::tests::calls(&calls)
+                .iter()
+                .any(|c| c["method"] == "turn/steer")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The steer's answer (and a record before it) is read before the Stop.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stopper.stopped.store(!ends, Ordering::SeqCst);
+        });
+        let (drove, left, _) = drive_turn_within(
+            &runner,
+            &host,
+            &mut rx,
+            &f,
+            &th,
+            &turn,
+            "codex",
+            None,
+            BTreeMap::new(),
+            Duration::from_secs(20),
+        )
+        .await;
+        feed.await.unwrap();
+        let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
+        let steers = crate::hosts::codex::tests::calls(&fake)
+            .into_iter()
+            .filter(|c| c["method"] == "turn/steer" || c["method"] == "turn/start")
+            .skip(1) // the LONG turn
+            .collect();
+        let seen = seen.lock().unwrap().clone();
+        codex.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(fake).ok();
+        (drove, left, seen, steers)
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_a_stop_drops_before_codex_records_it_is_not_counted_delivered() {
+        let (drove, left, seen, steers) = steered_into_codex(true, false).await;
+        assert_eq!(drove.outcome, "interrupted");
+        assert_eq!(steers.len(), 1, "steered once: {steers:?}");
+        assert!(
+            !seen.iter().any(|p| p.contains("/ack")),
+            "not acknowledged: Codex never read it: {seen:?}"
+        );
+        assert_eq!(
+            left.keys().collect::<Vec<_>>(),
+            ["m-9"],
+            "still carried, so the result reports it undelivered"
+        );
+        assert_eq!(steers[0]["params"]["clientUserMessageId"], "m-9");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_codex_records_is_acknowledged_once() {
+        let (drove, left, seen, steers) = steered_into_codex(false, false).await;
+        assert_eq!(drove.outcome, "interrupted");
+        assert_eq!(
+            steers.len(),
+            1,
+            "steered once, never again while it waits: {steers:?}"
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|p| p.contains("/inputs/m-9/ack"))
+                .count(),
+            1,
+            "{seen:?}"
+        );
+        assert!(left.is_empty(), "nothing carried: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_codex_dropped_as_its_turn_ended_is_carried_into_the_next_turn() {
+        let (drove, left, seen, calls) = steered_into_codex(true, true).await;
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| c["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["turn/steer", "turn/start"],
+            "{calls:?}"
+        );
+        assert!(
+            calls[1]["params"]["input"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Also add Q3.")),
+            "the next turn carries it: {calls:?}"
+        );
+        assert_eq!(drove.outcome, "completed");
+        assert_eq!(
+            seen.iter()
+                .filter(|p| p.contains("/inputs/m-9/ack"))
+                .count(),
+            1,
+            "acknowledged once the carried turn took it: {seen:?}"
+        );
+        assert!(left.is_empty(), "nothing left carried: {left:?}");
     }
 
     /// The outbox rows of `aid` in seq order, as (seq, kind, payload).
@@ -2882,6 +3125,7 @@ mod tests {
                     "turn-1".into(),
                     &mut segment,
                     &mut BTreeMap::new(),
+                    &mut BTreeMap::new(),
                     &mut None,
                     &mut goal,
                 )
@@ -2999,6 +3243,7 @@ mod tests {
                 &mut rx,
                 "turn-1".into(),
                 &mut segment,
+                &mut BTreeMap::new(),
                 &mut BTreeMap::new(),
                 &mut None,
                 &mut goal,

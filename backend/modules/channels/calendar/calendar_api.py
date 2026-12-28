@@ -11,8 +11,8 @@ One way in for every home. Reads merge, per calendar in `who`:
 - Derived (backend/modules/channels/calendar/calendar_derived.py): bot runs, planned automation runs, due dates. Runs show only for a bot in view: a
   person's calendar does not add the bots that report to them.
 
-Writes route by home (spec 8.2). People view; bots and the Assistant write (decision 13), except a person with no
-Google writing their own Tico calendar. A bot booking people passes `reach.may_book` for each person; a booking that
+Writes route by home (spec 8.2). People can write to their own Tico calendar or a Google calendar whose mailbox
+they may change. A bot booking people passes `reach.may_book` for each person; a booking that
 includes a connected person lands on Google (that person's calendar; with several, the bot's manager's when on it,
 else the first connected one), otherwise on Tico. A Google write happens outside the write lock, then its receipt,
 audit and live event are recorded with `mutate`; a Tico write is one `mutate`. Every Tico calendar change is a row on
@@ -23,7 +23,7 @@ import hashlib
 import logging
 import threading
 import time as clock
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -38,7 +38,7 @@ from backend import audit_log as _audit_log
 from . import calendar_derived as _derived
 from . import calendar_events as _calendar_events
 from . import calendar_store as _store
-from backend import api_routing
+from backend import api_routing, channel_hooks
 from backend import connectors as _connectors
 from backend.modules.channels.calendar import gcal_live as _gcal
 from backend.modules.channels.calendar import gcal_watch as _gcal_watch
@@ -46,6 +46,7 @@ from backend import google_workspace as _workspace
 from backend import groups as _groups
 from backend import people as _people
 from backend import reach as _reach
+from backend import read_cache as _read_cache
 from backend.deps import Injected
 from backend.models import Contract
 from backend.store import H as _H, Problem, encode
@@ -60,6 +61,7 @@ workspace: Any = _workspace
 groups: Any = _groups
 people_mod: Any = _people
 reach: Any = _reach
+read_cache: Any = _read_cache
 gcal: Any = _gcal
 gcal_watch: Any = _gcal_watch
 calendar_events: Any = _calendar_events
@@ -69,7 +71,7 @@ cal_store: Any = _store
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
 
-WINDOW_MAX = timedelta(days=62)
+WINDOW_MAX = timedelta(days=365)
 DEFAULT_WINDOW = timedelta(days=7)
 RUN_DETAIL_MAX = timedelta(days=7)  # longer windows answer runs as counts per bot per day
 WHO_MAX = 20
@@ -77,6 +79,7 @@ TEAM_MAX = 50  # calendars a team expands to
 KINDS = ("event", "run", "due", "away")
 GOOGLE_WORKERS = 8
 SEARCH_SECONDS = 3.0  # Google's share of one search, all calendars together
+LIST_SECONDS = 3.0  # how long the calendars list waits for the caller's Google calendar list
 SEARCH_CALENDARS = 24
 SEARCH_BACK, SEARCH_AHEAD = timedelta(days=90), timedelta(days=180)
 SEARCH_RUNS_BACK = timedelta(days=31)
@@ -85,13 +88,10 @@ MEETING_LINKS = 200
 LIST_MAX = 500
 BOT_HOSTS = 10  # host Google calendars read for one bot's tagged events
 FREE_SLOTS = 50
-ZONE_SECONDS = 3600
 WORK_STARTS, WORK_ENDS, WORK_DAYS = "08:00", "18:00", "mon,tue,wed,thu,fri"
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NO_LINKS: Row = {"thread": None, "meeting": None, "task": None, "automation": None, "attempt": None}
-VIEW_ONLY = "People view the calendar; ask your Assistant or a bot to add or change an event, or open it in Google"
-COMPANY_OFF = "Changing calendars is off for this company (Tools > Google > What Tico may do)"
-_ZONES: dict[str, tuple[float, str | None]] = {}
+COMPANY_OFF = "Changing calendars is off for this company (Library > Apps > More > Email settings)"
 
 
 # ----------------------------------------------------------------------------- bodies
@@ -134,6 +134,8 @@ class CalendarSettings(Contract):
     work_starts: str | None = Field(default=None, max_length=5)
     work_ends: str | None = Field(default=None, max_length=5)
     work_days: str | None = Field(default=None, max_length=40)
+    # Your own device's zone, saved only when you have none (the app sends it once, signed in yourself).
+    only_if_unset: bool = False
 
 
 class SharedCreate(Contract):
@@ -191,24 +193,24 @@ def _window(start: object, end: object, limit: timedelta = WINDOW_MAX) -> tuple[
     return lo, hi
 
 
-def _occ_start(occ: Row) -> datetime:
+def _occ_start(occ: Row, tz: ZoneInfo | None = None) -> datetime:
     value = str(occ.get("start") or "")
     try:
         if len(value) == 10:
-            return datetime.combine(date.fromisoformat(value), time(), timezone.utc)
+            return _utc(datetime.combine(date.fromisoformat(value), time(), tz or timezone.utc))
         return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
     except ValueError:
         return datetime.min.replace(tzinfo=timezone.utc)
 
 
-def _occ_end(occ: Row) -> datetime:
+def _occ_end(occ: Row, tz: ZoneInfo | None = None) -> datetime:
     value = str(occ.get("end") or "")
     try:
         if len(value) == 10:
-            return datetime.combine(date.fromisoformat(value), time(), timezone.utc)
+            return _utc(datetime.combine(date.fromisoformat(value), time(), tz or timezone.utc))
         return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
     except ValueError:
-        return _occ_start(occ)
+        return _occ_start(occ, tz)
 
 
 def _zone(name: object) -> ZoneInfo | None:
@@ -254,6 +256,12 @@ def _caller(c: Any, who: Any) -> Row:
     raise Problem("identity", "The calendar is for people and bots", 403)
 
 
+def _google_calendars(store: Any, address: str) -> list[Row]:
+    """The address's Google calendar list, on a read of its own (for a thread)."""
+    with store.read() as c:
+        return cast("list[Row]", gcal.calendar_list(c, address))
+
+
 def _viewer_google(c: Any, caller: Row) -> str | None:
     """The caller's own Google address when their home is Google (people and their Assistant only)."""
     if caller["kind"] == "bot" or not caller["email"]:
@@ -268,19 +276,44 @@ def _obj(cal: Row) -> Row:
 
 def _person(c: Any, pid: str) -> Row | None:
     row = c.execute("SELECT * FROM humans WHERE id=?", (pid,)).fetchone()
-    if not row:
-        return None
-    human = dict(row)
+    return _person_cal(dict(row), lambda email: gcal.connected(c, email)) if row else None
+
+
+def _person_cal(human: Row, connected: Callable[[str], bool]) -> Row:
+    pid = str(human["id"])
     email = str(human.get("email") or "").strip().lower()
-    home = "google" if email and gcal.connected(c, email) else "tico"
+    home = "google" if email and connected(email) else "tico"
     name = human.get("name") or email or pid
     return {"ref": "human:" + pid, "type": "human", "id": pid, "name": name, "home": home, "email": email, "row": human}
 
 
+def _google_homes(c: Any) -> Callable[[str], bool]:
+    """gcal.connected for many addresses in this snapshot: the same rule, over one read of every live grant."""
+    grants: dict[str, str | None] = {}
+    for row in c.execute(
+        "SELECT lower(mailbox) AS box, grant_scopes FROM google_connects WHERE grant_sealed IS NOT NULL ORDER BY rowid"
+    ):
+        grants.setdefault(row["box"], row["grant_scopes"])
+    key = workspace.active(c)
+    held = set(workspace.authorized(key))
+    delegated = any(set(t["calendar"]) <= held for t in (workspace.WORKSPACE_SCOPES, workspace.READ_ONLY_SCOPES))
+    connect = gcal.google_connect
+
+    def connected(email: str) -> bool:
+        kind = workspace._decide(email, key, grants)
+        if kind == "personal":
+            return connect.G + "calendar.events.readonly" in connect.refresh_scopes("calendar", grants[email])
+        return kind == "workspace" and delegated
+
+    return connected
+
+
 def _bot(c: Any, ident: str) -> Row | None:
     bot = H.resolve_bot(c, ident)
-    if not bot:
-        return None
+    return _bot_cal(bot) if bot else None
+
+
+def _bot_cal(bot: Row) -> Row:
     name = bot.get("display_name") or bot.get("slug") or bot["id"]
     return {
         "ref": "bot:" + bot["id"],
@@ -294,8 +327,10 @@ def _bot(c: Any, ident: str) -> Row | None:
 
 def _shared(c: Any, ident: str) -> Row | None:
     row = cal_store.get(c, ident)
-    if not row or row["owner_type"] != "shared":
-        return None
+    return _shared_cal(row) if row and row["owner_type"] == "shared" else None
+
+
+def _shared_cal(row: Row) -> Row:
     return {
         "ref": "shared:" + row["id"],
         "type": "shared",
@@ -422,51 +457,54 @@ def _tico_id(c: Any, cal: Row) -> str | None:
     return None
 
 
-def _google_zone(c: Any, address: str) -> str | None:
-    """A connected person's Google time zone, kept an hour: one Google call per person, not per read."""
-    held = _ZONES.get(address)
-    if held and held[0] > clock.monotonic():
-        return held[1]
-    try:
-        zone = gcal.time_zone(c, address)
-    except Problem:
-        zone = None
-    _ZONES[address] = (clock.monotonic() + ZONE_SECONDS, zone)
-    return zone
-
-
 def _settings_of(c: Any, cal: Row) -> Row:
     """time_zone and working hours of a person (their own or the defaults); a bot works every hour of every day."""
     if cal["type"] != "human":
         zone = _map(cal.get("row")).get("time_zone") or "UTC"
         return {"time_zone": zone, "work_starts": None, "work_ends": None, "work_days": None}
-    return work_settings(_map(cal.get("row")), effective_zone(c, cal))
+    return work_settings(_map(cal.get("row")))
 
 
-def effective_zone(c: Any, cal: Row, live: bool = True) -> str | None:
-    """A person's zone as Calendar reads it: their saved one, else their Google calendar's (one Google call an hour),
-    else UTC. With `live` false no Google call is made: a Google zone not held from the last hour is None (unknown)."""
-    zone = _map(cal.get("row")).get("time_zone")
-    if not zone and cal["home"] == "google":
-        if live:
-            zone = _google_zone(c, cal["email"])
-        else:
-            held = _ZONES.get(cal["email"])
-            if not held or held[0] <= clock.monotonic():
-                return None
-            zone = held[1]
-    return str(zone or "UTC")
+ZONES_PER_PASS = 5
+_zone_asked: set[str] = set()
 
 
-def person_zone(c: Any, pid: str) -> str | None:
-    """`effective_zone` of a person by id, with no Google call (routing reads it inside a write): None when unknown."""
-    cal = _person(c, pid)
-    return effective_zone(c, cal, live=False) if cal else "UTC"
+def fill_zones(store: Any, left: Any = None) -> int:
+    """Saves Google's zone for a Google-connected person who has none saved, a few each pass of the calendar watcher:
+    reads never ask Google, and the app saves a device's zone only once its person opens it. Each address is asked
+    once a process; a saved zone is never changed. Returns how many were saved."""
+    with store.read() as c:
+        unset = c.execute(
+            "SELECT id, email FROM humans WHERE (time_zone IS NULL OR time_zone='') AND email IS NOT NULL AND email<>''"
+        ).fetchall()
+        due = [
+            (str(row["id"]), address)
+            for row in unset
+            if (address := str(row["email"]).strip().lower()) not in _zone_asked and gcal.connected(c, address)
+        ][:ZONES_PER_PASS]
+    saved = 0
+    for pid, address in due:
+        if left is not None and not left():
+            break
+        _zone_asked.add(address)
+        try:
+            with store.read() as c:
+                zone = gcal.time_zone(c, address)
+        except Exception as exc:  # noqa: BLE001 - one person's Google failing must not stop the others
+            log.info("calendar: Google zone read failed for a person: %s", exc)
+            continue
+        if not zone or _zone(zone) is None:
+            continue
+        with store.transaction() as c:
+            before = _settings_view(c, pid)["time_zone_set"]
+            _save_settings(c, "system", pid, {"time_zone": zone}, only_if_unset=True)
+            saved += 0 if before else 1
+    return saved
 
 
 def work_settings(human: Row, zone: str | None = None) -> Row:
     """A person's effective working hours from their `humans` row: what they saved, else Calendar's defaults (weekdays,
-    WORK_STARTS to WORK_ENDS), in their saved zone, else `zone` (`effective_zone`'s), else UTC."""
+    WORK_STARTS to WORK_ENDS), in their saved zone, else `zone`, else UTC."""
     return {
         "time_zone": human.get("time_zone") or zone or "UTC",
         "work_starts": human.get("work_starts") or WORK_STARTS,
@@ -480,23 +518,54 @@ def working_at(human: Row, at: datetime, zone: str | None = None) -> bool:
     return bool(_working(work_settings(human, zone), at, at + timedelta(seconds=1)))
 
 
-def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Row:
+def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row, ctx: "_ListCtx | None" = None) -> Row:
     out = {**_obj(cal), "home": cal["home"]}
     if cal["type"] == "google":
         out |= {"time_zone": None, "work_starts": None, "work_ends": None, "work_days": None}
     else:
         out |= _settings_of(c, cal)
-    out["can_write"] = _write_refusal(c, auth, who, caller, cal) is None
+    out["can_write"] = _write_refusal(c, auth, who, caller, cal, ctx) is None
+    out["can_set_hours"] = cal["type"] == "human" and _may_set_hours(auth, who, cal["id"])
     return out
 
 
 # ----------------------------------------------------------------------------- who may write
-def _groups_of(c: Any, caller: Row) -> set[str]:
-    roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
-    found = cast(
-        "list[Row]",
-        groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+@dataclass(frozen=True)
+class _ListCtx:
+    """What `_write_refusal` reads for one caller, read once for a whole list of calendars."""
+
+    writable: set[tuple[str, str]]  # (type, id) of the Tico calendars given to the caller or their team to change
+    levels: dict[str, str]  # the caller's level on each mailbox they hold
+    configs: dict[str, Any]  # each bot's bot_config row, for an Assistant's check of who manages it
+    company: Problem | None
+
+
+def _list_ctx(c: Any, who: Any, caller: Row, teams: list[Row], google: bool) -> _ListCtx:
+    """`teams` is every group's row; `google` says whether the list holds a Google calendar."""
+    member, kind = _groups_of(c, caller, teams), caller["kind"]
+    given = c.execute(
+        "SELECT s.owner_type, CASE s.owner_type WHEN 'shared' THEN s.id ELSE s.owner_id END AS ident, a.grantee_type, "
+        "a.grantee_id FROM calendar_accesses a JOIN calendars s ON s.id=a.calendar_id WHERE a.level='read_write' "
+        "AND (a.grantee_type='group' OR (a.grantee_type=? AND a.grantee_id=?))",
+        ("bot" if kind == "bot" else "human", caller["id"]),
     )
+    return _ListCtx(
+        writable={
+            (r["owner_type"], r["ident"]) for r in given if r["grantee_type"] != "group" or r["grantee_id"] in member
+        },
+        levels=channel_hooks.mail().levels_for(c, who) if google and kind != "bot" else {},
+        configs={r["bot"]: r for r in read_cache.configs(c)} if kind == "assistant" else {},
+        company=_company_writes(c),
+    )
+
+
+def _groups_of(c: Any, caller: Row, found: list[Row] | None = None) -> set[str]:
+    if found is None:
+        roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
+        found = cast(
+            "list[Row]",
+            groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+        )
     key = "people" if caller["kind"] != "bot" else "bots"
     return {g["id"] for g in found if caller["id"] in (g.get(key) or [])}
 
@@ -516,6 +585,12 @@ def _granted(c: Any, caller: Row, calendar_id: str | None) -> bool:
     return False
 
 
+def _given(c: Any, caller: Row, cal: Row, ctx: _ListCtx | None) -> bool:
+    if ctx:
+        return (cal["type"], cal["id"]) in ctx.writable
+    return _granted(c, caller, _tico_id(c, cal))
+
+
 def _is_admin(c: Any, auth: Any, who: Any) -> bool:
     from backend import teammate_access
 
@@ -529,7 +604,13 @@ def _company_writes(c: Any) -> Problem | None:
     return None
 
 
-def _mailbox_write(c: Any, who: Any, address: str, person: Row | None = None) -> Problem | None:
+def _mailbox_write(
+    c: Any, who: Any, address: str, person: Row | None = None, ctx: _ListCtx | None = None
+) -> Problem | None:
+    if ctx:
+        if ctx.levels.get(address.strip().lower()) == "read_write":
+            return ctx.company
+        return Problem("forbidden", "Changing that calendar needs Read and write on its mailbox", 403)
     try:
         connectors.calendar_allowed(c, who, address, person, change=True)
     except Problem as refused:
@@ -537,37 +618,38 @@ def _mailbox_write(c: Any, who: Any, address: str, person: Row | None = None) ->
     return _company_writes(c)
 
 
-def _write_refusal(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Problem | None:
+def _write_refusal(c: Any, auth: Any, who: Any, caller: Row, cal: Row, ctx: _ListCtx | None = None) -> Problem | None:
     """Why the caller may not write this calendar, or None (spec 13). Booking a person is the bot's to ask of
-    reach.may_book, checked by the write itself."""
+    reach.may_book, checked by the write itself. A list gives `ctx`, so no calendar of it reads anything of its own."""
     kind = caller["kind"]
-    if kind == "person":
-        if cal["type"] == "human" and cal["id"] == caller["id"] and cal["home"] == "tico":
+    if kind == "person" and cal["home"] == "tico":
+        if cal["type"] == "human" and cal["id"] == caller["id"]:
             return None
-        return Problem("view_only", VIEW_ONLY, 403)
+        return Problem("forbidden", "That Tico calendar is not yours to change", 403)
     if cal["type"] == "human":
         if cal["home"] == "google":
             if kind == "bot":
-                return _company_writes(c)
-            return _mailbox_write(c, who, cal["email"], cal.get("row"))
-        if kind == "bot" or cal["id"] == caller["id"] or _granted(c, caller, _tico_id(c, cal)):
+                return ctx.company if ctx else _company_writes(c)
+            return _mailbox_write(c, who, cal["email"], cal.get("row"), ctx)
+        if kind == "bot" or cal["id"] == caller["id"] or _given(c, caller, cal, ctx):
             return None
         return Problem("forbidden", f"{cal['name']}'s calendar is not yours to change", 403)
     if cal["type"] == "bot":
         if kind == "bot" and cal["id"] == caller["id"]:
             return None
-        if kind == "assistant" and auth.bot_manager(c, who, cal["id"]):
+        config = ctx.configs.get(cal["id"]) if ctx else False  # False: bot_manager reads the bot's row itself
+        if kind == "assistant" and auth.bot_manager(c, who, cal["id"], config=config):
             return None
-        if _granted(c, caller, _tico_id(c, cal)):
+        if _given(c, caller, cal, ctx):
             return None
         return Problem("forbidden", f"Only {cal['name']} and its managers change its calendar", 403)
     if cal["type"] == "shared":
         if kind == "assistant" and _is_admin(c, auth, who):
             return None
-        if _granted(c, caller, cal["id"]):
+        if _given(c, caller, cal, ctx):
             return None
         return Problem("forbidden", f"{cal['name']} needs Read and write for you to change it", 403)
-    return _mailbox_write(c, who, cal["id"])
+    return _mailbox_write(c, who, cal["id"], ctx=ctx)
 
 
 # ----------------------------------------------------------------------------- reading Google
@@ -835,7 +917,9 @@ def _decorate(c: Any, auth: Any, who: Any, caller: Row, occurrences: list[Row]) 
                 occ["busy_only"] = False
             edit = False
         else:  # google
-            edit = bool(_map(occ.get("can")).get("edit")) and caller["kind"] != "person"
+            edit = bool(_map(occ.get("can")).get("edit"))
+            if edit and caller["kind"] == "person":
+                edit = writable(cal)
             edit = edit or (caller["kind"] == "bot" and occ.get("ical_uid") in bot_links)
         occ.setdefault("response", None)
         occ["can"] = {"join": bool(occ.get("meeting_url")) and not occ.get("busy_only"), "edit": bool(edit)}
@@ -1301,19 +1385,24 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
                 continue
             if cal["home"] == "google":
                 google_ids[cal["email"]] = cal
+            settings = _settings_of(c, cal)
+            tz = _zone(settings.get("time_zone")) or ZoneInfo("UTC")
+            read_lo, read_hi = lo - timedelta(days=1), hi + timedelta(days=1)
             ids = [i for i in [_tico_id(c, cal)] if i]
-            occs = cast("list[Row]", cal_store.occurrences(c, ids, lo, hi)) + _attending_copies(c, [cal], lo, hi)
+            occs = cast("list[Row]", cal_store.occurrences(c, ids, read_lo, read_hi)) + _attending_copies(
+                c, [cal], read_lo, read_hi
+            )
             if cal["type"] == "bot":
                 occs += cast("list[Row]", derived.scheduled(c, [cal["id"]], lo, hi, datetime.now(timezone.utc)))
             if cal["type"] == "human":
                 occs += cast(
                     "list[Row]",
                     cal_store.absences(
-                        c, [cal["id"]], lo.date().isoformat(), (hi + timedelta(days=1)).date().isoformat()
+                        c, [cal["id"]], read_lo.date().isoformat(), (read_hi + timedelta(days=1)).date().isoformat()
                     ),
                 )
-            busy += [(_occ_start(o), _occ_end(o)) for o in occs if not _declined(o, cal)]
-            open_hours.append(_working(_settings_of(c, cal), lo, hi))
+            busy += [(_occ_start(o, tz), _occ_end(o, tz)) for o in occs if not _declined(o, cal)]
+            open_hours.append(_working(settings, lo, hi))
         if google_ids:
             reader = viewer or (next(iter(google_ids)) if caller["kind"] == "bot" else None)
             # Times only, so any connected reader will do: the viewer, else each person's own mailbox.
@@ -1588,9 +1677,12 @@ def _tico_target(c: Any, auth: Any, who: Any, caller: Row, event_id: str) -> Row
 def _google_target(c: Any, who: Any, caller: Row, parsed: Row) -> Row:
     """A Google event to change: read as its own calendar's mailbox, writable by a bot that Tico wrote it for or by a
     caller holding Read and write on that mailbox, behind the company's Change calendar switch."""
-    if caller["kind"] == "person":
-        raise Problem("view_only", VIEW_ONLY, 403)
     address = parsed["calendar_id"]
+    if caller["kind"] == "person":
+        refused = _mailbox_write(c, who, address)
+        if refused is not None:
+            raise refused
+        return cast(Row, gcal.event(c, address, address, parsed["event_id"]))
     current = cast(Row, gcal.event(c, address, address, parsed["event_id"]))
     tagged = caller["kind"] == "bot" and bool(
         current.get("ical_uid")
@@ -1990,13 +2082,13 @@ def record_call_cancel(c: Any, who: Any, call_id: str, gone: Row | None) -> None
 
 
 # ----------------------------------------------------------------------------- settings
-def _settings_view(c: Any, pid: str, zone: str | None = None) -> Row:
+def _settings_view(c: Any, pid: str) -> Row:
     cal = _person(c, pid)
     if cal is None:
         raise Problem("not_found", "You are not on the roster", 404)
     human = cal["row"]
     return {
-        "time_zone": human.get("time_zone") or zone or "UTC",
+        "time_zone": human.get("time_zone") or "UTC",
         "time_zone_set": bool(human.get("time_zone")),
         "work_starts": human.get("work_starts") or WORK_STARTS,
         "work_ends": human.get("work_ends") or WORK_ENDS,
@@ -2067,7 +2159,7 @@ router = api_routing.router()
     **api_v2(
         "Calendar",
         "listCalendarEvents",
-        "Occurrences on the calendars in `who` (default you) from `from` to `to`, at most 62 days; `kinds` narrows to event, run, due, away. Over 7 days runs come as `month_counts`. A calendar that could not be read is in `errors`, never shown as free",
+        "Occurrences on the calendars in `who` (default you) from `from` to `to`, at most 365 days; `kinds` narrows to event, run, due, away. Over 7 days runs come as `month_counts`. A calendar that could not be read is in `errors`, never shown as free",
         "CalendarEvents",
     ),
 )
@@ -2080,7 +2172,7 @@ def list_calendar_events(
     kinds: str | None = None,
     group: str | None = None,
 ) -> Row:
-    """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 62 days. The query is
+    """Occurrences on the calendars in `who` (default the caller) in [from, to), at most 365 days. The query is
     declared so the contract names it; each part is still read as the text it is."""
     store: Any = deps.store
     auth: Any = deps.auth
@@ -2114,30 +2206,38 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
     with store.read() as c:
         caller = _caller(c, who)
         viewer = _viewer_google(c, caller)
+    # The caller's Google calendar list is read on its own connection, alongside the local rows, and waited on for
+    # LIST_SECONDS after them: Google being slow never holds the read or the list up for long.
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-list") if viewer else None
+    listing = pool.submit(_google_calendars, store, viewer) if pool is not None and viewer else None
+    with store.read_transaction() as c:
         out: list[Row] = []
-
-        def add(cal: Row, kind: str, *more: object) -> None:
-            words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
-            if len(out) < LIST_MAX and (not needle or needle in words):
-                out.append({**_view(c, auth, who, caller, cal), "kind": kind})
-
         roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
-        for person in cast("list[Row]", people_mod.visible_people(roster)):
-            cal = _person(c, str(person.get("id")))
-            if cal:
-                add(cal, "person", cal["email"])
-        for bot in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY display_name, slug"):
-            cal = _bot(c, bot["id"])
-            if cal:
-                add(cal, "bot", cal.get("slug"))
-        for row in cast("list[Row]", cal_store.shared(c)):
-            cal = _shared(c, row["id"])
-            if cal:
-                add(cal, "shared")
-        for g in cast(
+        teams = cast(
             "list[Row]",
             groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+        )
+        humans = {str(h["id"]): h for h in cast("list[Row]", H.humans(c))}
+        shown = [str(p.get("id")) for p in cast("list[Row]", people_mod.visible_people(roster))]
+        connected = _google_homes(c)
+        persons = [_person_cal(humans[pid], connected) for pid in shown if pid in humans]
+        google = bool(viewer) or any(cal["home"] == "google" for cal in persons)
+        ctx = _list_ctx(c, who, caller, teams, google)
+
+        def add(c: Any, cal: Row, kind: str, *more: object) -> None:
+            words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
+            if len(out) < LIST_MAX and (not needle or needle in words):
+                out.append({**_view(c, auth, who, caller, cal, ctx), "kind": kind})
+
+        for cal in persons:
+            add(c, cal, "person", cal["email"])
+        for bot in c.execute(
+            "SELECT id, slug, display_name FROM bots WHERE state<>'archived' ORDER BY display_name, slug"
         ):
+            add(c, _bot_cal(dict(bot)), "bot", bot["slug"])
+        for row in cast("list[Row]", cal_store.shared(c)):
+            add(c, _shared_cal(row), "shared")
+        for g in teams:
             if len(out) < LIST_MAX and (not needle or needle in str(g["name"]).lower()):
                 out.append(
                     {
@@ -2151,27 +2251,35 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
                         "work_ends": None,
                         "work_days": None,
                         "can_write": False,
+                        "can_set_hours": False,
                         "kind": "team",
                     }
                 )
-        errors: list[Row] = []
-        listed_google: list[Row] = []
-        if viewer:
-            try:
-                for item in cast("list[Row]", gcal.calendar_list(c, viewer)):
-                    if item.get("primary"):
-                        continue
-                    gcal_row = _google(str(item["id"]), item.get("name"))
-                    listed_google.append(gcal_row)
-                    add(gcal_row, "google")
-            except Problem as refused:
-                errors.append({"ref": "google:" + viewer, "reason": refused.detail})
-        personal_refs = _personal_calendar_refs(c, listed_google, viewer) if listed_google else []
-        if not personal_refs and listed_google and viewer:
-            from backend import visibility
+    errors: list[Row] = []
+    listed_google: list[Row] = []
+    if listing is not None and pool is not None and viewer:
+        done, _ = wait([listing], timeout=LIST_SECONDS)
+        pool.shutdown(wait=False, cancel_futures=True)
+        error = listing.exception() if done else None
+        if not done:
+            errors.append({"ref": "google:" + viewer, "reason": "Google Calendar took too long; try again"})
+        elif error is not None:
+            errors.append({"ref": "google:" + viewer, "reason": _reason(error)})
+        else:
+            listed_google = [
+                _google(str(item["id"]), item.get("name")) for item in listing.result() if not item.get("primary")
+            ]
+    personal_refs: list[str] = []
+    if listed_google:
+        with store.read() as c:
+            for gcal_row in listed_google:
+                add(c, gcal_row, "google")
+            personal_refs = _personal_calendar_refs(c, listed_google, viewer)
+            if not personal_refs and viewer:
+                from backend import visibility
 
-            if visibility.mailbox_is_personal(c, viewer):
-                personal_refs = ["google:" + viewer]
+                if visibility.mailbox_is_personal(c, viewer):
+                    personal_refs = ["google:" + viewer]
     # Guard S1 + Blocker 3: returning personal Google calendar names/IDs during an Assistant turn taints the conversation.
     _taint_personal_calendar(store, who, personal_refs)
     return {"calendars": out, "errors": errors}
@@ -2186,17 +2294,21 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
         "CalendarSearch",
     ),
 )
-def calendar_search(request: Request, deps: Injected, q: str = "") -> Row:
+def calendar_search(
+    request: Request,
+    deps: Injected,
+    q: str = "",
+    who: str | None = None,
+    start_at: str | None = Query(None, alias="from"),
+    end_at: str | None = Query(None, alias="to"),
+) -> Row:
     store: Any = deps.store
     auth: Any = deps.auth
-    params = request.query_params
     if not q.strip():
         raise Problem("validation", "Give words to search for", 422)
     if len(q) > 500:
         raise Problem("validation", "Keep a search under 500 characters", 422)
-    return _search(
-        store, auth, request.state.identity, q, _refs(params.get("who")), params.get("from"), params.get("to")
-    )
+    return _search(store, auth, request.state.identity, q, _refs(who), start_at, end_at)
 
 
 @router.get(
@@ -2481,6 +2593,62 @@ def _person_of(c: Any, who: Any) -> Row:
     return caller
 
 
+def _may_set_hours(auth: Any, who: Any, pid: str) -> bool:
+    """The rule of a person's availability (backend/people_routes.py): your own, or anyone's as the owner or an admin."""
+    return who.role in ("owner", "human") and (who.actor == "human:" + pid or bool(auth.bot_admin(who)))
+
+
+def _hours_person(c: Any, auth: Any, who: Any, person: str) -> Row:
+    """The teammate whose hours these are, for who may set them."""
+    pid = person.removeprefix("human:")
+    if not _may_set_hours(auth, who, pid):
+        raise Problem("forbidden", "You set your own working hours; an admin sets anyone's", 403)
+    roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
+    cal = _person(c, pid)
+    if cal is None or not any(p["id"] == pid for p in cast("list[Row]", people_mod.visible_people(roster))):
+        raise Problem("not_found", "Person not found", 404)
+    return cal
+
+
+def _settings_changes(body: CalendarSettings) -> Row:
+    given = body.model_dump(include=body.model_fields_set - {"only_if_unset"})
+    changes: Row = {}
+    if "time_zone" in given:
+        if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
+            raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
+        changes["time_zone"] = given["time_zone"]
+    for key in ("work_starts", "work_ends"):
+        if key in given:
+            changes[key] = None if given[key] is None else _clock(given[key], key)
+    if "work_days" in given:
+        changes["work_days"] = None if given["work_days"] is None else _days(given["work_days"])
+    return changes
+
+
+def _save_settings(c: Any, actor: str, pid: str, changes: Row, only_if_unset: bool = False) -> Row:
+    before = dict(
+        c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
+    )
+    if only_if_unset and before["time_zone"]:
+        return _settings_view(c, pid)
+    after = {**before, **changes}
+    starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
+    if starts >= ends:
+        raise Problem("validation", "Working hours end after they start", 422)
+    if changes:
+        sets = ",".join(f"{k}=?" for k in changes)
+        c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
+        if "time_zone" in changes:
+            # Their Tico calendar's own zone is where a new event without one is placed: it follows theirs.
+            c.execute(
+                "UPDATE calendars SET time_zone=?, updated_at=? WHERE owner_type='human' AND owner_id=?",
+                (changes["time_zone"] or "UTC", H.now(), pid),
+            )
+        audit_log.write(c, actor, "calendar_settings:human:" + pid, before, after)
+        H.event(c, actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
+    return _settings_view(c, pid)
+
+
 @router.get(
     "/api/v2/calendar/settings",
     **api_v2("Calendar", "getCalendarSettings", "Your zone, hours and recording", "CalendarSettingsView"),
@@ -2489,9 +2657,7 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
     store: Any = deps.store
     with store.read() as c:
         caller = _person_of(c, request.state.identity)
-        cal = _person(c, caller["id"])
-        zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
-        return _settings_view(c, caller["id"], zone)
+        return _settings_view(c, caller["id"])
 
 
 @router.put(
@@ -2504,42 +2670,54 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
     ),
 )
 def calendar_settings_put(request: Request, deps: Injected, body: CalendarSettings) -> Any:
-    store: Any = deps.store
-    mutate = deps.mutate
     who = request.state.identity
-    given = body.model_dump(include=body.model_fields_set)
-    changes: Row = {}
-    if "time_zone" in given:
-        if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
-            raise Problem("validation", "time_zone is an IANA zone such as Europe/London", 422)
-        changes["time_zone"] = given["time_zone"]
-    for key in ("work_starts", "work_ends"):
-        if key in given:
-            changes[key] = None if given[key] is None else _clock(given[key], key)
-    if "work_days" in given:
-        changes["work_days"] = None if given["work_days"] is None else _days(given["work_days"])
-    with store.read() as c:
-        caller = _person_of(c, who)
-        cal = _person(c, caller["id"])
-        zone = _google_zone(c, caller["email"]) if cal and cal["home"] == "google" else None
+    changes = _settings_changes(body)
+    if body.only_if_unset and (set(changes) != {"time_zone"} or not changes["time_zone"]):
+        raise Problem("validation", "only_if_unset saves a time_zone and nothing else", 422)
+    if body.only_if_unset and not who.is_person_self():
+        raise Problem("person_only", "Only the person, signed in themselves, saves their device's zone", 403)
 
     def work(c: Any) -> Row:
-        pid = _person_of(c, who)["id"]
-        before = dict(
-            c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
-        )
-        after = {**before, **changes}
-        starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
-        if starts >= ends:
-            raise Problem("validation", "Working hours end after they start", 422)
-        if changes:
-            sets = ",".join(f"{k}=?" for k in changes)
-            c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
-            audit_log.write(c, who.actor, "calendar_settings:human:" + pid, before, after)
-            H.event(c, who.actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
-        return _settings_view(c, pid, zone)
+        return _save_settings(c, who.actor, _person_of(c, who)["id"], changes, body.only_if_unset)
 
-    return mutate(request, body, work)
+    return deps.mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/calendar/settings/{person}",
+    **api_v2(
+        "Calendar",
+        "getPersonCalendarSettings",
+        "A person's zone and working hours (yours, or anyone's as an admin)",
+        "CalendarSettingsView",
+    ),
+)
+def calendar_settings_of(request: Request, deps: Injected, person: str) -> Row:
+    store: Any = deps.store
+    with store.read() as c:
+        cal = _hours_person(c, deps.auth, request.state.identity, person)
+        return _settings_view(c, cal["id"])
+
+
+@router.put(
+    "/api/v2/calendar/settings/{person}",
+    **api_v2(
+        "Calendar",
+        "setPersonCalendarSettings",
+        "Change a person's zone or working hours (yours, or anyone's as an admin; send only what changes)",
+        "CalendarSettingsView",
+    ),
+)
+def calendar_settings_of_put(request: Request, deps: Injected, person: str, body: CalendarSettings) -> Any:
+    who = request.state.identity
+    changes = _settings_changes(body)
+    if body.only_if_unset:
+        raise Problem("validation", "only_if_unset is for your own settings (PUT /api/v2/calendar/settings)", 422)
+
+    def work(c: Any) -> Row:
+        return _save_settings(c, who.actor, _hours_person(c, deps.auth, who, person)["id"], changes)
+
+    return deps.mutate(request, body, work)
 
 
 @router.post("/api/v2/calendar/shared", **api_v2("Calendar", "createSharedCalendar", "Make a shared calendar (admins)"))

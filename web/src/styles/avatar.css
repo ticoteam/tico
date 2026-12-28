@@ -4,6 +4,7 @@
   font-weight:var(--w-title);line-height:1;letter-spacing:var(--track-initials);user-select:none}
 .av.is-person{border-radius:50%}
 .av.is-agent{border-radius:var(--r-bot)}
+.av.is-blank{--bg:var(--well-2)}   /* who it is is not read yet */
 .av-16{width:var(--av-xs);height:var(--av-xs)}   /* no letters at 16 */
 .av-22{width:var(--av-sm);height:var(--av-sm);font-size:var(--av-sm-t)}
 .av-28{width:var(--av-md);height:var(--av-md);font-size:var(--av-md-t)}

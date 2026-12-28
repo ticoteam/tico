@@ -60,8 +60,6 @@ def test_the_catalog_names_aliases_and_pass_throughs():
         "task",
         "bot",
         "meeting",
-        "strategy",
-        "market",
         "inbound",
         "health",
         "webhook",
@@ -70,11 +68,10 @@ def test_the_catalog_names_aliases_and_pass_throughs():
         "custom",
         "org_rule",
         "rules",
-        "brand",
         "thread",
         "message",
         "calendar",
-        "growth",
+        "booking",
     }
     assert (
         all(e["example"] and e["description"] for e in C.listing()) and C.listing("task")[0]["name"] == "task.created"

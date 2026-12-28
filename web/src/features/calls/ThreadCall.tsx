@@ -11,6 +11,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Popover } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
+import { idWords } from '@/lib/actors';
 import { callCount, callFaces, callLength, callWhen, running } from './model';
 import { LiveMark, press, useCards, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
 import { PickRow } from './PeoplePick';
@@ -51,16 +52,16 @@ export function ThreadCallHead({ thread, members, canPost }: ThreadCallHeadProps
 }
 
 /**
- * The Assistant's call control in its sheet's head, only where Tico Meet is set up: one press starts a voice call with
- * it in the person's Assistant chat, busy until it starts. While the chat has a live call, Join (or "In call") when it
- * is a Tico Meet call one can join, and nothing for a Google Meet or one still ending: a start would be refused there.
+ * Keep Join for a meeting already in progress. Otherwise prefer live voice, falling back to Tico Meet
+ * when the server or client does not support live voice.
  */
-export function AssistantCall({ thread, bot }: { thread: string; bot: string }) {
+export function AssistantCall({ thread, bot, voice }: { thread: string; bot: string; voice?: ReactNode }) {
   const meet = useTicoMeet();
-  const { data: live } = useQuery({ ...threadLiveQuery(thread), enabled: meet.available });
-  if (!meet.available || !live) return null;
-  const on = live.calls[0];
+  const { data: live, isPending } = useQuery({ ...threadLiveQuery(thread), enabled: meet.available });
+  if (meet.isPending || (meet.available && isPending)) return null;
+  const on = meet.available && live?.calls[0];
   if (on) return on.provider === 'tico' && on.state === 'live' ? <JoinHere id={on.id} /> : null;
+  if (voice || !meet.available || !live) return voice ?? null;
   return <IconButton icon="call" label="Call" onClick={() => press('calls.startIn', { thread, agents: [`bot:${bot}`] })} />;
 }
 
@@ -112,7 +113,7 @@ function StartHere({ thread, members, providers }: { thread: string; members: re
   };
   return (
     <Popover
-      className="pop call-pop"
+      className="call-pop"
       label="Call"
       open={open}
       onOpenChange={(o) => {
@@ -150,7 +151,7 @@ function StartHere({ thread, members, providers }: { thread: string; members: re
 
 function Member({ actor, on, off, onPress }: { actor: string; on: boolean; off?: boolean; onPress?: () => void }) {
   const a = useActorIdentity(actor);
-  const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
+  const name = a?.name ?? idWords(actor);
   const kind = a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
   return <PickRow on={on} off={off} label={name} onPress={onPress} lead={<Avatar kind={kind} name={name} hue={a?.hue} size={22} decorative />} />;
 }

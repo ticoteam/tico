@@ -1,9 +1,9 @@
+import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { refusalFor } from '@/actions';
 import { Composer, sendToDm, type FromPage } from '@/conversation';
-import { useActorIdentity } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { toast } from '@/kit/Toast';
-import { useMe } from './people';
 
 export interface AgentBoxProps {
   /** The agent that handles the conversation (bot:<id or slug>). */
@@ -17,12 +17,12 @@ export interface AgentBoxProps {
 /**
  * The box in a conversation from outside (mail, a text, Slack from outside): it talks only to the agent that handles
  * it, never to the outside party (plan/threads-team.html "From outside"). What is typed goes to your DM with exactly
- * the agent, which the server finds (or makes) as it writes (`sendToDm`, the Agent bar's path), with this
+ * the agent, which the server finds (or makes) as it writes (`sendToDm`), with this
  * conversation as its page; that thread, where it went, opens beside, where the agent answers and drafts any reply.
  * Refused, the words stay in the box; held by the org rules, they are in the hold and nothing opens.
  */
 export function AgentBox({ agent, from, draftId }: AgentBoxProps) {
-  const me = useMe();
+  const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(agent);
   const router = useRouter();
   // where the box is: the page and all its address names (Mail's mailbox, view and open mail), but the chat beside it

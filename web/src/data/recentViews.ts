@@ -191,8 +191,8 @@ onConnectionStatus((s) => {
 /** A view of a module this company runs off (Company › Finance where Finance is off): kept, never listed. */
 export const isOffView = (key: string): boolean => offView(key, queryClient.getQueryData(configQuery.queryKey));
 
-/* Two addresses can show one view by the same trail (`/company/strategy` and its first tab's `/company/strategy/strategy`;
-   a teammate by slug and by id): it is listed once, newest, and not at all when it is the view open now. Read here, not
+/* Two addresses can show one view by the same trail (a teammate by slug and by id, `/company/finance`
+   and its first tab's `/company/finance/finance`): it is listed once, newest, and not at all when it is the view open now. Read here, not
    when noted: a trail still filling in ("Team" before the name is known) must not drop another view. */
 const trailKey = (r: RecentView) => r.trail.join('\u0000');
 

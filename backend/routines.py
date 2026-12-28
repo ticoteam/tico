@@ -1,10 +1,8 @@
 """Routines are automations (backend/automations.py). What is left here:
 
-- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines, the Librarian's
-  market routines, the Strategy Owner's passes): each is an automation whose flow names the routine as its source
+- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines): each is an automation whose flow names the routine as its source
   (`{"kind": "routine", "id": "<bot>:<key>"}`), made, read, switched and deleted as that automation. `had` says whether
   a bot ever had a keyed routine, so a seed never brings back one a person deleted.
-- `no_input`: why a built-in routine's occurrence has nothing to work on; the routine's automation skips it.
 - The message bots' mailboxes (`message_bot_mailboxes` and friends), which mail and the converter read."""
 
 import json
@@ -12,7 +10,6 @@ import re
 
 from clients.manifest import tools_of
 from clients.routines import DEFAULT_ZONE, validate_schedules
-from . import area_hooks
 from . import people as P
 from .store import H, Problem
 from . import bot_settings as BS
@@ -43,7 +40,9 @@ def require_trigger(c, event):
     from . import triggers
 
     if event and event.startswith(triggers.EVENT) and not triggers.exists(c, event):
-        raise ValueError(f"No trigger {event[len(triggers.EVENT) :]}; add it in Automations › Incoming webhooks first")
+        raise ValueError(
+            f"No trigger {event[len(triggers.EVENT) :]}; add it in Automations > Routines > Webhooks first"
+        )
 
 
 ROUTINE = "json_extract(flow, '$.source.kind')='routine' AND json_extract(flow, '$.source.id')=?"
@@ -129,15 +128,12 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     """A new routine for `bot`: an automation of its own, one turn of the bot on the routine's time, event or webhook,
     whose flow names the routine as its source. With `key`, a routine the bot has ever had under that key is never made
     again, so one a person deleted or changed stays so: its `row` is returned. `at` (a demo build's clock) is the time
-    its first run is due after. A message bot's routine starts off (the bot retires with its inbox), text past an
-    automation's limit is cut to fit and starts off for its owner to finish, and the Librarian's briefing becomes the
-    hub's Market briefing built-in, so the two never both run."""
+    its first run is due after. A message bot's routine starts off (the bot retires with its inbox) and text past an
+    automation's limit is cut to fit and starts off for its owner to finish."""
     bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))  # a routine names its bot by id
     entry = validate(fields)
-    from . import automation_flow as F, automations, person_only
+    from . import automation_flow as F, automations
 
-    # more runs cost more: the owner's
-    person_only.gate(c, actor, "cost", f"add a routine for {bot}: {entry['title']}")
     require_trigger(c, entry["on"])
     H._takes_tasks(c, actor, "bot:" + bot, routine=True)  # every run of a routine is a task
     sid = bot + ":" + (key or H.new_id()[:12])
@@ -152,29 +148,15 @@ def create(c, actor, bot, fields, *, key=None, at=None):
         text, enabled = text[: F.MAX_PROMPT], False
     trigger = _trigger(entry)
     source = {"kind": "routine", "id": sid}
-    briefing = {"bot": bot, "title": entry["title"], "routine_key": key, "event_name": entry["on"] or None}
-    if trigger["type"] == "schedule" and automations.is_briefing_routine(briefing):
-        aid = "auto_builtin_" + automations.BRIEFING_KEY
-        found = c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone()
-        if found and found["deleted_at"]:
-            c.execute("UPDATE automations SET deleted_at=NULL WHERE id=?", (aid,))
-        flow = {
-            **automations.briefing_flow(trigger["cron"], trigger["tz"], text),
-            "builtin": True,
-            "enabled": enabled,
-            "source": source,
-        }
-        before = automations.flow_of(found) if found else None
-    else:
-        aid, before = "auto_" + H.new_id(), None
-        flow = {
-            "name": entry["title"][:120],
-            "owner": "bot:" + bot,
-            "enabled": enabled,
-            "trigger": trigger,
-            "steps": [{"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": text}],
-            "source": source,
-        }
+    aid, before = "auto_" + H.new_id(), None
+    flow = {
+        "name": entry["title"][:120],
+        "owner": "bot:" + bot,
+        "enabled": enabled,
+        "trigger": trigger,
+        "steps": [{"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": text}],
+        "source": source,
+    }
     automations._save(c, actor, aid, automations._checked(c, flow, wake_steps=False), before, via="routine")
     if at is not None and trigger["type"] == "schedule":
         due = automations._iso(automations._due(trigger, at))
@@ -190,10 +172,6 @@ def update(c, actor, sid, changes):
     if not auto or auto["deleted_at"]:
         raise Problem("not_found", "Routine not found", 404)
     if changes.get("enabled") is not None and bool(changes["enabled"]) != bool(auto["enabled"]):
-        if changes["enabled"]:
-            from . import person_only
-
-            person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
         _switch(c, actor, auto, changes["enabled"], via="routine")  # its `routine.updated` event comes with it
     return row(c, sid)
 
@@ -262,12 +240,11 @@ def untouched(c, sid, found):
 
 def switch_on(c, actor, found):
     """Turn a seeded routine (`found`, as `seeded` returns it) on, as `actor`: its automation's switch."""
-    from . import automations, person_only
+    from . import automations
 
     auto = automations._row(c, found["automation"])
     if not auto:
         return
-    person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
     _switch(c, actor, auto, True, via="setup")
 
 
@@ -285,12 +262,6 @@ def of_bot(c, bot):
             ("bot:" + bot, SHOWN),
         )
     ]
-
-
-def no_input(c, settings, schedule, local):
-    """Why a built-in routine's run would have nothing to work on, or None: such a run is skipped rather than
-    opening a task its bot can only close."""
-    return area_hooks.market().routine_skip(c, settings, schedule, local)  # Market's daily curate, as shipped
 
 
 def _roster(c):
@@ -354,24 +325,14 @@ def message_bot_mailboxes(c, roster=None):
     [{"address", "person_id", "bot", "declared"}]. The address is the bot's declared mailbox, and the
     person's own email only when the bot declares none. People who left (hidden) and archived bots are
     skipped, and so is a mailbox that two bots share (listed once)."""
+    from . import read_cache, row_clock
+
     roster = roster if roster is not None else _roster(c)
     people = [p for p in (roster or {}).get("people") or [] if p.get("inbox_bot") and not p.get("hidden")]
-    # The bots and their declarations are read together, a fixed number of statements however long the roster is.
-    named = sorted({p["inbox_bot"] for p in people})
-    states, configs = {}, {}
-    for start in range(0, len(named), 500):
-        part = named[start : start + 500]
-        ids = sorted({H.actor_id(bot) for bot in part})
-        marks = ",".join("?" * len(ids))
-        states.update((r["id"], r["state"]) for r in c.execute(f"SELECT id,state FROM bots WHERE id IN ({marks})", ids))
-        marks = ",".join("?" * len(part))
-        configs.update(
-            (r["bot"], r["config"])
-            for r in c.execute(
-                f"SELECT bc.bot AS bot, {BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot IN ({marks})",
-                part,
-            )
-        )
+    # Every bot's row and declaration, as the snapshot shares them: no statement of its own once they are read.
+    named = {p["inbox_bot"] for p in people}
+    states = {r["id"]: r["state"] for r in read_cache.rows(c, row_clock.BOTS)} if named else {}
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c, named)} if named else {}
     out, seen = [], set()
     for person in people:
         bot = person["inbox_bot"]

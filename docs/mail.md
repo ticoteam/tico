@@ -30,7 +30,7 @@ mailbox's message automations, notes bounces and feeds the Directory, then saves
 heard. A mailbox's first check starts its watch a day back. Catch-up lists at most 20,000 messages and processes those
 oldest first over as many passes as it takes. Older mail never starts a run. If the saved watch start is invalid,
 the watch starts again at the current time. A failed check keeps where it got to and
-shows why on Tools > the mailbox. A refused Google sign-in also asks its person to reconnect. The server also sends
+shows why on the mailbox's page in Library > Apps. A refused Google sign-in also asks its person to reconnect. The server also sends
 every queued email and carries out every automation mail action. A finished automation run keeps no message body or
 snippet.
 
@@ -146,7 +146,7 @@ tico automation recent-runs --trigger message --range 24h   # what it did to new
 Its rules run on the server on every new message, before any model. Marketing, notification senders and the
 senders the person has settled are filed and never opened by a bot. Each person's inbox has its own.
 
-Who may use a mailbox is Tico's answer, never the run's (backend/modules/channels/mail/mailbox_access.py; Library > Tools > Email):
+Who may use a mailbox is Tico's answer, never the run's (backend/modules/channels/mail/mailbox_access.py; Library > Apps > More > Email settings):
 - a person has Read and write on their own mailbox, and admins on a shared inbox;
 - a person's Assistant has exactly that person's access;
 - everyone else, bots included, needs a grant: Read, or Read and write (organize, draft, send). Only the mailbox's
@@ -256,7 +256,7 @@ tico email send ana@acme.example --draft r-882... --task 1a2b3c4d
 `send` freezes the draft (named by its draft id or its message id) and queues it with Tico, and prints the send: its
 `id`, `state`, `task_id` and `approval_id`. A draft that is gone (sent, discarded) is said so. `cancel` stops a queued
 send and keeps its draft in Gmail. Your sending policy is set in Tico, never in `bot.yaml`: **Settings >
-Bots > <bot> > Email sending**, or the company or inbox sending policy (see [Turning sending on](#turning-sending-on)).
+Agents > <bot> > Email sending**, or the company or inbox sending policy (see [Turning sending on](#turning-sending-on)).
 
 - **On their own**: the send waits out the undo window (two minutes by default), then goes.
 - **Ask first**: the send waits for a person to OK it in Tico. It goes once they do.
@@ -313,21 +313,8 @@ Forwards the message with its files (your text first, then the forwarded message
 tico email lint ana@acme.example --body-file out/ava.txt --subject "Ava, ..." [--to addr]
 ```
 
-`lint` exits 0 when clean and 2 when a rule blocks. Every finding has a stable id, a severity
-and a fix, and the ids are stable enough to quote on a task:
-
-```json
-{ "ok": false, "summary": "1 error(s), 0 warning(s)",
-  "findings": [ { "id": "L020", "severity": "error",
-                  "message": "placeholder left in: [NAME]",
-                  "fix": "Fill every hole before drafting. ..." } ] }
-```
-
-The rules, in short: links on the team's own domains only; no placeholders, key-shaped strings, `s3://`, `emp-`,
-`bot-<slug>/` or Tico task numbers; a reply names its thread and goes to the people on it; a time offered is in the
-future; and confirmation language before the invite exists is an error (L067) - **never confirm a time before the
-invite exists.** How the message reads and which hours to offer are the team's own rules, checked by the second reviewer, not
-by this lint.
+`lint` exits 0 when clean and 2 when it finds a presigned S3 link (L011) or text that
+matches a credential pattern (L030). Each finding includes its ID and how to fix it.
 
 Tico runs the same lint, and a second reviewer, on every send of a bot's own writing; `lint` here is the quick
 check before you queue it.
@@ -376,7 +363,7 @@ appointments.
 `tico calendar add` accepts any attendee address by default. Set `TICO_BLOCK_EXTERNAL_INVITES=1` to allow only roster
 attendees; this opt-in rule also applies to `tico calendar schedule`.
 In Docker, set it in the server install's `.env` and run `docker compose up -d`.
-**Settings > General > Health > Details** shows an **Outside calendar invites** check that says whether this calendar Tool setting is active.
+**Settings > Status > Health > Details** shows an **Outside calendar invites** check that says whether this calendar Tool setting is active.
 
 `tico calendar free` offers times within the working hours of everyone named, treating every calendar they can see as
 busy; paste its times into a draft as options. A hold is `tico calendar add` with no `--who` and `--no-meet`.
@@ -474,7 +461,7 @@ needs Google access or a mail job, and a bot on any computer, Mac or Linux, work
 ### Connect from a chat
 
 Ask the Tools Owner to connect your Google mail and calendar and it puts the Connect card in your chat (`tico message
-send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Tools > Email does, and
+send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Apps > More > Email settings does, and
 shows only what works for you: **Connect Google** once an OAuth app is set up; for an admin, **Set up** (the OAuth app)
 and **Connect Workspace**, or **Continue setup** while a Workspace key waits; for anyone else, a line to ask an admin.
 Once connected it says so. When you finish connecting (your own sign-in, or the Workspace key's first passing check),
@@ -483,12 +470,12 @@ without being asked again (`backend/connect_cards.py`).
 
 ### Set up Google in Settings
 
-Library > Tools > Email first asks an admin **How do you want to connect Google?**, until one way is set up:
+Library > Apps > More > Email settings first asks an admin **How do you want to connect Google?**, until one way is set up:
 
 - **One account at a time**: each person signs in with Google, starting with you.
 - **Whole Workspace**: a Google admin connects every mailbox in the domain at once.
 
-Only the way picked shows; **Use the other way** switches. Once a way is set up, Library > Tools > Email opens on it, and
+Only the way picked shows; **Use the other way** switches. Once a way is set up, Library > Apps > More > Email settings opens on it, and
 **Also set up …** adds the other. With both set up, Whole Workspace shows first, since it covers the mailboxes. Someone
 who isn't an admin never sees the question or the setup: only **Connect your account**, or, before an admin has set
 Google up, a line asking them to.
@@ -509,7 +496,7 @@ calendar off, whichever credential it holds (the Workspace key or a person's gra
 send, so Send mail on allows one, and Tico's own markers on the thread (`hub/drafted`, `hub/handled/<bot>`) go with the
 draft or send they record. With Send mail off no bot sends mail, whatever
 its own sending policy says (and no approval lifts it), and an automation's send becomes a draft. With it on, each
-bot's sending policy decides (Settings > Bots > <bot> > Email sending; see [Turning sending on](#turning-sending-on)).
+bot's sending policy decides (Settings > Agents > <bot> > Email sending; see [Turning sending on](#turning-sending-on)).
 These settings apply to everyone who acts through Tico: bots, automations, calendar bookings, people and the
 Assistant. An admin who wants Tico to send turns Send mail on. The server checks them, and the caller's level, on
 every call; an automation's mail action is checked against the automation owner's level. Change calendar needs
@@ -544,9 +531,9 @@ To change the key later, click **Replace key**. **Disconnect** stops Tico readin
    1. Enter the Google Cloud project ID (a project under your Google organization, for the Internal audience), then turn on the **Gmail API** and the **Google Calendar API** in it. Without them, Google's calls fail.
    2. Open **Auth overview** and fill in the app name, support email and audience.
    3. Open **Create a client**, choose Web application, and add the redirect URI that Tico shows.
-   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them in Library > Tools > Email, ⋯ > **Google OAuth app** (it shows the redirect URI to add), then click **Save**.
+   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them in Library > Apps > More > Email settings, ⋯ > **Google OAuth app** (it shows the redirect URI to add), then click **Save**.
 2. **Connect your account**: **Connect Google** for your own mailbox.
-3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Library > Tools > Email to send them yourself; Tico sends nothing. Each person connects their own mailbox.
+3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Library > Apps > More > Email settings to send them yourself; Tico sends nothing. Each person connects their own mailbox.
 
 Choose the audience in step 1:
 - **Internal**: only accounts in your domain. Gmail needs no Google verification. It needs a project in your organization.
@@ -566,7 +553,7 @@ This is what lets a team sign in on one domain and keep its Google Workspace on 
 `ana@acme.example` and that is the mailbox that the server watches and reads. Its calendar uses the same address.
 
 If the key cannot act for a mailbox's domain (Google answers `unauthorized_client`: no domain-wide delegation there), the server's
-mail watch keeps where it got to, records the reason on that mailbox (`check_error`, shown on Tools > the mailbox) and tries
+mail watch keeps where it got to, records the reason on that mailbox (`check_error`, shown on the mailbox's page in Library > Apps) and tries
 again 90 seconds later. Fix it by adding the delegation for that domain in the Google Workspace admin console, or by giving the
 message bot a mailbox on a domain the key covers. The mailbox clears on its own once a check succeeds.
 
@@ -579,9 +566,9 @@ the account that signed in and cannot reach anyone else in the Workspace.
 
 ![Google tab showing the demo’s unconnected Google account card](images/settings-stage1/settings-my-google-account.png)
 
-*Synthetic Acme example with Google not configured. Your personal Google connection is in Library > Tools > Email.*
+*Synthetic Acme example with Google not configured. Your personal Google connection is in Library > Apps > More > Email settings.*
 
-1. In Tico, the person opens **Library > Tools > Email** and chooses **Connect Google**. Tico names the mailbox it will connect:
+1. In Tico, the person opens **Library > Apps > More > Email settings** and chooses **Connect Google**. Tico names the mailbox it will connect:
    the one their message bot manages.
 2. Google asks them to sign in as that mailbox and to allow Tico to read their mail and calendar. With Tico's shared app,
    nothing that writes or sends is asked for. With the company's own Google app, see below.
@@ -599,7 +586,7 @@ read-only grant cannot do those at Google, so Tico refuses them before calling G
 read-only at Google"). Sending stays off ([Turning sending on](#turning-sending-on)). Tico never asks Google for more on
 its own.
 
-**With the company's own Google app.** An admin can set the company's own Google app in Library > Tools > Email (its OAuth client
+**With the company's own Google app.** An admin can set the company's own Google app in Library > Apps > More > Email settings (its OAuth client
 ID and secret, with the redirect address Settings shows). Then Connect Google also asks Google for `gmail.modify`, which
 labels, archives and drafts mail, and for `calendar.events`, which adds calendar events. Google shows them on the same
 consent screen, and the grant keeps only what Google gave. A person whose grant is read only is offered the upgrade in
@@ -616,9 +603,9 @@ A canceled consent reads as "not approved", and a problem with Tico's own Google
 
 Reconnect and revoke:
 - If the person removes Tico at myaccount.google.com/permissions, changes their password, or the admin blocks the app
-  later, the next check fails and Settings > General > Health > Details says to reconnect (or names the admin policy). Tico never falls back
+  later, the next check fails and Settings > Status > Health > Details says to reconnect (or names the admin policy). Tico never falls back
   to a service account for that mailbox. **Connect Google** again replaces the grant.
-- **Disconnect** in Library > Tools > Email deletes the grant from the server at once and revokes it at Google. If
+- **Disconnect** in Library > Apps > More > Email settings deletes the grant from the server at once and revokes it at Google. If
   Google cannot be reached, Settings says so and points to myaccount.google.com/permissions to remove Tico there.
 - Grants used to be kept on a computer. Since they moved to the server, each such connection shows **Connect Google
   again** once; the copy left on the computer is no longer used.
@@ -626,7 +613,7 @@ Reconnect and revoke:
 Where the grant is kept: in the server's database, sealed with its credential key (`google_connects.grant_sealed`) under
 a context that names the person, the connect and the mailbox, so a sealed grant copied to another row, or kept
 after the person's mailbox changed, opens nowhere. Connecting another mailbox ends the old grant and revokes it. No token or
-refresh token reaches a response, a log, an event or `tico sql` (the table is closed to it). Every Gmail and Calendar
+refresh token reaches a response, a log, an event or internal guarded views (the table is closed to them). Every Gmail and Calendar
 call on the server takes its token from one place (`backend/google_tokens.py`), which picks the person's grant over
 the Workspace key. No token leaves the server: bots and people act through its routes.
 
@@ -655,7 +642,7 @@ or disconnected is not kept, and the grant connected before stays until a new co
 mailbox goes out from the server's own send queue, as Whole Workspace mail does.
 
 Grants still end for Google's other reasons: the person removes the app or changes their password, six months without
-use, a newer grant past Google's per-account limit, or an admin's policy. Settings > General > Health > Details then says to reconnect.
+use, a newer grant past Google's per-account limit, or an admin's policy. Settings > Status > Health > Details then says to reconnect.
 
 Neither way of supplying the app gets past a Workspace's own controls. An administrator who blocks third-party apps, or
 who marks Gmail or Calendar as restricted, blocks an unverified or untrusted app; Tico names that block as the admin's.
@@ -666,7 +653,7 @@ that blocks apps usually blocks IMAP as well.
 
 ### Where the key lives
 
-The key can act as any mailbox in the team, so bots must not be able to read it. A key set in Library > Tools > Email
+The key can act as any mailbox in the team, so bots must not be able to read it. A key set in Library > Apps > More > Email settings
 is sealed on the Tico server, and so is each person's grant. No computer gets either, or a token from them: bots and
 people act through the server's routes at their own level.
 
@@ -694,40 +681,50 @@ Use these instead of the Settings steps above when you make the Google key yours
 
 1. Create the Google service account with domain-wide delegation once, and download its JSON key.
    Without delegation, each person connects their own account instead ([Connect your Google account](#connect-your-google-account)).
-2. In Library > Tools > Email > Whole Workspace, choose **Or upload a key file**. The server seals the key; no
+2. In Library > Apps > More > Email settings > Whole Workspace, choose **Or upload a key file**. The server seals the key; no
    computer gets it ([Where the key lives](#where-the-key-lives)).
 3. Authorize its client ID and the scopes Tico shows in Google Admin, then click **Check**.
 
 **Tico's Google app on a server you run**
 
-The server's operator can set Tico's OAuth client in its environment, `TICO_GOOGLE_OAUTH_CLIENT_ID` and `TICO_GOOGLE_OAUTH_CLIENT_SECRET`, as a Web application client whose redirect URI is `<TICO_PUBLIC_URL>/api/v2/mail/google/callback`. Library > Tools > Email can set the same client under **One account at a time**. When the environment sets it, the card says Set on the server and can't change it. Until one of them is set, Connect Google isn't set up on this server. A self-hosted team may use its own client the same way.
+The server's operator can set Tico's OAuth client in its environment, `TICO_GOOGLE_OAUTH_CLIENT_ID` and `TICO_GOOGLE_OAUTH_CLIENT_SECRET`, as a Web application client whose redirect URI is `<TICO_PUBLIC_URL>/api/v2/mail/google/callback`. Library > Apps > More > Email settings can set the same client under **One account at a time**. When the environment sets it, the card says Set on the server and can't change it. Until one of them is set, Connect Google isn't set up on this server. A self-hosted team may use its own client the same way.
 
 ## Turning sending on
 
 Every email Tico sends goes through one server policy and a persisted queue: bot sends, automation replies and
-forwards, sends a person OK'd, calendar invitations, and the Assistant acting for a person. Configure it in **Settings >
-Inboxes > Settings > Email > Sending**. An inbox's own page shows its policy, bot overrides, **Waiting to send** with
+forwards, sends a person OK'd, calendar invitations, and the Assistant acting for a person. Configure it in **Library >
+Apps > More > Email settings**. An inbox's own page shows its policy, bot overrides, **Waiting to send** with
 Cancel, and the send audit.
 
-New senders start at **Ask first**, **Replies only**. **On their own** is an explicit opt-in at company, inbox or bot
-level; the effective rule names the level that set it. Replies only keeps new messages behind a per-message OK.
-**Never** at company, inbox or bot level blocks every send, including sends already OK'd. A bot override cannot
-relax company recipient restrictions, message type, approver requirements, always-ask rules, caps, pacing or the undo window. Recipient and approver rules at different levels intersect; the explicit Ask first → On their own opt-in is the exception. Only a person acting as themselves changes sending
-policy: company admins, an inbox's person/admin, or a bot's manager for that bot. Agent Ops and the Assistant cannot
-change these settings for them.
+New senders start at **Ask first**, **Replies only**. For each setting, an explicit bot value overrides the inbox
+value, which overrides the company value. Clearing an override restores inheritance. The effective rule shows
+which level set each value. **Never** blocks sends, including ones already OK'd, if any applicable level sets it.
+The company daily cap applies to all company sends. The inbox daily cap comes from the inbox or company, and
+applies to all sends from that inbox. Company admins acting as themselves can edit sending policy for scopes
+they manage. Bot managers can still turn off sending without approval.
 
-The default always-ask rules cover a new correspondent, attachments, more than ten recipients, and legal or money
-matters. Inline and unnamed non-body MIME parts count as files. Decide reads all plain-text and sanitized HTML body representations; unavailable, incomplete or over-limit classification also asks a person, even when the legal/money prompt is off. Named primary bodies and alternative representations are classified. Non-primary inline text files also stay hashed, downloadable attachments and trigger attachment review; their text is classified too. Unsupported body alternatives or primary bodies, including named text/enriched, always need review without a new parser, even when attachment prompts are off. CSS-dependent, conditional or unsupported HTML needs review; its full frozen source is shown as inert text. This is triage, not a
-security boundary. Read/write grants, Never, sender identity, content-bound OKs and caps remain deterministic.
+The default always-ask rules cover a new correspondent, attachments, more than ten recipients, any outside Cc,
+and legal or money matters. Inline and unnamed non-body MIME parts count as files. The classifier reads plain text and
+extracts text and links from ordinary HTML, including styled signatures. Unsupported or rendering-dependent
+content is shown as inert source. Unavailable, incomplete or over-limit classification asks for approval
+when the legal and money check is enabled. The second reviewer follows its own setting and asks for
+approval if enabled and it cannot give a verdict.
 Who can OK is configurable: bot managers (the default), inbox admins, or named people. An OK is bound to the content,
 subject, recipients and files. The ask shows an authorized frozen body preview and links to the exact attachment bytes
 before the OK is enabled, and the OK must be the person's own click. Changing content requires another send and OK.
 
-Allowed emails wait in SQLite for the company's undo window (two minutes by default). The server rechecks access,
+Allowed emails wait in SQLite for the effective undo window (two minutes by default). The server rechecks access,
 policy, who can OK, aggregate daily caps and pacing before dispatch. Retained daily limits count the union of verified Sent history and queue attempts, de-duplicating their provider message ids. Cancel works until dispatch; delivered
 mail cannot be recalled. Pending sends recover across server restarts. An uncertain provider result is
-**Unknown**, counted against caps and never automatically retried. An expired claim with no issued permit returns to Pending with a new fenced lease. Active, Sent and Unknown content and recipients deduplicate, including across MIME boundary and Message-ID changes. Retrying the same `operation_id` or HTTP idempotency key returns the same operation; a new intent may resend after a definite cancellation, block, failure or decline. Reply identity comes from MIME headers matched to the mailbox's Gmail history, so omitting caller metadata cannot bypass automatic-reply, bounce or repeated-reply guards. Delivery-status reports suppress previously attempted recipients; an inbox admin can
-inspect and remove a suppression through the API.
+**Unknown**, counted against caps and never automatically retried. An expired claim with no permit returns
+to Pending with a new lease. Retrying the same `operation_id` or HTTP idempotency key returns the original
+operation. A new intent can repeat an identical delivered reply after ten minutes, and distinct follow-ups
+can go through on the same thread. The duplicate check compares MIME content and recipients within a thread.
+Changing reply headers leaves that match intact. Pending and uncertain replies still prevent copies, and the
+queue checks again before dispatch.
+Tico identifies replies from MIME headers and Gmail history. Replies to automated or bulk messages need
+approval. Replies to bounce senders are blocked, and delivery-status reports suppress previously attempted
+recipients. An inbox admin can inspect and remove a suppression through the API.
 
 ```bash
 tico email policy                                    # company policy
@@ -765,10 +762,9 @@ carries `questions/mail-triage.json` in its own repository, so its decision ques
 
 **The decision model.** A Message automation's decide step and the spam and injection check (`tico classify`) ask the
 server's decision model. It asks the Tico AI Gateway first, with the gateway key in the server's `.env`
-(`TICO_GATEWAY_KEY`); then your own `TYPESAFE_API_KEY`, if you set one (it is optional); then one of the team's model keys
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`). `compose.yaml` hands them
-to the server. A provider that fails hands the question to the next, and without any of them the check answers
-"unchecked" and the bot works the mail as it always did.
+(`TICO_GATEWAY_KEY`); then your own `TYPESAFE_API_KEY`, if you set one (it is optional). With neither, it asks your own
+model (`TICO_DECIDE_PROVIDER` or `TICO_DECIDE_BASE_URL`, [configuration.md](configuration.md)). Without any of them, or
+when they fail, the check answers "unchecked" and the bot works the mail as it always did.
 
 ## Unsubscribe before model triage
 

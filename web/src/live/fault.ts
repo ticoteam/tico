@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { ApiError } from '@/api/client';
-import { queryClient } from '@/data/query-client';
+import { invalidateOnScreen, tabHidden } from '@/data/onScreen';
 import { passing } from '@/data/readFault';
 import { liveStatus, onLiveAgain } from './stream';
 
@@ -20,6 +20,7 @@ export function faultReason(err: unknown): string {
   if (err.status === 503 && err.code === 'starting') return 'server restarting';
   if (err.status === 503 && err.code === 'busy') return 'server busy';
   if (err.status >= 500) return 'server error';
+  if (err.status === 429) return 'too many requests';
   if (err.status === 401) return 'signed out';
   if (err.status === 403) return 'no access';
   if (err.status === 404) return 'not found';
@@ -45,9 +46,12 @@ function whenItMayPass(fn: () => void): () => void {
  * returns the stop.
  */
 export function readAgainFailed(): () => void {
-  return whenItMayPass(
-    () => void queryClient.refetchQueries({ type: 'active', predicate: (q) => q.state.status === 'error' && passing(q.state.error) }, { cancelRefetch: false }),
-  );
+  return whenItMayPass(() => {
+    invalidateOnScreen(
+      { type: 'active', predicate: (q) => q.state.status === 'error' && passing(q.state.error) },
+      { cancelRefetch: false },
+    );
+  });
 }
 
 /** A read that failed: its error, and how to read it again (a query's own result fits). */
@@ -75,6 +79,7 @@ export function useReadFault(what: string, failed: readonly FailedRead[], ok: bo
   useEffect(() => {
     if (!auto) return;
     return whenItMayPass(() => {
+      if (tabHidden()) return;
       for (const r of reads.current) if (passing(r.error)) void r.refetch({ cancelRefetch: false });
     });
   }, [auto]);

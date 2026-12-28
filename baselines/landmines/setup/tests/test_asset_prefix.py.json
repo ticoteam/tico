@@ -1,0 +1,5 @@
+{
+  "setup/tests/test_asset_prefix.py": {
+    "or-assert": 1
+  }
+}

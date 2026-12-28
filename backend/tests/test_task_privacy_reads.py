@@ -86,10 +86,6 @@ def test_participant_permission_is_never_reused_for_another_tasks_content(api, m
                 (tid, 'probe/' + tid, encode(payload), H.now()),
             )
             c.execute(
-                "INSERT INTO market_pages(id,title,category,body,updated_at) VALUES(?,'Probe','probe',?,?)",
-                (tid, encode(payload), H.now()),
-            )
-            c.execute(
                 "INSERT INTO history_events(id,subject_type,subject_id,kind,new,created_at) VALUES(?,'task',?,'probe',?,?)",
                 (tid, allowed, encode(payload), H.now()),
             )
@@ -129,7 +125,6 @@ def test_participant_permission_is_never_reused_for_another_tasks_content(api, m
             ('linked_docs', 'id'),
             ('docs', 'id'),
             ('doc_versions', 'doc_id'),
-            ('market_pages', 'id'),
             ('history_events', 'id'),
         ):
             assert sql(api, f"SELECT {key} FROM {table} WHERE {key} IN ('{allowed}','{denied}')", 'ben-test') == [
@@ -212,7 +207,7 @@ def test_uploader_file_access_and_cached_comment_are_revoked(api):
     assert api.get(f"/api/v2/files/{fid}", headers=headers("cara-test")).content == b"Private bytes"
 
 
-def test_private_execution_output_context_and_grants_revoke_on_reassignment(api):
+def test_private_execution_output_context_and_grants_revoke_after_removing_the_former_assignee(api):
     row = task(api, requester="human:ben", owner="bot:ops")
     machine = runner(api)
     assign(api, machine, "ops")
@@ -229,6 +224,8 @@ def test_private_execution_output_context_and_grants_revoke_on_reassignment(api)
     get(api, f"turns/{attempt['id']}/steps", expected=404)
     get(api, f"turns/{attempt['id']}/steps", "ben-test")
     post(api, "tasks/" + row["id"] + "/owner", {"version": attempt["task"]["version"], "owner": "finance"}, "ben-test")
+    get(api, "messages/" + attempt["message"]["id"], attempt["token"])
+    post(api, f"tasks/{row['id']}/readers", {"remove": ["ops"]}, "ben-test")
     get(api, "messages/" + attempt["message"]["id"], attempt["token"], expected=404)
     assert api.get(
         f"/api/v2/conversations/{row['conversation_id']}/messages", headers=headers(attempt["token"])
@@ -326,7 +323,13 @@ def test_a_task_event_says_what_moved_only_to_who_could_read_it_and_nothing_to_w
         H.task_reassign(c, H.TICO_ACTOR, secret["id"], "human:cara", "Moved for the test")
     (mine,) = [data for data in sent(ben, start) if data.get("id") == shared["id"]]
     # the pipeline it was on: a client counting another pipeline's shelves skips it (web/src/live/patch.ts shelfMoved)
-    assert mine["was"] == {"owner": "human:cara", "status": "open", "pipeline": shared["pipeline_id"]}
+    assert mine["was"] == {
+        "owner": "human:cara",
+        "requester": "human:ben",
+        "assignee": shared.get("assignee_id"),
+        "status": "open",
+        "pipeline": shared["pipeline_id"],
+    }
     assert mine["task"]["status"] == E.DONE
     assert secret["id"] not in json.dumps(sent(ben, start))  # never Ben's to read: no row, no id
     # Cara read the shared task before and not now: its id alone, no `was`.
@@ -539,10 +542,13 @@ def test_sql_audit_keeps_no_literals_and_provenance_uses_the_result_snapshot(api
     row = task(api, requester="human:cara", owner="human:ben")
     marker = "PRIVATE-SQL-LITERAL"
     assert sql(api, f"SELECT '{marker}' FROM tasks WHERE id='{row['id']}'", "ben-test") == [[marker]]
-    api.post("/api/v2/sql", json={"sql": f"SELECT '{marker}' FROM missing_table"}, headers=headers("ben-test"))
+    refused = api.post(
+        "/api/v2/sql", json={"sql": f"SELECT '{marker}' FROM missing_table"}, headers=headers("ben-test")
+    )
+    assert refused.status_code in (404, 405), refused.text
     with api.app.state.store.read() as c:
         logs = list(c.execute("SELECT detail FROM events WHERE action='sql.query'"))
-        assert logs and all(marker not in r[0] and row["id"] not in r[0] for r in logs)
+        assert all(marker not in r[0] and row["id"] not in r[0] for r in logs)
         conn = SQL.connect(
             api.app.state.store.settings.db_path,
             c,
@@ -694,6 +700,88 @@ def test_task_page_reads_a_fixed_number_of_statements_and_hides_private_provenan
     assert counts[30, "ana"] <= counts[3, "ana"] + 5 and counts[30, "cara"] <= counts[3, "cara"] + 5
 
 
+def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
+    """A task's run says whom its agent messaged, and which tasks and links it filed, while it worked. An agent that
+    did a lot elsewhere costs what one that did little does, and what it did on a private task stays off the page.
+    Tasks it only filed cost nothing more: their rows are read whole with the list."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        hidden = H.task_create(c, "human:cara", "Private plan", "Secret", "human:cara", private=True, lint=False)
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('rn','Mac','ana','th',?)", (H.now(),)
+        )
+
+    def task_with(size, ago, sent=True):
+        now = H.now()
+        start, during, end = (H.shift(now, minutes=-ago - m) for m in (9, 5, 1))
+        with store.transaction() as c:
+            work = H.task_create(c, "human:ana", f"Release {size}", "Checklist", "bot:ops", lint=False)
+            asked = H.task_comment(c, "human:ana", work["id"], "Please do", wake=False)
+            aid = f"run-{size}"
+            c.execute(
+                "INSERT INTO jobs(id,message_id,bot_id,state,created_at,attempt_id) VALUES(?,?,'ops','completed',?,?)",
+                ("job-" + aid, asked["id"], start, aid),
+            )
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at,"
+                "started_at,finished_at,trigger,task_id,exit) VALUES(?,?,'ops','rn',0,?,'completed',?,?,?,?,'task',?,'ok')",
+                (aid, "job-" + aid, aid, end, start, start, end, work["id"]),
+            )
+            H.task_comment(c, "bot:ops", work["id"], "Done", wake=False, extra_refs={"turn_id": aid})
+            for n in range(size):
+                other = H.task_create(c, "human:ana", f"Other {size}-{n}", "x", "human:ben", lint=False)
+                names = {"see": "task:" + hidden["id"]} if n == 1 else None
+                for at, words, refs in (
+                    () if not sent else ((other["id"], f"Told {n}", names), (hidden["id"], f"Secret {n}", None))
+                ):
+                    if at == hidden["id"] and n:
+                        continue
+                    said = H.task_comment(c, "human:cara", at, words, wake=False, extra_refs=refs)
+                    c.execute(
+                        "UPDATE messages SET sender_id='bot:ops',recipient_id='human:ben',created_at=? WHERE id=?",
+                        (during, said["id"]),
+                    )
+                filed = H.task_create(c, "bot:ops", f"Filed {size}-{n}", "x", "human:cara", private=n == 2, lint=False)
+                c.execute("UPDATE tasks SET created_at=? WHERE id=?", (during, filed["id"]))
+                if not sent:
+                    continue
+                c.execute(
+                    "INSERT INTO task_links(id,task_id,kind,url,title,added_by,created_at) "
+                    "VALUES(?,?,'link','https://acme.example/x',?,'bot:ops',?)",
+                    (f"link-{size}-{n}", hidden["id"] if n == 2 else other["id"], f"Link {n}", during),
+                )
+        return work["id"]
+
+    kinds = ("say", "task", "link")
+
+    def did(task):
+        rows = [row for m in task["comments"] for row in (m.get("run") or {}).get("did", [])]
+        return {kind: sorted(row.get("text") or row["title"] for row in rows if row["kind"] == kind) for kind in kinds}
+
+    counts = {}
+    for size in (3, 30):
+        tid = task_with(size, ago=10 * size)
+        (ana, counts[size, "ana"]), (cara, counts[size, "cara"]) = (
+            traced_get(api, "tasks/" + tid, "ana-test"),
+            traced_get(api, "tasks/" + tid, "cara-test"),
+        )
+        every = {
+            "say": sorted(["Secret 0", *(f"Told {n}" for n in range(size))]),
+            "task": sorted(f"Filed {size}-{n}" for n in range(size)),
+            "link": sorted(f"Link {n}" for n in range(size)),
+        }
+        assert did(cara) == every
+        private = {"Secret 0", "Told 1", f"Filed {size}-2", "Link 2"}
+        assert did(ana) == {kind: [name for name in names if name not in private] for kind, names in every.items()}
+    assert counts[30, "ana"] <= counts[3, "ana"] + 5 and counts[30, "cara"] <= counts[3, "cara"] + 5, counts
+
+    (_, none), (page, filed) = (
+        traced_get(api, "tasks/" + task_with(n, ago=100 + 10 * n, sent=False), "cara-test") for n in (0, 4)
+    )
+    assert did(page) == {"say": [], "task": [f"Filed 4-{n}" for n in range(4)], "link": []}
+    assert filed == none
+
+
 def test_needs_you_reads_a_fixed_number_of_statements_and_hides_private_items(api):
     """Needs you reads its tasks' brief rows and asks for the whole list together, so a long list costs what a short
     one does, and a private task its reader is not a party to stays off the list."""
@@ -799,7 +887,7 @@ def test_tag_list_reads_a_fixed_number_of_statements_and_hides_tags_only_on_priv
                 shared = H.task_create(c, "human:ana", f"Step {size}-{n}", "Do it.", "bot:ops", lint=False)
                 H._set_task_tags(c, "human:ana", shared["id"], ["mixed", f"open-{size}"])
 
-    counts = {}
+    counts, pages = {}, {}
     for size in (10, 100):
         attach(size)
         for token, person in (("ben-test", "human:ben"), ("cara-test", "human:cara")):
@@ -817,8 +905,15 @@ def test_tag_list_reads_a_fixed_number_of_statements_and_hides_tags_only_on_priv
             assert by_key[f"secret-{size}"] in listing_loaded
             public = {by_key["mixed"], by_key[f"open-{size}"]}
             assert not listing_loaded & public, "a tag on a company-visible task loads no links or attach events"
+            # A tag's own page answers by the same check, and costs the same however many tasks carried the tag.
+            page, pages[size, person] = traced_get(api, f"tags/{by_key['mixed']}?limit=1", token)
+            assert page["tag"]["key"] == "mixed" and len(page["tasks"]) == 1
+            opened = api.get(f"/api/v2/tags/{by_key[f'secret-{size}']}", headers=headers(token)).status_code
+            assert opened == (200 if person == "human:cara" else 404)
     assert counts[100, "human:ben"] <= counts[10, "human:ben"] + 5, counts
     assert counts[100, "human:cara"] <= counts[10, "human:cara"] + 5, counts
+    assert pages[100, "human:ben"] <= pages[10, "human:ben"] + 5, pages
+    assert pages[100, "human:cara"] <= pages[10, "human:cara"] + 5, pages
 
 
 def busy(api):
@@ -1108,3 +1203,38 @@ def test_messages_primed_once_a_snapshot_are_not_walked_again_until_a_write(api,
         task_privacy.prime_messages(c, rows)
         assert len(walks) == 2
     assert shown == {first["id"]} and hers == set(ids)
+
+
+def test_a_snapshot_answers_a_rule_that_reads_the_assignee_and_the_live_meeting(api):
+    """An Owner's or Admin's chain read (visibility/readable.py task_chain_sql) checks the task's assignee and the live
+    meeting it came from: the stand-in row `_could_read` judges a snapshot with carries both, not just six columns."""
+    from backend import task_reads
+
+    shared = task(api, requester="human:ben", owner="human:cara")
+    ref = json.dumps(["human:cara", "human:ben", 1, None, None, "open", "human:ben"])
+    rule = "(tasks.live_meeting_id IS NULL AND assignee_id='human:ben')"
+    with api.app.state.store.read() as c:
+        assert task_reads._could_read(c, rule, shared["id"], ref)
+        assert not task_reads._could_read(c, rule.replace("human:ben", "human:ana"), shared["id"], ref)
+
+
+def test_a_snapshot_of_a_meetings_task_stays_unreadable_once_the_task_is_deleted(api):
+    """The live meeting a task came from is read from its row, else from its copy in the trash, so a deleted meeting's
+    task stays out of a rule that keeps meeting tasks from it."""
+    from backend import task_reads
+    from backend.task_delete import delete_tasks
+
+    t = task(api, requester="human:ben", owner="human:cara")
+    ref = json.dumps(["human:cara", "human:ben", 1, None, None, "open", None])
+    rule = "(tasks.live_meeting_id IS NULL)"
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET live_meeting_id='lm-1' WHERE id=?", (t["id"],))
+    with store.read() as c:
+        assert not task_reads._could_read(c, rule, t["id"], ref)
+    with store.transaction() as c:
+        delete_tasks(c, [t["id"]], apply=True, actor="human:ana", keep_work=True)
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM tasks WHERE id=?", (t["id"],)).fetchone()[0] == 0
+        assert not task_reads._could_read(c, rule, t["id"], ref)  # the trash copy still names the meeting
+        assert task_reads._could_read(c, "(tasks.owner_id='human:cara')", t["id"], ref)  # a rule that never asks

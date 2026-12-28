@@ -1142,3 +1142,25 @@ def test_another_apps_request_does_not_take_a_pending_automation_wakeup(api, tmp
         assert run_row(api, rid)["status"] == "queued"
         get(api, "config")
         assert run_row(api, rid)["status"] == "ok"
+
+
+def test_sustained_hold_resumes_after_an_hour_and_excess_runs_wait_queued(api):
+    aid = webhook_auto(api)
+    store = api.app.state.store
+    start = datetime(2030, 1, 1, 9, 0, 5, tzinfo=timezone.utc)
+    slow_drain(api, aid, start=start)
+    with store.read() as c:
+        since = H.parse_ts(automations.hold_of(c, aid)["since"])
+    with time_machine.travel(since + timedelta(minutes=59), tick=False):
+        automations.tick(store, drain=False)
+        assert hub(api).claim() is None
+    with time_machine.travel(since + timedelta(hours=1), tick=False):
+        automations.tick(store, drain=False)
+        assert statuses(api, aid) == {"queued": 128}
+        claimed = [hub(api).claim() for _ in range(automations.MAX_IN_FLIGHT)]
+        assert all(claimed)
+        assert hub(api).claim() is None
+        assert statuses(api, aid) == {"running": automations.MAX_IN_FLIGHT, "queued": 128 - automations.MAX_IN_FLIGHT}
+        assert [t["status"] for t in hold_tasks(api)] == ["closed"]
+        hub(api).go(claimed[0])
+        assert hub(api).claim()

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import Request
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.responses import Response
 
 from . import api_routing
@@ -23,8 +24,8 @@ HEAD = (
     '<link rel="icon" href="/assets/tico/tico-mark.svg" type="image/svg+xml">'
     '<link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">'
     '<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">'
-    '<meta name="theme-color" content="#131413" media="(prefers-color-scheme: dark)">'
-    '<meta name="theme-color" content="#fbfbf8" media="(prefers-color-scheme: light)">'
+    '<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">'
+    '<meta name="theme-color" content="#e9e9e9" media="(prefers-color-scheme: light)">'
 )
 
 # The two root paths, as a file of backend/assets and its media type.
@@ -61,13 +62,12 @@ def read(rel: str) -> bytes | None:
         return None
 
 
-def harden(response: Response) -> Response:
-    """A brand file's response with its own headers: a file that is there is cached for a day, and nothing is served as
-    a script document."""
+def harden(headers: MutableHeaders, status_code: int) -> None:
+    """A brand file's response headers, its own: a file that is there is cached for a day, and nothing is served as a
+    script document."""
     for name, value in HEADERS.items():
-        if name != "Cache-Control" or response.status_code == 200:
-            response.headers[name] = value
-    return response
+        if name != "Cache-Control" or status_code == 200:
+            headers[name] = value
 
 
 def reply(data: bytes, media_type: str, cache: str = CACHE) -> Response:

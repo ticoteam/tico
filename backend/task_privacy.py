@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from .store import H, Problem
 from . import read_cache
-from .live_privacy import ATTEMPT_MESSAGES_SQL
+from .live_privacy import attempt_messages
 from .live_privacy import sources as meeting_sources
 
 if TYPE_CHECKING:
@@ -109,10 +109,13 @@ def task_readable(c, who, row):
 
 
 def reference_strings(value):
-    return {
-        value[5:] if value.startswith("task:") else value,
-        *re.findall(r"(?:#/task/|/tasks/)([a-zA-Z0-9_-]+)", value),
-    }
+    """The task ids `value` could name: those in its task links, and the whole string (after `task:`) unless it is prose
+    or an address, which is no id: a message's body is not looked up as one."""
+    names = set(re.findall(r"(?:#/task/|/tasks/)([a-zA-Z0-9_-]+)", value))
+    raw = value[5:] if value.startswith("task:") else value
+    if len(raw) <= 256 and raw.split() == [raw] and not raw.startswith(("http://", "https://")):
+        names.add(raw)
+    return names
 
 
 def _candidates(value, out):
@@ -134,17 +137,25 @@ def _candidates(value, out):
 def _task_rows(c, ids):
     """{id: the parties row of that task, or None when no task has that id}, each id read at most once per snapshot.
     A task page checks every comment, event and run against the same few tasks; reading them per row was thousands
-    of queries on a long task. The rows live in read_cache, so any write in the snapshot discards them."""
+    of queries on a long task. The rows live in read_cache, so any write in the snapshot discards them. A whole task
+    row this snapshot read already (H.prime_tasks, H.task_untagged) has these columns, so it answers with no query."""
     snapshot(c)
     values = read_cache.cache(c)
     known = values.setdefault(("task_privacy_rows",), {}) if values is not None else {}
     missing = sorted({tid for tid in ids if tid not in known})
+    if values is not None:
+        for tid in missing:
+            for key in (("one", H.TASK_SQL, (tid,)), ("one", H.TASK_ROW_SQL, (tid,))):
+                if key in values:
+                    known[tid] = values[key]  # None: no task has that id
+                    break
+        missing = [tid for tid in missing if tid not in known]
     for start in range(0, len(missing), 500):
         chunk = missing[start : start + 500]
         found = {
             row[0]: row
             for row in c.execute(
-                "SELECT id,private,owner_id,requester_id,assignee_id,readers FROM tasks WHERE id IN (%s)"
+                "SELECT id,private,owner_id,requester_id,assignee_id,readers,live_meeting_id FROM tasks WHERE id IN (%s)"
                 % ",".join("?" * len(chunk)),
                 chunk,
             )
@@ -175,16 +186,17 @@ def references(c, value):
     return {tid for tid, row in _task_rows(c, names).items() if row is not None}
 
 
-def prime_references(c, values):
+def prime_references(c, values, tasks=()):
     """Look up every task id the given payloads could name in one pass, so the per-row checks that follow
-    (content_readable, message_readable) read them from this snapshot instead of one query each."""
+    (content_readable, message_readable) read them from this snapshot instead of one query each. `tasks`: ids the
+    caller knows already, read with them."""
     from .files import prime_page_references
 
     values = list(values)
-    names = set()
+    names = set(tasks)
     for value in values:
         _candidates(value, names)
-    names.discard("")
+    names -= {None, ""}
     _task_rows(c, names)
     prime_page_references(c, values)  # and the pages they name (files.page_ref_denials)
 
@@ -290,19 +302,20 @@ def attempt_tasks(c, aid, memo=None):
     snapshot(c)
     from . import provenance_clock
 
-    return read_cache.value(
-        c,
-        ("attempt_tasks", aid),
-        lambda: provenance_clock.cached(c, ("attempt_tasks", aid), lambda: _attempt_tasks(c, aid)),
+    # A set of ids: the caller's own copy is a new set, which costs a small part of value's deep copy.
+    return set(
+        read_cache.value(
+            c,
+            ("attempt_tasks", aid),
+            lambda: provenance_clock.cached(c, ("attempt_tasks", aid), lambda: _attempt_tasks(c, aid)),
+            shared=True,
+        )
     )
 
 
 def _attempt_tasks(c, aid):
     ids = set()
-    rows = c.execute(
-        ATTEMPT_MESSAGES_SQL,
-        (aid, aid),
-    ).fetchall()
+    rows = attempt_messages(c, aid)
     _prime_inputs(c, rows)
     for row in rows:
         ids.update(message_tasks(c, row, include_run=False, current=True))
@@ -333,13 +346,16 @@ def carried_tasks(c, aid):
     """The tasks a run carries the text of: attempt_tasks without the ids an assignment notice names only in its
     `reconcile` list (the requester's other open tasks with this bot: id, title and status, never their bodies)."""
     snapshot(c)
+    from . import provenance_clock
+
+    return provenance_clock.cached(c, ("carried_tasks", aid), lambda: _carried_tasks(c, aid))
+
+
+def _carried_tasks(c, aid):
     ids = set()
-    rows = c.execute(
-        ATTEMPT_MESSAGES_SQL,
-        (aid, aid),
-    ).fetchall()
+    rows = attempt_messages(c, aid)
+    _prime_inputs(c, rows)  # prime_attempts leaves them unread for a run whose own provenance is shared already
     for row in rows:
-        row = dict(row)
         refs = H._json(row.get("refs"), {}) or {}
         if isinstance(refs, dict) and "reconcile" in refs:
             refs = {key: value for key, value in refs.items() if key != "reconcile"}
@@ -353,10 +369,33 @@ def carried_tasks(c, aid):
     return ids
 
 
+def _prime_shared_attempts(c, values, meetings, aids):
+    """Prime those of `aids` whose tasks, meetings and pages are all shared at this count (provenance_clock.peek, so
+    never past a writer's own changes), with the task rows and pages their checks read. Returns the other runs."""
+    from . import provenance_clock
+    from .files import prime_page_references
+
+    cold, tasks, pages = [], set(), []
+    for aid in aids:
+        kinds = ("attempt_tasks", "meeting_attempt", "attempt_pages")
+        found = [provenance_clock.peek(c, (kind, aid)) for kind in kinds]
+        if any(hit is None for hit in found):
+            cold.append(aid)
+            continue
+        values[("attempt_tasks", aid)], meetings.primed[aid], texts = found
+        tasks.update(found[0])
+        pages += [json.loads(text) for text in texts if text != REFUSED]
+    _task_rows(c, tasks)
+    if pages:
+        prime_page_references(c, pages)
+    return cold
+
+
 def prime_attempts(c, aids):
     """Read the provenance of many runs in a fixed number of queries, for a page that then checks each run
     (a task's comments and runs). The results are the ones attempt_tasks and the meeting index would build one
-    run at a time, kept for this snapshot; a run that cannot be authorized is left for its own check to refuse."""
+    run at a time, kept for this snapshot; a run that cannot be authorized is left for its own check to refuse.
+    A run whose provenance other requests share already is taken from there."""
     snapshot(c)
     values = read_cache.cache(c)
     if values is None:
@@ -364,10 +403,9 @@ def prime_attempts(c, aids):
     from . import provenance_clock
 
     meetings = meeting_sources(c)
-    wanted = sorted(
-        {aid for aid in aids if isinstance(aid, str) and aid}
-        - {key[1] for key in values if isinstance(key, tuple) and key[:1] == ("attempt_tasks",)}
-    )
+    # Each run's key is looked up: a page primes many batches, and its cache holds tens of thousands of other keys.
+    wanted = sorted({aid for aid in aids if isinstance(aid, str) and aid and ("attempt_tasks", aid) not in values})
+    wanted = _prime_shared_attempts(c, values, meetings, wanted)
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
         marks = ",".join("?" * len(chunk))
@@ -417,6 +455,8 @@ def prime_attempts(c, aids):
             values[("attempt_tasks", aid)] = provenance_clock.cached(c, ("attempt_tasks", aid), lambda ids=ids: ids)
             tasks.update(ids)
         _task_rows(c, tasks)
+    if wanted:
+        prime_reply_chains(c, wanted)
 
 
 def _parent_ids(message, refs):
@@ -443,11 +483,13 @@ def prime_queued(c, messages):
     """Before a loop checks queued messages one at a time (a claim's candidates, a running turn's next inputs):
     `messages`, stored rows read in this snapshot, with what they reply to and answer, their rooms and meeting
     provenance, the tasks they are about and name, and the runs behind them, read together. Each message is still
-    checked on its own by the same rules; a write in the loop discards all of it (read_cache)."""
+    checked on its own by the same rules; a write in the loop discards all of it (read_cache). The tasks they are about
+    are read first, whole and without their tags (no check reads them), so the checks' party rows come from those."""
     snapshot(c)
     messages = [dict(m) for m in messages]
-    H.prime_message_rows(c, messages)
-    prime_messages(c, messages)
+    for m in messages:
+        m.pop("job_id", None)  # a running turn's inputs are read with their job (execution_inputs): no message column
+    H.prime_conversations(c, {m.get("conversation_id") for m in messages})
     about = set()
     for m in messages:
         refs = H._json(m.get("refs"), {}) or {}
@@ -457,7 +499,8 @@ def prime_queued(c, messages):
                 H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None,
             )
         )
-    H.prime_tasks(c, about)
+    H.prime_tasks(c, about, with_tags=False)
+    prime_messages(c, messages, stored=True)
 
 
 def prime_rooms(c, cids):
@@ -479,11 +522,12 @@ def prime_rooms(c, cids):
 _PRIMED_MESSAGES = ("task_privacy.prime_messages",)  # the messages whose provenance this snapshot has primed
 
 
-def prime_messages(c, messages):
+def prime_messages(c, messages, *, stored=False):
     """Before checking each of these stored messages: look up the tasks their refs name, the messages they reply to
     and answer, their rooms and meeting provenance, and the runs behind them together, so a long task's comments are
     not a few queries per comment. A message this snapshot primed already, as given or as another's ancestor, is
-    skipped: what it primed stays until a write drops it with the rest of the read cache."""
+    skipped: what it primed stays until a write drops it with the rest of the read cache. `stored`: they are whole
+    messages rows read in this snapshot (`rowid` beside them at most), so they are not read again."""
     values = read_cache.cache(c)
     done = values.setdefault(_PRIMED_MESSAGES, set()) if values is not None else set()
     messages = [m for m in map(dict, messages) if not m.get("id") or m["id"] not in done]
@@ -494,21 +538,31 @@ def prime_messages(c, messages):
     # given here as views: they are read as stored with the rest of their ancestry.
     parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs, strict=True)))
     # Views and joins may carry extra columns. Only rows fetched from messages seed its stored-row cache.
-    stored = H.prime_messages(c, parents | {m.get("id") for m in messages})
-    ancestry_rows = [dict(row) for row in H.prime_message_rows(c, stored.values())]
+    if stored:
+        own = {m["id"]: {k: v for k, v in m.items() if k != "rowid"} for m in messages if m.get("id")}
+        H._prime_message_lookups(c, list(own), own)
+    found = H.prime_messages(c, parents | {m.get("id") for m in messages})
+    ancestry_rows = [dict(row) for row in H.prime_message_rows(c, found.values())]
     ancestry = [H._json(row["refs"], {}) or {} for row in ancestry_rows]
     # A given message that is stored is among its ancestry rows as stored: its given copy is not parsed a second time.
-    given = [(m, r) for m, r in zip(messages, refs, strict=True) if m.get("id") not in stored]
+    given = [(m, r) for m, r in zip(messages, refs, strict=True) if m.get("id") not in found]
     messages, refs = [m for m, _ in given], [r for _, r in given]
     from .files import prime_page_references
 
     # The pages their words name too; their refs' are among them, so prime_references finds them looked up.
     prime_page_references(c, messages + ancestry_rows)
-    prime_references(c, refs + ancestry)
     rooms = {m.get("conversation_id") for m in messages + ancestry_rows}
     H.prime_conversations(c, rooms)
     if read_cache.cache(c) is not None:
         meeting_sources(c).prime_conversations(rooms)
+    about = {
+        H.message_task_id(
+            {**m, "refs": r}, H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None
+        )
+        for m, r in zip(messages + ancestry_rows, refs + ancestry, strict=True)
+        if isinstance(r, dict)
+    }
+    prime_references(c, refs + ancestry, about)
     runs = set()
     for ref in refs + ancestry:
         if not isinstance(ref, dict):
@@ -520,14 +574,6 @@ def prime_messages(c, messages):
         if isinstance(aid, str) and aid:
             runs.add(aid)
     prime_attempts(c, runs)
-    about = {
-        H.message_task_id(
-            {**m, "refs": r}, H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None
-        )
-        for m, r in zip(messages + ancestry_rows, refs + ancestry, strict=True)
-        if isinstance(r, dict)
-    }
-    _task_rows(c, about - {None, ""})
     done.update(m["id"] for m in messages + ancestry_rows if m.get("id"))  # once every read above is kept
 
 
@@ -858,11 +904,12 @@ def page(
                 return False
             if not readable(c, reader, tasks):
                 return False
-            if not page_message_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            refs = H._json(stored.get("refs"), {}) or {}
+            if not page_message_readable(c, reader, refs):
                 return False
             if not reply_pages_readable(c, reader, stored):
                 return False
-            if not run_pages_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            if not run_pages_readable(c, reader, refs):
                 return False
         except Problem:
             return False
@@ -871,7 +918,7 @@ def page(
         }
         from .files import readable_page_refs
 
-        message["refs"] = H._json(stored["refs"], {}) or {}
+        message["refs"] = refs
         message = readable_page_refs(c, auth, who, message, task_id=task_id)
         if max_bytes and len(visible) < limit:
             size += len(json.dumps(message, default=str).encode())
@@ -889,7 +936,7 @@ def page(
         """Prime this window, then apply the same visibility rules. A hidden message is still skipped."""
         if not window:
             return False
-        prime_messages(c, window)
+        prime_messages(c, window, stored=True)
         stop = False
         for stored in window:
             if consider(stored):
@@ -1196,12 +1243,17 @@ def attempt_readable(c, actor, aid, memo=None):
 def prime_attempt_messages(c, aids):
     """Read the job message and inputs of many runs in one query per 250, for the attempt_pages_readable checks that
     follow in this snapshot: the same rows and key prime_attempts keeps, without the rest of the runs' provenance, for
-    a page that checks many bot replies but reads no run's tasks (the Threads rail)."""
+    a page that checks many bot replies but reads no run's tasks (the Threads rail). A run whose pages are shared at
+    this count (_attempt_pages) needs no rows."""
     values = read_cache.cache(c)
     if values is None:
         return
+    from . import provenance_clock
+
     wanted = sorted(
-        {aid for aid in aids if isinstance(aid, str) and aid} - {k[1] for k in values if k[:1] == ("attempt_messages",)}
+        aid
+        for aid in {aid for aid in aids if isinstance(aid, str) and aid}
+        if ("attempt_messages", aid) not in values and not provenance_clock.known(c, ("attempt_pages", aid))
     )
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
@@ -1217,31 +1269,56 @@ def prime_attempt_messages(c, aids):
             values[("attempt_messages", aid)] = found[aid]
 
 
+# In _attempt_pages: a message or a reply chain of the run cannot be authorized, whoever reads it. No JSON text is empty.
+REFUSED = ""
+
+
+def _attempt_pages(c, aid):
+    """What a run's job message and inputs, and the messages they reply to, say of pages: each message's
+    PAGE_MESSAGE_KEYS values as JSON text, those that could name a page only, or REFUSED alone. Stored references and
+    never an answer about a reader, all from provenance_clock's sources, so runs share it while those are unchanged."""
+    # The count and the rows shared under it come from one snapshot: a write between them would be shared as older.
+    snapshot(c)
+    from . import files, provenance_clock
+
+    def build():
+        messages = attempt_messages(c, aid)
+        parents, out = reply_chain_rows(c, messages), set()
+        for message in messages:
+            seen = set()
+            while message:
+                refs = H._json(message.get("refs"), {}) or {}
+                if not isinstance(refs, dict):
+                    return {REFUSED}
+                payload = [refs.get(key) for key in PAGE_MESSAGE_KEYS]
+                if any(files._names(payload)):
+                    out.add(json.dumps(payload))
+                mid = message.get("in_reply_to")
+                if not mid or mid in seen:
+                    break
+                if len(seen) + 1 >= REPLY_CHAIN_LIMIT:
+                    return {REFUSED}
+                seen.add(mid)
+                message = parents.get(mid)
+        return out
+
+    return read_cache.value(
+        c,
+        ("attempt_pages", aid),
+        lambda: [
+            text if text == REFUSED else json.loads(text)
+            for text in sorted(provenance_clock.cached(c, ("attempt_pages", aid), build))
+        ],
+        shared=True,
+    )
+
+
 def attempt_pages_readable(c, actor, aid):
     """A run's job message and inputs keep their own file refusal and that of the messages they reply to (the same
-    rule as ReadIndex.attempt_pages). The reply chains are read one query per level for all of them together, so a
-    run with many inputs costs no more statements than one with a few."""
-    values = read_cache.cache(c)
-    messages = values.get(("attempt_messages", aid)) if values is not None else None
-    if messages is None:
-        messages = [
-            dict(row)
-            for row in c.execute(
-                ATTEMPT_MESSAGES_SQL,
-                (aid, aid),
-            ).fetchall()
-        ]
-    parents = reply_chain_rows(c, messages)
-    return all(
-        page_message_readable(c, actor, H._json(message.get("refs"), {}) or {})
-        and reply_pages_readable(
-            c,
-            actor,
-            message,
-            lookup=lambda mid: parents[mid] if mid in parents else H.message(c, mid, include_deleted=True),
-        )
-        for message in messages
-    )
+    rule as ReadIndex.attempt_pages), each message's checked on its own against what this reader may read now. The
+    reply chains are read one query per level for all of them together, so a run with many inputs costs no more
+    statements than one with a few."""
+    return all(payload != REFUSED and page_content_readable(c, actor, payload) for payload in _attempt_pages(c, aid))
 
 
 def run_pages_readable(c, actor, refs):
@@ -1314,7 +1391,7 @@ def require_readers(c, who, task_id, readers, shared, owner=None):
     from . import reach
 
     if owner is None and task_id:
-        owner = (H.task(c, task_id) or {}).get("owner_id")
+        owner = (H.task_untagged(c, task_id) or {}).get("owner_id")
     for reader in readers:
         reach.check(c, who, reader, "task", task_id=shared, owner=owner)
 
@@ -1341,10 +1418,11 @@ REPLY_CHAIN_LIMIT = 100
 
 
 def reply_chain_rows(c, messages):
-    """The stored messages on the in_reply_to chains of `messages`, keyed by id, one query per level of the chains.
-    The bound is the level: each chain is read as far as its own walk reads (REPLY_CHAIN_LIMIT), however many chains
-    the batch holds, so no chain is cut short by another's rows. A message read on an earlier call in this snapshot is
-    not read again (`prime_reply_chains` reads many runs' chains together, then each run's check reads none)."""
+    """The stored messages on the in_reply_to chains of `messages`, keyed by id, one query per level of the chains
+    and 500 messages. The bound is the level: each chain is read as far as its own walk reads (REPLY_CHAIN_LIMIT),
+    however many chains the batch holds, so no chain is cut short by another's rows. A message read on an earlier
+    call in this snapshot is not read again (`prime_reply_chains` reads many runs' chains together, then each run's
+    check reads none)."""
     values = read_cache.cache(c)
     known = values.setdefault(("reply_chain_rows",), {}) if values is not None else {}
     found, frontier = {}, {m["in_reply_to"] for m in messages if m.get("in_reply_to")}
@@ -1352,13 +1430,12 @@ def reply_chain_rows(c, messages):
         if not frontier:
             break
         missing = sorted(frontier - known.keys())
-        if missing:
-            marks = ",".join("?" * len(missing))
-            rows = {
-                row["id"]: dict(row)
-                for row in c.execute(f"SELECT id,refs,in_reply_to FROM messages WHERE id IN ({marks})", missing)
-            }
-            known.update({mid: rows.get(mid) for mid in missing})
+        rows = {}
+        for part in H.chunks(missing):
+            marks = ",".join("?" * len(part))
+            for row in c.execute(f"SELECT id,refs,in_reply_to FROM messages WHERE id IN ({marks})", part):
+                rows[row["id"]] = dict(row)
+        known.update({mid: rows.get(mid) for mid in missing})
         rows = {mid: known[mid] for mid in frontier if known[mid] is not None}
         found.update(rows)
         frontier = {
@@ -1554,14 +1631,22 @@ def require_destination(c, who, to, conversation_id, refs, reply=None):
         raise Problem("privacy", "Private meeting content stays with its current members", 403)
     target = (refs or {}).get("task") if isinstance(refs, dict) else None
     target = _task(c, target) if isinstance(target, str) else None
+    personal_assistant = (
+        (conv or {}).get("scope") == "personal"
+        and (conv or {}).get("room_key") == "assistant"
+        and bool(getattr(who, "attempt_id", ""))
+        and who.actor == H.assistant_actor(c)
+    )
+
+    def reads_task(actor_id, task_row):
+        if personal_assistant and actor_id == who.actor:
+            return H.task_private_readable(c, H.run_principal(actor_id, who.attempt_id), task_row)
+        return H.task_private_readable(c, actor_id, task_row)
+
     for row in private:
-        if all(H.task_private_readable(c, actor, row) for actor in audience):
+        if all(reads_task(actor, row) for actor in audience):
             continue
-        if not (
-            target
-            and H.subtask_flows_up(c, row, target)
-            and all(H.task_private_readable(c, actor, target) for actor in audience)
-        ):
+        if not (target and H.subtask_flows_up(c, row, target) and all(reads_task(actor, target) for actor in audience)):
             raise Problem("privacy", "Private task content stays with its requester and current owner", 403)
     if (conv or {}).get("scope") == "shared":
         raise Problem("privacy", "Discuss private tasks in their task conversation", 403)
@@ -1582,19 +1667,22 @@ _ASKERS = (
     "AND a.undone_at IS NULL AND a.answer NOT IN ('give', 'again'))) AS askers"
 )
 STATUS_TASK_SELECT = STATUS_TASK_COLUMNS.replace(",askers", "," + _ASKERS)
+# A finished task's asks count for nothing (`status` reads askers of open tasks alone), so none are looked up.
+STATUS_TASK_NO_ASKERS = STATUS_TASK_COLUMNS.replace(",askers", ",'[]' AS askers")
 
 
 def status_tasks_sql(match):
     """A bot's tasks `status` reads, `match` being `=?` or `IN (...)` and bound four times. Each part is one
     index: OR-ing owner and requester made SQLite read every task the bots ever had, finished ones included,
     to test status and privacy columns stored past the bodies; a busy team's page spent most of a second there."""
-    live = "status IN (%s)" % ",".join("'%s'" % s for s in H.ACTIVE_STATUSES)
+    active = ",".join("'%s'" % s for s in H.ACTIVE_STATUSES)
     return (
-        f"SELECT {STATUS_TASK_SELECT} FROM tasks WHERE owner_id{match} AND {live} "
-        f"UNION SELECT {STATUS_TASK_SELECT} FROM tasks WHERE requester_id{match} AND {live} "
+        f"SELECT {STATUS_TASK_SELECT} FROM tasks WHERE owner_id{match} AND status IN ({active}) "
+        f"UNION SELECT {STATUS_TASK_SELECT} FROM tasks WHERE requester_id{match} AND status IN ({active}) "
+        # The finished private ones: none is among the live ones above, so there is nothing to deduplicate.
         # `+` keeps the few private tasks on their own index (tasks_private_status), not the owner's every task.
-        f"UNION SELECT {STATUS_TASK_SELECT} FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0 "
-        f"AND (+owner_id{match} OR +requester_id{match})"
+        f"UNION ALL SELECT {STATUS_TASK_NO_ASKERS} FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0 "
+        f"AND status NOT IN ({active}) AND (+owner_id{match} OR +requester_id{match})"
     )
 
 
@@ -1691,6 +1779,15 @@ def status(c, who, row, *, tasks=None):
     return row
 
 
+def status_history(c, who, bot, since=None, *, tasks=None):
+    """The bot's past statuses, newest first, each hidden as `status` hides one. Its private tasks are checked once for
+    them all: a row naming no task is hidden when the viewer may not read one of them, so one such task answers for
+    every row."""
+    tasks = tasks if tasks is not None else status_inputs(c, [bot])[bot]["tasks"]
+    unread = next(([t] for t in tasks if H.task_private(c, t) and not task_readable(c, who, t)), [])
+    return [status(c, who, row, tasks=unread) for row in H.status_history(c, bot, since=since)]
+
+
 def job_count(c, who, bot, states=("queued",)):
     snapshot(c)
     marks = ",".join("?" * len(states))
@@ -1704,7 +1801,7 @@ def job_count(c, who, bot, states=("queued",)):
         )
     ]
     jobs = [(row.pop("job_attempt"), row) for row in rows]
-    prime_messages(c, rows)
+    prime_messages(c, rows, stored=True)
     prime_attempts(c, [aid for aid, _ in jobs])
     return sum(
         message_readable(c, actor(who), row, current=True) and (not aid or attempt_readable(c, actor(who), aid))
@@ -1764,11 +1861,7 @@ def letter_content_readable(c, principals, row):
 
 def has_letters(c):
     # Privacy also runs while upgrading older schemas, before the Letters tables exist.
-    return read_cache.value(
-        c,
-        "privacy_letters_table",
-        lambda: bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters'").fetchone()),
-    )
+    return H._has_table(c, "letters")
 
 
 def letter_blob_readable(c, principals, row, seen, memo):
@@ -1817,19 +1910,26 @@ def letter_blob_readable(c, principals, row, seen, memo):
     return not row["original_blob_id"] or blob_readable(c, principals, row["original_blob_id"], seen, memo)
 
 
+_PRIMED_BLOBS = ("task_privacy.prime_blobs",)  # the blobs whose links and provenance this snapshot has primed
+
+
 def prime_blobs(c, bids):
     """Read what blob_readable checks for each of `bids` together, a few queries per 500, into this snapshot's
     read_cache. A bot's Files page checks every file version it has; one blob at a time was six queries each, over
-    seven thousand for one page. The decision is blob_readable's own, made from the same rows."""
+    seven thousand for one page. The decision is blob_readable's own, made from the same rows. A blob this snapshot primed
+    already, as given or as another's parent, is skipped; one blob_readable alone has read is not, as it may have
+    stopped at a refusal with only some of the rows read."""
     snapshot(c)
-    if read_cache.cache(c) is None:
+    values = read_cache.cache(c)
+    if values is None:
         return
+    done = values.setdefault(_PRIMED_BLOBS, set())
     pending, seen = {bid for bid in bids if bid}, set()
     tasks, attempts, messages = set(), set(), {}
     # A decision visits at most 100 distinct blobs. Read each ancestry level together,
     # including parents outside the listed files, without caching a path-dependent answer.
     for _ in range(100):
-        pending -= seen
+        pending -= seen | done
         if not pending:
             break
         seen.update(pending)
@@ -1841,6 +1941,7 @@ def prime_blobs(c, bids):
     prime_messages(c, messages.values())
     prime_attempts(c, attempts)
     _task_rows(c, tasks)
+    done.update(seen)  # only once every read above is kept
 
 
 def _prime_blob_links(c, bids):
@@ -1854,12 +1955,14 @@ def _prime_blob_links(c, bids):
             f"WHERE poster_blob_id IN ({marks}) OR thumb_blob_id IN ({marks}) OR preview_html_blob_id IN ({marks})",
             part * 3,
         ):
+            parent_row = read_cache.one_col("blob_id", row["blob_id"])
             for bid in {row["poster_blob_id"], row["thumb_blob_id"], row["preview_html_blob_id"]} & wanted:
-                parents[bid].append(row)
+                parents[bid].append(parent_row)
             parent_ids.add(row["blob_id"])
         for row in c.execute(f"SELECT task_id,blob_id FROM task_assets WHERE blob_id IN ({marks})", part):
-            tasks[row["blob_id"]].append(row)
+            tasks[row["blob_id"]].append(read_cache.one_col("task_id", row["task_id"]))
             task_ids.add(row["task_id"])
+        file_cols = ("task_id", "scope", "attempt_id")
         for row in c.execute(
             "SELECT f.task_id,f.scope,v.attempt_id,v.blob_id,v.poster_blob_id,v.thumb_blob_id,v.preview_html_blob_id "
             "FROM bot_files f JOIN bot_file_versions v ON v.file_id=f.id "
@@ -1867,13 +1970,14 @@ def _prime_blob_links(c, bids):
             f"OR v.thumb_blob_id IN ({marks}) OR v.preview_html_blob_id IN ({marks})",
             part * 4,
         ):
+            file_row = read_cache.projected(row, file_cols)
             for bid in {
                 row["blob_id"],
                 row["poster_blob_id"],
                 row["thumb_blob_id"],
                 row["preview_html_blob_id"],
             } & wanted:
-                files[bid].append(row)
+                files[bid].append(file_row)
             if row["task_id"]:
                 task_ids.add(row["task_id"])
             if row["scope"].startswith("task:"):

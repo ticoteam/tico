@@ -8,7 +8,9 @@ back a cursor.
 
 Search is SQLite FTS5 (`file_text`): the current version's text, filled when a version is published from the bytes in
 hand, and by a bounded background pass for everything else (`backfill`). Markdown and text as is, HTML as its visible
-text, CSV and TSV as the header and the first rows. Ranking follows Docs: title first, then text, with an excerpt.
+text, CSV and TSV as the header and the first rows. PDF and Word (.docx) files are found by their name at once and by
+their words once the background pass has read them in the document import's worker (docs_import_run.to_text), never in
+the upload. Ranking follows Docs: title first, then text, with an excerpt.
 
 Hard delete (the owner only) removes every version's bytes from wherever they are stored and keeps one row that says
 the file was deleted, by whom and when, without its title or content. Bytes another file still uses stay.
@@ -24,6 +26,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -51,26 +54,41 @@ SEARCH_MAX = 50
 LIST_BYTES = 256 * 1024  # a page of the list stops here, whatever its limit
 SCAN_CHUNK = 200
 SCAN_MAX = 5000  # rows one list or search looks at before it answers with a cursor
-READ_MAX = 5 * 1024 * 1024  # bytes read to index one version
+READ_MAX = 25 * 1024 * 1024  # bytes read to index one version
 TEXT_MAX = 200_000  # characters kept per version
 CSV_ROWS = 50
 BACKFILL_BATCH = 100
 PURGE_ATTEMPTS = 10
 # What holds a blob apart from a message or a file (`release_message_files`): a task's attachment, one in the trash, a
-# meeting's media, a scanned letter, a piece of market evidence, a requirement's attached evidence.
+# meeting's media, a scanned letter, a requirement's attached evidence.
 BLOB_HOLDERS = (
     ("message_assets", "blob_id"),
     ("task_assets", "blob_id"),
     ("task_trash_assets", "blob_id"),
     ("media_assets", "blob_id"),
     ("mail_items", "blob_id"),
-    ("market_evidence", "blob_id"),
     ("letters", "source_blob_id"),
     ("letters", "original_blob_id"),
     ("letter_proofs", "blob_id"),
 )
 TEXT_TYPES = ("text/markdown", "text/plain", "application/json", "text/yaml")
 TABLE_TYPES = {"text/csv": ",", "text/tab-separated-values": "\t"}
+# Read by the background pass only, each in the document import's worker: the name the worker reads it as.
+OFFICE_TYPES = {
+    "application/pdf": "file.pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "file.docx",
+}
+OFFICE_BATCH = 5  # PDF and Word files one backfill call reads (a worker process each)
+READ_SECONDS = 30  # the worker's time for one PDF or Word file read for search; past it, the file is found by name
+PASS_SECONDS = 45  # no PDF or Word read starts this long after a pass began: newer uploads wait one pass at most
+LATER = 0  # the version file_text_state holds while a file's title is indexed and its words wait for the pass
+SWEPT = -1  # the same for a PDF or Word file from before words were read: read after every newer upload
+SOON = 5  # seconds the pass loop rests, not its minute, while PDF or Word files still wait to be read
+SWEEP_KEY = "file_library.office_sweep"  # registry_metadata: how far the pass over older PDF and Word files has come
+SWEEP_BATCH = 1000  # index rows that pass looks at per call
+# registry_metadata, "done" once a pass over every row found none left; every write since keeps its own file in line.
+ADOPT_KEY = "file_library_adopted"  # each task attachment is a file (adopt_attachments)
+RECONCILE_KEY = "file_library_reconciled"  # each file has its file_text_state row, at LATER or SWEPT while it waits
 
 # Library kinds: the filter's words, from a file's stored kind (clients/bot_files.py KINDS); a page is its own kind.
 KINDS = {
@@ -109,12 +127,12 @@ def kind_filter(kind):
 
 
 def has_fts(c):
-    return c.execute("SELECT 1 FROM sqlite_master WHERE name='file_text'").fetchone() is not None
+    return H._has_table(c, "file_text")
 
 
 def has_pins(c):
     """Pins are another change's table (docs/pages.md); the filter and the row's places wait for it."""
-    return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").fetchone() is not None
+    return H._has_table(c, "pins")
 
 
 # ---------------------------------------------------------------------------------------------- cursors and scans
@@ -144,15 +162,20 @@ def decode_cursor(cursor, key):
         raise Problem("validation", "That cursor is not valid", 422) from exc
 
 
-def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
+def scan(c, select, where, params, limit, cursor, keep, *, cursor_key, prime=None):
     """(rows, next cursor): the newest `bot_files` rows (aliased `f`) matching `where` that `keep` accepts, at most
     `limit`, looked at in chunks. After SCAN_MAX rows it answers with what it has and a cursor where it stopped, so a
-    list of files the viewer mostly may not see stays bounded and still pages on."""
+    list of files the viewer mostly may not see stays bounded and still pages on. `prime` is given each chunk before
+    `keep` decides its rows, to read what every one of those checks needs together."""
     from .files import prime_visible
 
     out, last, scanned = [], None, 0
     position = decode_cursor(cursor, cursor_key) if cursor else None
+    # Start with a small first chunk so page 1 does not prime visibility for 200 rows when limit is small; grow if
+    # rows are filtered out and more chunks are needed, never fetching past SCAN_MAX in one call.
+    chunk = min(SCAN_CHUNK, max(limit * 2, 40))
     while True:
+        fetch = min(chunk, SCAN_MAX - scanned)
         clauses = list(where)
         args = list(params)
         if position:
@@ -165,8 +188,10 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
             + " ORDER BY f.last_activity_at DESC, f.id DESC LIMIT ?"
         )
-        batch = c.execute(sql, (*args, SCAN_CHUNK)).fetchall()
+        batch = c.execute(sql, (*args, fetch)).fetchall()
         prime_visible(c, batch)
+        if prime:
+            prime(batch)
         for r in batch:
             if keep(r):
                 if len(out) == limit:
@@ -174,16 +199,18 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
                 out.append(r)
             last = r
         scanned += len(batch)
-        if len(batch) < SCAN_CHUNK:
+        if len(batch) < fetch:
             return out, None
         if scanned >= SCAN_MAX:
             return out, encode_cursor(last["last_activity_at"], last["id"], cursor_key)
         position = (last["last_activity_at"], last["id"])
+        chunk = min(SCAN_CHUNK, chunk * 2)
 
 
 # ---------------------------------------------------------------------------------------------- text
 def extract(mime, data, full=False):
-    """The searchable text of one version's bytes, or "" for a type Tico does not read (PDF and office files later).
+    """The searchable text of one version's bytes, or "" for a type it does not read here (PDF and Word are read by the
+    background pass, `office_text`; other office files not at all).
     `full`: the whole text the bytes hold (up to READ_MAX bytes), with no cut for the search index (the Rules Owner reads it)."""
     mime = (mime or "").split(";", 1)[0].strip().lower()
     data = data[:READ_MAX]
@@ -208,9 +235,16 @@ def extract(mime, data, full=False):
     return text if full else text[:TEXT_MAX]
 
 
-def index(c, fid, version, title, text):
-    """Hold `text` as file `fid`'s searchable text at `version` (its title too)."""
+def reads_later(mime):
+    """Whether a version of this type is indexed by its title now and by its words in the background pass."""
+    return (mime or "").split(";", 1)[0].strip().lower() in OFFICE_TYPES
+
+
+def index(c, fid, version, title, text, *, later=False):
+    """Hold `text` as file `fid`'s searchable text at `version` (its title too). `later`: the words are read by the
+    background pass, which takes it up because the version held (LATER) is not the file's."""
     now = H.now()
+    version = LATER if later else version
     row = c.execute("SELECT doc FROM file_text_state WHERE file_id=?", (fid,)).fetchone()
     if row:
         c.execute("UPDATE file_text_state SET version=?,indexed_at=? WHERE file_id=?", (version, now, fid))
@@ -239,21 +273,30 @@ def unindex(c, fid):
         c.execute("DELETE FROM file_text_state WHERE file_id=?", (fid,))
 
 
-def adopt_attachments(c, settings, limit=BACKFILL_BATCH):
+def _unadopted(c, limit, task_id=None):
+    """The attachments adopt_attachments takes: no file and no file's version is made of them."""
+    return c.execute(
+        "SELECT a.task_id,b.* FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
+        "WHERE NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id) "
+        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) "
+        + ("AND a.task_id=? " if task_id is not None else "")
+        + "LIMIT ?",
+        (task_id, limit) if task_id is not None else (limit,),
+    ).fetchall()
+
+
+def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
     """Task attachments people added when they made a task (`task_assets`) become files of the task, as a later
-    attachment with the same name makes them (files.attach_task), so the Library lists them. How many."""
+    attachment with the same name makes them (files.attach_task), so the Library lists them and search finds them by
+    name at once; the pass reads their words. Only `task_id`'s when given (the upload that makes the task). How
+    many."""
     from .files import Files
     from .views import default_bot
     from clients import bot_files as BF
 
-    rows = c.execute(
-        "SELECT a.task_id,b.* FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
-        "WHERE NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id) "
-        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) LIMIT ?",
-        (limit,),
-    ).fetchall()
+    rows = _unadopted(c, limit, task_id)
     for b in rows:
-        task = H.task(c, b["task_id"])
+        task = H.task_untagged(c, b["task_id"])
         if not task:
             continue
         bot = next(
@@ -265,6 +308,8 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH):
             None,
         ) or default_bot(c, settings)
         if not H.bot(c, bot):
+            # No agent to keep it under yet: a later pass looks again.
+            c.execute("DELETE FROM registry_metadata WHERE key=?", (ADOPT_KEY,))
             continue
         c.execute(
             "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,task_id,current_version,"
@@ -295,44 +340,148 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH):
             b["created_at"],
             pending=False,
         )
+        index(c, b["id"], 1, b["name"], "", later=True)
     return len(rows)
 
 
-def backfill(store, blobs, limit=BACKFILL_BATCH):
-    """One bounded pass: adopt task attachments, then index files whose current version the index does not hold yet.
-    Bytes are read with no transaction open. How many files it indexed."""
-    with store.transaction() as c:
-        adopt_attachments(c, store.settings, limit)
-    with store.read() as c:
-        todo = c.execute(
-            "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
-            "LEFT JOIN file_text_state s ON s.file_id=f.id "
+def _progress(c, key):
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    return row[0] if row else "0"
+
+
+def _set_progress(c, key, value):
+    c.execute(
+        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+
+
+def sweep_office(c, limit=SWEEP_BATCH):
+    """Once per database, in resumable steps: PDF and Word files indexed before their words were read (with no text)
+    go back in line for the background pass. registry_metadata keeps the last index row looked at, then "done". How
+    many it put back in line."""
+    after = _progress(c, SWEEP_KEY)
+    if after == "done":
+        return 0
+    if not has_fts(c):
+        rows, queued = [], []
+    else:
+        rows = c.execute(
+            "SELECT s.doc,s.file_id,s.version=f.current_version AND t.text='' AND lower(v.mime) IN (?,?) AS queue "
+            "FROM file_text_state s JOIN bot_files f ON f.id=s.file_id "
             "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
-            "WHERE f.state<>'deleted' AND (s.file_id IS NULL OR s.version<>f.current_version) "
-            "ORDER BY f.last_activity_at DESC LIMIT ?",
-            (limit,),
+            "LEFT JOIN file_text t ON t.rowid=s.doc WHERE s.doc>? ORDER BY s.doc LIMIT ?",
+            (*OFFICE_TYPES, int(after), limit),
         ).fetchall()
-    found = []
+        queued = [r["file_id"] for r in rows if r["queue"]]
+        c.executemany("UPDATE file_text_state SET version=? WHERE file_id=?", [(SWEPT, fid) for fid in queued])
+    _set_progress(c, SWEEP_KEY, "done" if len(rows) < limit else str(rows[-1]["doc"]))
+    return len(queued)
+
+
+def clock():
+    """Seconds on a monotonic clock (tests set it)."""
+    return time.monotonic()
+
+
+def office_text(mime, data):
+    """A PDF or Word file's words, read in the document import's worker; "" when it has none to give (a scan, a
+    password, a broken or unsafe file). docs_import_run.Busy when a person's imports hold every worker."""
+    from . import docs_import_run
+
+    try:
+        return docs_import_run.to_text(OFFICE_TYPES[mime], data, max_chars=TEXT_MAX, time_limit=READ_SECONDS)
+    except ValueError as exc:
+        LOG.info("a %s is found by its name only: %s", OFFICE_TYPES[mime].rsplit(".", 1)[1].upper(), exc)
+        return ""
+
+
+def _write(store, found):
+    with store.transaction() as c:
+        for fid, version, text in found:
+            # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
+            now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
+            if now and now["current_version"] == version and now["state"] != "deleted":
+                index(c, fid, version, now["title"], text)
+
+
+def backfill(store, blobs, limit=BACKFILL_BATCH, deadline=None, waiting=None):
+    """One bounded pass: adopt task attachments, then index files whose current version the index does not hold yet,
+    oldest upload first, so a newer upload never holds an older one back, and files from before words were read
+    (SWEPT) last. At most OFFICE_BATCH of them PDF or Word, none started after `deadline` (clock(); PASS_SECONDS from
+    now when not given), each saved as soon as it is read; the ids of those left for a later call go in `waiting`.
+    Bytes are read with no transaction open. How many files it indexed."""
+    from . import docs_import_run
+
+    if deadline is None:
+        deadline = clock() + PASS_SECONDS
+
+    # Finding that no attachment is waiting reads every one of them, so it is noted, in the write that found it: an
+    # attachment left waiting meanwhile (adopt_attachments clears the note) is never noted as taken in.
+    with store.read() as c:
+        adopted = _progress(c, ADOPT_KEY) == "done"
+        owed = not adopted or _progress(c, SWEEP_KEY) != "done"
+    if owed:
+        with store.transaction() as c:
+            if not adopted and not adopt_attachments(c, store.settings, limit):
+                _set_progress(c, ADOPT_KEY, "done")
+            sweep_office(c)
+    with store.read() as c:
+        reconciled = _progress(c, RECONCILE_KEY) == "done"
+        todo = c.execute(
+            "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM "
+            + (
+                "file_text_state s JOIN bot_files f ON f.id=s.file_id "
+                if reconciled
+                else "bot_files f LEFT JOIN file_text_state s ON s.file_id=f.id "
+            )
+            + "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
+            "WHERE f.state<>'deleted' AND "
+            + (
+                "s.version<=0 AND s.version<>f.current_version "
+                if reconciled
+                else "(s.file_id IS NULL OR s.version<>f.current_version) "
+            )
+            + "ORDER BY COALESCE(s.version=?,0),f.last_activity_at LIMIT ?",
+            (SWEPT, limit),
+        ).fetchall()
+    if not todo and not reconciled:
+        with store.transaction() as c:
+            _set_progress(c, RECONCILE_KEY, "done")
+    found, office, read = [], 0, 0
     for r in todo:
         text = ""
         if r["locator"] == "remote_link":
             text = r["url"] or ""
         elif r["digest"] and (r["size"] or 0) <= READ_MAX:
             mime = (r["mime"] or "").split(";", 1)[0].strip().lower()
-            if mime in TEXT_TYPES or mime in TABLE_TYPES or mime == "text/html":
+            if mime in OFFICE_TYPES:
+                if office >= OFFICE_BATCH or clock() >= deadline:
+                    if waiting is not None:
+                        waiting.append(r["id"])
+                    continue  # the next call reads it
+                office += 1
+                try:
+                    text = office_text(mime, blobs.get(r["digest"]))
+                except docs_import_run.Busy:
+                    office = OFFICE_BATCH  # people's imports first: the next pass tries again
+                    if waiting is not None:
+                        waiting.append(r["id"])
+                    continue
+                except (OSError, Problem):  # its bytes are not where they should be: found by its name
+                    LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
+                _write(store, [(r["id"], r["current_version"], text)])  # searchable now, not after the batch
+                read += 1
+                continue
+            elif mime in TEXT_TYPES or mime in TABLE_TYPES or mime == "text/html":
                 try:
                     text = extract(mime, blobs.get(r["digest"]))
                 except Exception:
                     LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
         found.append((r["id"], r["current_version"], text))
     if found:
-        with store.transaction() as c:
-            for fid, version, text in found:
-                # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
-                now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
-                if now and now["current_version"] == version and now["state"] != "deleted":
-                    index(c, fid, version, now["title"], text)
-    return len(found)
+        _write(store, found)
+    return len(found) + read
 
 
 # ---------------------------------------------------------------------------------------------- the library
@@ -343,12 +492,16 @@ class Library:
     def _team_where(self, c, who, gid):
         """A team's files: its bots' (the group and the groups under it, as team pages count them) and any file on a
         task one of its bots or people owns."""
-        from . import cards
+        from . import groups as G
+        from . import people as P
 
-        ctx = cards.Ctx(c, self.auth, who, self.store.settings)
-        if gid not in ctx.groups:
+        roster = G._roster(c)
+        if gid not in (roster.get("org_groups") or {}):
             raise Problem("not_found", "Team not found", 404)
-        actors = sorted(ctx.team_actors(gid))
+        below, configs = P.group_and_below(gid, roster), G._configs(c)
+        team = {"bot:" + s for s in configs if P.team_of(s, configs, roster) in below}
+        team |= {"human:" + p["id"] for p in P.visible_people(roster) if p.get("team") in below}
+        actors = sorted(team)
         bots = [a[4:] for a in actors if a.startswith("bot:")]
         return (
             "(f.bot_id IN (SELECT value FROM json_each(?)) OR f.task_id IN "
@@ -356,7 +509,7 @@ class Library:
         ), [json.dumps(bots), json.dumps(actors)]
 
     def _readable_pin_places(self, c, who):
-        """Agent sidebar places (`bot:<slug>`) with page pins that exist and the caller may read (cards.pinned_places)."""
+        """Agent sidebar places (`bot:<slug>`) with page pins that exist and the caller may read (pins.pinned_places)."""
         from . import relationship_runs
 
         if not has_pins(c) or who.actor == relationship_runs.ACTOR or who.role not in ("owner", "human", "bot"):
@@ -376,7 +529,7 @@ class Library:
 
     @staticmethod
     def _pins(c, fid, readable_places=None):
-        """The readable agent sidebars a file is pinned to (backend/cards.py): private sidebars stay hidden."""
+        """The readable agent sidebars a file is pinned to (backend/pins.py): private sidebars stay hidden."""
         if not has_pins(c) or (readable_places is not None and not readable_places):
             return []
         places = [
@@ -387,13 +540,35 @@ class Library:
         ]
         return [p for p in places if p in readable_places] if readable_places is not None else places
 
-    def row_view(self, c, who, r, caches, known, tags):
+    @staticmethod
+    def _pins_map(c, fids, readable_places=None):
+        """{file_id: readable agent sidebar places} in one query per chunk (backend/pins.py)."""
+        if not fids or not has_pins(c) or (readable_places is not None and not readable_places):
+            return {}
+        out: dict[str, list[str]] = {}
+        for part in H.chunks(list(dict.fromkeys(fids))):
+            items = ["page:" + fid for fid in part]
+            marks = ",".join("?" * len(items))
+            for r in c.execute(
+                f"SELECT DISTINCT item, place FROM pins WHERE item IN ({marks}) AND place LIKE 'bot:%' "
+                "ORDER BY item, place",
+                items,
+            ):
+                place = str(r["place"])
+                if readable_places is not None and place not in readable_places:
+                    continue
+                out.setdefault(str(r["item"])[5:], []).append(place)
+        return out
+
+    def row_view(self, c, who, r, caches, known, tags, *, ahead=None, pins=None):
         page = r["page_cadence"] is not None
-        value = self.files.view(c, who, r, caches, page=page)
-        pin_places = caches.get("pin_places")
-        if pin_places is None:
-            pin_places = self._readable_pin_places(c, who)
-            caches["pin_places"] = pin_places
+        value = self.files.view(c, who, r, caches, page=page, ahead=ahead)
+        if pins is None:
+            pin_places = caches.get("pin_places")
+            if pin_places is None:
+                pin_places = self._readable_pin_places(c, who)
+                caches["pin_places"] = pin_places
+            pins = self._pins(c, r["id"], pin_places)
         value.update(
             kind_label=KINDS[library_kind(r["kind"], page)],
             library_kind=library_kind(r["kind"], page),
@@ -401,10 +576,10 @@ class Library:
             actor_name=known.get(value.get("actor") or "", ""),
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
-            pins=self._pins(c, r["id"], pin_places),
+            pins=pins,
             tags=tags,
         )
-        value.update(self.page_info(c, who, r))
+        value.update(self.page_info(c, who, r), may_write=page_links.may_write(c, self.auth, who, r))
         for key in ("poster_blob_id", "thumb_blob_id"):
             value.pop(key, None)
         return value
@@ -415,7 +590,6 @@ class Library:
             "links": links[:5],
             "links_more": max(0, len(links) - 5),
             "writers": page_links.writers_of(c, row["id"]),
-            "may_write": page_links.may_write(c, self.auth, who, row),
         }
 
     def listing(
@@ -451,11 +625,6 @@ class Library:
             sql, args = kind_filter(kind)
             where.append(sql)
             params += args
-        if bot:
-            with self.store.read() as c:
-                bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))
-            where.append("f.bot_id=?")
-            params.append(bot)
         if task:
             where.append("f.task_id=?")
             params.append(task)
@@ -466,6 +635,10 @@ class Library:
             where.append("f.last_activity_at<?")
             params.append(until)
         with self.store.read_transaction() as c:
+            if bot:
+                bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))
+                where.append("f.bot_id=?")
+                params.append(bot)
             if tag:
                 where.append(TAG_SQL)
                 params.append(file_details.tag_id(c, who, tag) or "")
@@ -493,6 +666,8 @@ class Library:
                     from .pages import page_list_filters
 
                     page_sql, page_args = page_list_filters(c, stale=True)
+                from .files import prime_reader
+
                 rows, nxt = scan(
                     c,
                     "SELECT f.*,p.cadence AS page_cadence,p.archived AS page_archived FROM bot_files f "
@@ -503,6 +678,7 @@ class Library:
                     cursor,
                     lambda r: self.files.visible(c, who, r, cache),
                     cursor_key=cursor_key,
+                    prime=lambda batch: prime_reader(c, self.auth, who, batch),
                 )
             tags_by_file = file_details.tags_of(c, who, [r["id"] for r in rows])
             # About what each row costs on the wire, the tags this reader sees included: the page ends before the row
@@ -516,7 +692,24 @@ class Library:
                     break
             page_links.prime(c, rows)
             known = names.lookup(c, {"bot:" + r["bot_id"] for r in rows})
-            files = [self.row_view(c, who, r, caches, known, tags=tags_by_file.get(r["id"], [])) for r in rows]
+            if rows and pin_places is None:
+                pin_places = self._readable_pin_places(c, who)
+                caches["pin_places"] = pin_places
+            versions, last = self.files._view_ahead(c, rows)
+            pins_by_file = self._pins_map(c, [r["id"] for r in rows], pin_places)
+            files = [
+                self.row_view(
+                    c,
+                    who,
+                    r,
+                    caches,
+                    known,
+                    tags=tags_by_file.get(r["id"], []),
+                    ahead=(versions.get(r["id"]), last.get(r["id"])),
+                    pins=pins_by_file.get(r["id"], []),
+                )
+                for r in rows
+            ]
             known.update(names.lookup(c, {f["actor"] for f in files if f.get("actor")}))
             for f in files:
                 f["actor_name"] = known.get(f.get("actor") or "", "")
@@ -551,13 +744,14 @@ class Library:
                 candidates = (
                     self._candidates(c, tokens, where, where_args) if tokens else self.tagged(c, where, where_args)
                 )
-            from .files import prime_visible
+            from .files import prime_reader, prime_visible
 
             cache, out, texts = {}, [], {}
             weights = {t: 1.0 for t in tokens}
             for start in range(0, len(candidates), SCAN_CHUNK):
                 chunk = candidates[start : start + SCAN_CHUNK]
                 prime_visible(c, chunk)
+                prime_reader(c, self.auth, who, chunk)
                 shown = [r for r in chunk if self.files.visible(c, who, r, cache)]
                 if tokens:
                     texts.update(file_texts(c, [r["id"] for r in shown]))
@@ -806,8 +1000,11 @@ def purge_rows(c, actor, row):
     unindex(c, fid)
     file_details.purge(c, fid)
     c.execute("UPDATE pages SET replaced_by_id=NULL WHERE replaced_by_id=?", (fid,))
-    # Its links to Contacts entities go, so an entity's one memory slot is free for another page.
-    c.execute("DELETE FROM page_links WHERE page_id=? AND target LIKE 'entity:%'", (fid,))
+    # Its links to Contacts entities and node plans go, freeing their single-slot indexes for another page.
+    c.execute(
+        "DELETE FROM page_links WHERE page_id=? AND (target LIKE 'entity:%' OR (role='plan' AND target NOT LIKE 'task:%'))",
+        (fid,),
+    )
     from . import counsel
 
     counsel.revoke_page_copies(c, None, fid)
@@ -982,22 +1179,31 @@ def periodic(store, blobs, stop, interval=60):
     way out) ends the indexing part way."""
     from .loops import Periodic
 
-    pass_ = Passes(store, blobs, stop).one_pass
-    return Periodic("file_library", pass_, every=interval, first_wait=FIRST_WAIT, on_error=_failed)
+    passes = Passes(store, blobs, stop, interval)
+    return Periodic("file_library", passes.one_pass, every=passes.rest, first_wait=FIRST_WAIT, on_error=_failed)
 
 
 class Passes:
-    """One pass of Library files, and the page-live cursor it leaves the next."""
+    """One pass of Library files, the page-live cursor it leaves the next, and how long to rest before it."""
 
-    def __init__(self, store, blobs, stop):
-        self.store, self.blobs, self.stop = store, blobs, stop
+    def __init__(self, store, blobs, stop, interval=60):
+        self.store, self.blobs, self.stop, self.interval = store, blobs, stop, interval
         self.live_after = ""
+        self.waiting = False  # the last pass left PDF or Word files to read
+
+    def rest(self):
+        """Seconds until the next pass: SOON while PDF or Word files wait, so a queue of slow ones is not read one
+        minute-long pass at a time; the interval otherwise."""
+        return SOON if self.waiting else self.interval
 
     def one_pass(self):
         store, blobs, stop = self.store, self.blobs, self.stop
+        deadline = clock() + PASS_SECONDS  # slow PDF and Word reads leave the live marks and purges their turn
         for _ in range(20):  # at most 2,000 files a minute
-            if stop.is_set() or not backfill(store, blobs):
+            waiting = []
+            if stop.is_set() or not backfill(store, blobs, deadline=deadline, waiting=waiting):
                 break
+        self.waiting = bool(waiting)
         for _ in range(5):
             if stop.is_set():
                 break

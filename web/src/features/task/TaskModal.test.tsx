@@ -155,6 +155,32 @@ describe('on a phone', () => {
     expect(open(router)?.words.tab).toBeUndefined();
   });
 
+  it('the keyboard folds the head for a comment, and never takes the title being renamed away', async () => {
+    const vv = Object.assign(new EventTarget(), { height: window.innerHeight, scale: 1, offsetTop: 0 });
+    vi.stubGlobal('visualViewport', vv);
+    const keys = (height: number) => {
+      vv.height = window.innerHeight - height;
+      vv.dispatchEvent(new Event('resize'));
+    };
+    show('/tasks?task=12');
+    await tabsShown();
+    const layer = modal()!.closest<HTMLElement>('.vw')!;
+    fireEvent.click(modal()!.querySelector('.th-title')!);
+    const title = within(modal()!).getByRole('textbox', { name: 'Title' });
+    title.focus();
+    keys(336);
+    await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('336px'));
+    expect(within(modal()!).getByRole('textbox', { name: 'Title' })).toBe(title);
+    expect(modal()!.classList.contains('is-typing')).toBe(false);
+    fireEvent.keyDown(title, { key: 'Escape' });
+    keys(0);
+    await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('0px'));
+    // anything but the title: the comment box is its own part, not drawn here
+    within(modal()!).getByRole('tab', { name: 'Comments' }).focus();
+    keys(336);
+    await waitFor(() => expect(modal()!.classList.contains('is-typing')).toBe(true));
+  });
+
   it('an old link to a page’s tab opens it in the preview sheet over Comments; closing it leaves Comments', async () => {
     const router = show('/tasks?task=12&task.tab=packing-list');
     const sheet = await screen.findByRole('dialog', { name: 'Packing list' });
@@ -198,6 +224,8 @@ describe('on a phone', () => {
     await waitFor(() => expect(modal()).toBeTruthy());
     expect(await within(modal()!).findByRole('heading', { name: 'This task is gone' })).toBeTruthy();
     expect(modal()!.hasAttribute('data-pane')).toBe(false);
+    // and no comments load beside it for good
+    expect(within(modal()!).getByRole('complementary', { name: 'Comments' }).childElementCount).toBe(0);
   });
 });
 
@@ -604,5 +632,36 @@ describe('a click on a task', () => {
     expect(reads.some((u) => u.includes('/timeline'))).toBe(false);
     letGo();
     await waitFor(() => expect(reads.some((u) => u.includes('/api/v2/threads/c1/timeline'))).toBe(true));
+  });
+});
+
+describe('Notify me when done toggle on TaskHead', () => {
+  it('shows on open pipeline tasks, hides on general or finished tasks, and toggles via task.notifyDone', async () => {
+    const renderHead = (t: TaskData) => {
+      const root = createRootRoute({
+        component: () => <TaskHead t={t} view="comments" onView={() => {}} onClose={() => {}} tabs={false} />,
+      });
+      const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
+      return render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+    };
+
+    const pipe = renderHead(task({ id: 't-pipe', pipeline_id: 'engineering', status: 'open', notify_done: false }));
+    const btn = await screen.findByRole('button', { name: 'Notify me when done' });
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    pipe.unmount();
+
+    const general = renderHead(task({ id: 't-gen', pipeline_id: 'general', status: 'open', notify_done: false }));
+    await screen.findByRole('heading', { name: 'Ship the order' });
+    expect(screen.queryByRole('button', { name: /Notify me when done|notified when done/ })).toBeNull();
+    general.unmount();
+
+    const finished = renderHead(task({ id: 't-done', pipeline_id: 'engineering', status: 'done', notify_done: true }));
+    await screen.findByRole('heading', { name: 'Ship the order' });
+    expect(screen.queryByRole('button', { name: /Notify me when done|notified when done/ })).toBeNull();
+    finished.unmount();
   });
 });

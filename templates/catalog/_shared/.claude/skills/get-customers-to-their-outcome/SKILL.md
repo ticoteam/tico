@@ -49,8 +49,8 @@ on the defaults at once. Save the answers, dated, under "Setup answers" in `know
    on the ten most recent customers and you correct it.
 2. **Which accounts do I work one by one, and which by segment?** Default: one by one for the top accounts that make
    up half of recurring revenue; everyone else through segment-level health and triggered messages.
-3. **Where do usage, billing, support and contract data live?** Default: whatever `tico tool list` shows, plus
-   `tico growth` for customers and cohorts. A signal with no source is reported as "not visible".
+3. **Where do usage, billing, support and contract data live?** Default: whatever `tico tool list` shows, with the
+   billing Tool for customers and cohorts. A signal with no source is reported as "not visible".
 4. **What may I offer to keep a customer, and who decides beyond that?** Default: the offers in
    `knowledge/save-policy.md` if it exists; otherwise a pause of up to three months, a move to a cheaper plan, or
    hands-on help, with no price cut. The owner decides anything else.
@@ -113,8 +113,8 @@ on the defaults at once. Save the answers, dated, under "Setup answers" in `know
      replaced them; a payment failed and has not been recovered in 14 days;
    - an **unknown** signal is shown as "not visible" and can never make an account green;
    - an account with no outcome plan cannot be green.
-   Record the band, the reasons and the date. Update the account in the CRM Tool, or its file, and log team-level
-   figures with `tico kpi log` where a KPI exists for them.
+   Record the band, the reasons and the date. Update the account in the CRM Tool, or its file, and put team-level
+   figures on the weekly page with their period and source.
 
 9. **Calibrate the weights against what really happened.** The starting weights are a labelled guess. Twice a year,
    and as soon as there are enough decided accounts, run the method in `references/health-score.md`: for accounts
@@ -213,7 +213,7 @@ recommendation and keep reporting on the current rule until answered.
 - **The weekly customer health page:**
   `tico page publish reports/customer-health-<YYYY-Www>.html --title "Customer health, week <ww>" --cadence weekly`.
   1. Five figures with last week's beside each: accounts green, yellow and red (counts, and recurring revenue in
-     each from `tico growth` or the billing Tool), median days to first value for recent starts, renewals due in the
+     each from the billing Tool), median days to first value for recent starts, renewals due in the
      next 120 days.
   2. A grid: one row per worked account, one cell per signal family, coloured, with an arrow for the four-week trend
      and "not visible" where there is no data. Sorted red first.

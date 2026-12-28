@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useSearch } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -8,7 +8,7 @@ import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { FinancePage } from './Finance';
-import { addMonths, budgetDay, monthName, monthSpan, pnlRange } from './model';
+import { addMonths, budgetDay, monthSpan, pnlRange } from './model';
 import { budgetsKey, pnlQuery, type Budget, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
 
@@ -189,8 +189,8 @@ describe('Finance tabs @s398 @s402', () => {
   });
 });
 
-/** Growth's read and the Limits catalog, with no channel budget and no cap to show. */
-const quiet = (url: string) => (url.includes('/growth/read') ? ok({ channels: [] }) : url.includes('/api/v2/limits') ? ok({ money: { rows: [] } }) : null);
+/** The Limits catalog, with no cap to show. */
+const quiet = (url: string) => (url.includes('/api/v2/limits') ? ok({ money: { rows: [] } }) : null);
 
 describe('Budgets @s404 @s462 @s463', () => {
   const access = (url: string) => (url.endsWith('/finance/access') ? ok(OWNER) : quiet(url));
@@ -237,6 +237,24 @@ describe('Budgets @s404 @s462 @s463', () => {
     await waitFor(() => expect(within(row).getByText('$900')).toBeTruthy());
     expect(within(row).getAllByText('$450')).toHaveLength(2); // spent, and left
     expect(gets.some((u) => u.includes('budget_vs_actual') && u.includes('period=quarter') && u.includes(`start=${addMonths(ym, -2)}-01`))).toBe(true);
+  });
+
+  it('a line the books have not caught up on says booked, and so does Total; its own lines count the ad platform once each', async () => {
+    const state = (actual: number, spent_from: 'books' | 'platform') => ({ amount: null, actual, spent_from });
+    const line = (id: string, name: string, account_id: string) => BUDGET(id, name, { account_id, state: state(id === 'soft' ? 7400 : 0, 'books') });
+    const ad = (id: string, name: string, actual: number, from: 'books' | 'platform') => BUDGET(id, name, { parent_id: 'ads', vendor: 'v', state: state(actual, from) });
+    const list = (from: 'books' | 'platform') => ({ budgets: [line('ads', 'Ads', 'acc_ads'), ad('a', 'Search ads', 50000, from), ad('b', 'Social ads', 30000, from), line('soft', 'Software', 'acc_soft')] });
+    serve((url) => access(url) ?? (url.includes('/finance/budgets') ? ok(list('platform')) : ok({})));
+    show('/company/finance?tab=budgets');
+    const words = async (name: string) => (await screen.findByRole('link', { name })).closest('tr')!.textContent;
+    expect(await words('Ads')).toContain('Adsbooked$0');
+    expect(await words('Search ads')).not.toContain('booked');
+    expect(await words('Software')).not.toContain('booked');
+    // Total is what the books hold on the top lines: the lines under them are in neither figure twice.
+    expect(screen.getByText('Total').closest('tr')!.textContent).toContain('Totalbooked$74');
+    // Everything from the books: the line holds its own lines' spend, and there is nothing to say.
+    act(() => void queryClient.setQueryData(budgetsKey(budgetDay()), list('books')));
+    await waitFor(() => expect(screen.queryByText('booked')).toBeNull());
   });
 
   it('a budget for a teammate and a vendor sits under the line budget, with its warning and month; Tico may not add one @s462', async () => {
@@ -403,17 +421,7 @@ describe('Budgets @s404 @s462 @s463', () => {
   });
 });
 
-describe('Growth channels and spend limits on Budgets', () => {
-  const CHANNEL = (slug: string, name: string, budget: number | null, cost: number, over_budget: number | null = null) => ({
-    slug,
-    name,
-    signups: 0,
-    new_customers: null,
-    new_share: null,
-    budget,
-    cost,
-    over_budget,
-  });
+describe('Spend limits on Budgets', () => {
   const CAP = (id: string, title: string, more: Record<string, unknown> = {}) => ({
     id,
     target: id,
@@ -435,58 +443,52 @@ describe('Growth channels and spend limits on Budgets', () => {
     href: null,
     ...more,
   });
-  const GROWTH = ok({ channels: [CHANNEL('ads', 'Paid ads', 1000, 1000.25, 0.25), CHANNEL('seo', 'Search', 300, 100), CHANNEL('events', 'Events', null, 50)] });
   const CAPS = ok({ money: { rows: [CAP('ai_company_pool', 'Company AI'), CAP('ai_agent', 'Hidden cap', { redacted: true })] } });
-  const sideReads = () => gets.filter((u) => u.includes('/growth/read') || u.includes('/api/v2/limits'));
-  const answer = (growth: Reply, caps: Reply) => (url: string) => {
+  const sideReads = () => gets.filter((u) => u.includes('/api/v2/limits'));
+  const answer = (caps: Reply) => (url: string) => {
     if (url.endsWith('/finance/access')) return ok(OWNER);
     if (url.includes('/finance/budgets')) return ok({ budgets: [BUDGET('b1', 'Tools', { teammate: 'human:me' })] });
     if (url.includes('budget_vs_actual')) return ok({ columns: [], budgets: [] });
-    if (url.includes('/growth/read')) return growth;
     if (url.includes('/api/v2/limits')) return caps;
     return ok({});
   };
-  const growthName = `Growth channels, ${monthName(ym)}`;
-
   it.each([
     ['My budget', '/company/finance?tab=mine', 'My budget'],
     ['the owner reading as a teammate', '/company/finance?tab=budgets&as=human:lee', 'Budgets'],
-  ])('%s never asks Growth or Limits, and shows neither', async (_, at, table) => {
-    serve(answer(GROWTH, CAPS));
+  ])('%s never asks Limits, and does not show them', async (_, at, table) => {
+    serve(answer(CAPS));
     show(at);
     expect(await within(await screen.findByRole('table', { name: table })).findByText('Tools')).toBeTruthy();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(sideReads()).toEqual([]);
-    expect(screen.queryByRole('region', { name: growthName })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
   });
 
-  it('switching to My budget while either read is under way cancels it', async () => {
+  it('switching to My budget while the limits read is under way cancels it', async () => {
     const held: AbortSignal[] = [];
-    const reply = answer(GROWTH, CAPS);
+    const reply = answer(CAPS);
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       const u = String(url);
-      if (u.includes('/growth/read') || u.includes('/api/v2/limits')) {
+      if (u.includes('/api/v2/limits')) {
         held.push(init!.signal!);
         return new Promise<Response>(() => {});
       }
       return Promise.resolve(new Response(JSON.stringify(reply(u).body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     });
     const router = show('/company/finance?tab=budgets');
-    await waitFor(() => expect(held).toHaveLength(2));
+    await waitFor(() => expect(held).toHaveLength(1));
     expect(held.some((s) => s.aborted)).toBe(false);
     await router.navigate({ to: '/company/finance', search: { tab: 'mine' } as never });
     expect(await screen.findByRole('table', { name: 'My budget' })).toBeTruthy();
     await waitFor(() => expect(held.every((s) => s.aborted)).toBe(true));
   });
 
-  it('a refused read, or one with nothing to show, leaves its section out; another failure says so in it; the operating budgets stay', async () => {
-    serve(answer({ status: 403, body: {} }, ok({ money: { rows: [CAP('ai_agent', 'Hidden cap', { redacted: true })] } })));
+  it('a limits read with nothing to show leaves its section out; the operating budgets stay', async () => {
+    serve(answer(ok({ money: { rows: [CAP('ai_agent', 'Hidden cap', { redacted: true })] } })));
     show('/company/finance?tab=budgets');
     expect(await screen.findByRole('link', { name: 'Tools' })).toBeTruthy();
-    await waitFor(() => expect(sideReads()).toHaveLength(2));
+    await waitFor(() => expect(sideReads()).toHaveLength(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByRole('region', { name: growthName })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
   });
 });

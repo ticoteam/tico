@@ -37,7 +37,7 @@ import {
   setKeyExpiry,
   sendingQuery,
   servicePageQuery,
-  servicesQuery,
+  serviceQuery,
   teamsQuery,
   toolsQuery,
   vaultQuery,
@@ -324,7 +324,7 @@ describe('a stored key', () => {
     at('/library/tools?tool=key%3Ac1', <ToolsPage search={{ tool: 'key:c1' }} />);
     const key = await page('Sample token');
     expect(within(key).getByText('SAMPLE_TOKEN')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Sample token/ }).getAttribute('href')).toBe('/library/tools?tool=key%3Ac1');
+    expect((await screen.findByRole('link', { name: /Sample token/ })).getAttribute('href')).toBe('/library/tools?tool=key%3Ac1');
     await pick('More', 'Rotate', key);
     const dialog = await screen.findByRole('dialog', { name: 'Rotate Sample token' });
     fireEvent.change(within(dialog).getByLabelText('New value'), { target: { value: FAKE } });
@@ -374,18 +374,16 @@ describe('a declared tool', () => {
   it('shows its keys, who has it at what level, and its page @s787', async () => {
     serve();
     queryClient.setQueryData(toolsQuery.queryKey, { rows: [indexRow({ id: 'declared:samplecrm', kind: 'declared', name: 'Sample CRM', service: 'samplecrm' })] } as never);
-    queryClient.setQueryData(servicesQuery.queryKey, [
-      {
-        service: 'samplecrm',
-        title: 'Sample CRM',
-        kind: 'api',
-        summary: 'Customer records',
-        credentials: ['SAMPLECRM_API_KEY', 'SAMPLECRM_SECRET'],
-        writes: 'approval',
-        bots: ['helper'],
-        connections: [{ bot: 'helper', status: 'ready', write: 'allowed', env: 'SAMPLECRM_API_KEY' }],
-      },
-    ]);
+    queryClient.setQueryData(serviceQuery('samplecrm').queryKey, {
+      service: 'samplecrm',
+      title: 'Sample CRM',
+      kind: 'api',
+      summary: 'Customer records',
+      credentials: ['SAMPLECRM_API_KEY', 'SAMPLECRM_SECRET'],
+      writes: 'approval',
+      bots: ['helper'],
+      connections: [{ bot: 'helper', status: 'ready', write: 'allowed', env: 'SAMPLECRM_API_KEY' }],
+    });
     queryClient.setQueryData(servicePageQuery('samplecrm').queryKey, { body: 'Finds a customer by email.' });
     queryClient.setQueryData(vaultQuery.queryKey, vault([storedKey({ id: 'c2', name: 'Sample CRM key', env: 'SAMPLECRM_API_KEY', tool_id: 'samplecrm' })]) as never);
     at('/library/tools?tool=declared%3Asamplecrm', <ToolsPage search={{ tool: 'declared:samplecrm' }} />);
@@ -1218,6 +1216,35 @@ describe('Google', () => {
     await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/mail/google/connect', {}]));
   });
 
+  it('offers Connect Google again after a disconnect or a sign-in left halfway, saying what is left to do at Google', async () => {
+    const show = async (mine: MyGoogle) => {
+      serve((url) => (url.endsWith('/mail/google') ? mine : google({ can_admin: false })));
+      queryClient.setQueryData(googleQuery.queryKey, google({ can_admin: false }));
+      queryClient.setQueryData(myGoogleQuery.queryKey, mine);
+      at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+      return screen.findByText('Your account');
+    };
+    const me = { configured: true, mailbox: 'alex@example.test', message: null };
+    await show({ ...me, status: 'disconnected' });
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy();
+    expect(screen.queryByText('disconnected')).toBeNull();
+    // nothing is connected and nobody here is an admin: the ⋯ would be empty
+    expect(screen.queryByRole('button', { name: 'Google settings' })).toBeNull();
+    cleanup();
+    await show({ ...me, status: 'disconnected', message: 'Google was not told.', hint: 'Remove Tico there.' });
+    expect(screen.getByText('Google was not told. Remove Tico there.')).toBeTruthy();
+    cleanup();
+    await show({ ...me, status: 'signing_in' });
+    expect(screen.getByText('Sign-in not finished')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Google settings' }));
+    expect((await screen.findAllByRole('menuitem')).map((m) => m.textContent)).toEqual(['Disconnect your Google']);
+    cleanup();
+    await show({ ...me, status: 'finishing' });
+    expect(screen.getByText('Connecting')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
+  });
+
   it('saves and removes the Google OAuth app from the ⋯, showing guided steps, Google Cloud links, redirect address and copy control', async () => {
     const app = { configured: false, source: null, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: null };
     let state = google({ me: ME_BOX, oauth: app });
@@ -1517,6 +1544,28 @@ describe('the list and the open tool’s states', () => {
     expect(await screen.findByText('No tools yet')).toBeTruthy();
     fireEvent.click(screen.getByText('Add tool', { selector: 'button' }));
     expect(within(await screen.findByRole('group', { name: 'Add by kind' })).getByRole('button', { name: 'API' })).toBeTruthy();
+  });
+
+  it('lists the tools named in setup in a group of their own between In use and Unassigned, as not connected, each opening on Connect', async () => {
+    serve();
+    queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
+    tools([
+      indexRow({ id: 'api:t1', name: 'Sample API', who_total: 1 }),
+      indexRow({ id: 'api:t2', name: 'Other API' }),
+      indexRow({ id: 'named:hubspot', kind: 'named', name: 'HubSpot', service: 'hubspot', way: 'Named in setup', status: { tone: 'idle', text: 'Not connected' } }),
+    ]);
+    open('');
+    const named = await screen.findByRole('region', { name: 'Named in setup' });
+    const groups = screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'));
+    expect(groups.filter((g) => ['In use', 'Named in setup', 'Unassigned'].includes(g ?? ''))).toEqual(['In use', 'Named in setup', 'Unassigned']);
+    expect(within(named).getByText('HubSpot').closest('a')?.getAttribute('href')).toBe('/library/tools?tool=named%3Ahubspot');
+    expect(within(screen.getByRole('region', { name: 'Unassigned' })).queryByText('HubSpot')).toBeNull();
+    cleanup();
+    open('named:hubspot');
+    const tool = await page('HubSpot');
+    expect(within(tool).getByText('Not connected')).toBeTruthy();
+    fireEvent.click(within(tool).getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
   });
 
   // A Tools list not shared with you is the router's no-access page (PageFault).
@@ -2329,6 +2378,26 @@ describe('the tools registry', () => {
   }
   const registry = (url: string) => (url === '/api/v2/tool-guides' ? { tool_guides: [guideRow(), built], next: null } : undefined);
   const rg = indexRow({ id: 'api:rg', name: 'Raygun API', vendor: 'raygun', vendor_name: 'Raygun', who_total: 1 });
+
+  it('keeps each tool named in setup its own row, page and Not connected, never folded into its vendor or its guide', async () => {
+    const google = guideRow({ slug: 'google', name: 'Google', category: 'ops', summary: 'Mail, calendar and files' });
+    serve((url) => (url === '/api/v2/tool-guides' ? { tool_guides: [google], next: null } : undefined));
+    queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
+    const named = (id: string, name: string) =>
+      indexRow({ id: `named:${id}`, kind: 'named', name, service: id, vendor: 'google', vendor_name: 'Google', way: 'Named in setup', status: { tone: 'idle', text: 'Not connected' } });
+    tools([named('google-calendar', 'Google Calendar'), named('google-drive', 'Google Drive')]);
+    open('');
+    const list = await screen.findByRole('region', { name: 'Named in setup' });
+    for (const [id, name] of [
+      ['google-calendar', 'Google Calendar'],
+      ['google-drive', 'Google Drive'],
+    ] as const) {
+      const row = within(list).getByText(name).closest('a');
+      expect(row?.getAttribute('href')).toBe(`/library/tools?tool=named%3A${id}`);
+      expect(within(row as HTMLElement).getByText('Not connected')).toBeTruthy();
+    }
+    expect(within(list).queryByText('Google')).toBeNull();
+  });
 
   it('lists vendors with their summary and tools built here, narrowed by origin and category', async () => {
     serve(registry);

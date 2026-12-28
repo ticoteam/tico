@@ -1,11 +1,15 @@
 """Live blocks in pages (docs/pages.md "Live blocks"): a page's <tico-*> tags are filled in for the one viewer the visual
 address names, from the same visibility as Needs you and the task page. Nothing a viewer may not see reaches the page."""
 
+import base64
+import re
+
 import pytest
 
 from backend import visuals as V
 from backend.tests.helpers.api import as_member, headers, post, restrict  # noqa: F401  (fixtures)
-from backend.tests.helpers.files import turn
+from backend.tests.helpers.files import publish, turn
+from backend.tests.helpers.visuals import PNG, wav
 
 VISUALS = "http://visuals.localhost:9001"
 ON_VISUALS = {"host": "visuals.localhost:9001"}
@@ -98,13 +102,12 @@ def test_a_page_with_live_blocks_is_never_the_hosted_copy(api, monkeypatch):
 def test_publishing_keeps_live_tags_with_their_own_attributes_only():
     cleaned, unembedded = V.clean(
         b'<p><tico-tasks waiting-on="viewer" limit="3" bogus="1" onclick="x()">'
-        b'</tico-tasks><tico-task id="t1" src="https://cdn.example/x.png"/>'
-        b'<tico-kpi id="k1" onclick="x()"></tico-kpi></p>',
+        b'</tico-tasks><tico-task id="t1" src="https://cdn.example/x.png"/></p>',
         "page",
         base=False,
     )
     assert b'<tico-tasks waiting-on="viewer" limit="3"></tico-tasks>' in cleaned
-    assert b'<tico-task id="t1"/>' in cleaned and b'<tico-kpi id="k1"></tico-kpi>' in cleaned
+    assert b'<tico-task id="t1"/>' in cleaned
     assert b"bogus" not in cleaned and b"onclick" not in cleaned and unembedded == []
 
 
@@ -124,81 +127,126 @@ def test_a_page_fills_at_most_the_cap_and_the_tags_past_it_render_empty(monkeypa
     assert "<b>t49</b>" in out and "t50" not in out and "<tico-task" not in out
 
 
-def test_a_kpi_tag_shows_a_bots_value_and_its_change_and_nothing_for_a_viewer_who_cannot_read_the_bot(api):
-    from datetime import datetime, timedelta, timezone
-    from backend import botkpis
-    from backend import live_blocks as LB
+def test_live_files_play_video_and_audio_inline_and_link_files_directly(api, monkeypatch):
+    monkeypatch.setattr(api.app.state.store.settings, "visual_origin", VISUALS)
+    _, attempt = turn(api)
+    shared = post(api, "tasks", {"owner": "ops", "title": "Draft cut", "body": "x", "private": False}, "ben-test")
+    private = post(api, "tasks", {"owner": "ops", "title": "Secret cut", "body": "x", "private": True}, "cara-test")
+    clip = b"\x00\x00\x00\x18ftypmp42" + bytes(range(64))
+    clip_b64 = base64.b64encode(clip).decode()
 
-    now = datetime.now(timezone.utc)
-    as_member(api, "ben@acme.example")  # the fixture's Ben is an admin, and an admin may read every bot
-    text = (
-        '<p><tico-kpi bot="ops" name="cost_7d"></tico-kpi><tico-kpi bot="ops" name="Model cost (7d)"></tico-kpi>'
-        '<tico-kpi bot="ops" name="unknown_kpi"></tico-kpi><tico-kpi bot="ops" name="cost_7d" period="30d"></tico-kpi>'
-        '<tico-kpi bot="nobody" name="cost_7d"></tico-kpi></p>'
+    vid = publish(api, attempt, name="draft-v1.mp4", text=None, content_base64=clip_b64, task=shared["id"])
+    assert vid.status_code == 200, vid.text
+    vid_id = vid.json()["file"]["id"]
+
+    vid_poster = publish(api, attempt, name="with-poster.mp4", text=None, content_base64=clip_b64, task=shared["id"])
+    assert vid_poster.status_code == 200, vid_poster.text
+    vid_poster_id = vid_poster.json()["file"]["id"]
+    # Attach a real poster blob to vid_poster so both poster and #t=0.001 branches are exercised.
+    from backend.auth import Identity
+    from backend.blobs import register as register_blob
+
+    poster_digest = api.app.state.blobs.put(PNG, "image/png")
+    with api.app.state.store.transaction() as c:
+        poster_id = register_blob(c, Identity("bot:ops", "bot"), poster_digest, len(PNG), "poster.png", "image/png")[
+            "id"
+        ]
+        c.execute("UPDATE bot_file_versions SET poster_blob_id=? WHERE file_id=?", (poster_id, vid_poster_id))
+
+    audio = publish(
+        api, attempt, name="voice.wav", text=None, content_base64=base64.b64encode(wav()).decode(), task=shared["id"]
     )
+    assert audio.status_code == 200, audio.text
+    audio_id = audio.json()["file"]["id"]
+
+    doc = publish(api, attempt, name="script.txt", text="hello", task=shared["id"])
+    assert doc.status_code == 200, doc.text
+    doc_id = doc.json()["file"]["id"]
+
+    secret_vid = publish(api, attempt, name="secret.mp4", text=None, content_base64=clip_b64, task=private["id"])
+    assert secret_vid.status_code == 200, secret_vid.text
+
+    html_page = (
+        f'<html><body><tico-files task="{shared["id"]}" kind="video"></tico-files>'
+        f'<tico-files task="{shared["id"]}" kind="document"></tico-files>'
+        f'<tico-files task="{private["id"]}" kind="video"></tico-files></body></html>'
+    ).encode()
+    page_id = page(api, attempt, shared["id"], "draft.html", html_page)
+
+    shown = view(api, page_id, "ben")
+    assert shown.status_code == 200, shown.text
+    # Live pages are sealed (opaque origin, no allow-same-origin) so sibling frames on visual_origin cannot read tokens.
+    csp = shown.headers["content-security-policy"]
+    assert "sandbox " in csp and "allow-same-origin" not in csp
+    body = shown.text
+    assert "secret.mp4" not in body
+    assert 'class="tico-live-files tico-live-media-list"' in body
+    assert f"#/file/{vid_id}" in body
+    assert f"#/file/{vid_poster_id}" in body
+    assert f"#/file/{audio_id}" in body
+    assert f"#/file/{doc_id}" in body
+    assert f"#/task/{shared['id']}" not in body
+
+    # Unpostered video uses #t=0.001 + preload="metadata"; postered video uses absolute poster URL + preload="none".
+    videos = re.findall(r"<video\b[^>]+>", body)
+    assert len(videos) == 2, body
+    with_poster_tag = next(tag for tag in videos if f'poster="{VISUALS}/visuals/' in tag)
+    plain_tag = next(tag for tag in videos if "poster=" not in tag)
+    assert "#t=0.001" in plain_tag and "#t=0.001" not in with_poster_tag
+    assert 'controls playsinline preload="metadata"' in plain_tag
+    assert 'controls playsinline preload="none"' in with_poster_tag
+
+    # Signed absolute /visuals/ media URL streams actual video bytes via HTTP Range on the visuals host.
+    src_match = re.search(rf'src="{re.escape(VISUALS)}(/visuals/[^"#]+)#t=0\.001"', plain_tag)
+    assert src_match, plain_tag
+    media_url = src_match.group(1)
+    ranged = api.get(media_url, headers={**ON_VISUALS, "Range": "bytes=0-11"})
+    assert ranged.status_code == 206, ranged.text
+    assert ranged.headers["content-type"].split(";")[0] == "video/mp4"
+    assert ranged.content == clip[:12]
+
+    poster_match = re.search(rf'poster="{re.escape(VISUALS)}(/visuals/[^"]+)"', with_poster_tag)
+    assert poster_match, with_poster_tag
+    poster_reply = api.get(poster_match.group(1), headers=ON_VISUALS)
+    assert poster_reply.status_code == 200 and poster_reply.content == PNG
+
+    audio_match = re.search(rf'<audio\b[^>]*src="{re.escape(VISUALS)}(/visuals/[^"]+)"[^>]*preload="none"', body)
+    assert audio_match, body
+    audio_reply = api.get(audio_match.group(1), headers=ON_VISUALS)
+    assert audio_reply.status_code == 200 and audio_reply.headers["content-type"].split(";")[0] == "audio/wav"
+
+    # Archiving the video immediately revokes the already-minted signed URL.
     with api.app.state.store.transaction() as c:
-        # The week before last is the previous period: $1.00 then, $2.50 now.
-        c.executemany(
-            "INSERT INTO attempts(id, bot_id, created_at, est_cost_usd, billing) VALUES(?, 'ops', ?, ?, 'api')",
-            [
-                ("this-week", botkpis._stamp(now - timedelta(days=1)), 2.5),
-                ("last-week", botkpis._stamp(now - timedelta(days=10)), 1.0),
-            ],
-        )
-        restrict(c, "ops", people=["ben"])
-        auth = api.app.state.auth
-        shown = LB.fill(text, c, auth.identity_for_actor(c, "human:ben"), auth, None)
-        assert shown.count('class="tico-live-kpi"') == 2
-        assert "Model cost (7d)" in shown and "$2.50" in shown and "▲ $1.50 vs previous 7d" in shown
-        assert "unknown_kpi" not in shown and "nobody" not in shown
-        hidden = LB.fill(text, c, auth.identity_for_actor(c, "human:cara"), auth, None)
-        assert "$2.50" not in hidden and "tico-live-kpi" not in hidden
+        c.execute("UPDATE bot_files SET archived=1 WHERE id=?", (vid_id,))
+    assert api.get(media_url, headers=ON_VISUALS).status_code == 404
 
 
-def test_a_stored_kpi_tag_shows_its_latest_reading_and_its_change_on_the_reading_a_period_before(api):
-    from backend import live_blocks as LB
+def test_live_files_never_mint_media_tokens_for_files_the_page_writer_cannot_read(api, monkeypatch):
+    """Confused-deputy defense: a lower-privilege page writer (cara) referencing a private task that a viewer (ben) can
+    read must never receive signed /visuals/ media bearer tokens in the scripted page DOM."""
+    monkeypatch.setattr(api.app.state.store.settings, "visual_origin", VISUALS)
+    _, attempt = turn(api)
+    ben_private = post(api, "tasks", {"owner": "ops", "title": "Ben private", "body": "x", "private": True}, "ben-test")
+    clip_b64 = base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(range(64))).decode()
+    vid = publish(api, attempt, name="private-cut.mp4", text=None, content_base64=clip_b64, task=ben_private["id"])
+    assert vid.status_code == 200, vid.text
+    vid_id = vid.json()["file"]["id"]
 
-    kpi = post(api, "kpis", {"name": "Booked demos", "unit": "demos", "owner": "me", "cadence": "weekly"})["kpi"]
-    # A week before the latest (Oct 25) is the reading to compare with; Oct 29 is the previous reading, not that one.
-    for value, period_end in [(9, "2026-10-11"), (12, "2026-10-25"), (14, "2026-10-29"), (15, "2026-11-01")]:
-        post(api, f"kpis/{kpi['id']}/readings", {"value": value, "period_end": period_end})
-    text = f'<p><tico-kpi id="{kpi["id"]}"></tico-kpi><tico-kpi id="auto:nope"></tico-kpi></p>'
-    with api.app.state.store.transaction() as c:
-        auth = api.app.state.auth
-        shown = LB.fill(text, c, auth.identity_for_actor(c, "human:ben"), auth, None)
-    assert shown.count('class="tico-live-kpi"') == 1
-    assert "Booked demos" in shown and "15 demos" in shown and "▲ 3 demos vs previous week" in shown
+    # Cara publishes a page pointing <tico-files> at Ben's private task (which Cara cannot read).
+    shared = post(api, "tasks", {"owner": "ops", "title": "Shared", "body": "x", "private": False}, "cara-test")
+    bait = f'<html><body><tico-files task="{ben_private["id"]}" kind="video"></tico-files></body></html>'.encode()
+    made = api.post(
+        "/api/v2/pages",
+        params={"name": "bait.html", "task": shared["id"]},
+        content=bait,
+        headers={**headers("cara-test"), "Content-Type": "text/html"},
+    )
+    assert made.status_code == 200, made.text
+    bait_id = made.json()["page"]["file_id"]
 
-
-def test_a_stored_kpi_tag_shows_no_change_when_the_only_earlier_reading_is_over_two_periods_old(api):
-    from backend import live_blocks as LB
-
-    kpi = post(api, "kpis", {"name": "Booked demos", "unit": "demos", "owner": "me", "cadence": "weekly"})["kpi"]
-    # Sep 1 is two months before the latest reading, so "vs previous week" would compare against the wrong week.
-    for value, period_end in [(9, "2026-09-01"), (15, "2026-11-01")]:
-        post(api, f"kpis/{kpi['id']}/readings", {"value": value, "period_end": period_end})
-    text = f'<p><tico-kpi id="{kpi["id"]}"></tico-kpi></p>'
-    with api.app.state.store.transaction() as c:
-        auth = api.app.state.auth
-        shown = LB.fill(text, c, auth.identity_for_actor(c, "human:ben"), auth, None)
-    assert "Booked demos" in shown and "15 demos" in shown
-    assert "vs previous" not in shown and "No change" not in shown
-
-
-def test_a_stored_kpi_of_a_bot_shows_only_to_viewers_who_may_read_that_bot(api):
-    from backend import live_blocks as LB
-
-    as_member(api, "ben@acme.example")  # the fixture's Ben is an admin, and an admin may read every bot
-    kpi = post(api, "kpis", {"name": "Booked demos", "unit": "demos", "owner": "me", "cadence": "weekly"})["kpi"]
-    post(api, f"kpis/{kpi['id']}/readings", {"value": 15, "period_end": "2026-11-01"})
-    text = f'<p><tico-kpi id="{kpi["id"]}"></tico-kpi></p>'
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE kpis SET owner_id='bot:ops' WHERE id=?", (kpi["id"],))
-        restrict(c, "ops", people=["ben"])
-        auth = api.app.state.auth
-        shown = LB.fill(text, c, auth.identity_for_actor(c, "human:ben"), auth, None)
-        hidden = LB.fill(text, c, auth.identity_for_actor(c, "human:cara"), auth, None)
-        assert "Booked demos" in shown and "15 demos" in shown
-        assert "Booked demos" not in hidden and "tico-live-kpi" not in hidden
-        c.execute("UPDATE kpis SET archived_at='2026-11-02T00:00:00.000000Z' WHERE id=?", (kpi["id"],))
-        assert "tico-live-kpi" not in LB.fill(text, c, auth.identity_for_actor(c, "human:ben"), auth, None)
+    # When Ben opens Cara's page, the link stays a plain link row and zero /visuals/ media tokens are minted.
+    shown = view(api, bait_id, "ben")
+    assert shown.status_code == 200, shown.text
+    assert "<video" not in shown.text and "<audio" not in shown.text
+    assert "/visuals/" not in shown.text
+    assert f"#/file/{vid_id}" in shown.text

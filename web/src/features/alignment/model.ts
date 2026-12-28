@@ -189,3 +189,14 @@ export function stepGoal(list: readonly string[], gid: string, dir: -1 | 1): str
   [out[i], out[j]] = [out[j]!, out[i]!];
   return out;
 }
+
+/** When an update was last written: its edit, else its post. */
+export const updateAt = (u: Pick<Update, 'updated_at' | 'created_at'>) => u.updated_at ?? u.created_at;
+
+/** An update is overdue once its cadence (on) has passed since it was written; off is never overdue, and no update
+    yet is not overdue but missing. */
+export function isOverdue(u: Pick<Update, 'updated_at' | 'created_at'> | undefined, everyHours: number | undefined, now = Date.now()): boolean {
+  if (!u || !everyHours) return false;
+  const at = Date.parse(updateAt(u));
+  return Number.isFinite(at) && now - at > everyHours * 3_600_000;
+}

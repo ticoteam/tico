@@ -116,7 +116,13 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
               <span className="rr-addr">{`${h.url}/…`}</span>
             </LabelValue>
           )}
+          {h.relay && (
+            <LabelValue label="Relay">
+              <span className="rr-addr">{`${h.relay.address_prefix}/…`}</span>
+            </LabelValue>
+          )}
         </Facts>
+        {!h.builtin && !tmp && <RelayNote hook={h} />}
       </section>
       {!tmp && <Deliveries hook={h} />}
       {remove.node}
@@ -129,7 +135,7 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
         title="Make a new address?"
         actions={
           <>
-            <Button variant="quiet" onClick={() => setRotating(false)}>
+            <Button onClick={() => setRotating(false)}>
               Cancel
             </Button>
             <Button
@@ -145,6 +151,18 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
         }
       />
     </SidePanel>
+  );
+}
+
+/** The server's own address is the one to give out; the relay through Tico Gateway is an extra for a server senders
+    cannot always reach. The command line makes it, so a server with no Gateway key has no button here that fails. */
+function RelayNote({ hook }: { hook: Hook }) {
+  return hook.relay ? (
+    <p className="rr-note">The relay holds calls while this server is off or asleep. The address above keeps working.</p>
+  ) : (
+    <p className="rr-note">
+      Calls come straight to this server. Optional relay for servers behind NAT or asleep, with a Tico Gateway key: <code>{`tico trigger relay create ${hook.id}`}</code>
+    </p>
   );
 }
 
@@ -197,7 +215,7 @@ function Signing({ hook, onSecret, onClose }: { hook: Hook; onSecret: (s: string
         description={replace ? 'Calls signed with the current one are refused at once.' : 'Anyone with the address can call it.'}
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsk(null)}>
+            <Button onClick={() => setAsk(null)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} onClick={() => (replace ? save() : off())}>
@@ -220,7 +238,7 @@ function Signing({ hook, onSecret, onClose }: { hook: Hook; onSecret: (s: string
               Turn off
             </Button>
           )}
-          <Button variant="quiet" onClick={close}>
+          <Button onClick={close}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => save()}>
@@ -300,9 +318,10 @@ export function HookDialog({ hook, onMade, onClose }: { hook?: Hook; onMade?: (m
       open
       onOpenChange={(o) => !o && onClose()}
       title={hook ? 'Edit webhook' : 'Add webhook'}
+      description={hook ? undefined : 'Its address is on this server, and senders call it directly.'}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>
@@ -343,7 +362,7 @@ function PayloadDialog({ hook, delivery, onClose }: { hook: string; delivery: st
       title="Payload"
       description={meta}
       actions={
-        <Button variant="quiet" onClick={onClose}>
+        <Button onClick={onClose}>
           Close
         </Button>
       }

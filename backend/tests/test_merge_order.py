@@ -312,12 +312,13 @@ def test_an_earlier_task_closed_before_the_later_one_reaches_merge_is_the_owner_
 
 
 def test_who_may_change_the_later_task_sets_its_order_and_need_only_read_the_earlier_one(c):
-    """The Builder has B7 but not the Spec task: it may say B7 goes after the Spec, and may not relate the two."""
+    """The Builder has B7 and can only read the Spec task: it may say B7 goes after the Spec and that the two are
+    related, never that the Spec goes after B7."""
     engineering(c)
     spec = X.new_task(c, X.ANA, "The spec", "general")["id"]
     b7 = new(c, 2)
     assert TR.relate(c, B, b7, spec, "after") is True
-    refused(lambda: TR.relate(c, B, b7, spec, "related"), "identity")
+    assert TR.relate(c, B, b7, spec, "related") is True
     refused(lambda: TR.relate(c, B, spec, b7, "after"), "identity")
 
 
@@ -395,7 +396,7 @@ def test_every_task_command_the_cli_parses_reaches_the_remote_api(monkeypatch, t
             except APIError as e:
                 if e.code == "unsupported":
                     unsupported.append(" ".join(argv[1:]))
-            except (SystemExit, Exception):  # a placeholder the command cannot use: not a routing gap
+            except (SystemExit, Exception):  # noqa: BLE001, S110 - a placeholder the command cannot use: not a routing gap
                 pass
     assert unsupported == []
 
@@ -406,3 +407,33 @@ def test_tico_task_cap_set_from_the_cli_sets_a_cap_and_without_per_day_removes_i
     assert sent[-1] == ("PUT", "task-caps", {"sender": "bot:writer", "receiver": "bot:manager", "per_day": 3})
     cli("task", "cap", "set", "bot:writer", "bot:manager")
     assert sent[-1] == ("PUT", "task-caps", {"sender": "bot:writer", "receiver": "bot:manager", "per_day": None})
+
+
+def test_after_an_already_done_task_is_a_harmless_noop(c):
+    X.bot(c, "builder")
+    X.bot(c, "manager")
+    X.pipeline(c, manager="bot:manager")
+    earlier = X.new_task(c, X.ANA, "Earlier PR", assignee="bot:builder")
+    later_task = X.new_task(c, X.ANA, "Later PR", assignee="bot:builder")
+    E.move(c, earlier["id"], E.DONE, "bot:builder", seen_version=earlier["version"])
+
+    assert MO.already_met(E.task(c, later_task["id"]), E.task(c, earlier["id"])) is True
+    assert TR.relate(c, X.ANA, later_task["id"], earlier["id"], "after") is False
+    assert MO.earlier_ids(c, later_task["id"]) == []
+    public_rb = TR.readback(c, later_task["id"], earlier["id"], "after", changed=False)
+    assert public_rb == [f'{TR._name(c, earlier["id"])} is already done (no wait needed)']
+
+    # Private already-done target never leaks its title in readback
+    secret = X.new_task(c, X.ANA, "Top Secret Payroll Fix", assignee="bot:builder")
+    c.execute("UPDATE tasks SET private=1 WHERE id=?", (secret["id"],))
+    E.move(c, secret["id"], E.DONE, "bot:builder", seen_version=secret["version"])
+    assert TR.relate(c, X.ANA, later_task["id"], secret["id"], "after") is False
+    private_rb = TR.readback(c, later_task["id"], secret["id"], "after", changed=False)
+    assert private_rb == ["That task is already done (no wait needed)"]
+    assert "Payroll" not in " ".join(private_rb)
+
+    # Closed earlier task or ended later task still refuses task_ended
+    cancelled = X.new_task(c, X.ANA, "Cancelled PR", assignee="bot:builder")
+    E.move(c, cancelled["id"], E.CLOSED, X.ANA, "Not needed")
+    refused(lambda: TR.relate(c, X.ANA, later_task["id"], cancelled["id"], "after"), "task_ended")
+    refused(lambda: TR.relate(c, X.ANA, earlier["id"], later_task["id"], "after"), "task_ended")

@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/cloud_machines_autoscale.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 41,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 46,
+        "endColumn": 54,
+        "lineCount": 1
+      }
+    ]
+  }
+}

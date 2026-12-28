@@ -4,7 +4,7 @@ Seeing a run follows seeing its automation, so these are a privacy boundary."""
 import json
 
 from backend.store import H
-from backend.tests.helpers.api import get  # noqa: F401
+from backend.tests.helpers.api import get, restrict  # noqa: F401
 from backend.tests.helpers.automation_api import as_bot
 
 
@@ -48,9 +48,15 @@ def test_runs_show_only_what_the_caller_may_see(api):
     assert {r["automation_id"] for r in get(api, "automations/runs?range=1h")["runs"]} == {ops, cara}
     ben = get(api, "automations/runs?range=1h", "ben-test")["runs"]
     assert [r["automation_id"] for r in ben] == [ops] and "Private" not in json.dumps(ben)
-    assert [r["automation_id"] for r in get(api, "automations/runs?range=1h", "cara-test")["runs"]] == [cara]
-    # A peer bot sees nothing, and asking for a hidden automation by id or owner does not reveal it.
-    assert get(api, "automations/runs?range=1h", as_bot(api, "finance"))["runs"] == []
+    # Cara has Read on Ops (the Open default): its run's status, without the mail that started it.
+    seen = get(api, "automations/runs?range=1h", "cara-test")["runs"]
+    assert {r["automation_id"] for r in seen} == {ops, cara} and "Ops mail" not in json.dumps(seen)
+    assert "x@acme.example" not in json.dumps(seen)
+    peer = as_bot(api, "finance")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    assert [r["automation_id"] for r in get(api, "automations/runs?range=1h", peer)["runs"]] == [cara]
+    assert get(api, f"automations/runs?range=1h&ids={ops}", peer)["runs"] == []
     assert get(api, f"automations/runs?range=1h&ids={cara}", "ben-test")["runs"] == []
     assert get(api, "automations/runs?range=1h&owner=person:cara", "ben-test")["runs"] == []
     stats = get(api, "automations/stats?range=1h", "ben-test")
@@ -133,27 +139,32 @@ def test_stats_count_runs_and_failures_per_bucket(api):
 
 def test_system_job_runs_show_under_their_built_in(api):
     flow = {
-        "name": "KPI stale asks",
+        "name": "Books check",
         "owner": "person:ana",
         "builtin": True,
         "readonly": True,
         "enabled": True,
-        "trigger": {"type": "event", "name": "tico.builtin.job.kpi_asks"},
+        "trigger": {"type": "event", "name": "tico.builtin.job.bookkeeper_check"},
         "steps": [],
         "controls": {"on": True},
-        "source": {"kind": "system_job", "id": "job:kpi_asks"},
+        "source": {"kind": "system_job", "id": "job:bookkeeper_check"},
     }
     with api.app.state.store.transaction() as c:
+        # Books check runs only with a Finance Owner (system_routines._bookkeeper).
+        c.execute(
+            "INSERT OR IGNORE INTO bots(id,slug,display_name,state) "
+            "VALUES('finance-owner','finance-owner','Finance Owner','active')"
+        )
         c.execute(
             "INSERT INTO automations(id,name,owner_id,trigger_type,enabled,builtin,flow,version,created_at,"
-            "created_by_id,updated_at) VALUES('auto_sys','KPI stale asks','person:ana','event',1,1,?,1,?,?,?)",
+            "created_by_id,updated_at) VALUES('auto_sys','Books check','person:ana','event',1,1,?,1,?,?,?)",
             (json.dumps(flow), H.now(), "human:ana", H.now()),
         )
         for i, ok in enumerate((1, 0)):
             at = H.shift(H.now(), minutes=-(i + 1))
             c.execute(
                 "INSERT INTO system_runs(id,job,started_at,finished_at,ok,result,runs) VALUES(?,?,?,?,?,?,1)",
-                (f"sr{i}", "kpi_asks", at, at, ok, "Asked 2" if ok else "Mail down"),
+                (f"sr{i}", "bookkeeper_check", at, at, ok, "Asked 2" if ok else "Mail down"),
             )
     runs = get(api, "automations/runs?range=1h&trigger=system")["runs"]
     assert [(r["id"], r["status"], r["outcome"]) for r in runs] == [

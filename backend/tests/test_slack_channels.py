@@ -123,10 +123,12 @@ def test_the_gateway_follows_the_list_in_the_database(readers, monkeypatch):
         listed = {r["channel"]: r for r in SC.listing(c, hub.settings)}
     assert listed["#marketing"]["readers"] == ["seo", "finance"], "cmo was taken off #marketing"
     assert listed["#newchan"]["readers"] == ["cto"] and listed["#newchan"]["link"]["state"] == "active"
-    assert listed["#quiet"]["readers"] == [] and listed["#quiet"]["link"] is None
-    assert gw.receive(channel_message("Launch copy is ready")) == "stored"
-    assert gw.receive(channel_message("Something new", channel="C0NEW")) == "stored"
-    assert gw.receive(channel_message("Nobody reads this", channel=QUIET)) == "stored"
+    assert listed["#newchan"]["link"]["read_only"] is False
+    assert listed["#quiet"]["readers"] == [] and listed["#quiet"]["link"]["state"] == "active"
+    assert listed["#quiet"]["link"]["read_only"] is False
+    assert gw.receive(channel_message("Launch copy is ready")) == "posted"
+    assert gw.receive(channel_message("Something new", channel="C0NEW")) == "posted"
+    assert gw.receive(channel_message("Nobody reads this", channel=QUIET)) == "posted"
     assert thread_bot_digest.sweep(hub) == 2
     woken = {
         r["recipient_id"]: r["body"]
@@ -175,9 +177,57 @@ def test_the_list_reads_its_links_and_readers_by_index(hub):
     assert "SCAN thread_followers" not in plans[1], plans[1]
 
 
-def test_the_catch_up_pass_finds_its_read_only_links_by_index(hub):
+def test_the_catch_up_pass_finds_its_active_links_by_index(hub):
     """Pins the plan of the gateway's catch-up read (slack_threads.CATCH_UP_SQL, once a minute): the partial index on
-    read-only links, never a scan of every link."""
+    active links, never a scan of every link."""
     with hub.read() as c:
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + ST.CATCH_UP_SQL))
-    assert plan == "SEARCH slack_thread_links USING INDEX slack_thread_links_read_only (state=?)", plan
+    assert plan == "SEARCH slack_thread_links USING INDEX slack_thread_links_active (state=?)", plan
+
+
+def test_slack_channel_defaults_to_read_write_and_can_toggle_read_only(api):
+    added = post(api, "slack/channels", {"channel": "#support"}, "ana-test")
+    assert added["link"] is not None and added["link"]["read_only"] is False and added["link"]["state"] == "requested"
+    readonly = post(api, "slack/channels", {"channel": "#support", "read_only": True}, "ana-test")
+    assert readonly["link"]["read_only"] is True
+    back = post(api, "slack/channels", {"channel": "#support", "read_only": False}, "ana-test")
+    assert back["link"]["read_only"] is False and back["link"]["state"] == "requested"
+
+
+def test_migration_upgrades_existing_read_only_links_to_read_write_with_fresh_fence(hub):
+    from importlib import import_module
+
+    mig = import_module("backend.migrations.20261214063150_slack_links_read_write")
+    now = H.now()
+    with hub.transaction() as c:
+        c.execute(
+            "INSERT INTO slack_thread_links (id,thread_id,channel_ref,channel_id,channel_name,audience,state,"
+            "history_state,linked_by,read_only,managed,activated_at,read_ts,created_at,updated_at) "
+            "VALUES ('l-active','t-active','C1','C1','dev','members','active','off','human:ana',1,0,?, '1700.1', ?, ?)",
+            (now, now, now),
+        )
+        c.execute(
+            "INSERT INTO slack_thread_links (id,thread_id,channel_ref,channel_id,channel_name,audience,state,"
+            "history_state,linked_by,read_only,managed,activated_at,read_ts,created_at,updated_at) "
+            "VALUES ('l-refused','t-refused','C2','','ci','members','refused','off','human:ana',1,0,'','',?,?)",
+            (now, now),
+        )
+        mig.up(c)
+        mig.up(c)  # idempotent
+    with hub.read() as c:
+        active = dict(c.execute("SELECT * FROM slack_thread_links WHERE id='l-active'").fetchone())
+        refused = dict(c.execute("SELECT * FROM slack_thread_links WHERE id='l-refused'").fetchone())
+    assert (active["read_only"], active["managed"], active["state"], active["audience"], active["activated_at"]) == (
+        0,
+        1,
+        "requested",
+        "",
+        "",
+    )
+    assert active["read_ts"] == "1700.1", "keeps read_ts so catch-up does not replay old history"
+    assert (refused["read_only"], refused["managed"], refused["state"], refused["audience"]) == (
+        0,
+        1,
+        "refused",
+        "",
+    )

@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/scheduler.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 48,
+        "endColumn": 52,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 61,
+        "endColumn": 65,
+        "lineCount": 1
+      }
+    ]
+  }
+}

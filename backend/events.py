@@ -50,7 +50,9 @@ unsigned.
 
 import asyncio
 import contextvars
+import functools
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -64,11 +66,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from . import api_routing
+from . import org_chain
 from . import runs
 from . import read_cache
 from . import visuals as V
 from . import web_routes
-from .store import H, Problem, encode
+from .store import H, Problem, delete_where, encode
 from .api_answers.conversations import RunStepPage
 from .api_contract import api_v2, error, ref as schema_ref
 from .deps import Injected
@@ -84,6 +87,7 @@ from .events_triggers import (
     _ASKED as _ASKED,
     _task_parties as _task_parties,
     _ANY_COLUMN as _ANY_COLUMN,
+    _NEWS as _NEWS,
     FAN_CAP as FAN_CAP,
     _NOT_CARRIER as _NOT_CARRIER,
     _fan as _fan,
@@ -101,7 +105,6 @@ from .events_triggers import (
     _letters_for_thread as _letters_for_thread,
     TRIGGERS as TRIGGERS,
     OWN_TRIGGERS as OWN_TRIGGERS,
-    _MARKET_TASK as _MARKET_TASK,
     _setup as _setup,
     SETUP_TRIGGERS as SETUP_TRIGGERS,
     NEEDS as NEEDS,
@@ -211,9 +214,8 @@ TABLE = [
     "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
     "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS changes_at ON changes(created_at)",
-    # A task list's version and its delta read only the tasks rows (backend/task_reads.py), among
-    # far more run output.
-    "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
+    # RUNNER_NEWS names this one, so it is here too. The table's other indexes are the migrations' alone.
+    "CREATE INDEX IF NOT EXISTS changes_runner_seq ON changes(seq, subject_id) WHERE topic='runner'",
 ]
 
 
@@ -234,7 +236,7 @@ def needs_moved(c, people, kind):
 
 def sidebar_moved(c, bot):
     """A `bots` row (kind `sidebar`) for the bot: its sidebar's widgets or pins changed (backend/bot_task_tabs.py,
-    cards.py), so an open page of it reads its sidebar again; who may see the bot is checked as for its status."""
+    pins.py), so an open page of it reads its sidebar again; who may see the bot is checked as for its status."""
     c.execute(
         "INSERT INTO changes(topic,kind,subject_id,bot,created_at) VALUES('bots','sidebar',?,?,?)", (bot, bot, H.now())
     )
@@ -332,8 +334,9 @@ def ensure(c):
         if table not in tables or not all(has(need) for need in NEEDS.get(name, ())):
             continue
         wanted.add(name)
-        if when and _ANY_COLUMN in when:
-            when = when.replace(_ANY_COLUMN, _changed(*sorted(table_columns(table))))
+        for marker, unsaid in ((_ANY_COLUMN, set()), (_NEWS, {"updated_at"})):
+            if when and marker in when:
+                when = when.replace(marker, _changed(*sorted(table_columns(table) - unsaid)))
         sql = _trigger_sql(name, event, table, when, body)
         if installed.get(name) == sql:
             continue
@@ -369,10 +372,10 @@ def claim(c, since, actor):
 
 
 # The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
-# process wrote since the last look (RunnerDoorbell). On changes_topic, so it reads only the rows past that number: the
-# planner would otherwise walk all of changes_runner for the grouping it is ordered by.
+# process wrote since the last look (RunnerDoorbell). On changes_runner_seq, so it reads only the entries past that
+# number and never the table: the planner would otherwise walk all of changes_runner for the grouping it is ordered by.
 RUNNER_NEWS = (
-    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_topic WHERE topic='runner' AND seq>? "
+    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_runner_seq WHERE topic='runner' AND seq>? "
     "GROUP BY subject_id"
 )
 
@@ -415,21 +418,16 @@ def oldest(c):
     return row[0] if row and row[0] is not None else None
 
 
-def sweep(store, now=None, batch=5000):
-    """Drop changes older than the log keeps, in short transactions."""
-    cutoff = H.shift(now or H.now(), hours=-KEEP_HOURS)
-    deleted = 0
-    while True:
-        with store.transaction() as c:
-            removed = c.execute(
-                "DELETE FROM changes WHERE seq IN (SELECT seq FROM changes WHERE created_at<? LIMIT ?)", (cutoff, batch)
-            ).rowcount
-        deleted += removed
-        if removed < batch:
-            return deleted
+def sweep(store, now=None):
+    """Drop changes older than the log keeps."""
+    return delete_where(store, "changes", "created_at<?", (H.shift(now or H.now(), hours=-KEEP_HOURS),))
 
 
 _polls, _polls_lock = None, threading.Lock()
+_audit_pool, _audit_pool_lock = None, threading.Lock()
+_audit_pending = 0
+_AUDIT_QUEUE_MAX = 256
+_log = logging.getLogger(__name__)
 
 
 def _poll_threads():
@@ -439,6 +437,32 @@ def _poll_threads():
             if _polls is None:
                 _polls = ThreadPoolExecutor(max_workers=POLL_THREADS, thread_name_prefix="events-read")
     return _polls
+
+
+def _flush_chain_audits_async(store, batches):
+    """Flush deferred SSE chain-read audits off the shared read threads so write-lock contention never stalls streams."""
+    if not batches:
+        return None
+    global _audit_pool, _audit_pending
+    with _audit_pool_lock:
+        if _audit_pending >= _AUDIT_QUEUE_MAX:
+            _log.warning("dropping deferred chain-read audit batch (%d queued)", _audit_pending)
+            return None
+        if _audit_pool is None:
+            _audit_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="events-chain-audit")
+        _audit_pending += 1
+        pool = _audit_pool
+    from . import visibility
+
+    def run():
+        global _audit_pending
+        try:
+            return visibility.flush_deferred_chain_reads(store, batches)
+        finally:
+            with _audit_pool_lock:
+                _audit_pending = max(0, _audit_pending - 1)
+
+    return pool.submit(run)
 
 
 class _Poll:
@@ -504,7 +528,9 @@ class Rounds:
                     job.future.set_exception(error)
         if not due:
             return
+        deferred_audits = []
         with self.store.read() as c:
+            c._deferred_chain_audits = deferred_audits
             snapshot = None
             try:
                 for job in due:
@@ -517,8 +543,11 @@ class Rounds:
                     except Exception as error:  # noqa: BLE001 - the stream that asked gets it, the round goes on
                         job.future.set_exception(error)
             finally:
+                c._deferred_chain_audits = None
                 if c.in_transaction:
                     c.rollback()
+        if deferred_audits:
+            _flush_chain_audits_async(self.store, deferred_audits)
 
 
 def rounds(store):
@@ -633,6 +662,9 @@ def bell(store):
     return existing
 
 
+RUNNER_SUBJECT_CAP = 2048  # max idle runner subjects kept in RunnerDoorbell._subjects
+
+
 class RunnerDoorbell(Doorbell):
     """The doorbell for `runner` rows only, rung per computer: a write that logged rows for some computers wakes only
     their streams (`ring_for`), so one computer's work never sends every other computer's stream to the database. A
@@ -644,23 +676,52 @@ class RunnerDoorbell(Doorbell):
     cursor (`due`). Its generation (`mark`) counts the rings for everyone and for its computer, so a ring between its
     read and its wait is never lost."""
 
-    def __init__(self):
+    def __init__(self, subject_cap=RUNNER_SUBJECT_CAP):
         super().__init__(self._news, RUNNER_FALLBACK_SECONDS)
         self._everyone = 0  # the newest row of a ring that named no computer
-        self._subjects = {}  # computer -> (newest row rung for it, its rings)
+        self._subjects = {}  # computer -> (newest row rung for it, monotonic ring counter)
         self._by_subject = {}  # computer -> its streams' waiters
         self._looked = 0  # the newest row the shared reader has seen: it asks only past it
+        self._subject_cap = subject_cap
+        self._ring_seq = 0  # monotonic across evictions so mark() never repeats after evict + re-ring
+        self._evict_seq = 0  # monotonic across evictions so absent -> ring -> evict still invalidates mark()
 
     def _news(self, c):
         found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
         if found:
-            self._looked = max(self._looked, *found.values())
+            with self._lock:  # a ring meanwhile may have moved it further
+                self._looked = max(self._looked, *found.values())
         return found
+
+    def _prune_subjects(self):
+        """Evict oldest idle subjects past `_subject_cap`, lifting `_everyone` to the highest evicted seq so an
+        evicted runner that reconnects or polls never misses a wake."""
+        if len(self._subjects) <= self._subject_cap:
+            return
+        idle = sorted(
+            ((seq, subject) for subject, (seq, _) in self._subjects.items() if subject not in self._by_subject),
+            key=lambda item: item[0],
+        )
+        drop = len(self._subjects) - (self._subject_cap * 3 // 4)
+        evicted_max = 0
+        evicted = False
+        for seq, subject in idle[:drop]:
+            del self._subjects[subject]
+            evicted = True
+            if seq > evicted_max:
+                evicted_max = seq
+        if evicted_max > self._everyone:
+            self._everyone = evicted_max
+        if evicted:
+            self._evict_seq += 1
 
     def ring(self, seq=None):
         with self._lock:
             if seq is not None and seq > self._everyone:
                 self._everyone = seq
+            # Every stream behind `seq` is due now, so the shared reader has nothing to find up to it.
+            if seq is not None and seq > self._looked:
+                self._looked = seq
         super().ring(seq)
 
     def ring_for(self, newest):
@@ -671,9 +732,12 @@ class RunnerDoorbell(Doorbell):
         with self._lock:
             news = [s for s, seq in newest.items() if seq > self._subjects.get(s, (0, 0))[0]]
             for subject in news:
-                self._subjects[subject] = (newest[subject], self._subjects.get(subject, (0, 0))[1] + 1)
+                self._ring_seq += 1
+                self._subjects[subject] = (newest[subject], self._ring_seq)
             if newest:
                 self.latest = max(self.latest, *newest.values())
+            if len(self._subjects) > self._subject_cap:
+                self._prune_subjects()
             waiters = [entry for subject in news for entry in self._by_subject.get(subject, ())]
         for loop, event in waiters:
             try:
@@ -686,11 +750,13 @@ class RunnerDoorbell(Doorbell):
 
     def due(self, subject, cursor):
         """Whether a ring for this computer, or for everyone, is past its stream's cursor."""
-        return max(self._everyone, self._subjects.get(subject, (0, 0))[0]) > cursor
+        with self._lock:
+            return max(self._everyone, self._subjects.get(subject, (0, 0))[0]) > cursor
 
     def mark(self, subject):
         """This computer's generation, which `wait` takes."""
-        return (subject, self.generation, self._subjects.get(subject, (0, 0))[1])
+        with self._lock:
+            return (subject, self.generation, self._evict_seq, self._subjects.get(subject, (0, 0))[1])
 
     async def wait(self, generation, seconds):
         """Until the next ring for everyone or for this computer after `generation` (its `mark`), or `seconds`. True
@@ -757,8 +823,9 @@ def prime_bot_rows(c, slugs):
 def prime_status_lines(c, slugs):
     """Read what status_line reads for each of these bots one table at a time (one query per 500 bots each), so a page
     of status lines makes a few dozen statements instead of seven or more per bot. Every statement holds the GIL for
-    its turn, and on a busy server each costs milliseconds of waiting; outside a snapshot nothing is kept."""
-    from .read_cache import cache, prime, prime_rows
+    its turn, and on a busy server each costs milliseconds of waiting; outside a snapshot nothing is kept. A batch also
+    selects the key it groups by, so each row is primed as its own statement answers it."""
+    from .read_cache import cache, one_col, prime, prime_rows, projected
     from .execution import HELD_ATTEMPT_SQL, HELD_RUN_SQL, HELD_SQL, LAST_STOP, STOP_ATTEMPT_SQL, STOP_JOB_SQL
 
     if cache(c) is None:
@@ -770,9 +837,11 @@ def prime_status_lines(c, slugs):
         found = {
             row["key"]: row
             for row in c.execute(f"SELECT value,key FROM registry_metadata WHERE key IN ({marks})", keys)
-        }  # metadata reads row[0]
+        }
         prime_rows(
-            c, "SELECT value FROM registry_metadata WHERE key=?", {(k,): [found[k]] if k in found else [] for k in keys}
+            c,
+            "SELECT value FROM registry_metadata WHERE key=?",
+            {(k,): [one_col("value", found[k]["value"])] if k in found else [] for k in keys},
         )
         # The run each mark names, its job, and a crashed bot's newest held job and run (execution.last_stop).
         stops = {}
@@ -784,7 +853,9 @@ def prime_status_lines(c, slugs):
         prime(c, STOP_ATTEMPT_SQL, {(aid,): runs.get(aid) for aid in stops.values()})
         job_ids = {row["job_id"] for row in runs.values() if row["job_id"]}
         jobs = _rows_by_id(c, STOP_JOB_SQL.replace("SELECT state", "SELECT state,id"), job_ids)
-        prime(c, STOP_JOB_SQL, {(jid,): jobs.get(jid) for jid in job_ids})
+        prime(
+            c, STOP_JOB_SQL, {(jid,): one_col("state", jobs[jid]["state"]) if jid in jobs else None for jid in job_ids}
+        )
         newest, newest_of = {}, {}
         for row in c.execute(
             f"SELECT id,attempt_id,bot_id FROM jobs WHERE state='uncertain' AND bot_id IN ({marks}) "
@@ -793,11 +864,17 @@ def prime_status_lines(c, slugs):
         ):
             newest[row["bot_id"]] = row  # the newest, as ORDER BY created DESC LIMIT 1 picks it
             newest_of[(row["bot_id"], row["attempt_id"])] = row
-        prime(c, HELD_SQL, {(s,): newest.get(s) for s in part})
-        prime(c, HELD_RUN_SQL, {(s, aid): newest_of.get((s, aid)) for s, aid in stops.items()})
+        job = ("id", "attempt_id")
+        prime(c, HELD_SQL, {(s,): projected(newest[s], job) if s in newest else None for s in part})
+        prime(c, HELD_RUN_SQL, {k: projected(newest_of[k], job) if k in newest_of else None for k in stops.items()})
         held = {row["attempt_id"] for row in (*newest.values(), *newest_of.values()) if row["attempt_id"]}
         found_runs = _rows_by_id(c, HELD_ATTEMPT_SQL.replace("SELECT state", "SELECT state,id"), held)
-        prime(c, HELD_ATTEMPT_SQL, {(aid,): found_runs.get(aid) for aid in held})
+        run = ("state", "started_at", "finished_at")
+        prime(
+            c,
+            HELD_ATTEMPT_SQL,
+            {(aid,): projected(found_runs[aid], run) if aid in found_runs else None for aid in held},
+        )
 
 
 def _rows_by_id(c, statement, ids):
@@ -825,14 +902,14 @@ def status_line(c, who, slug, default=None, inputs=None, auth=None):
 
     row["last_stop"] = last_stop(c, row["bot"], row)
     if row["bot_state"] == "quarantined":
-        # A refusal-count quarantine lifts itself after the cooldown; any other needs a person.
+        # Report cooldown timing and limit access to the underlying safety review.
         row["quarantine"] = H.quarantine_resumes(c, row["bot"])
         manages = auth is not None and (auth.operator(c, who, row["bot"]) or auth.bot_manager(c, who, row["bot"]))
         row["quarantine"]["why"] = H.quarantine_words(c, row["bot"], manages)
         row["quarantine"]["builder_notice"] = H.builder_notice(row["quarantine"])
-        if not row["quarantine"]["auto"] and manages:
+        if manages and H.quarantine_is_escape(c, row["bot"]):
             review = dict(H.quarantine_review(c, row["bot"]) or {})
-            task = H.task(c, review["task"]) if review.get("task") else None
+            task = H.task_untagged(c, review["task"]) if review.get("task") else None
             # The task is named only to someone who may read it; the refused words are theirs to review.
             review["task"] = (
                 {"id": task["id"], "title": task["title"]} if task and privacy.task_readable(c, who, task) else None
@@ -891,8 +968,8 @@ def _trashed_visible(c, auth, who, task_id):
     task.setdefault("private", row["private"])
     task.setdefault("readers", row["readers"])
     try:
-        auth.task_row(c, who, task, fresh=False)
-    except Problem:
+        auth.task_row(c, who, task, fresh=False, audit=False)
+    except (Problem, KeyError, TypeError):
         return False
     return True
 
@@ -965,7 +1042,7 @@ class _Viewer:
         ):
             return True
         if "topic" in keys and row["topic"] == "tasks" and row["subject_id"]:
-            task = H.task(self.c, row["subject_id"])
+            task = H.task_untagged(self.c, row["subject_id"])
             return bool(task) and self.who.actor in (task.get("owner_id"), task.get("requester_id"))
         return False
 
@@ -1015,6 +1092,12 @@ class _Viewer:
             except Problem:
                 self._conversations[cid] = None
         return self._conversations[cid]
+
+
+# The changes that move what a brief row leaves out (task_list_routes.task_views: relations, roles, parts, attachments,
+# cover, filer, routine_id): their task is sent whole, so no client reads it again for them. Every other change, nearly
+# all of them, sends the brief row.
+WHOLE_TASK_KINDS = frozenset({"insert", "relation", "roles", "files", "routine", "filed"})
 
 
 def _tasks(view, rows, task_views, tasks=(), parties=()):
@@ -1078,7 +1161,18 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         by_id = {task["id"]: task for task in found}
         last = {task_id: row for task_id, row in last.items() if wanted(task_id, by_id.get(task_id))}
         found = [task for task in found if task["id"] in last]
-    views = {item["id"]: item for item in task_views(found, c, who, visible_sql)}
+    if getattr(task_views, "_supports_brief", False):
+        whole = [task for task in found if not WHOLE_TASK_KINDS.isdisjoint(kinds[task["id"]])]
+        slim = [task for task in found if WHOLE_TASK_KINDS.isdisjoint(kinds[task["id"]])]
+        rendered = task_views(whole, c, who, visible_sql, brief=False) if whole else []
+        for row in task_views(slim, c, who, visible_sql, brief=True) if slim else []:
+            # A pull request's checks or merge is a `link` change: its state goes with the links it is read from, so a
+            # held row never keeps the old one. A link to a page the reader may not open is a placeholder with no kind.
+            row["pr_state"] = H.pr_state([link for link in row["links"] if "kind" in link])
+            rendered.append(row)
+    else:
+        rendered = task_views(found, c, who, visible_sql)
+    views = {item["id"]: item for item in rendered}
     if who.direct_human and found:
         from . import visibility
 
@@ -1124,9 +1218,10 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
 
 
 def _was(view, visible_sql, task_id, first):
-    """The task's owner, status and pipeline before this batch's first change of them, for a reader who could open it
-    then (and can now: only called for a task they read). An owner the reader may not see is None. None when nothing
-    moved. The pipeline lets a client holding another pipeline's counts skip a move that never touched it."""
+    """The task's owner, requester, assignee, status and pipeline before this batch's first change of them, for a
+    reader who could open it then (and can now: only called for a task they read). An actor the reader may not see is
+    None. None when nothing moved. The pipeline lets a client holding another pipeline's counts skip a move that never
+    touched it."""
     from . import task_reads
 
     if not first:
@@ -1135,7 +1230,15 @@ def _was(view, visible_sql, task_id, first):
     if len(was) < 6 or not task_reads._could_read(view.c, visible_sql, task_id, ref):
         return None
     owner = was[0]
-    return {"owner": None if owner and view.hidden_actor(owner) else owner, "status": was[5], "pipeline": was[4]}
+    requester = was[1]
+    assignee = was[6] if len(was) > 6 else None
+    return {
+        "owner": None if owner and view.hidden_actor(owner) else owner,
+        "requester": None if requester and view.hidden_actor(requester) else requester,
+        "assignee": None if assignee and view.hidden_actor(assignee) else assignee,
+        "status": was[5],
+        "pipeline": was[4],
+    }
 
 
 class Hydrated:
@@ -1384,6 +1487,57 @@ def _viewed_roots(c, threads_scope):
     return roots
 
 
+def _capped_counts(c, root_ids):
+    """{root id: count of capped deliveries} for these thread roots, batched."""
+    out = {}
+    for part in H.chunks(list(dict.fromkeys(str(tid) for tid in root_ids if tid))):
+        found = dict.fromkeys(part, 0)
+        found.update(
+            (str(r[0]), int(r[1]))
+            for r in c.execute(
+                "SELECT root_id, COUNT(*) FROM message_deliveries WHERE root_id IN (%s) "
+                "AND state='capped' GROUP BY root_id" % ",".join("?" * len(part)),
+                part,
+            )
+        )
+        out.update(found)
+    return out
+
+
+def _latest_job_rows(c, message_ids):
+    """{message id: newest jobs row (id, message_id, state, attempt_id)} for messages that still exist, batched."""
+    out = {}
+    for part in H.chunks(list(dict.fromkeys(str(mid) for mid in message_ids if mid))):
+        found = dict.fromkeys(part)
+        for row in c.execute(
+            "SELECT j.id, j.message_id, j.state, j.attempt_id FROM jobs j "
+            "JOIN messages m ON m.id=j.message_id "
+            "WHERE j.message_id IN (%s) ORDER BY j.created_at DESC" % ",".join("?" * len(part)),
+            part,
+        ):
+            mid = str(row["message_id"])
+            if found.get(mid) is None:
+                found[mid] = row
+        out.update(found)
+    return out
+
+
+def _attempt_rows(c, attempt_ids):
+    """{attempt id: attempts row (id, state, job_id, started_at)}, batched."""
+    out = {}
+    for part in H.chunks(list(dict.fromkeys(str(aid) for aid in attempt_ids if aid))):
+        found = dict.fromkeys(part)
+        found.update(
+            (str(r["id"]), r)
+            for r in c.execute(
+                "SELECT id, state, job_id, started_at FROM attempts WHERE id IN (%s)" % ",".join("?" * len(part)),
+                part,
+            )
+        )
+        out.update(found)
+    return out
+
+
 def _threads(view, rows, threads_scope=()):
     """The `threads` topic (contract §9): one event per thread and kind, as it stands now. A `read` row goes only to
     the reader it names; a thread the viewer cannot read sends nothing, and an `activity` row only for a message the
@@ -1412,7 +1566,37 @@ def _threads(view, rows, threads_scope=()):
             # Every message one thread's activity rows name, in order: the event stands for all of them.
             activity.setdefault(row["subject_id"], {})[row["ref"]] = None
     view.prime(subject for subject, _, _ in last)
-    H.prime_messages(view.c, [ref for refs in activity.values() for ref in refs])
+    H.prime_messages(
+        view.c,
+        [
+            *(ref for refs in activity.values() for ref in refs),
+            *(ref for (_, kind, ref) in last if kind in ("reactions", "routed") and ref),
+        ],
+    )
+    read_tids = [tid for (tid, kind, _) in last if kind == "read"]
+    read_marks = {}
+    for part in H.chunks(list(dict.fromkeys(read_tids))):
+        read_marks.update(
+            (r[0], r[1])
+            for r in view.c.execute(
+                "SELECT thread_id, last_read_seq FROM thread_followers WHERE actor=? AND thread_id IN (%s)"
+                % ",".join("?" * len(part)),
+                (view.who.actor, *part),
+            )
+        )
+    pinned_tids = [tid for (tid, kind, _) in last if kind == "pinned"]
+    pin_marks = threads.pin_rows(view.c, view.who.actor, pinned_tids) if pinned_tids else {}
+    reaction_refs = [ref for (_, kind, ref) in last if kind == "reactions" and ref]
+    reactions_by_msg = threads.reactions(view.c, reaction_refs) if reaction_refs else {}
+    routed_refs = [ref for (_, kind, ref) in last if kind == "routed" and ref]
+    routed_by_msg = threads.routed(view.c, routed_refs) if routed_refs else {}
+    capped_tids = [tid for (tid, kind, _) in last if kind == "capped"]
+    if not capped_tids:
+        capped_by_root = {}
+    elif view.snapshot is not None:
+        capped_by_root = view.snapshot.capped_counts(capped_tids)
+    else:
+        capped_by_root = _capped_counts(view.c, capped_tids)
     # The threads whose members lost the viewer: once they can no longer read one, its id alone, so its row leaves.
     dropped = {row["subject_id"] for row in rows if row["kind"] == "members" and row["ref"] == view.who.actor}
     # Should-fix 2: `tainted` eviction rows name ONLY the actors who held chain/Owner/Admin authority AT TAINT TIME,
@@ -1430,16 +1614,13 @@ def _threads(view, rows, threads_scope=()):
             continue
         entry = {"thread_id": tid, "root_id": found.get("root_id") or tid, "kind": kind}
         if kind == "read":
-            mark = view.c.execute(
-                "SELECT last_read_seq FROM thread_followers WHERE thread_id=? AND actor=?", (tid, view.who.actor)
-            ).fetchone()
-            entry["read"] = {"last_read_seq": mark[0] if mark else 0}
+            entry["read"] = {"last_read_seq": read_marks.get(tid, 0)}
         elif kind == "reactions":
             message = H.message(view.c, ref) if ref else None
             if not message or not threads.message_readable(view.c, view.reader, message, thread_checked=True):
                 continue
             entry["message_id"] = ref
-            entry["reactions"] = view.known.reactions(threads.reactions(view.c, [ref]).get(ref, []), tid)
+            entry["reactions"] = view.known.reactions(reactions_by_msg.get(ref, []), tid)
         elif kind == "activity":
             # The newest message the viewer reads names the event; `unread_count` is how many of them are unread for
             # the viewer (one check each), so a list adds that many without a re-read.
@@ -1463,7 +1644,7 @@ def _threads(view, rows, threads_scope=()):
                 "last_unread_seq": found.get("last_unread_seq") or 0,
             }
         elif kind == "pinned":
-            own = threads.pin_rows(view.c, view.who.actor, [tid]).get(tid)
+            own = pin_marks.get(tid)
             entry.update(
                 actor=view.who.actor,
                 pinned_for_everyone=bool(found.get("pinned_for_everyone_at")),
@@ -1489,16 +1670,15 @@ def _threads(view, rows, threads_scope=()):
             if entry["root_id"] in viewed:
                 entry["version"] = thread_bot_status.version(view.c, found)
                 entry["bots"] = thread_bot_status.status(view.c, view.reader, found)
+                entry["left_running"] = thread_bot_status.left_running(view.c, view.reader, found)
         elif kind == "routed":
             message = H.message(view.c, ref) if ref else None
             if not message or not threads.message_readable(view.c, view.reader, message, thread_checked=True):
                 continue
             entry["message_id"] = ref
-            entry["routed"] = threads.routed(view.c, [ref]).get(ref)
+            entry["routed"] = routed_by_msg.get(ref)
         elif kind == "capped":
-            entry["capped"] = view.c.execute(
-                "SELECT COUNT(*) FROM message_deliveries WHERE root_id=? AND state='capped'", (tid,)
-            ).fetchone()[0]
+            entry["capped"] = capped_by_root.get(str(tid), 0)
         else:
             entry["thread"] = threads.view(view.c, view.reader, found)
         out.append((row, entry))
@@ -1565,9 +1745,9 @@ def _readable_before_deletion(view, message):
 COMPACT_STEP = ("id", "attempt_id", "seq", "kind", "created_at")
 
 
-def _step_shown(view, bot, event, watched):
-    """Run step `event` (an attempt_events row) of `bot`'s run, which this reader may read, as `_step_output` takes it:
-    its payload decoded once (None when it is not a JSON object or list), or None when the reader may not be sent it."""
+def _step_readable(view, event):
+    """Run step `event` (an attempt_events row) as `_step_output` takes it: its payload decoded once (None when it is not
+    a JSON object or list), or None when this reader may not read its content."""
     # The intact stored text is decoded once: the page and task checks and the event sent read that value. The
     # meeting check reads the row as stored, as every other reader of run output does (run_view, turns).
     shared = view.snapshot.decoded if view.snapshot is not None else {}
@@ -1578,15 +1758,34 @@ def _step_shown(view, bot, event, watched):
     decoded = shared[key]  # the same for every reader: never changed
     if not view.privacy.content_readable(view.c, view.principal, event, decoded):
         return None
-    if event["kind"] in ("delta", "message"):
-        # A reply is not live for a bot org rules apply to: it shows once checked and delivered.
-        if bot not in watched:
-            from .org_rule_check import watched as rules_watch
-
-            watched[bot] = rules_watch(view.c, bot)
-        if watched[bot]:
-            return None
     return (decoded,)
+
+
+def _reply_held(view, bot, event, watched):
+    """Whether run step `event` is a reply's words (a delta or a message) of a bot org rules apply to: not live, it shows
+    once checked and delivered. `watched` keeps each bot's answer for the read."""
+    if event["kind"] not in ("delta", "message"):
+        return False
+    if bot not in watched:
+        from .org_rule_check import watched as rules_watch
+
+        watched[bot] = rules_watch(view.c, bot)
+    return bool(watched[bot])
+
+
+def _step_shown(view, bot, event, watched):
+    """Run step `event` of `bot`'s run, which this reader may read, as `_step_output` takes it (`_step_readable`), or None
+    when the reader may not be sent it: its content is not theirs to read, or it is a reply an org rule holds."""
+    shown = _step_readable(view, event)
+    if shown is None or _reply_held(view, bot, event, watched):
+        return None
+    return shown
+
+
+def _held_signal(event):
+    """A held reply step (`_reply_held`) on the `runs` stream: only that the reply is being written and checked, so a
+    chat says so rather than looking stuck. Never its words or its size."""
+    return {**{key: event[key] for key in COMPACT_STEP}, "compact": True, "held": True}
 
 
 def _live_text(event, shown):
@@ -1601,15 +1800,19 @@ def _live_text(event, shown):
 
 def _tool_label(event, shown):
     """A tool call's label as the live reply shows it (turns.tool_label: a few plain words, never its arguments or
-    output), for a call starting at the top of the turn (turns.TOOL_START); None for any other step, any other update
-    of a call (ended, backgrounded, declined, interrupted) or a subagent's own."""
-    from .turns import TOOL_START, tool_label
+    output), for a call opening at the top of the turn (any status that does not end it); None for any other step, any
+    other update of a call (ended or a bare update, backgrounded, declined, interrupted) or a subagent's own."""
+    from .turns import TOOL_BACKGROUNDED, TOOL_ENDED, tool_label
 
     payload = (shown[0] or {}).get("payload") if event["kind"] == "tool" else None
     if not isinstance(payload, dict) or payload.get("parent_id"):
         return None
     status = str(payload.get("status") or payload.get("state") or payload.get("phase") or "").lower()
-    return tool_label(payload) if status in TOOL_START else None
+    # Any status that does not end the call opens it, as the thread's bot status reads it (thread_bot_status
+    # _last_piece); the same call's later updates (backgrounded, declined, interrupted) say nothing new.
+    if status in TOOL_ENDED or status in TOOL_FAIL_STATUS or status == TOOL_BACKGROUNDED:
+        return None
+    return tool_label(payload)
 
 
 # Terminal non-success tool statuses carried on compact signals (never arbitrary text from untrusted payloads).
@@ -1617,9 +1820,10 @@ TOOL_FAIL_STATUS = frozenset({"failed", "error", "cancelled", "canceled", "decli
 
 
 def _tool_status(event, shown):
-    """A failed or interrupted tool step's status on a compact signal, from a fixed allowlist; None otherwise."""
+    """A failed or interrupted tool step's status on a compact signal, from a fixed allowlist; None otherwise, and for a
+    subagent's own call (it carries no label, so a reader would pin its failure on the turn's last step)."""
     payload = (shown[0] or {}).get("payload") if event["kind"] == "tool" else None
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("parent_id"):
         return None
     status = str(payload.get("status") or payload.get("state") or payload.get("phase") or "").lower()
     return status if status in TOOL_FAIL_STATUS else None
@@ -1680,6 +1884,22 @@ def _runs(view, rows, compact=False):
             str(e["id"]): e
             for e in c.execute("SELECT * FROM attempt_events WHERE id IN (" + ",".join("?" * len(refs)) + ")", refs)
         }
+    job_refs = [row["ref"] for row in picked if row["kind"] == "job" and row["ref"]]
+    if not job_refs:
+        jobs = {}
+    elif view.snapshot is not None:
+        jobs = view.snapshot.latest_job_rows(job_refs)
+    else:
+        jobs = _latest_job_rows(c, job_refs)
+    if jobs:
+        H.prime_messages(c, [job["message_id"] for job in jobs.values() if job is not None])
+    attempt_ids = [row["subject_id"] for row in picked if row["kind"] not in ("output", "job") and row["subject_id"]]
+    if not attempt_ids:
+        attempts = {}
+    elif view.snapshot is not None:
+        attempts = view.snapshot.attempt_rows(attempt_ids)
+    else:
+        attempts = _attempt_rows(c, attempt_ids)
     for row in picked:
         cid, bot, aid = row["conversation_id"], row["bot"], row["subject_id"]
         if cid and not view.conversation(cid):
@@ -1695,26 +1915,28 @@ def _runs(view, rows, compact=False):
         entry = {"run_id": aid, "conversation_id": cid, "bot_id": bot}
         if row["kind"] == "output":
             event = outputs.get(str(row["ref"]))
-            shown = None if event is None else _step_shown(view, bot, event, watched)
+            shown = None if event is None else _step_readable(view, event)
             if shown is None:
                 continue
-            entry["output"] = _step_output(
-                event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
-            )
+            # a held thought on a compact stream is its plain signal: it carries nothing of the reply
+            if _reply_held(view, bot, event, watched) and (not compact or _live_text(event, shown)):
+                entry["output"] = _held_signal(event)
+            else:
+                entry["output"] = _step_output(
+                    event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
+                )
         elif row["kind"] == "job":
-            job = c.execute(
-                "SELECT j.*, m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id "
-                "WHERE j.message_id=? ORDER BY j.created_at DESC LIMIT 1",
-                (row["ref"],),
-            ).fetchone()
+            job = jobs.get(str(row["ref"])) if row["ref"] else None
             if job is None or not privacy.message_readable(c, view.principal, H.message(c, job["message_id"])):
                 continue
             entry.update(job_id=job["id"], message_id=job["message_id"], state=job["state"], run_id=job["attempt_id"])
         else:
-            attempt = c.execute("SELECT state, job_id FROM attempts WHERE id=?", (aid,)).fetchone()
+            attempt = attempts.get(str(aid)) if aid else None
             if attempt is None:
                 continue
             entry.update(job_id=attempt["job_id"], state=runs.state(attempt["state"]))
+            if attempt["started_at"]:
+                entry["started_at"] = attempt["started_at"]  # a chat counts the run's time from its own start
         out.append((row, entry))
     return out
 
@@ -1865,19 +2087,19 @@ def _bots(view, rows):
         last[row["subject_id"]] = row
         if row["kind"] == "sidebar":
             sidebar.add(row["subject_id"])
-    out = []
-    default = None
-    for slug, row in last.items():
-        if not view.bot_readable(slug):
-            continue
-        if default is None:
-            from . import usage_limits
+    shown = [slug for slug in last if view.bot_readable(slug)]
+    if not shown:
+        return []
+    from . import usage_limits
 
-            default = usage_limits.company(view.c)
-        entry = {"bot": slug, "status": status_line(view.c, view.who, slug, default, auth=view.auth)}
+    default = usage_limits.company(view.c)
+    inputs = view.snapshot.status_rows(shown)
+    out = []
+    for slug in shown:
+        entry = {"bot": slug, "status": status_line(view.c, view.who, slug, default, inputs[slug], auth=view.auth)}
         if slug in sidebar:  # its page reads its sidebar again, by its id or its slug (bot_task_tabs.py)
-            entry["sidebar"] = (view.c.execute("SELECT slug FROM bots WHERE id=?", (slug,)).fetchone() or [slug])[0]
-        out.append((row, entry))
+            entry["sidebar"] = (H.bot(view.c, slug) or {}).get("slug", slug)
+        out.append((last[slug], entry))
     return out
 
 
@@ -1942,15 +2164,20 @@ class Baselines:
         return build.seq, build.copy()
 
     def _build(self, build, auth, who, task_view):
+        deferred_audits = []
         with self.store.read() as c:
+            c._deferred_chain_audits = deferred_audits
             c.execute("BEGIN")  # one snapshot: the baseline and the change number it stands at agree
             try:
                 build.begun = True  # before its first read, when the snapshot begins
                 build.seq = latest(c)
                 build.held = needs_baseline(c, auth, who, task_view)
             finally:
+                c._deferred_chain_audits = None
                 if c.in_transaction:
                     c.rollback()
+        if deferred_audits:
+            _flush_chain_audits_async(self.store, deferred_audits)
 
     def _finished(self, key, entry, task):
         if self._open.get(key) is entry:
@@ -1975,7 +2202,7 @@ def _needs_list(view, rows, task_view, held=None):
         built[task_view] = needs_shown(view.c, view.auth, view.who, task_view)
     items = built[task_view]  # read only below: each stream's own marks and counts come from it
     if held is None:
-        return [(rows[-1], {"count": len(items), "items": items})]
+        return [(rows[-1], {"count": len(items), "items": items})], None
     # The marks and whole-list facts of one list are the same for each of this identity's streams of the round.
     facts = view.mine.setdefault("needs_facts", {})
     if task_view not in facts:
@@ -2006,8 +2233,7 @@ def _needs_list(view, rows, task_view, held=None):
     # what is new, for a notice of it.
     if [k for k in before if k in marks] != [k for k in marks if k in before]:
         entry["moved"] = True
-    held.update(marks=marks, version=version)  # shared, never changed: the next build replaces it whole
-    return [(rows[-1], entry)]
+    return [(rows[-1], entry)], (marks, version)
 
 
 def _change_rows(c, clauses, args, limit):
@@ -2033,6 +2259,8 @@ class _Snapshot:
         # Run steps (attempt_events rows by id), their stored sizes and decoded payloads, read once for every stream of
         # the round that is sent them: stored rows, never anyone's answer. Shared: never change one.
         self.steps, self.step_sizes, self.decoded = {}, {}, {}
+        self.jobs, self.attempts, self.capped = {}, {}, {}
+        self.status_inputs = {}  # bot id: what its status line reads of its tasks (status_rows)
         self.approvals = {}  # message id: its approval line as every reader sees it (approval_asks.judged), or None
         near = [poll.cursor for poll in polls if self.newest - TAIL_SPAN <= poll.cursor <= self.newest]
         if not near:
@@ -2060,6 +2288,19 @@ class _Snapshot:
                     ).fetchall()
                 )
 
+    def status_rows(self, slugs):
+        """{bot id: status_line's `inputs`} for these bots, each read once in this snapshot. The other rows their status
+        lines read are read with them, one statement a table, into the connection's read cache, where they stay for
+        the round (`_neutral`). One bot's own reads cost no more than those, so it is left to them."""
+        from . import task_privacy as privacy
+
+        wanted = [slug for slug in dict.fromkeys(slugs) if slug not in self.status_inputs]
+        if wanted:
+            self.status_inputs.update(privacy.status_inputs(self.c, wanted))
+        if len(wanted) > 1:
+            prime_status_lines(self.c, wanted)
+        return self.status_inputs
+
     def step_rows(self, refs):
         """{id: attempt_events row} of these run steps, each read once in this snapshot."""
         wanted = [ref for ref in dict.fromkeys(str(ref) for ref in refs) if ref not in self.steps]
@@ -2073,6 +2314,27 @@ class _Snapshot:
             )
             self.steps.update(found)  # only once read whole: a failed read leaves nothing half-known
         return {str(ref): self.steps.get(str(ref)) for ref in refs}
+
+    def latest_job_rows(self, message_ids):
+        """{message id: newest jobs row} for messages that still exist, each read once in this snapshot."""
+        wanted = [mid for mid in dict.fromkeys(str(mid) for mid in message_ids if mid) if mid not in self.jobs]
+        if wanted:
+            self.jobs.update(_latest_job_rows(self.c, wanted))
+        return {str(mid): self.jobs.get(str(mid)) for mid in message_ids if mid}
+
+    def attempt_rows(self, attempt_ids):
+        """{attempt id: attempts row}, each read once in this snapshot."""
+        wanted = [aid for aid in dict.fromkeys(str(aid) for aid in attempt_ids if aid) if aid not in self.attempts]
+        if wanted:
+            self.attempts.update(_attempt_rows(self.c, wanted))
+        return {str(aid): self.attempts.get(str(aid)) for aid in attempt_ids if aid}
+
+    def capped_counts(self, root_ids):
+        """{root id: count of capped deliveries}, each read once in this snapshot."""
+        wanted = [tid for tid in dict.fromkeys(str(tid) for tid in root_ids if tid) if tid not in self.capped]
+        if wanted:
+            self.capped.update(_capped_counts(self.c, wanted))
+        return {str(tid): self.capped.get(str(tid), 0) for tid in root_ids if tid}
 
     def approval_rows(self, ids):
         """{message id: approval_asks.judged line} of those of these messages that are judged replies, each read once in
@@ -2226,18 +2488,114 @@ def _within_budget(c, rows, sizes=None):
 
 def _between_viewers(c):
     """Before the next stream of a round reads in this snapshot: of what the last one left in the connection's read
-    cache, only stored rows named here stay, and no one's answers: threads' rows and the roster, read for everyone."""
+    cache, only what `_neutral` names stays, and no one's answers: stored rows, and what is the same for every reader."""
     values = read_cache.cache(c)
     if values:
         for key in [key for key in values if key != "changes" and not _neutral(key)]:
             del values[key]
 
 
+@functools.cache
+def _status_statements():
+    """The one-row statements whose rows a bot's status line is made from (status_line, prime_status_lines)."""
+    from . import browser_exit, execution, holds
+
+    return frozenset(
+        {
+            "SELECT * FROM bot_status WHERE bot=?",
+            H.BOT_SQL,
+            browser_exit.BOT_EXIT_SQL,
+            holds.OPEN_SQL,
+            execution.STOP_ATTEMPT_SQL,
+            execution.STOP_JOB_SQL,
+            execution.HELD_SQL,
+            execution.HELD_RUN_SQL,
+            execution.HELD_ATTEMPT_SQL,
+        }
+    )
+
+
+@functools.cache
+def _task_statements():
+    """The one-row statements a task's waits are worked out from (task_engine.task, waiting_on.prime): rows as stored,
+    read with no condition on who may open the task. Each reader's own check of them is never kept."""
+    from . import task_asks, task_depends, task_engine, waiting_on
+
+    return frozenset(
+        {
+            H.TASK_SQL,
+            H.TASK_ROW_SQL,
+            *(one for one, _many, _column in waiting_on._TASK_READS),
+            waiting_on.SLIM_TASK_SQL,
+            waiting_on._OWNER_SQL,
+            task_engine.STAGE_SQL,
+            task_engine.PIPELINE_SQL,
+            task_engine.FILED_SQL,
+            task_asks.BOUND_SQL,
+            task_asks.GRANT_SQL,
+            task_depends._NAMED,
+        }
+    )
+
+
+# The other values a snapshot keeps that are the same for every reader: the roster, the bots and the chart as stored,
+# the shared tables' counts and what is built from them (row_clock, roster_clock), whether a usage limit holds a
+# bot's next turn, and a task's stored parties, dependencies, conflicting PRs, links, dependents, last main stage, paid
+# shots, live runs, cloud computer, requirements and answers with what the engine makes of them, and what a whole row
+# adds as stored (task_list_routes.whole_parts: requesters, roles, files, routine, origin, filer). The markers of what a
+# snapshot has primed (waiting_on._PRIMED, task_wakes._PRIMED) stay out: they also stand for values wiped here, which
+# the next stream would then read one row at a time.
+_NEUTRAL_VALUES = frozenset(
+    {
+        "threads_legacy_homes",
+        "threads_legacy_slugs",
+        org_chain.CHART[0],
+        "roster",
+        "view_entries",
+        "archived_bots",
+        "row_clock",
+        "row_clock_val",
+        "roster_clock_val",
+        "holds.cooling_off",
+        "email_sends_active",
+        "visibility_meeting_task_index",
+        "visibility_linked_private_meetings",
+        "task_cover",
+        "task_privacy_rows",
+        "depends_on",  # task_depends.KIND
+        "pr_conflicts",
+        "stages",
+        "requirements_on_stage",
+        "requirements_on_visit",
+        "answers_on_visit",
+        "standings",
+        "filed_open",
+        "active_people",
+        "company_person",
+        "admin_person",
+        "bots_can_run",
+        "page_key_now",
+        "judge_fingerprint",
+        "paid_renders.cards",
+        "task_came_from",
+        "bot_live_runs",
+        "blocking",
+        "task_links",
+        "cloud_machine_state",
+        "task_whole_neutral",
+    }
+)
+
+
 def _neutral(key):
+    from .execution import LAST_STOP
+
     return (
-        key[0] == "one"
-        and key[1] == H.CONVERSATION_SQL
-        or key[0] in ("threads_legacy_homes", "threads_legacy_slugs")
+        key[0] in _NEUTRAL_VALUES
+        or key[0] == "one"
+        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements() or key[1] in _task_statements())
+        or key[0] == read_cache.METADATA
+        and str(key[1][0]).startswith(LAST_STOP)
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
     )
 
@@ -2411,8 +2769,10 @@ def read_in(
         )
     if by_topic.get("bots"):
         picked += _alike(view, "bots", by_topic["bots"], None, lambda: _bots(view, by_topic["bots"]))
+    needs_next = None
     if by_topic.get("needs"):
-        picked += [("needs", r, e) for r, e in _needs_list(view, by_topic["needs"], task_view, needs_held)]
+        needs_items, needs_next = _needs_list(view, by_topic["needs"], task_view, needs_held)
+        picked += [("needs", r, e) for r, e in needs_items]
     if by_topic.get("threads"):
         picked += _alike(
             view,
@@ -2488,6 +2848,8 @@ def read_in(
         if events and size > READ_BYTES:
             return events, events[-1][0], False, True
         events.append((row["seq"], topic, data))
+        if topic == "needs" and needs_held is not None and needs_next is not None:
+            needs_held.update(marks=needs_next[0], version=needs_next[1])
     return events, cursor, False, more
 
 
@@ -2521,7 +2883,7 @@ def _calendar_shown(view, row):
         return False
     subject = str(row["subject_id"] or "")
     if kind == "due" and subject.startswith("matter:"):
-        task = H.task(c, subject[7:])
+        task = H.task_untagged(c, subject[7:])
         if not task or not view.privacy.task_readable(c, view.who, task):
             return False
     return True
@@ -2599,8 +2961,8 @@ class Beat:
     for the lock, and a keepalive held behind it outlasts the runner's read timeout,
     so the stream drops on a busy server. A check that refuses ends the stream on the loop's next pass."""
 
-    def __init__(self, check):
-        self.check, self.pending = check, None
+    def __init__(self, check, executor=None):
+        self.check, self.pending, self._executor = check, None, executor
 
     def refused(self):
         """True once the last check ended in Problem; any other failure is retried at the next beat."""
@@ -2612,7 +2974,14 @@ class Beat:
 
     def start(self):
         if self.pending is None:
-            self.pending = asyncio.ensure_future(asyncio.to_thread(self.check))
+            pool = self._executor() if callable(self._executor) else self._executor
+            if pool is not None:
+                try:
+                    self.pending = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(pool, self.check))
+                except RuntimeError:  # executor shut down during app teardown
+                    self.pending = asyncio.ensure_future(asyncio.to_thread(self.check))
+            else:
+                self.pending = asyncio.ensure_future(asyncio.to_thread(self.check))
             # Retrieved here so a check still running when the stream ends never logs as unhandled.
             self.pending.add_done_callback(lambda task: task.cancelled() or task.exception())
 
@@ -2752,8 +3121,8 @@ EVENTS_DESCRIPTION = (
     "(how many of the messages it stands for are unread for the viewer: add that many) and `thread` (`id`, `title`, "
     "`name`, `audience`, `root_id`, `parent_id`, `kind`, `last_message_at`, and `dm_with`/`dm_with_count` for a DM), "
     "so a list bumps its row, or adds one it does not hold, without reading it again; `pinned` carries `actor`, `pinned` and `pinned_for_everyone`; `bot_status` (to the "
-    "root's readers, at most one a run step every 1 s) carries `bots`, the root's whole list as "
-    "`GET /api/v2/threads/{thread_id}/bot-status` gives it; `routed` carries `message_id` and `routed`.\n"
+    "root's readers, at most one a run step every 1 s) carries `bots` and `left_running`, the "
+    "root's whole lists as `GET /api/v2/threads/{thread_id}/bot-status` gives them; `routed` carries `message_id` and `routed`.\n"
     "- `needs`: the viewer's own Needs-you `count`, `plate_count` and `items` (as `GET /api/v2/needs-you`; a mention "
     "item carries `message_id`, `conversation_id` and its thread's `root_id`), whenever anything on it may have moved. "
     "With `needs=changes`: `count`, `plate_count`, `version`, each bot's count (`bots`), each stage's count (`stages`), counts by kind (`by_kind`), "
@@ -2766,7 +3135,7 @@ EVENTS_DESCRIPTION = (
     "- `calendar`: `calendar` (the calendar row id, `human:<id>` for time away, `google:<id>` for a Google write, "
     "the task's owner for a matter's dates), `id` and `kind` (event, away, google, due); refetch the calendar window "
     "on screen.\n"
-    "- `setup`: `area` (market, strategy, goals, org, tools or budget) when a write may have opened or closed that "
+    "- `setup`: `area` (goals, org, tools or budget) when a write may have opened or closed that "
     "setup gap; read `GET /api/v2/setup/gaps` again.\n"
     "- `letters`: `id` and `letter` (as `GET /api/v2/letters/{id}` shows it), only to readers of that record. Patch this row without rereading the list.\n"
     "- `screen`: `id`, `action`, `input` and `done`, an action from contracts/screen-actions.json the person's "
@@ -3004,8 +3373,12 @@ async def events(
         # built once for all of this person's streams that open together (Baselines).
         yield "retry: 1000\n\n"
         if held is not None:
-            now_seq, baseline = await starting.start(request.app, auth, who, task_view)
-            held.update(baseline)
+            try:
+                now_seq, baseline = await starting.start(request.app, auth, who, task_view)
+                held.update(baseline)
+            except Exception:  # noqa: BLE001 - never abort the stream before ready (causes 502 / offline loop)
+                _log.exception("live stream baseline build failed for %s; starting without baseline", who.actor)
+                now_seq = await asyncio.to_thread(newest)
         else:
             now_seq = opened_at
         doorbell.observe(now_seq)
@@ -3013,7 +3386,10 @@ async def events(
         leave = doorbell.reader(store)
         # The person's app is open while a stream of theirs follows `screen` (backend/screen_actions.py).
         unfollow = on_screen.follow(who.actor) if "screen" in wanted and not agent else None
-        every, beat = keepalive_seconds(store), Beat(check)
+        every, beat = (
+            keepalive_seconds(store),
+            Beat(check, executor=lambda: getattr(request.app.state, "auth_pool", None)),
+        )
         try:
             yield _frame(
                 None,
@@ -3030,6 +3406,7 @@ async def events(
             quiet_since = time.monotonic()
             due = True  # the first read catches up from `after`
             read_at = gone_at = 0.0
+            poll_failures = 0
             while True:
                 # Asking costs the event loop a task group each time: once a second, not on every wake.
                 if time.monotonic() - gone_at >= GONE_SECONDS:
@@ -3046,6 +3423,18 @@ async def events(
                             yield _frame(None, topic, data)
                         yield "event: expired\ndata: {}\n\n"
                         return
+                    except Exception:  # noqa: BLE001 - first failure resets cleanly; second closes for client backoff
+                        poll_failures += 1
+                        _log.exception("live stream poll failed at cursor %s (attempt %d)", cursor, poll_failures)
+                        if poll_failures >= 2:
+                            return
+                        cursor = await asyncio.to_thread(newest)
+                        yield _frame(cursor, "reset", {"seq": cursor})
+                        due = False
+                        doorbell.observe(cursor)
+                        quiet_since = time.monotonic()
+                        continue
+                    poll_failures = 0
                     for topic, data in watch.drain():
                         yield _frame(None, topic, data)
                     due = more

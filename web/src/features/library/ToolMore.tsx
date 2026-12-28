@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { refusal, run } from '@/actions';
 import type { Group, ToolIndexRow } from '@/api/schema';
 import { useDirectory } from '@/data';
@@ -27,7 +28,7 @@ import {
   mailboxQuery,
   mailboxSendsQuery,
   servicePageQuery,
-  servicesQuery,
+  serviceQuery,
   teamsQuery,
   vaultQuery,
   webhookQuery,
@@ -54,7 +55,7 @@ async function check(id: string, input: unknown) {
 
 /* ---------------------------------------------------------------- a stored key no tool holds */
 
-export const KEY_KIND: Record<string, string> = { api_key: 'API key', password: 'Password', token: 'Token', file: 'File', connection: 'Connection' };
+export const KEY_KIND: Record<string, string> = { api_key: 'API key', password: 'Password', token: 'Token', file: 'File', connection: 'Connection', login: 'Sign-in' };
 
 /** A grant's subject as a name: a person or an agent the vault or the directory knows, or every computer. */
 function subjectName(subject: string, vault: Vault | undefined, known: ReturnType<typeof idsAndNames> | undefined): string {
@@ -200,12 +201,12 @@ const RANK: Record<string, number> = { never: 0, approval: 1, allowed: 2 };
 
 export function ServiceView({ row }: { row: ToolIndexRow }) {
   const service = row.service ?? row.id.slice(row.id.indexOf(':') + 1);
-  const list = useQuery(servicesQuery);
+  const tool = useQuery(serviceQuery(service));
   const page = useQuery(servicePageQuery(service));
   const vault = useQuery(vaultQuery).data;
   const known = useDirectory(idsAndNames);
   const [storing, setStoring] = useState<string | null>(null);
-  const s = list.data?.find((x) => x.service === service);
+  const s = tool.data;
   const live = s && s.status !== 'removed' ? s : undefined;
   const keys = live ? keysOf(live, vault?.credentials ?? []) : [];
   const held = new Set(keys.map((k) => k.env).filter(Boolean));
@@ -227,7 +228,7 @@ export function ServiceView({ row }: { row: ToolIndexRow }) {
       kind={row.kind}
       row={row}
       problem={bad(row)}
-      q={list}
+      q={tool}
       target={`tool:${row.id}`}
       about={(s?.summary || row.detail) && <LabelValue label="About">{s?.summary || row.detail}</LabelValue>}
       connects={
@@ -266,7 +267,13 @@ export function ServiceView({ row }: { row: ToolIndexRow }) {
         ...[...people].map((p) => <WhoRow key={p} actor={p} name={subjectName(p, vault, known)} level={WRITE[s?.writes ?? 'never']} />),
       ]}
       whoCount={agents.size + people.size}
-      can={body && <Markdown text={body} />}
+      can={
+        body && (
+          <div className="tool-read read">
+            <Markdown text={body} />
+          </div>
+        )
+      }
     >
       {storing && <RotateDialog env={{ env: storing, name: s?.title || row.name, service }} onClose={() => setStoring(null)} />}
     </ToolPage>
@@ -303,9 +310,14 @@ const SEND_STATE: Record<string, string> = {
   pending: 'Waiting',
   dispatching: 'Sending',
   unknown: 'Unknown',
+  failed: 'Failed',
   blocked: 'Refused',
   canceled: 'Canceled',
 };
+
+// Settings' "Current setup" for this mailbox's setups, loaded when the page shows one: the library never imports
+// the settings feature up front.
+const CurrentSetup = lazyRetry(() => import('@/features/settings/exports').then((m) => ({ default: m.CurrentSetup })));
 
 export function MailboxView({ id, row }: { id: string; row: ToolIndexRow }) {
   const q = useQuery(mailboxQuery(id));
@@ -351,7 +363,7 @@ export function MailboxView({ id, row }: { id: string; row: ToolIndexRow }) {
       connects={
         m && (
           <Facts>
-            <LabelValue label="Through">{m.provider}</LabelValue>
+            <LabelValue label="Through">{m.provider === 'google_workspace' ? 'Google Workspace' : m.provider}</LabelValue>
             <LabelValue label="State">{row.status.text}</LabelValue>
             {m.synced_at && <LabelValue label="Synced">{when(m.synced_at)}</LabelValue>}
             {m.sync_error && <LabelValue label="Problem">{m.sync_error}</LabelValue>}
@@ -384,6 +396,12 @@ export function MailboxView({ id, row }: { id: string; row: ToolIndexRow }) {
         <>
           <MayFacts may={d?.may} />
           {sending.facts}
+          {m && (
+            // Found by the mailbox, not by its agents: a setup may grant no access, and a revoke may remove the agent.
+            <Suspense fallback={null}>
+              <CurrentSetup mailbox={id} />
+            </Suspense>
+          )}
         </>
       }
       canActions={sending.actions}
@@ -532,8 +550,8 @@ function Messages({ list, onOpen }: { list: InMessage[]; onOpen: (m: InMessage) 
       lead={<Icon name="download" />}
       onOpen={() => onOpen(m)}
     >
-      {m.has_code && <Pill>Code</Pill>}
-      {m.spam && <Pill>Spam</Pill>}
+      {!!m.has_code && <Pill>Code</Pill>}
+      {!!m.spam && <Pill>Spam</Pill>}
     </UseRow>
   ));
 }

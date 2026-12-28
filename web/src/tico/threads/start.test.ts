@@ -3,7 +3,7 @@ import { queryClient } from '@/data';
 import { NEW } from './model';
 import { asstThreadsKey } from './queries';
 import { startThread } from './start';
-import { openNow, setOpenNow } from './state';
+import { newThreadTitleNow, openNow, setNewThreadTitle, setOpenNow } from './state';
 
 // A thread starts once per draft, however often its box is drawn again or sent from meanwhile; a failed start is tried
 // again under the same idempotency key; the new thread opens only if New thread still shows.
@@ -26,6 +26,7 @@ afterEach(() => {
   queryClient.clear();
   vi.unstubAllGlobals();
   setOpenNow(null);
+  setNewThreadTitle('');
 });
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -73,4 +74,18 @@ it('the person moved on meanwhile: the thread does not take over, and the messag
   expect(await run).toBe(true);
   expect(openNow()).toBe(null);
   expect(sent).toEqual(['th5']);
+});
+
+it('sends a title typed on New thread before the first message and clears the draft title once created', async () => {
+  setNewThreadTitle('Q4 pricing');
+  const sent: string[] = [];
+  const run = startThread('draft-title', 'Compare tier margins', (id) => sent.push(id));
+  await settle();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body).toEqual({ title: 'Q4 pricing' });
+  answers[0]!({ status: 200, body: { id: 'th7', title: 'Q4 pricing' } });
+  expect(await run).toBe(true);
+  expect(sent).toEqual(['th7']);
+  expect(newThreadTitleNow()).toBe('');
+  expect(queryClient.getQueryData<{ id: string; title: string }[]>(asstThreadsKey(false))?.[0]).toMatchObject({ id: 'th7', title: 'Q4 pricing' });
 });

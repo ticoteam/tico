@@ -107,7 +107,11 @@ def tool_guide_archive(api, args):
     return _as_person(api).call("DELETE", f"tool-guides/{_q(args['slug'])}", {}, key=_key(args))
 
 
-@tool("tico_tool_mine", "An agent's tools: its list with notes, its grants and what it used in 30 days.", {"bot": BOT})
+@tool(
+    "tico_tool_mine",
+    "An agent's tools: its list with notes, its grants and what it used in 30 days.",
+    {"bot": BOT},
+)
 def tool_mine(api, args):
     return api.get(f"bots/{_q(_bot(api, args))}/tool-guides")
 

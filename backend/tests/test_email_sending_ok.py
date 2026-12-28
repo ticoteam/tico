@@ -9,6 +9,7 @@ import pytest
 from backend.modules.channels.mail import email_sending as S
 from backend.modules.channels.mail import mailbox_access as MA
 from backend import task_asks as K
+from backend import team_rules
 from backend.auth import Auth, Identity
 from backend.store import H, Problem
 from backend.tests.helpers.email_sending import BOX, incoming, mime
@@ -58,7 +59,7 @@ def _ok(store, queued, person=ANA, own=True):
     with store.transaction() as c:
         row = _row(c, queued["id"])
         shown = S.shown_to(c, who, row)
-        K.give_ok(c, person, row["approval_id"], shown, own_click=K.own_click(who), ctx=K.Context(auth=store.auth))
+        K.give_ok(c, person, row["approval_id"], shown, own_click=K.own_click(who, c), ctx=K.Context(auth=store.auth))
 
 
 def test_a_held_email_asks_for_an_ok_on_a_task_of_its_own(store):
@@ -99,12 +100,25 @@ def test_the_ok_from_the_preview_sends_it_once_and_finishes_its_task(store):
             K.use(c, queued["approval_id"], "email_send:" + queued["id"], S.content(row), "bot:ops")
 
 
-def test_an_assistant_or_a_token_is_not_the_persons_ok(store):
+def test_an_assistant_is_not_the_persons_ok(store):
     queued = _queue(store)
     with pytest.raises(H.Refused, match="identity"):
         _ok(store, queued, own=False)
     with store.read() as c:
         assert K.standing(c, queued["approval_id"]) == K.WAITING
+
+
+def test_the_opt_out_stops_recording_token_previews_but_keeps_browser_previews(store):
+    queued = _queue(store)
+    token = Identity(ANA, "owner", via_token=True)
+    with store.transaction() as c:
+        team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+        row = _row(c, queued["id"])
+        shown = S.shown_to(c, token, row)
+        assert not S.seen(c, ANA, row)
+        assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (row["approval_id"],)).fetchone()
+        assert S.shown_to(c, Identity(ANA, "owner"), row) == shown
+        assert S.seen(c, ANA, row)
 
 
 def test_someone_who_may_not_approve_this_inbox_cannot_ok_it(store):

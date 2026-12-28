@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { ApiError } from '@/api/client';
-import { directoryQuery, useActorIdentity, useWorking } from '@/data';
+import { directoryQuery, useActorIdentity, useFace, useWorking } from '@/data';
 import { filtersOf, flowQuery, inOrder, isFiltered, loadListTools, loadMore, needsYouRows, pipelinesQuery, pipelineTasksQuery, sortOf, stageCount, stagePriorityQuery, taskHitsQuery, useNeedsYou, useNeedsYouDrawn, useStageSort, validateTasksSearch, waitsOnMe, yoursFirst, type FlowItem, type TaskItem } from '@/features/tasks/routing';
 import { ownerListQuery, type OwnTask } from '@/features/team/routing';
 import { Ago } from '@/kit/Ago';
@@ -27,8 +28,8 @@ import { loadTask } from './routing';
    Each notes the rows it draws (lib noteList) for the row below once the open task is answered, and its title is a
    switcher to another list. Rows are the tasks' own links: a press on one opens it in place (router.tsx). */
 
-const ListToolItems = lazy(() => loadListTools().then((m) => ({ default: m.ListToolItems })));
-const ListFind = lazy(() => loadListTools().then((m) => ({ default: m.ListFind })));
+const ListToolItems = lazyRetry(() => loadListTools().then((m) => ({ default: m.ListToolItems })));
+const ListFind = lazyRetry(() => loadListTools().then((m) => ({ default: m.ListFind })));
 
 const SEARCH = 'search:';
 const ROWS = 'rows:';
@@ -76,11 +77,32 @@ function withCurrent<T extends Shown>(tasks: readonly T[] | undefined, open: str
   return [current, ...tasks];
 }
 
+/** A list's rows in their scrolled box, the open task's row (`at`, once drawn) brought into view as it opens: the middle
+    of the box from out of sight, just inside it from its edge. Only this box scrolls, and rows changing never move it. */
+function ListBody({ at, children, ...rest }: { at: string | undefined; children: ReactNode; 'data-list'?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    const row = at && el?.querySelector('.li.is-on');
+    if (!el || !row) return;
+    const b = el.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.bottom <= b.top || r.top >= b.bottom) el.scrollTop += r.top - b.top - (b.height - r.height) / 2;
+    else if (r.top < b.top) el.scrollTop += r.top - b.top;
+    else if (r.bottom > b.bottom) el.scrollTop += r.bottom - b.bottom;
+  }, [at]);
+  return (
+    <div ref={box} className="nav-scroll li-body" {...rest}>
+      {children}
+    </div>
+  );
+}
+
 /** A list's rows as an answer goes on down them. */
-function useNoteRows(list: string, open: string, rows: ListRow[] | undefined) {
+function useNoteRows(list: string, open: string, rows: ListRow[] | undefined, pending = false) {
   useEffect(() => {
-    if (rows) noteList({ pipeline: list, open, rows });
-  }, [list, open, rows]);
+    if (rows) noteList({ pipeline: list, open, rows, pending });
+  }, [list, open, rows, pending]);
   useEffect(() => () => noteList(null), []);
 }
 
@@ -138,9 +160,9 @@ function Head({ title, list, end, children, tools }: { title: ReactNode; list: s
 }
 
 function ListFace({ id }: { id: string | null | undefined }) {
-  const who = useActorIdentity(id ?? undefined);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  return id ? <Avatar decorative kind={who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={working} size={22} /> : null;
+  return id ? <Avatar decorative {...face} live={working} size={22} /> : null;
 }
 
 /** How long the pointer (or focus) rests on a row before its task is read: a sweep across the list reads none. */
@@ -187,7 +209,7 @@ const taskTo = (pipeline: string | null | undefined, n: string) => (pipeline ? `
    in as it opened, or the one picked since; it changes only when another task opens or the person picks. */
 function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: string; stage?: string; end?: ReactNode }) {
   const needs = useNeedsYou();
-  const { data: pipes } = useQuery(pipelinesQuery);
+  const { data: pipes, isPending: naming } = useQuery(pipelinesQuery);
   const p = pipes?.find((x) => x.id === pipeline);
   // every task's change, as its board follows them: a move into the stage shown lands here too
   useFollow({ allTasks: true });
@@ -242,7 +264,8 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
     }
     return out;
   }, [stages, at, cut, failed]);
-  useNoteRows(pipeline, open, drawn);
+  // with no pipeline to read (none by that name, or their list failed) nothing more is coming
+  useNoteRows(pipeline, open, drawn, (naming || !!p) && !page && !ranked && !failed);
   const name = p?.name ?? 'Tasks';
   const more = !ranks && cut && !!shown && shown.items.length < countOf(shown);
   const using = finding || !!filters.q || isFiltered(filters) || !!filters.sort;
@@ -264,7 +287,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
           </>
         }
         tools={
-          <DropMenu trigger={<IconButton icon="sliders" label="Search, filter, sort" quiet on={using} data-target="list:tools" />}>
+          <DropMenu searchable={false} trigger={<IconButton icon="sliders" label="Search, filter, sort" quiet on={using} data-target="list:tools" />}>
             <Suspense fallback={null}>
               <ListToolItems search={filters} finding={finding} onFind={setFinding} />
             </Suspense>
@@ -280,7 +303,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
           <ListFind search={filters} finding={finding} />
         </Suspense>
       ) : null}
-      <div className="nav-scroll li-body">
+      <ListBody at={failed ? undefined : shown?.items.find((t) => isOpen(t, open))?.id}>
         {failed ? (
           <ReadFault what="These tasks" reads={[listFailed ? list : byPriority]} />
         ) : page && (!ranks || ranked) && !more && !shown?.items.length ? (
@@ -295,7 +318,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
             <span className="li-title">More tasks</span>
           </button>
         ) : null}
-      </div>
+      </ListBody>
     </>
   );
 }
@@ -333,14 +356,14 @@ function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: R
     <>
       <Head list={undefined} end={end} title={<span className="li-stage-name">Inbox</span>} />
       {/* its rows open with Needs you, though it stands in for another list */}
-      <div className="nav-scroll li-body" data-list="">
+      <ListBody at={many ? undefined : at} data-list="">
         {items && !items.length ? <Empty title="Nothing waits on you" /> : null}
         {hide ? <ReadFault what="Inbox" reads={[read]} /> : !items ? null : many ? (
           <VirtualList ref={long} items={items} getKey={(it) => it.id} estimateSize={SIDE_ROW_H} measure scrollParent=".li-body" renderItem={row} />
         ) : (
           items.map(row)
         )}
-      </div>
+      </ListBody>
     </>
   );
 }
@@ -403,7 +426,7 @@ function SearchList({ words, list, open, current, end }: { words: string; list: 
 
 function Rows({ fault, tasks, open, needs, empty }: { fault?: FailedRead; tasks: readonly Shown[] | undefined; open: string; needs: ReadonlySet<string> | undefined; empty: string }) {
   return (
-    <div className="nav-scroll li-body">
+    <ListBody at={tasks?.find((t) => isOpen(t, open))?.id}>
       {fault ? (
         <ReadFault what="These tasks" reads={[fault]} />
       ) : tasks && !tasks.length ? (
@@ -412,6 +435,6 @@ function Rows({ fault, tasks, open, needs, empty }: { fault?: FailedRead; tasks:
       {tasks?.map((t) => (
         <Row key={t.id} to={taskTo(t.pipeline_id, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title ?? ''} mark={needs?.has(t.id) ? <FlowMark size={10} /> : null} who={t.owner_id} at={t.updated_at} />
       ))}
-    </div>
+    </ListBody>
   );
 }

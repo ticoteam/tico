@@ -125,7 +125,7 @@
  },
  {
   "kind": "message",
-  "text": "`note.txt` contains `alpha`. The word-count subagent is still running, so I'll report its number when it finishes.\n\n`note.txt` contains `alpha`, and the word-count subagent reports 1 word.",
+  "text": "`note.txt` contains `alpha`, and the word-count subagent reports 1 word.",
   "final": true
  },
  {

@@ -45,8 +45,10 @@ from .entities import store as ES
 from . import groups as G
 from . import files as F
 from . import hubdb as H
+from .hubdb_history import forget_task_history
 from . import org_rules as O
 from . import people as P
+from . import read_cache, row_clock
 from . import screening
 from .auth import Identity
 from .blobs import register
@@ -130,9 +132,11 @@ def document(c, blobs, file_id, number):
         return None, False
     data = blobs.get(row["digest"])
     if row["mime"] == "application/pdf":
-        if len(data) > doc_fetch.MAX_BYTES:
+        if len(data) > doc_fetch.PDF_MAX_BYTES:
             raise Problem(
-                "unreadable", "That PDF is larger than 5 MB; the Rules Owner reads a PDF up to that size", 422
+                "unreadable",
+                f"That PDF is larger than {doc_fetch.PDF_MAX_MB} MB; the Rules Owner reads a PDF up to that size",
+                422,
             )
         try:
             text = doc_fetch.pdf_to_text(data)
@@ -239,13 +243,17 @@ def _link_plan(c, who, url, text):
     }
 
 
-def _store_link(c, blobs, files, plan, task_id, text, title):
+def _store_link(c, blobs, files, plan, task_id, text, title, stored_blob=None):
     """Save a link's text as the planned version: the file starts on the read task, or keeps the task it started on."""
     if not plan["changed"]:
         return
-    data = text.encode("utf-8")
-    blobs.put(data, "text/plain; charset=utf-8")
-    blob = register(c, Identity("bot:" + SLUG, "bot"), plan["digest"], len(data), "document.txt", "text/plain")
+    if stored_blob and stored_blob["digest"] == plan["digest"]:
+        size = stored_blob["size"]
+    else:
+        data = text.encode("utf-8")
+        blobs.put(data, "text/plain; charset=utf-8")
+        size = len(data)
+    blob = register(c, Identity("bot:" + SLUG, "bot"), plan["digest"], size, "document.txt", "text/plain")
     row = plan["row"]
     scope, task = (row["scope"], row["task_id"]) if row else ("task:" + task_id, task_id)
     saved, _, _ = files.add_version(
@@ -262,7 +270,7 @@ def _store_link(c, blobs, files, plan, task_id, text, title):
         mime="text/plain",
         blob_id=blob["id"],
         digest=plan["digest"],
-        size=len(data),
+        size=size,
         source_digest=plan["digest"],
         fid=plan["id"],
     )
@@ -337,7 +345,8 @@ def _screen(store, text):
 
 def prepare(store, auth, who, blobs, body):
     """Outside any write: the document's text as the Rules Owner reads it, and its screening verdict. A link is fetched here
-    with no credential (`env={}`: no server token reaches the fetch). Nothing is written."""
+    with no credential (`env={}`: no server token reaches the fetch). Changed link blobs are staged via `blobs.put`
+    outside the write lock while SQLite stays read-only."""
     if bool(body.file_id) == bool(body.url):
         raise Problem("validation", "Say which document: a file (file_id) or a link (url), not both", 422)
     if body.file_id:
@@ -382,6 +391,14 @@ def prepare(store, auth, who, blobs, body):
             "fetched": fetched,
         }
     found["verdict"] = _screen(store, found["text"])
+    if found["file_id"] is None:
+        # Stage the link's blob outside the write lock so S3/disk I/O never holds WriterGate.
+        with store.read() as c:
+            plan = _link_plan(c, who, body.url, found["text"])
+        if plan["changed"]:
+            data = found["text"].encode("utf-8")
+            blobs.put(data, "text/plain; charset=utf-8")
+            found["stored_blob"] = {"digest": plan["digest"], "size": len(data)}
     return found
 
 
@@ -479,7 +496,7 @@ def read(c, auth, who, files, blobs, body, found):
         c, who, f"Read document (file {file_id} v{number}; source {source['id']})", "\n".join(lines), labels=labels
     )
     if plan:
-        _store_link(c, blobs, files, plan, task["id"], text, title)
+        _store_link(c, blobs, files, plan, task["id"], text, title, stored_blob=found.get("stored_blob"))
     H.event(
         c,
         who.actor,
@@ -533,7 +550,6 @@ def page_copies(c):
     """Read copied-page provenance once, without loading document text into the authorization snapshot. Shared
     between requests until a rule read, its file, whether that file is a page, or its task changes (row_clock), as
     every privacy-checked request asks for it; callers must not change it."""
-    from . import read_cache, row_clock
 
     def build(conn):
         import sqlite3
@@ -549,10 +565,16 @@ def page_copies(c):
                     "page": dict(r),
                 }
                 for r in conn.execute(
-                    "SELECT r.task_id AS read_task,r.requested_by,r.version,t.body=? AS copy_removed,f.* "
-                    "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id LEFT JOIN pages p ON p.file_id=f.id "
-                    "JOIN tasks t ON t.id=r.task_id WHERE p.file_id IS NOT NULL "
-                    "OR (f.state='deleted' AND lower(f.mime) LIKE 'text/html%')",
+                    "WITH matched AS MATERIALIZED ("
+                    "SELECT r.task_id AS read_task,r.requested_by,r.version,"
+                    "f.id,f.bot_id,f.scope,f.title,f.state,f.task_id,f.conversation_id,f.mime "
+                    "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id "
+                    "WHERE EXISTS (SELECT 1 FROM pages p WHERE p.file_id=f.id) "
+                    "OR (f.state='deleted' AND lower(f.mime) LIKE 'text/html%')"
+                    ") "
+                    "SELECT m.read_task,m.requested_by,m.version,t.body=? AS copy_removed,"
+                    "m.id,m.bot_id,m.scope,m.title,m.state,m.task_id,m.conversation_id,m.mime "
+                    "FROM matched m JOIN tasks t ON t.id=m.read_task",
                     (REMOVED_PAGE,),
                 )
             }
@@ -590,8 +612,6 @@ def page_copy_readable(c, read, viewer=None, auth=None):
 
 
 def denied_page_copies(c, viewer, auth=None):
-    from . import read_cache
-
     return read_cache.value(
         c,
         ("denied_page_copies", viewer.actor, getattr(viewer, "task_actor", ""), auth is not None),
@@ -617,6 +637,7 @@ def revoke_page_copies(c, auth, fid=None):
 def scrub_page_task(c, tid):
     """A read task's prose is derived from its document, including edits, replies and run output."""
     from .execution import bump_bot_session_epoch
+    from .turns import forget_step_counts
 
     task = H.task(c, tid)
     messages = list(
@@ -649,6 +670,7 @@ def scrub_page_task(c, tid):
         "THEN ? ELSE new END,note=?,data=NULL WHERE subject_type='task' AND subject_id=?",
         (REMOVED_PAGE, REMOVED_PAGE, REMOVED_PAGE, tid),
     )
+    forget_task_history(c)
     for (mid,) in messages:
         c.execute("UPDATE messages SET body=?,revision=revision+1 WHERE id=?", (REMOVED_PAGE, mid))
         H._withdraw_queued_comment_copies(c, mid)
@@ -672,6 +694,7 @@ def scrub_page_task(c, tid):
         )
         c.execute("INSERT OR IGNORE INTO attempt_capture_drops(attempt_id,created_at) VALUES(?,?)", (aid, H.now()))
     if attempts:
+        forget_step_counts(c)
         c.execute(
             "INSERT INTO session_epochs VALUES(?,1,?) ON CONFLICT(conversation_id) DO UPDATE SET "
             "epoch=epoch+1,updated_at=excluded.updated_at",
@@ -790,9 +813,6 @@ READ_SCOPE = (
 # agent. Such a token owns every read task, so it calls nothing but `me`.
 STANDING = ((GET, re.compile(r"^/api/v2/me$")),)
 STANDING_REFUSED = "The Rules Owner works only inside a run: outside one it reads and writes nothing."
-# SQL reads across the whole hub: never the Rules Owner's, in a run or not (outside the allowlist too; its own words).
-SQL_READS = re.compile(r"^/api/(v2/)?sql/?$")
-SQL_REFUSED = "The Rules Owner reads no SQL: it reads its own task and the document version it was asked to read."
 
 
 def read_refused(store, auth, who, method, path, query):
@@ -804,8 +824,6 @@ def read_refused(store, auth, who, method, path, query):
     by its current task. The Rules Owner outside a run (no attempt) calls only STANDING."""
     if not is_counsel(who):
         return None
-    if SQL_READS.match(path):
-        return SQL_REFUSED
     method = method.upper()
     if not who.attempt_id:
         return (

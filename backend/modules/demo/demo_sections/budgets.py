@@ -1,4 +1,4 @@
-"""Budgets and limits: what Limits and Strategy › Budget show, set the way an owner sets them, after every run is in (so
+"""Budgets and limits: what Limits shows, set the way an owner sets them, after every run is in (so
 it is the last section). A monthly limit on the whole team, limits on a few groups and bots, one group and one bot near
 a limit, the runaway guards (a team default and two bots' own), and Pace overrides (default per-task automatic run pace
 and one bot's run pace).

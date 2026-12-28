@@ -379,8 +379,8 @@ def view(
             out["new_at"] = summary["new_at"]
         if out["audience"] in ("personal", "participants") and not row.get("parent_id"):
             out.update(dm or T.dm_with(c, v, [root]).get(root["id"]) or {})
-        # The rail hides a root its finished task hides; a single view says so, for the live stream to match the list.
-        # A list's rows are the rail's own, already filtered, so they are not asked again (summary is set).
+        # Catch up hides a root its finished task hides; a single view says so, for the live stream to match it. A
+        # list's rows (summary is set) are not asked.
         if summary is None and root is not None and root.get("task_id") and T.task_hidden(c, v, root["id"]):
             out["task_hidden"] = True
     return out
@@ -475,6 +475,7 @@ def _message_out(m: Any):
             "in_reply_to",
             "created_at",
             "edited_at",
+            "withdrawn_at",
             "seq",
             "revision",
             "origin_id",
@@ -558,28 +559,38 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
         if target and refs.get("turn_id") and place.get("audience") in T.PERSONAL_AUDIENCES:
             target = None
         wanted[item["id"]] = target or place.get("parent_message_id")
-    found = T._rows_by_id(c, "SELECT * FROM messages WHERE id IN (%s)", set(wanted.values()) - {None})
+    from . import read_cache, task_privacy
+
+    # Read into the snapshot when backed by read_cache, so the restricted ones' checks below read none of them again.
+    if any(wanted.values()) and getattr(c, "read_cache", None) is not None:
+        cast(Any, task_privacy).snapshot(c)
+
+    def _read_messages(ids: Any) -> dict[Any, Any]:
+        if cast(Any, read_cache).cache(c) is not None:
+            return {mid: dict(m) for mid, m in H.prime_messages(c, ids).items()}
+        return T._rows_by_id(c, H.MESSAGE_SQL.replace("id=?", "id IN (%s)"), set(ids) - {None})
+
+    found = _read_messages(wanted.values())
     carried: dict[Any, Any] = {}
     for mid, m in found.items():
         refs = cast(Any, H)._json(m.get("refs"), {}) or {}
         if m.get("sender_id") == H.TICO_ACTOR and isinstance(refs, dict) and cast(Any, refs).get("carries"):
             carried[mid] = refs["carries"]
-    sources = T._rows_by_id(c, "SELECT * FROM messages WHERE id IN (%s)", set(carried.values()))
+    sources = _read_messages(carried.values())
     for mid, source in carried.items():
         if mid in found:
             found[mid] = sources.get(source) or {}
     known = v.known(c)
     # The targets' threads in one check (an old branch each quoted message may sit in), then each message's own.
     open_to = T.readable_ids(c, v, [m.get("conversation_id") for m in found.values() if m.get("id")])
-    shown = {
+    candidates = {
         mid: m
         for mid, m in found.items()
-        if m.get("id")
-        and m.get("seq") is not None
-        and m.get("conversation_id") in open_to
-        and T.message_readable(c, v, m, thread_checked=True)
+        if m.get("id") and m.get("seq") is not None and m.get("conversation_id") in open_to
     }
-    from .names import lookup  # pyright: ignore[reportUnknownVariableType]
+    _prime_restricted(c, candidates.values())
+    shown = {mid: m for mid, m in candidates.items() if T.message_readable(c, v, m, thread_checked=True)}
+    from .names import lookup, slack_sender  # pyright: ignore[reportUnknownVariableType]
 
     names = lookup(c, {known.name(m.get("sender_id") or "", m["conversation_id"]) for m in shown.values()} - {""})
     out: dict[Any, Any] = {}
@@ -597,7 +608,7 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
         out[item_id] = {
             "id": m["id"],
             "author": author,
-            "author_name": names.get(author, ""),
+            "author_name": slack_sender(m.get("sender_id"), m.get("refs")) or names.get(author, ""),
             "excerpt": T.reply_excerpt(m.get("body")),
         }
     return out
@@ -644,16 +655,30 @@ def _depth(row: Any):
     return max(0, len([p for p in str(row.get("path") or f"/{row['id']}/").split("/") if p]) - 1)
 
 
-def _timeline_rows(c: Any, v: Any, rows: Any, thread_id: Any, depth: Any) -> list[Any]:
+def _prime_restricted(c: Any, rows: Any) -> None:
+    """Before stored messages are checked one by one: what the restricted ones' checks read, together. Unrestricted
+    ones need no more than their thread, and those this snapshot primed already are skipped."""
+    restricted = [m for m in rows if m.get("restricted") != 0]
+    if restricted:
+        from . import task_privacy
+
+        cast(Any, task_privacy).prime_messages(c, restricted)
+
+
+def _timeline_rows(
+    c: Any, v: Any, rows: Any, thread_id: Any, depth: Any, *, page_refs_primed: Any = False
+) -> list[Any]:
     """Messages of one thread (`thread_id` None: of each row's own thread), as given, each through the per-message
     check: the message, its tombstone for a viewer who read it before it went, or the quiet hidden row. Consecutive
     hidden rows of one kind collapse into one; a row that stands for shared-room history the viewer's Home Read doesn't
-    reach says so (`earlier`), the "Earlier messages" row."""
+    reach says so (`earlier`), the "Earlier messages" row. `page_refs_primed`: the caller looked up the rows' pages."""
     T = _T()
     known = v.known(c)
-    from .files import prime_page_references  # pyright: ignore[reportUnknownVariableType]
+    if not page_refs_primed:
+        from .files import prime_page_references  # pyright: ignore[reportUnknownVariableType]
 
-    prime_page_references(c, [T._message_out(m) for m in rows])  # the pages every row names, in one lookup
+        prime_page_references(c, [T._message_out(m) for m in rows])  # the pages every row names, in one lookup
+    _prime_restricted(c, rows)
     out, hidden_open = cast("list[Any]", []), None
     for m in rows:
         shown = (
@@ -725,12 +750,16 @@ def _branch_stats(c: Any, v: Any, branches: Any, below: Any, view: Any = (None, 
     ):
         stats[r[0]].update(count=r[1], older=r[2] or 0, unseen=r[3] or 0, unread=r[4] or 0)
     marks = {b["id"]: b["mark"] for b in branches}
-    for m in c.execute(
-        f"SELECT * FROM messages WHERE conversation_id IN ({','.join('?' * len(ids))}) AND seq IS NOT NULL "
-        f"AND deleted_at IS NULL AND (restricted<>0 OR legacy_audience IS NOT NULL){checked} ORDER BY seq DESC LIMIT ?",
-        (*ids, *checked_args, T.BRANCH_CHECKS),
-    ).fetchall():
-        m = dict(m)
+    checked_rows = [
+        dict(m)
+        for m in c.execute(
+            f"SELECT * FROM messages WHERE conversation_id IN ({','.join('?' * len(ids))}) AND seq IS NOT NULL "
+            f"AND deleted_at IS NULL AND (restricted<>0 OR legacy_audience IS NOT NULL){checked} ORDER BY seq DESC LIMIT ?",
+            (*ids, *checked_args, T.BRANCH_CHECKS),
+        )
+    ]
+    _prime_restricted(c, checked_rows)
+    for m in checked_rows:
         if not T.message_readable(c, v, m, thread_checked=True):
             continue
         tid, at, past = m["conversation_id"], stats[m["conversation_id"]], m["seq"] > marks[m["conversation_id"]]
@@ -812,7 +841,9 @@ def _branches(c: Any, v: Any, tops: Any, view: Any = (None, False)) -> dict[Any,
         )
         from .files import prime_page_references  # pyright: ignore[reportUnknownVariableType]
 
-        prime_page_references(c, [T._message_out(m) for tail in tails.values() for m in tail])  # one per level
+        level_rows = [m for tail in tails.values() for m in tail]
+        prime_page_references(c, [T._message_out(m) for m in level_rows])  # one per level
+        _prime_restricted(c, level_rows)
         below = {
             b["id"]: (tails[b["id"]][-1]["seq"] if tails.get(b["id"]) else int(b["last_seq"] or 0) + 1) for b in found
         }
@@ -822,7 +853,7 @@ def _branches(c: Any, v: Any, tops: Any, view: Any = (None, False)) -> dict[Any,
         for b in found:
             at = stats[b["id"]]
             depth = T._depth(b)
-            rows = T._timeline_rows(c, v, tails.get(b["id"], []), b["id"], depth)
+            rows = T._timeline_rows(c, v, tails.get(b["id"], []), b["id"], depth, page_refs_primed=True)
             rows.reverse()
             total += len(rows)
             frontier += [r["id"] for r in rows if not r.get("hidden")]
@@ -904,14 +935,19 @@ def timeline(
     On a task's thread, `session` (an agent) pages only that agent's session and `comments` only the comments
     (`session_sql`)."""
     T = _T()
-    from . import task_privacy
-
     v = T.viewer(None, v)
     row = T.require(c, v, thread_id)
     limit = max(1, min(int(limit or 50), T.MAX_PAGE))
     max_bytes = min(int(max_bytes or T.MAX_PAGE_BYTES), T.MAX_PAGE_BYTES)
-    below = int(cursor) if cursor not in (None, "") else (1 << 62)
-    bot = task_privacy.chat_peer(c, v, row)
+    if cursor in (None, ""):
+        below = 1 << 62
+    else:
+        try:
+            below = int(str(cursor).strip())
+        except ValueError:
+            raise Problem("cursor", "Invalid cursor", 422) from None
+        if below < 0 or below > (1 << 63) - 1:
+            raise Problem("cursor", "Invalid cursor", 422)
     # An old reader of a migrated Home opens only its root, for the history they read: there is no branch for them.
     old_only = T.legacy_reader_only(c, v, row)
     only_old = " AND legacy_audience IS NOT NULL" if old_only else ""
@@ -992,20 +1028,12 @@ def timeline(
         size += bytes_of
         pages.append(rows_of)
     next_cursor = pages[-1][0]["seq"] if more and pages else None
-    activity = []
-    if bot:
-        activity, cutoff = task_privacy.chat_activity(c, v, bot, next_cursor or 0, below)
-        if cutoff is not None:
-            pages = [block_rows for block_rows in pages if block_rows[0]["seq"] >= cutoff]
-            next_cursor = cutoff
     out: dict[str, Any] = {
         "thread": {**T.view(c, v, row), **T._earlier(c, v, row)},
         "breadcrumb": T.breadcrumb(c, v, row),
         "messages": [r for rows_of in reversed(pages) for r in rows_of],
         "next_cursor": next_cursor,
     }
-    if activity:
-        out["task_activity"] = activity
     if flat:
         out["read_marks"] = T.read_marks(c, v, [row["id"], *(r.get("thread_id") for r in out["messages"])])
     if cursor in (None, ""):
@@ -1013,6 +1041,7 @@ def timeline(
 
         out["bot_status_version"] = cast(Any, thread_bot_status).version(c, row)
         out["bot_status"] = cast(Any, thread_bot_status).status(c, v, row)
+        out["left_running"] = cast(Any, thread_bot_status).left_running(c, v, row)
     return out
 
 
@@ -1295,19 +1324,31 @@ def sidebar(c: Any, v: Any, *, cursor: Any = None, limit: Any = 50, sort: Any = 
 
 
 def unread_terms(c: Any, v: Any):
-    """(by a person, to the viewer): SQL over a root `r`, with the viewer's actor as `:me`, true when its open subtree
-    may hold something unread for them. unread_message_sql's two halves, each by its own index: a person's message past
-    the mark, or a delivery still open for the viewer. A list leaves out every thread with neither; subtree_summaries
-    then counts."""
+    """(by a person, to the viewer): SQL over a root `r`, with the viewer's actor as `:me` and their to_viewer_ids as
+    the JSON list `:to_viewer`, true when its open subtree may hold something unread for them. unread_message_sql's two
+    halves, each by its own index: a person's message past the mark, or a delivery still open for the viewer. A list
+    leaves out every thread with neither; subtree_summaries then counts."""
     T = _T()
     subtree, mark = T._SUBTREE.format(me=":me"), T._subtree_mark(c, v)
     by_person = (
         f"EXISTS (SELECT 1 FROM {subtree}JOIN messages m INDEXED BY messages_thread_human ON "
         f"m.conversation_id=s.id AND m.seq>{mark} WHERE s.root_id=r.id AND {T._SUBTREE_OPEN} "
         f"AND s.last_unread_seq>{mark} AND m.sender_id LIKE 'human:%' AND m.sender_id<>:me "
-        "AND m.deleted_at IS NULL)"
+        "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL)"
     )
-    return by_person, f"r.id IN ({T._to_viewer_roots(c, v)})"
+    return by_person, "r.id IN (SELECT value FROM json_each(:to_viewer))"
+
+
+def to_viewer_ids(c: Any, v: Any) -> frozenset[Any]:
+    """The ids `_to_viewer_roots` finds, read once a snapshot: which roots may hold something new, the walk's own terms
+    and the sidebar's rank all ask, and each read takes every delivery still open for the viewer."""
+    T = _T()
+    return read_cache.value(
+        c,
+        ("to_viewer_roots", v.actor),
+        lambda: frozenset(row[0] for row in c.execute(T._to_viewer_roots(c, v), {"me": v.actor}) if row[0] is not None),
+        shared=True,
+    )
 
 
 def _to_viewer_roots(c: Any, v: Any):
@@ -1323,38 +1364,42 @@ def _to_viewer_roots(c: Any, v: Any):
         "CROSS JOIN conversations s ON s.id=d.thread_id LEFT JOIN thread_followers f ON f.thread_id=s.id "
         "AND f.actor=d.recipient WHERE d.recipient=:me AND d.state IN ('pending','delivered','capped','held') "
         f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
-        f"AND {T._SUBTREE_OPEN} AND m.seq>{mark} AND m.sender_id<>:me AND m.deleted_at IS NULL"
+        f"AND {T._SUBTREE_OPEN} AND m.seq>{mark} AND m.sender_id<>:me AND m.deleted_at IS NULL "
+        "AND m.withdrawn_at IS NULL"
     )
 
 
-def maybe_unread_roots(c: Any, v: Any):
+def maybe_unread_roots(c: Any, v: Any) -> list[Any]:
     """The roots unread_terms can hold true for, and some more: a root with a delivery still open for the viewer
     (its second half, exactly), or with an open thread whose `last_unread_seq` is past the viewer's mark in it (what
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
     a few hundred roots by id, not every root, and loses none unread_terms admits. The threads come from the index of
     those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0, nor below
     what the threads migration carried over (`_backfill_floor`), so the index is read from there on and every thread
-    stamped before the migration is passed over without being read."""
+    stamped before the migration is passed over without being read. A finished task's thread is among them: a list that
+    hides those (task_open_sql) asks about the few that are the viewer's own, not about every task in the company."""
     T = _T()
     v = T.viewer(None, v)
     floor = max(0, int(T._backfill_floor(c, v)))
+    to_viewer = to_viewer_ids(c, v)
     # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone. `>0` is
-    # the partial index's own term, which SQLite needs written to use it.
-    unread = c.execute(
-        f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
+    # the partial index's own term, which SQLite needs written to use it. The index holds root_id, so a root the
+    # deliveries already name is passed over without reading its row.
+    unread_sql = (
+        "SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads "
+        "LEFT JOIN thread_followers f "
         f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
-        f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL",
-        {"me": v.actor, "floor": floor},
+        "AND s.last_unread_seq>:floor AND s.root_id IS NOT NULL "
+        "AND s.root_id NOT IN (SELECT value FROM json_each(:to_viewer)) "
+        f"AND s.last_unread_seq>{T._subtree_mark(c, v)}"
     )
-    roots = {row[0] for row in unread}
-    roots.update(row[0] for row in c.execute(T._to_viewer_roots(c, v), {"me": v.actor}) if row[0] is not None)
-    return sorted(roots)
+    unread = c.execute(unread_sql, {"me": v.actor, "floor": floor, "to_viewer": json.dumps(sorted(to_viewer))})
+    return sorted(to_viewer.union(row[0] for row in unread))
 
 
 def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[str, Any]:
     T = _T()
     limit = max(1, min(int(limit or 50), T.MAX_PAGE))
-    readable = T.readable_sql(c, v, "r")
     names = v.member_names(c)
     needing = T._attention_roots(c, v)
     history = T._history_only_roots(c, v)
@@ -1363,6 +1408,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         "needing": json.dumps(sorted(needing)),
         "mentioned": json.dumps(sorted(root for root, extra in needing.items() if extra.get("mentioned"))),
         "history": json.dumps(history),
+        "to_viewer": json.dumps(sorted(to_viewer_ids(c, v))),
         "fetch": limit * 3,
         **{f"name{i}": name for i, name in enumerate(names)},
     }
@@ -1388,18 +1434,33 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     is_mentioned = "r.id IN (SELECT value FROM json_each(:mentioned))"
     from . import rooms
 
-    where = [
-        "r.parent_id IS NULL",
-        "r.archived_at IS NULL",
-        "r.closed_at IS NULL",
-        f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
-        f"(NOT {is_task} OR {by_person} OR {to_viewer} OR {is_mentioned})",
+    open_root = "r.parent_id IS NULL AND r.archived_at IS NULL AND r.closed_at IS NULL"
+    theirs = (
         f"(r.audience IN ('company','team') OR r.owner_id=:me OR {is_needing} OR EXISTS (SELECT 1 FROM "
         f"thread_members m WHERE m.thread_id=r.id AND m.actor IN ({marks})) OR r.id IN (SELECT s.root_id FROM "
         f"thread_followers f JOIN conversations s ON s.id=f.thread_id WHERE f.actor=:me AND f.following=1 "
         f"AND {T._SUBTREE_OPEN} AND s.root_id IS NOT NULL) OR EXISTS (SELECT 1 FROM "
-        f"{T._PARTICIPANTS.format(r='r')} WHERE value=:me))",
-        readable,
+        f"{T._PARTICIPANTS.format(r='r')} WHERE value=:me))"
+    )
+    # The roots either list can show, read once: most open roots are tasks' threads with nothing unread, and looking
+    # for a person's message in each one, for both lists, read the whole company's threads from disk. The lists then
+    # test only these ids, by the exact rules.
+    args["unread"] = json.dumps(T.maybe_unread_roots(c, v))
+    args["listable"] = json.dumps(
+        [
+            row[0]
+            for row in c.execute(
+                f"SELECT r.id FROM conversations r WHERE {open_root} AND (NOT {is_task} "
+                f"OR r.id IN (SELECT value FROM json_each(:unread)) OR {is_mentioned}) AND {theirs}",
+                args,
+            )
+        ]
+    )
+    where = [
+        open_root,
+        f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
+        f"(NOT {is_task} OR {by_person} OR {to_viewer} OR {is_mentioned})",
+        T.readable_sql(c, v, "r", per_row=True),
     ]
     positions = T._sidebar_positions(cursor)
     is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
@@ -1417,15 +1478,15 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
             )
         sql = (
             f"SELECT * FROM (SELECT r.*, {rank} AS rank FROM (SELECT r.*, {activity} AS activity, {place} AS place "
-            "FROM conversations r WHERE "
+            "FROM json_each(:listable) l CROSS JOIN conversations r ON r.id=l.value WHERE "
             + " AND ".join([*where, test])
             + f") r) {after}ORDER BY rank, activity DESC, id DESC LIMIT :fetch"
         )
         found = [dict(r) for r in c.execute(sql, {**args, **at})]
         v._members.update(T._prefetch_members(c, v, [r["id"] for r in found]))
         # A task's thread is read only while it has unread for the viewer, and each readable check reads its task
-        # (denial -> _task_readable -> the task and its tags): the page's tasks are read together, once.
-        H.prime_tasks(c, {r["task_id"] for r in found if r.get("task_id")})
+        # (denial -> _task_readable -> the task): the page's tasks are read together, once. No check reads their tags.
+        H.prime_tasks(c, {r["task_id"] for r in found if r.get("task_id")}, with_tags=False)
         rows: list[Any] = []
         for r in found:
             if not T.thread_readable(c, v, r):
@@ -1553,9 +1614,13 @@ def outside_due(c: Any, prefix: Any, limit: Any = 50):
     if prefix not in T.DELIVERY_PREFIXES and prefix + ":" not in T.DELIVERY_PREFIXES:
         raise Problem("recipient", "slack:", 422)
     prefix = prefix if prefix.endswith(":") else prefix + ":"
+    # Repeat the partial index predicate (message_deliveries_outside) when the prefix is covered by it.
+    outside_filter = (
+        "AND (d.recipient LIKE 'slack:%' OR d.recipient LIKE 'peer:%') " if prefix in ("slack:", "peer:") else ""
+    )
     rows = c.execute(
         "SELECT d.*, m.body, m.sender_id, m.origin_id, m.deleted_at, m.conversation_id "
-        "FROM message_deliveries d JOIN messages m ON m.id=d.message_id WHERE d.recipient LIKE ? "
+        f"FROM message_deliveries d JOIN messages m ON m.id=d.message_id WHERE d.recipient LIKE ? {outside_filter}"
         "AND d.state='pending' AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?) "
         "ORDER BY d.created_at LIMIT ?",
         (prefix + "%", T._now(), max(1, min(int(limit), 500))),
@@ -1673,4 +1738,4 @@ def mark_narrower(c: Any, history: Any):
 
 
 def private_task_thread(c: Any, conv: Any):
-    return bool(conv and conv.get("task_id") and H.task_private(c, H.task(c, conv["task_id"]) or {}))
+    return bool(conv and conv.get("task_id") and H.task_private(c, H.task_untagged(c, conv["task_id"]) or {}))

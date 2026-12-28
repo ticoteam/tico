@@ -25,6 +25,32 @@ def hub(path):
     return c
 
 
+def test_an_agent_links_tasks_it_can_read_and_takes_off_only_its_own_link(tmp_path):
+    """`related`, `duplicate_of` and `follow_up` hold nothing back, so reading both tasks is enough to add one. Someone
+    else's link, a dependency, a sub-task and a private task keep their own checks."""
+    boot(tmp_path / "hub.db")
+    c = H.connect(tmp_path / "hub.db")
+    H.sync_registry(
+        c,
+        {name: {"name": name, "runtime": "fake", "status": "active"} for name in ("cmo", "ops")},
+        {"people": [{"id": "ana", "email": "ana@acme.example"}]},
+    )
+    a, b = (H.task_create(c, "human:ana", f"Write part {n}", "", "bot:cmo", lint=False)["id"] for n in "ab")
+    for kind in ("related", "duplicate_of", "follow_up"):
+        assert TR.relate(c, "bot:ops", a, b, kind)
+        assert TR.relate(c, "bot:ops", a, b, kind, remove=True)
+        assert TR.relate(c, "human:ana", a, b, kind)
+        with pytest.raises(H.Refused, match="Only the owner, requester"):
+            TR.relate(c, "bot:ops", a, b, kind, remove=True)
+    with pytest.raises(H.Refused, match="Only the owner, requester"):
+        TR.relate(c, "bot:ops", a, b, "depends_on")
+    with pytest.raises(H.Refused):
+        TR.relate(c, "bot:ops", a, b, "parent")
+    secret = H.task_create(c, "human:ana", "Plan the review", "", "human:ana", private=True, lint=False)["id"]
+    with pytest.raises(H.Refused, match="Task not found"):
+        TR.relate(c, "bot:ops", a, secret, "related")
+
+
 def relations_schema():
     """task_relations and its indexes as a new database has them (backend/migrations/baseline.sql)."""
     new = sqlite3.connect(":memory:", isolation_level=None)

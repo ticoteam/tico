@@ -22,6 +22,7 @@ import { answered, answering, onAnswered } from './answered';
 import { PageAnswers, useAnswering } from './AskCard';
 import { TaskChat, TaskPage } from './TaskPage';
 import { Answer } from './Answer';
+import { ChatDecision } from './Comments';
 import { plainTaskUrl } from '@/test/taskReads';
 
 /* The decision (plan/approvals.html): the thing asked about opens in the preview sheet from Review › in Comments, one
@@ -634,6 +635,23 @@ describe('the decision', () => {
     await waitFor(() => expect(sent.at(-1)?.body).toEqual({ value: 'no', note: 'Shorter', page_version: 'f9@2', visit_id: 'v4' }));
   });
 
+  it('a page’s Approve refused for a newer version says the server’s reason in the card @approvals', async () => {
+    // The body exactly as the server sends a task refusal (backend/request_guard.py): flat, the code beside its detail.
+    const refusal = { error: 'task_changed', detail: 'A newer version is submitted. Look again.', retryable: false, approval: { document: true, visit_id: 'v4', file_id: 'f9', version: 2 } };
+    reply = (url, method) => {
+      if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };
+      if (method === 'POST' && url.endsWith('/asks/r1/answer')) return { status: 409, body: refusal };
+      return null;
+    };
+    const page = { file_id: 'f9', version: 1, ref: 'page:f9@1' };
+    shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page } as Partial<TaskRequirement>)] } as Partial<TaskData>);
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+    const box = await decision();
+    fireEvent.click(await ready(box));
+    expect(await within(box).findByText('A newer version is submitted. Look again.')).toBeTruthy();
+    expect(within(box).queryByText('Conflict')).toBeNull();
+  });
+
   it('a page’s Approve sends the version the card shows @approvals', async () => {
     reply = (url, method) => {
       if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };
@@ -645,6 +663,21 @@ describe('the decision', () => {
     show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/answer', body: { value: 'ok', page_version: 'f9@2', visit_id: 'v4' } }));
+  });
+
+  it('Approve sends the revision open in the preview when it differs from the submitted revision @approvals', async () => {
+    reply = (url, method) => {
+      if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };
+      if (method === 'POST' && url.endsWith('/asks/r1/answer')) return { status: 409, body: { error: { code: 'task_changed', detail: 'The page changed. Look again.' } } };
+      return null;
+    };
+    const page = { file_id: 'f9', version: 2, ref: 'page:f9@2' };
+    shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page })] });
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file?v=1');
+    const box = await decision();
+    fireEvent.click(await ready(box));
+    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ value: 'ok', page_version: 'f9@1', visit_id: 'v4' }));
+    expect(await within(box).findByText('The page changed. Look again.')).toBeTruthy();
   });
 
   /** The task, drawn only while the address is the task's: the list it was opened from is another page. Its page
@@ -987,6 +1020,18 @@ describe('Close and Snooze beside Approve', () => {
     expect(await screen.findByText(/^Snoozed until tomorrow/)).toBeTruthy();
   });
 
+  it('shows the server’s reason when snoozing fails @approvals', async () => {
+    shown = specTask();
+    reply = (url, method) => method === 'PUT' && url.endsWith('/inbox/marks')
+      ? { status: 409, body: { error: { code: 'item_changed', detail: 'The ask already changed.' } } }
+      : snoozing(url, method);
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+    const box = await decision();
+    fireEvent.click(within(box).getByRole('button', { name: 'Snooze' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Tomorrow' }));
+    expect(await within(box).findByText('The ask already changed.')).toBeTruthy();
+  });
+
   it('a rule’s OK has no Close, and Snooze stays @approvals', async () => {
     const subject = 'rule:o7';
     // one the server lets close the task; the rule here is incomplete, so Approve stays off
@@ -1283,6 +1328,14 @@ describe('the matter shows the email that waits on the person', () => {
     // the email's preview, its decision at the foot (the test above)
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p9/40/email'));
     expect(sent).toEqual([]);
+  });
+
+  it('in an agent’s chat an email’s ask, named by the address, is one Review › row: no second Approve card beside the email @approvals', async () => {
+    serve(matter(), []);
+    show(<ChatDecision t={{ ...sub, children: [], email_send: { id: 's1', state: 'waiting_approval' } } as unknown as TaskData} onAsking={() => {}} />, '/tasks/general/12/chat?ask=r1');
+    expect(await screen.findByRole('button', { name: 'Review ›' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
   });
 
   it('a PDF in its preview still offers Sign while an email waits on the person @approvals', async () => {

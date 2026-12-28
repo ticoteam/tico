@@ -30,6 +30,7 @@ This module imports nothing from hubdb at load, so hubdb can import it.
 
 import re
 from . import bot_settings as BS
+from .hubdb_core import hub as _H
 
 WAYS = ("steer", "queue", "defer")
 DEFER_FOR = r"^(never|[1-9][0-9]{0,5}[mhd])$"
@@ -41,12 +42,6 @@ MAX_DAYS = 730
 KINDS = ("comment", "message", "note")
 WORDS = {"comment": ("comment", "comments"), "message": ("message", "messages")}
 EVENT = "delivery.deferred.due"
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 def check(delivery, defer_for):

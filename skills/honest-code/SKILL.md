@@ -35,7 +35,7 @@ of 20 ms is a sleep, and a helper that calls the test body twice is a retry. Cit
   `-n 2` at most and never `-m slow`. Skip the local run when the one-minute load is above 30.
 - Bigger: `python3 scripts/remote.py [--setup python|browser|rust|all] -- <command>` on RunsOn (it runs the pushed
   commit; exit 75 or 76 is not a pass), or mark the pull request ready and read the PR checks.
-- A Tico bot working a task follows the bot section of CLAUDE.md for where its tests run. Everything else here applies.
+- A Tico bot working a task follows the bot section of AGENTS.md for where its tests run. Everything else here applies.
 
 ## When a check fails
 
@@ -48,7 +48,7 @@ Rules marked "proposed" in `references/rules.md` are not built yet: read your ow
 - **The rule is wrong for this line.** Fix the rule's pattern and its test case in the same pull request. Do not
   rewrite the line so the pattern misses it.
 - **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` a reviewer can check.
-- **A model.** `python3 scripts/check_formal.py` failed (`docs/formal-verification.md`): fix the code or the model.
+- **A model.** `python3 scripts/check_formal.py` failed (`docs/dev/formal-verification.md`): fix the code or the model.
 
 ## Judgment calls
 
@@ -96,7 +96,7 @@ fails with a message naming what never arrived; a loop that stops quietly at its
 | N calls to arrive, or a fake that holds | A counter that sets an `Event` at N; a held fake blocks on an `Event` the test sets. A fake never sleeps. |
 | Background work to finish | For assertions, wait for the pending set to empty, as with `media_settled(api)`. During fixture teardown, run real shutdown and join workers before their app, database, or fakes are torn down (L44). |
 | A state with no event | `wait_for(check, what)` in `backend/tests/helpers/wait.py`. Its poll is the one allowed sleep; it raises naming `what`. |
-| A later or fixed time | Find the clock the code reads. `H.now()`: `monkeypatch.setattr(H, "now", lambda: at)`. `time.time`, `datetime.now`: `time_machine.travel(..., tick=False)`. Freeze the clock, not the function that reads it. |
+| A later or fixed time | Freeze or advance the clock the application reads, such as `H.now()` with `monkeypatch.setattr(H, "now", lambda: at)`. With a live threaded client (`api`, `live`, or `TestClient`), use application clock seams and keep the event loop on real time (L68). For a stored deadline, set the application clock before creating the record and advance it before running expiry logic. Reserve `time_machine.travel(..., tick=False)` for isolated tests without concurrent clock readers. |
 | A product pause skipped, a budget run out | The module's `def _sleep(seconds)` or `def _monotonic()` seam; the test's steps advance a fake clock (`backend/tests/test_drains.py`). A `def`, never `_sleep = time.sleep` (L31). |
 | Drawn or written browser state | One `page.waitForFunction` that returns the value, or Testing Library's `findBy…`/`waitFor` in a web unit test |
 | A request the page sends | `page.waitForResponse(...)` registered before the action, awaited after it |

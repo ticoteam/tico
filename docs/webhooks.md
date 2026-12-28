@@ -7,9 +7,8 @@ A webhook is one program posting a small message to another over HTTP. Tico does
 - **Outgoing**: Tico posts to an address you choose when something happens in Tico, such as a task finishing.
 - **Through Tico Gateway**: a second address for an incoming webhook that keeps what is sent while your server is off or asleep.
 
-Incoming webhooks are a built-in row on Automations (**Incoming webhooks**), outgoing ones are on Tools (**Add tool → Outgoing webhook**,
-then a row each), and Through Tico Gateway is the **Webhooks** fold of the Tico Gateway card in Settings → Providers. Everything there
-is also in `tico` and in the `tico_*` tools for bots and agents ([the table at the end](#the-commands)).
+Incoming webhooks are in **Automations → Routines → Webhooks**, outgoing ones in **Library → Apps**, a row each, and Through Tico Gateway is optional: make it with `tico trigger relay`, and the webhook's panel shows it as
+**Relay**. Everything there is also in `tico` and in the `tico_*` tools for bots and agents ([the table at the end](#the-commands)).
 
 Step by step:
 [GitHub](webhooks-github.md), [Stripe](webhooks-stripe.md), [Zapier, Make and n8n](webhooks-zapier-make-n8n.md).
@@ -229,8 +228,7 @@ started. A bot that is still *planned* is not reached; a paused or quarantined b
 on the webhook still runs, and the failure is in History as `rule.event_error`.
 
 **Who may write them.** The owner and admins write team rules; a bot's owners, its operator and Agent Ops write that bot's rules.
-`wake_bot` needs rights over the bot it wakes. `send_webhook` is written by a person, or by a bot with its outbound send switch on.
-The Strategy Owner never writes one. Tico checks this when the rule is saved: the endpoint must exist and its maker must be allowed to send
+`wake_bot` needs rights over the bot it wakes. `send_webhook` is written by a person, or by a bot with its outbound send switch on. Tico checks this when the rule is saved: the endpoint must exist and its maker must be allowed to send
 to it (they own it, or are an admin), or the save is refused with the reason. When the rule runs, the same test is made again, and a
 bot's rule reaches only an endpoint that listens for the type.
 
@@ -239,8 +237,8 @@ bot's rule reaches only an endpoint that listens for the type.
 A webhook's own address works only while your server is up and reachable. A server on a laptop, behind a firewall or asleep
 misses what is sent.
 
-An address through Tico Gateway fixes that. It is a second address at Tico HQ that holds what senders post, and your server
-collects it from there. Make one from the **Through Tico Gateway** tab, or:
+An address through Tico Gateway is an optional fix for that; a server that senders can always reach needs none. It is a
+second address at Tico HQ that holds what senders post, and your server collects it from there. Make one with:
 
 ```
 tico trigger relay create github
@@ -283,11 +281,12 @@ description and an example (`--group task` narrows it). A few:
 | `task` | `task.created`, `assigned`, `step_changed` (moved to another stage, Done and Closed included), `moved` (to another pipeline: `change` has from_pipeline, from_stage, to_pipeline, to_stage, by, batch_id), `commented`, `done`, `closed`, `reopened` |
 | `bot` | `bot.run_failed`, `held`, `released` |
 | `thread` | `thread.created`, `message.created` (outgoing webhooks only), `message.held` ([Threads](threads.md)) |
-| other | `meeting.ready`, `strategy.published`, `market.insight.urgent`, `market.briefing`, `inbound.received`, `health.finding` |
+| `booking` | `booking.created`, `confirmed`, `rescheduled`, `cancelled`, `declined`, on an [availability endpoint](availability.md); for the owner, the admins, that endpoint's owner and the bots it lists |
+| other | `meeting.ready`, `strategy.published`, `inbound.received`, `health.finding` |
 | `custom` | `custom.<name>`, which only a person or a rule sends (below) |
 
 `webhook.received` and `tico.notice` are for rules only: an endpoint cannot subscribe to them (use a rule with `forward`).
-An endpoint can hold up to 60 patterns, and an event goes to at most 20 endpoints.
+An endpoint can hold up to 60 patterns, and an event goes to at most 100 endpoints. Tico logs skipped endpoints and reports the capped events in Health.
 
 ### What arrives
 
@@ -394,7 +393,7 @@ An endpoint whose attempts have all failed for 5 days is turned off. The five da
 errors after a quiet spell does not count. Tico keeps what was queued, shows the endpoint in Health, files one task for its owner
 and records the turn-off in History.
 
-Fix the address, then turn it on (`tico webhook enable <id>`, or Tools → Webhooks). The answer says how many sends gave up since
+Fix the address, then turn it on (`tico webhook enable <id>`, or its page in Library > Apps). The answer says how many sends gave up since
 the failing began. Two commands send again what was held back; both need the endpoint on and handle at most 500 at a time (`more`
 says to run it again):
 
@@ -443,8 +442,8 @@ is refused (`tico webhook example` too); turn the endpoint back on first.
   ([Asks and OKs](tasks.md#asks-and-oks)). Once the person OKs it from its preview, the bot repeats the call and the
   endpoint is made, owned by that person.
 - Bots can list endpoints without the full address. They cannot read send logs.
-- A bot sends a custom event only while its sending policy is **On their own** (Settings → Bots → <bot> → Email
-  sending), and only to an endpoint that listens for it. The Strategy Owner sends nothing.
+- A bot sends a custom event only while its sending policy is **On their own** (Settings → Agents → <bot> → Email
+  sending), and only to an endpoint that listens for it.
 - An endpoint hears about a task or bot only if its owner could read it. A thread or message event goes only to an
   endpoint whose owner may read that thread. `message.held` goes to owner and admin endpoints, as does a health, inbound or
   webhook event. Thread events carry ids and facts, never a message's words.
@@ -478,7 +477,7 @@ in a Confirm card in that person's Agent Ops chat, and only that person can tap 
 
 Each move is recorded once in Tico's audit log as `integration.destination_changed`: who made it and when, the old and
 new scheme, host and port, whether the path is the same, and which secret headers were kept or cleared. Values never
-appear in it. Settings > History does not list it.
+appear in it. Settings > Status > History does not list it.
 
 ## Sleep when idle
 

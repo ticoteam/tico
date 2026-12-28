@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import outbound_tls
+
 TIMEOUT = 30.0
 DEADLINE = 60.0
 HEAD_BYTES = 1024
@@ -160,7 +162,13 @@ def post(
     host = parts.hostname + (f":{parts.port}" if parts.port else "")
     sent = {**headers, "Host": host}
     late = f"The receiver took longer than {DEADLINE:g} seconds to answer"
-    with httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False, transport=transport) as client:
+    with httpx.Client(
+        timeout=TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,
+        transport=transport,
+        verify=outbound_tls.context(trust_env=False),
+    ) as client:
         # Closing the client from the timer ends a read that is blocked on a socket; the checks below catch the rest.
         timer = threading.Timer(max(ends - time.monotonic(), 0.001), client.close)
         timer.daemon = True

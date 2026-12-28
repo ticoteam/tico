@@ -10,7 +10,8 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   list), Mail settings, sending (the send policy, the queue and its worker, an automation's mail action, a calendar
   invitation), letters and postal mail (who may read a scan or letter, the system relay's deliveries).
 - Calendar: the appointment routes' live read and booking on Google (backend/connectors.py), the calendar_watch
-  worker (backend/drains.py), the daily purge of cancelled events and a person's working hours for routing.
+  worker (backend/drains.py), which also finishes the bookings of availability endpoints, the daily purge of cancelled
+  events and a person's working hours for routing.
 - Calls and Meetings: who reads a call, a meeting and the tasks they made (auth, hubdb, events, live_privacy), imported
   meetings (media, imports, context search, Updates, Settings' connections), live-meeting and voice-call turns on a
   runner (execution, the runner routes), the start-up step that retires capture, and the browser ring (web_push).
@@ -27,7 +28,7 @@ from fastapi import APIRouter
 
 from backend import channel_hooks
 
-from .calendar import calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
+from .calendar import availability, calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
 from .calls import (
     call_follow_ups,
     call_ring,
@@ -41,11 +42,12 @@ from .calls import (
     meetings,
 )
 from .mail import email_sending, inbox_mail, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access
-from .mail import mailboxes
+from .mail import mail_setup, mailboxes
 from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
 
+_availability: Any = availability
 _calendar_api: Any = calendar_api  # untyped or loosely typed modules, used with the types they have
 _calendar_events: Any = calendar_events
 _calendar_store: Any = calendar_store
@@ -58,9 +60,11 @@ _inbox_mail: Any = inbox_mail
 _labels: Any = labels
 _letters: Any = letters
 _mail: Any = mail
+_mail_setup: Any = mail_setup
 _mail_actions: Any = mail_actions
 _mail_facts: Any = mail_facts
 _mail_settings: Any = mail_settings
+_mail_setup: Any = mail_setup
 _mailbox_access: Any = mailbox_access
 _mailboxes: Any = mailboxes
 _postal_mail: Any = postal_mail
@@ -80,6 +84,10 @@ _meetings: Any = meetings
 
 
 class Slack:
+    @property
+    def silent_seconds(self) -> int:
+        return int(_slack_app.SILENT_SECONDS)
+
     def status(self, c: Any) -> dict[str, Any]:
         return _slack_app.status(c)
 
@@ -137,13 +145,16 @@ class Calendar:
         )
 
     def watch(self, store: Any, budget: Any) -> int:
-        return int(_gcal_watch.tick(store, budget=budget))
+        # A budget each, so a slow calendar holds up neither the other calendars' reading nor the bookings.
+        checked = int(_gcal_watch.tick(store, budget=budget))
+        checked += int(_availability.sweep(store, budget.again() if budget is not None else None))
+        # Then a few unsaved zones from Google; not counted, so it never keeps the watcher awake by itself.
+        zones = budget.again() if budget is not None else None
+        _calendar_api.fill_zones(store, zones.left if zones is not None else None)
+        return checked
 
     def purge_cancelled(self, c: Any, now: str) -> int:
         return int(_calendar_store.purge_cancelled(c, now))
-
-    def person_zone(self, c: Any, person_id: str) -> str | None:
-        return _calendar_api.person_zone(c, person_id)
 
     def working_at(self, person: Any, at: Any, zone: str | None) -> bool:
         return bool(_calendar_api.working_at(person, at, zone))
@@ -177,6 +188,12 @@ class Mail:
     def readable_intake_inboxes(self, c: Any, who: Any) -> set[str]:
         return set(_mailbox_access.readable_intake_inboxes(c, who))
 
+    def may_show_setup(self, c: Any, auth: Any, who: Any, setup_id: str) -> bool:
+        return bool(_mail_setup.may_show(c, auth, who, setup_id))
+
+    def has_setup_card(self, c: Any, setup_id: str, actor: str) -> bool:
+        return bool(_mail_setup.has_card(c, setup_id, actor))
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:
@@ -187,9 +204,6 @@ class Mail:
 
     def feeds_directory(self, c: Any, row: Any) -> bool:
         return bool(_mailbox_access.feeds_directory(c, row))
-
-    def directory_mailboxes(self, c: Any, who: str, ids: Iterable[str]) -> list[str]:
-        return list(_mailbox_access.directory_mailboxes(c, who, ids))
 
     def bot_mailboxes(self, c: Any) -> dict[str, list[str]]:
         return dict(_mailbox_access.bot_mailboxes(c))
@@ -202,6 +216,12 @@ class Mail:
 
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
         _mailbox_access.message_bot_changed(c, person, old_bot, old_address, bot)
+
+    def bot_archived(self, c: Any, bot: str) -> None:
+        _mail_setup.end_for(c, _mail_setup.BOT_ARCHIVED, bot=bot)
+
+    def person_left(self, c: Any, person_id: str) -> None:
+        _mail_setup.end_for(c, _mail_setup.PERSON_LEFT, person_id=person_id)
 
     def person_mailboxes(self, c: Any, roster: Any = None) -> list[dict[str, Any]]:
         return list(_mailbox_access.person_mailboxes(c, roster))
@@ -223,14 +243,54 @@ class Mail:
     def mailbox_listing(self, c: Any, who: Any) -> dict[str, Any]:
         return _mailboxes.listing(c, who)
 
-    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
-        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh))
+    def inbox_mail(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh, modes=modes))
 
-    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
-        return bool(_inbox_mail.owns(c, who, mailbox_id))
+    def inbox_mail_prepare(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+        warm_only: bool = False,
+    ) -> dict[str, Any]:
+        return dict(_inbox_mail.prepare(c, who, demo=demo, refresh=refresh, modes=modes, warm_only=warm_only))
+
+    def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:
+        return dict(_inbox_mail.fetch(plan))
+
+    def inbox_mail_finish(self, c: Any, plan: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
+        return dict(_inbox_mail.finish(c, plan, fetched))
+
+    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
+        return bool(_inbox_mail.owns(c, who, mailbox_id, modes=modes))
+
+    def inbox_mail_allowed_ids(self, c: Any, who: Any, modes: dict[str, str] | None = None) -> set[str]:
+        return set(_inbox_mail.allowed_ids(c, who, modes=modes))
+
+    def inbox_mail_own_senders(self, c: Any, who: Any) -> dict[str, str]:
+        return dict(_inbox_mail.own_senders(c, who))
 
     def inbox_mail_heard(self, mailbox: str) -> None:
         _inbox_mail.invalidate(mailbox)
+
+    def inbox_mail_archive(self, c: Any, who: Any, mailbox_id: str, thread_id: str) -> list[str]:
+        return list(_inbox_mail.archive_thread(c, who, mailbox_id, thread_id))
+
+    def inbox_mail_snapshot(
+        self, c: Any, who: Any, mailbox_id: str, thread_id: str, modes: dict[str, str] | None = None
+    ) -> tuple[str, str, str, bool, int] | None:
+        return _inbox_mail.snapshot_thread(c, who, mailbox_id, thread_id, modes=modes)
 
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
         _mail.taint_personal(store, who, mailbox)
@@ -238,8 +298,8 @@ class Mail:
     def sent_to(self, c: Any, mailbox: str, address: str) -> bool:
         return bool(_mail_facts.sent_to(c, mailbox, address))
 
-    def normalize(self, msg: Any) -> dict[str, Any]:
-        return _gmail.normalize(msg)
+    def normalize(self, msg: Any, *, load_body: _gmail.BodyLoader | None = None) -> dict[str, Any]:
+        return _gmail.normalize(msg, load_body=load_body)
 
     def dkim_tags(self, value: str) -> dict[str, str]:
         return _gmail.dkim_tags(value)
@@ -408,13 +468,24 @@ class Calls:
         who: Any,
         owner: str,
         *,
-        live_id: str,
-        roles: Any,
+        record: dict[str, Any] | None = None,
+        live_id: str | None = None,
+        roles: Any = None,
         readers: Any = (),
         requester: str | None = None,
+        allow_bot: bool = False,
     ) -> Any:
         return _meeting_audience.check(
-            c, auth, who, owner, live_id=live_id, roles=roles, readers=readers, requester=requester
+            c,
+            auth,
+            who,
+            owner,
+            record=record,
+            live_id=live_id,
+            roles=roles,
+            readers=readers,
+            requester=requester,
+            allow_bot=allow_bot,
         )
 
     def grant_audience(self, c: Any, task_id: str, participants: Any, author: str) -> None:
@@ -524,10 +595,40 @@ class Calls:
             _call_ring.HOOKS.append(hook)
 
 
+class _EmailInboxSource:
+    provider = "email"
+    label = "Email"
+    default_mode = "all"
+    modes = _inbox_mail.EMAIL_SOURCE_MODES
+    max_enabled: int | None = _inbox_mail.MAX_ENABLED_MAILBOXES
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        return list(_inbox_mail.sources(c, who, saved_modes=saved_modes))
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        return {}
+
+
+class _SlackInboxSource:
+    provider = "slack"
+    label = "Slack"
+    default_mode = _slack_channels.SLACK_DEFAULT_MODE
+    modes = _slack_channels.SLACK_SOURCE_MODES
+    max_enabled: int | None = None
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        return list(_slack_channels.inbox_source_list(c, auth, who, saved_modes))
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        return dict(_slack_channels.inbox_thread_roots(c, root_ids))
+
+
 SLACK = Slack()
 CALENDAR = Calendar()
 MAIL = Mail()
 CALLS = Calls()
+EMAIL_INBOX_SOURCE = _EmailInboxSource()
+SLACK_INBOX_SOURCE = _SlackInboxSource()
 
 
 def register() -> None:
@@ -535,3 +636,5 @@ def register() -> None:
     channel_hooks.register_calendar(CALENDAR)
     channel_hooks.register_mail(MAIL)
     channel_hooks.register_calls(CALLS)
+    channel_hooks.register_inbox_source(EMAIL_INBOX_SOURCE)
+    channel_hooks.register_inbox_source(SLACK_INBOX_SOURCE)

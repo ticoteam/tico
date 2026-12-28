@@ -1,12 +1,12 @@
 ---
 name: tico-tickets
-description: Read when working on Tico itself from a Claude Code session: the ticket queue is GitHub issues on ticoteam/tico. How to file a ticket, how to pick and build the next one, and when to merge.
+description: Read when working on Tico itself from a person's coding session: the ticket queue is GitHub issues on ticoteam/tico. How to file a ticket, how to pick and build the next one, and when to merge.
 ---
 
 # The ticket queue
 
-Engineering work on Tico is a list of GitHub issues on **ticoteam/tico**, worked from one Claude
-Code session until the list is empty or everything left is blocked. A team that runs Tico keeps
+Engineering work on Tico is a list of GitHub issues on **ticoteam/tico**, worked from one coding
+session until the list is empty or everything left is blocked. A team that runs Tico keeps
 its bots' own repos (`emp-seo`, `emp-listening`, ...) on a queue of its own, with the same
 labels. Bots' own work stays in tasks; GitHub issues are only for changing code.
 
@@ -60,7 +60,7 @@ Loop until nothing is left that you can move:
    (docs/releasing.md). GitHub Actions builds and publishes: the release train dispatches Release validation, one exact-SHA full release gate, for main's head (docs/releasing.md#the-release-train). Separately, the PR checks workflow lints every pull request to main that is not a draft, and the merge queue runs the tests a change reaches (the default Python suite and core browser scripts when it cannot tell) before the change lands. Compare a local
    failure against main before calling it yours.
 4. **PR**: title in plain words; body **What / Why / Surfaces / How it was checked**, and `Closes #<n>`.
-   **Surfaces** lists which entries of CLAUDE.md's "Hit every surface" applied and what was done for each.
+   **Surfaces** lists which entries of AGENTS.md's "Hit every surface" applied and what was done for each.
 5. **Merge**: open the PR as a draft (`gh pr create --draft`) and push freely; a draft runs no CI. When the change is
    done, mark it ready with `gh pr ready` once: its checks run the tests the PR checks select for the diff.
    `python3 scripts/pr_checks.py local --ready` applies the same selection rules on this computer first and prints a

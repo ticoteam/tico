@@ -34,7 +34,7 @@ describe('the client through a restart', () => {
   it('sends a read again after "Tico is starting" and answers with what came back', async () => {
     answers = [starting, starting, () => ok({ id: 't1' })];
     const read = api.get<{ id: string }>('/api/v2/tasks/t1');
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(13_000);
     await expect(read).resolves.toEqual({ id: 't1' });
     expect(keys).toHaveLength(3);
   });
@@ -42,8 +42,24 @@ describe('the client through a restart', () => {
   it.each([502, 504])('sends a read again after a %i gateway error', async (status) => {
     answers = [() => new Response('Gateway error', { status }), () => ok({ id: 't1' })];
     const read = api.get<{ id: string }>('/api/v2/tasks/t1');
-    await Promise.all([expect(read).resolves.toEqual({ id: 't1' }), vi.advanceTimersByTimeAsync(500)]);
+    await Promise.all([expect(read).resolves.toEqual({ id: 't1' }), vi.advanceTimersByTimeAsync(700)]);
     expect(keys).toHaveLength(2);
+  });
+
+  it('adds jitter to 502/503 retry waits so concurrent requests do not retry in lockstep', async () => {
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(1);
+    try {
+      answers = [() => new Response('Gateway error', { status: 502 }), () => ok({ id: 't1' })];
+      const read = api.get<{ id: string }>('/api/v2/tasks/t1');
+      // 500ms * 1.25 = 625ms: must not fire at 500ms
+      await vi.advanceTimersByTimeAsync(500);
+      expect(keys).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(125);
+      await expect(read).resolves.toEqual({ id: 't1' });
+      expect(keys).toHaveLength(2);
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('reports a 502 gateway error after the first keyed write', async () => {
@@ -78,6 +94,62 @@ describe('the client through a restart', () => {
     expect(keys.length).toBeLessThanOrEqual(RETRY_FOR_MS / 5_000 + 1);
   });
 
+  // backend/fair_share.py's refusal: the wait in the header, and beside the code.
+  const limited = (after: number | null) => () =>
+    new Response(JSON.stringify({ error: { code: 'rate_limited', detail: 'Too many requests', retryable: true, ...(after && { retry_after: after }) } }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', ...(after && { 'Retry-After': String(after) }) },
+    });
+
+  it('sends a read and a keyed write again after a 429, no sooner than its Retry-After', async () => {
+    answers = [limited(20), () => ok({ id: 't1' })];
+    const read = api.get<{ id: string }>('/api/v2/tasks/t1');
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(keys).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5_001); // the 25% spread
+    await expect(read).resolves.toEqual({ id: 't1' });
+    expect(keys).toHaveLength(2);
+    answers = [limited(1), () => ok({ done: true })];
+    keys = [];
+    const write = api.post('/api/v2/tasks', { title: 'New' }, { idempotencyKey: 'k1' });
+    await vi.advanceTimersByTimeAsync(1_250);
+    await expect(write).resolves.toEqual({ done: true });
+    expect(keys).toEqual(['k1', 'k1']);
+  });
+
+  it('waits out nearly the whole minute when the 429 says so, whatever the spread', async () => {
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(1);
+    try {
+      answers = [limited(59), () => ok({ id: 't1' })];
+      const read = api.get<{ id: string }>('/api/v2/tasks/t1');
+      await vi.advanceTimersByTimeAsync(RETRY_FOR_MS);
+      await expect(read).resolves.toEqual({ id: 't1' });
+    } finally {
+      rand.mockRestore();
+    }
+  });
+
+  it.each([
+    ['says no wait', null],
+    ['waits longer than the minute', 3_600],
+  ])('reports a 429 at once when it %s', async (_name, after) => {
+    answers = [limited(after), () => ok({})];
+    await expect(api.get('/api/v2/tasks/t1')).rejects.toMatchObject({ status: 429, code: 'rate_limited', message: 'Too many requests' });
+    expect(keys).toHaveLength(1);
+  });
+
+  it('gives a 429 up after a minute with the server’s own words, and sends an unkeyed write or a once read one time', async () => {
+    answers = [limited(5)];
+    const read = expect(api.get('/api/v2/tasks/t1')).rejects.toMatchObject({ status: 429, message: 'Too many requests' });
+    await vi.advanceTimersByTimeAsync(RETRY_FOR_MS + 10_000);
+    await read;
+    expect(keys.length).toBeGreaterThan(5);
+    keys = [];
+    await expect(api.post('/api/v2/tasks', { title: 'New' })).rejects.toMatchObject({ status: 429 });
+    await expect(api.get('/api/v2/me', { once: true })).rejects.toMatchObject({ status: 429 });
+    expect(keys).toHaveLength(2);
+  });
+
   it('sends a write without a key once: it may have landed', async () => {
     answers = [starting, () => ok({})];
     const sent = api.post('/api/v2/tasks', { title: 'New' });
@@ -93,6 +165,20 @@ describe('the client through a restart', () => {
     answers = [() => new Response(JSON.stringify({ error: { code: 'task_changed', detail: 'Changed' } }), { status: 409 })];
     await expect(api.post('/api/v2/tasks/t1/asks/r1/ok', {}, { idempotencyKey: 'k2' })).rejects.toMatchObject({ code: 'task_changed' });
     expect(keys).toHaveLength(2);
+  });
+
+  it("reads the task engine's flat refusal: its code, its words and what it carries", async () => {
+    // backend/request_guard.py sends a `task_*` refusal flat, the code beside its detail, not in an `error` object.
+    const approval = { document: true, visit_id: 'v4', file_id: 'f9', version: 2 };
+    const body = { error: 'task_changed', detail: 'A newer version is submitted. Look again.', retryable: false, approval };
+    answers = [() => new Response(JSON.stringify(body), { status: 409, statusText: 'Conflict' })];
+    await expect(api.post('/api/v2/tasks/t1/asks/r1/answer', {}, { idempotencyKey: 'k3' })).rejects.toMatchObject({
+      status: 409,
+      code: 'task_changed',
+      message: 'A newer version is submitted. Look again.',
+      retryable: false,
+      extra: { approval },
+    });
   });
 
   it('reports an unavailable stored file after the first read', async () => {
@@ -175,8 +261,6 @@ describe('typed operations (operation)', () => {
       void operation('GET /api/v2/bots/{bot}/rules', { path: { bot: 'a' }, query: { limit: 'five' } });
       // @ts-expect-error: a read takes no body
       void operation('GET /api/v2/groups', { body: { name: 'x' } });
-      // @ts-expect-error: Empty is closed, so no field fits
-      void operation('POST /api/v2/kpis/{kid}/archive', { path: { kid: 'k1' }, body: { why: 'old' } });
       // @ts-expect-error: an event stream is read by src/live, not as one JSON answer
       void operation('GET /api/v2/events', {});
       // @ts-expect-error: file bytes are not JSON or text

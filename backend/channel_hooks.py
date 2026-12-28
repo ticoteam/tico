@@ -49,12 +49,17 @@ class Refused(Failure):
 class Slack(Protocol):
     """What Core needs of Slack (backend/modules/channels/slack/)."""
 
+    @property
+    def silent_seconds(self) -> int:
+        """How long a connected gateway may go without rewriting its Health line before Health says Can't tell."""
+        ...
+
     def status(self, c: Any) -> dict[str, Any]:
         """The gateway's state for Settings, Health and Diagnostics: configured, state, never a token."""
         ...
 
     def listing(self, c: Any) -> list[dict[str, Any]]:
-        """Every channel on the team's list (Settings > Tools > Slack), with its readers."""
+        """Every channel on the team's list (Library > Apps > Slack), with its readers."""
         ...
 
     def channel_map(self, c: Any, settings: Any) -> dict[str, dict[str, Any]]:
@@ -103,10 +108,6 @@ class Calendar(Protocol):
         """Remove cancelled events 90 days after they were cancelled (the daily clean-up)."""
         ...
 
-    def person_zone(self, c: Any, person_id: str) -> str | None:
-        """The person's calendar zone with no Google call (routing reads it inside a write); None when unknown."""
-        ...
-
     def working_at(self, person: Any, at: Any, zone: str | None) -> bool:
         """Whether `at` is inside the person's effective working hours in `zone`."""
         ...
@@ -153,6 +154,14 @@ class Mail(Protocol):
         """The mailbox ids every intake reader of `who` may read."""
         ...
 
+    def may_show_setup(self, c: Any, auth: Any, who: Any, setup_id: str) -> bool:
+        """Whether `who` may put a mail setup's Confirm card in a message (`refs.shows`, backend/connect_cards.py)."""
+        ...
+
+    def has_setup_card(self, c: Any, setup_id: str, actor: str) -> bool:
+        """Whether Tico already posted this setup's Confirm card to `actor`."""
+        ...
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:
@@ -167,10 +176,6 @@ class Mail(Protocol):
         """Whether this mailbox row's mail feeds the Directory."""
         ...
 
-    def directory_mailboxes(self, c: Any, who: str, ids: Iterable[str]) -> list[str]:
-        """Which of the requested mailbox ids feed Contacts and are readable by `who`."""
-        ...
-
     def bot_mailboxes(self, c: Any) -> dict[str, list[str]]:
         """{bot id: [address]}: the addresses `mailboxes_for` lists for every bot at once."""
         ...
@@ -181,6 +186,14 @@ class Mail(Protocol):
 
     def message_bot_mailbox(self, c: Any, person: Any, bot: str) -> str:
         """The address `bot` reads for `person` as their message bot."""
+        ...
+
+    def bot_archived(self, c: Any, bot: str) -> None:
+        """The bot's mail setups end: an active one is revoked as one step, a proposal voided (mail_setup.end_for)."""
+        ...
+
+    def person_left(self, c: Any, person_id: str) -> None:
+        """The mail setups on the person's own mailboxes end, as `bot_archived`'s do."""
         ...
 
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
@@ -212,17 +225,70 @@ class Mail(Protocol):
         """A message read live from Gmail, as the messaging pages show it."""
         ...
 
-    def inbox_mail(self, c: Any, who: Any, *, demo: bool = False, refresh: bool = False) -> dict[str, Any]:
-        """The Inbox's Mail lane: {status, mailbox, threads}, the person's own mailbox's unread INBOX threads as
-        metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
+    def inbox_mail(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """The Inbox's Mail lane: {status, mailbox, threads}, unread INBOX threads from the person's enabled mailboxes
+        as metadata alone, kept in memory for half an hour (inbox_mail.lane)."""
         ...
 
-    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str) -> bool:
-        """Whether a Mail lane item's mailbox is the person's own (inbox_mail.owns)."""
+    def inbox_mail_prepare(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+        warm_only: bool = False,
+    ) -> dict[str, Any]:
+        """Phase 1 of the Inbox's Mail lane: resolve enabled mailboxes and OAuth tokens for cold ones inside a short
+        DB read, with no Gmail HTTP (inbox_mail.prepare). `warm_only` leaves cold mailboxes out, resolving no token."""
+        ...
+
+    def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Phase 2 of the Inbox's Mail lane: fetch cold mailboxes from Gmail with no SQLite connection held, coalescing
+        concurrent fetches per `(address, gen)` (inbox_mail.fetch)."""
+        ...
+
+    def inbox_mail_finish(self, c: Any, plan: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
+        """Phase 3 of the Inbox's Mail lane: apply DB pre-filters against the current snapshot and return
+        `{status, mailbox, threads}` (inbox_mail.finish)."""
+        ...
+
+    def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
+        """Whether a Mail lane item's mailbox is enabled in `who`'s Inbox (inbox_mail.owns)."""
+        ...
+
+    def inbox_mail_allowed_ids(self, c: Any, who: Any, modes: dict[str, str] | None = None) -> set[str]:
+        """Set of mailbox ids `who` may read in their Inbox now (inbox_mail.allowed_ids)."""
+        ...
+
+    def inbox_mail_own_senders(self, c: Any, who: Any) -> dict[str, str]:
+        """{address: "you" | "company"}: senders whose mail the Inbox hides for `who`, their own addresses and the
+        company's own shared or agent inboxes (inbox_mail.own_senders)."""
         ...
 
     def inbox_mail_heard(self, mailbox: str) -> None:
         """The mailbox changed (new mail heard, or Tico organized it): the next Inbox reads it again."""
+        ...
+
+    def inbox_mail_archive(self, c: Any, who: Any, mailbox_id: str, thread_id: str) -> list[str]:
+        """Reversibly archive one personal-mailbox thread in Gmail (remove INBOX) when `who` has organize access and
+        the thread is not `needs_owner`; returns the archived message ids (or [])."""
+        ...
+
+    def inbox_mail_snapshot(
+        self, c: Any, who: Any, mailbox_id: str, thread_id: str, modes: dict[str, str] | None = None
+    ) -> tuple[str, str, str, bool, int] | None:
+        """Read a Gmail thread the caller may read and return `(subject, quoted_snapshot, address, was_personal,
+        msg_count)` for a Team side chat."""
         ...
 
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
@@ -238,7 +304,7 @@ class Mail(Protocol):
         """Whether `mailbox` ever wrote to `address` (Gmail's Sent)."""
         ...
 
-    def normalize(self, msg: Any) -> dict[str, Any]:
+    def normalize(self, msg: Any, *, load_body: Callable[[str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
         """A Gmail API message as Tico's message fields."""
         ...
 
@@ -435,12 +501,14 @@ class Calls(Protocol):
         who: Any,
         owner: str,
         *,
-        live_id: str,
-        roles: Any,
+        record: dict[str, Any] | None = None,
+        live_id: str | None = None,
+        roles: Any = None,
         readers: Any = (),
         requester: str | None = None,
+        allow_bot: bool = False,
     ) -> Any:
-        """A task made from a live meeting: which participants read it (None when nobody is added). Refuses an
+        """A task made from a live or saved meeting: which participants read it (None when nobody is added). Refuses an
         audience wider than the meeting's (MEETING_AUDIENCE_REFUSAL)."""
         ...
 
@@ -580,10 +648,43 @@ class Calls(Protocol):
         ...
 
 
+class InboxSourceProvider(Protocol):
+    """One pluggable Inbox source provider (Email, Slack, or any future channel/feed). Core queries the registered
+    providers generically without knowing any connector's schema or tables."""
+
+    @property
+    def provider(self) -> str: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def default_mode(self) -> str: ...
+    @property
+    def modes(self) -> tuple[str, ...]: ...
+    @property
+    def max_enabled(self) -> int | None: ...
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        """Readable sources for `who` under this provider, each shaped as `answers.InboxSource`."""
+        ...
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        """For thread-backed providers: `{root_id: source_id}` for every root in `root_ids` owned by this provider."""
+        ...
+
+
 _slack: Slack | None = None
 _calendar: Calendar | None = None
 _mail: Mail | None = None
 _calls: Calls | None = None
+_inbox_sources: dict[str, InboxSourceProvider] = {}
+
+
+def register_inbox_source(source: InboxSourceProvider) -> None:
+    _inbox_sources[source.provider] = source
+
+
+def inbox_sources() -> list[InboxSourceProvider]:
+    return list(_inbox_sources.values())
 
 
 def register_slack(channel: Slack) -> None:

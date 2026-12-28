@@ -1,7 +1,7 @@
 # Outbound actions
 
 The outbound gate queues Jira transitions and comments, Twilio and Close texts, Help replies, Slack posts,
-replies and DMs, and Gmail sends.
+replies and DMs, Gmail sends, and social posts.
 See `backend/outbound_actions.py` and the `outbound_actions` table.
 
 The Slack gateway sends Slack actions. The server's email drain sends email actions.
@@ -24,7 +24,7 @@ Or over the API, CLI or MCP:
 
 | | |
 |---|---|
-| `POST /api/v2/outbound-actions` | queue one, as a bot (`tico outbound send`, `tico_outbound_send`) |
+| `POST /api/v2/outbound-actions` | queue one as a bot (`tico outbound send`, `tico_outbound_send`) or queue Social posts and replies in person |
 | `GET /api/v2/outbound-actions` | yours, or all for the owner or an admin (`tico outbound list`) |
 | `GET /api/v2/outbound-actions/{id}` | one, with its payload and the `shown_hash` its OK sends back |
 | `POST /api/v2/outbound-actions/{id}/approve` | the person asked OKs it, by their own click in Tico |
@@ -92,7 +92,7 @@ A bot that is onboarding, paused or archived queues nothing, and its queued acti
 
 ## The worker
 
-One thread per server (`start`, restarted by the scheduler's tick) handles Jira, SMS and Help actions.
+One thread per server (`start`, restarted by the scheduler's tick) handles Jira, SMS, Help and Social actions.
 A commit that queues or approves one wakes the worker. At most once a minute, it recovers stale claims, cancels
 actions whose OK was sent back, and makes a few provider lookups for unknown rows. Sleep when idle stays up for
 a row in flight or due within 15 minutes and wakes for a later one. A dev copy empties the table.
@@ -107,6 +107,69 @@ Use the [email routes and commands](mail.md#turning-sending-on) for the mailbox-
 On upgrade, queued mail keeps its send ID, deadline, frozen content and approval. In-flight mail becomes unknown
 and its approval, automation and invoice records receive an unconfirmed outcome. The operation ledger keeps its
 request hashes and send IDs for retries. The legacy `email_sends` table holds the pre-upgrade audit with MIME removed.
+
+## Social
+
+Open **Settings → Social**. Owners and admins connect and disconnect accounts,
+set the posting policy, delete or reschedule posts, and edit weekly queue slots. Agents can publish, schedule or queue
+new posts with `tico_social_post`. Members can reply to comments, reviews and direct messages in Inbox & Reviews.
+Posts & Queue shows delivery and approval states, links to approval tasks, and lets the sender or an admin cancel
+an unsent action.
+Social uses the install's existing Tico Gateway connection.
+
+Owners and admins can also run `tico social connect twitter` and open the returned sign-in link. Members and bots
+can read `tico social status`, `accounts`, `posts`, `post-get`, `comments`, `reviews`, `conversations`, `mentions`,
+`analytics` and `queue-slots`. To read a comment thread, pass `--post-id` and `--account-id` to `tico social comments`.
+To read direct messages, pass `--conversation-id` and `--account-id` to `tico social conversations`.
+`tico social reviews --has-reply false` lists the reviews still to answer, and `conversations --status` takes `active`
+or `archived`.
+
+```sh
+tico social post --to twitter:acct-1 --key launch:announcement --payload '{"content":"We are live!"}'
+```
+
+Replies from Settings and posts or replies from the CLI or MCP go through the `social:external` policy, which
+defaults to Ask first.
+Use `platforms` to target several accounts, or `platform_specific_data` to supply X thread items when `twitter` is one
+of them. The payload says when the post goes out, in one of three ways:
+
+- At once: `publish_now: true`, or none of the three.
+- At a time: `scheduled_for`, an ISO timestamp such as `2027-01-02T09:00:00-08:00`, with an optional `timezone`.
+- In the next open weekly slot: `queued: true`, with an optional `queue_id` for a queue other than the default.
+
+Two of them together, or a field the post does not have, are refused, so a misspelled time never publishes at once.
+
+`tico social upload launch.png` (`tico_social_upload` on the local MCP server) uploads an image or video from the checkout
+and answers its `type` and `url`. Put those two in `media_items`; media can accompany text or make up the entire post.
+
+```sh
+tico social upload launch.png
+tico social post --to twitter:acct-1 --key launch:card \
+  --payload '{"content":"We are live!","queued":true,"media_items":[{"type":"image","url":"<url>"}]}'
+```
+
+Over the API, `POST /api/v2/social/media/presign` gives members and active, onboarded bots a signed upload URL when
+company policy permits external Social posting.
+
+Change a post before it goes out with `tico social post-update` (its text, time, accounts, media or title), take it back
+with `tico social post-delete`, and set the weekly slots with `tico social queue-set`. These act at once, with no
+approval, so they are for owners and admins in person and for bots whose company sets `social:external` to On their own.
+Under Ask first, a bot asks an owner or admin. Under Never, no one edits a post; owners and admins can still delete one.
+
+Use `tico social reply-comment`, `reply-review` or `reply-dm` with the account ID, the item ID, a message and a stable
+`--key`. The equivalent MCP tools are `tico_social_reply_comment`, `tico_social_reply_review` and
+`tico_social_reply_dm`. Each queues a reply through the outbound gate.
+
+`GET /api/v2/social/comments/{post_id}` and `GET /api/v2/social/conversations/{conversation_id}/messages` require
+`account_id`. Inbox reads accept a page size and cursor. `GET /api/v2/social/posts` (`tico social posts`) lists up to 50
+posts a page, the latest scheduled time first: `status=scheduled&sort=scheduled-asc` gives what goes out next, `from_date`
+and `to_date` bound the time, and `next_cursor`, sent back as `cursor`, reads the next page.
+`PUT /api/v2/social/posts/{post_id}` changes the fields it is given. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
+
+The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
+key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
+A partial publication ends as `done` with a `partial` receipt and the outcome for each platform. A timeout or an
+uncertain provider failure leaves the action `unknown` for a person to check.
 
 ## Help tickets
 

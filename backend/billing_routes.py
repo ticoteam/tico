@@ -17,6 +17,7 @@ from . import cloud_access
 from . import company_billing
 from . import gateway_connection
 from . import invites
+from . import outbound_lane
 from . import team_rules
 from .usage import own_bots as usage_bots
 from . import views
@@ -93,6 +94,7 @@ def turn_levels_set(request: Request, body: M.TurnLevels, deps: Injected):
 
 
 @router.get("/api/v2/billing")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def billing_view(request: Request, deps: Injected, month: str = ""):
     """The company's balance and status, credits, usage by day and the month's statement, from Tico HQ; a Tico
     Cloud company's access (`cloud`) too, kept at once so the app and the page agree (backend/cloud_access.py)."""
@@ -133,6 +135,7 @@ def cloud_access_view(request: Request, deps: Injected):
 
 
 @router.get("/api/v2/billing/usage")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def billing_day(request: Request, deps: Injected, day: str = ""):
     """One day's usage by hour, from Tico HQ."""
     store = deps.store
@@ -147,6 +150,7 @@ def billing_day(request: Request, deps: Injected, day: str = ""):
 
 
 @router.get("/api/v2/billing/statements/{month}.csv")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def billing_statement_csv(request: Request, month: str, deps: Injected):
     """The month's statement as CSV, the same lines and numbers as on screen."""
     store = deps.store
@@ -171,6 +175,7 @@ def billing_statement_csv(request: Request, month: str, deps: Injected):
 
 # Settings > Computers: the company's hosted servers, and Start for a stopped one (HQ refuses while out of credit).
 @router.get("/api/v2/hosted-servers")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def hosted_servers(request: Request, deps: Injected):
     """The company's Tico server and bot computers HQ hosts, each on or stopped; `none` when HQ hosts nothing."""
     settings = deps.settings
@@ -181,6 +186,7 @@ def hosted_servers(request: Request, deps: Injected):
 
 
 @router.post("/api/v2/hosted-servers/{server_id}/start")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def hosted_server_start(request: Request, server_id: str, deps: Injected):
     """Start one stopped hosted server; `paused` with the add-credit words while the company is out of credit."""
     settings = deps.settings

@@ -16,6 +16,14 @@ from clients.commands._find import find_operations, forget_openapi_cache
 from clients.tico import APIError, Client
 
 
+@pytest.fixture(autouse=True)
+def isolate_openapi_cache():
+    # The cache uses client identity, which Python can reuse across tests.
+    forget_openapi_cache()
+    yield
+    forget_openapi_cache()
+
+
 class FakeApi:
     """In-memory stub for unit tests of Protocol, `tico_find`, and `tico_call`."""
 
@@ -126,15 +134,11 @@ def test_tico_call_rejects_bad_forms_and_recursion():
 
 
 def test_tico_call_runs_unlisted_tool_and_forwards_operation_id():
-    api = FakeApi(me={"kind": "bot", "tool_profile": "developer"})
-    protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind="bot", profile="developer", off=frozenset())
+    api = FakeApi(me={"kind": "bot"})
+    protocol = hubtools.Protocol(api, api_error=APIError, local=True, kind="bot", off=frozenset(), packs=[])
 
-    listed = {
-        t["name"]
-        for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
-    }
-    assert {"tico_find", "tico_call"} <= listed
-    assert "tico_whoami" not in listed
+    listed = protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    assert listed == []
 
     reply = _rpc_call(protocol, "tico_call", {"tool": "tico_whoami"})
     assert reply["result"]["isError"] is False
@@ -260,52 +264,40 @@ def test_unknown_kind_refuses_find_and_call_retryably_and_recovers_after_transie
     assert r_call["result"]["structuredContent"]["kind"] == "bot"
 
 
-def test_profile_is_not_cached_while_me_is_failing():
-    """A transient /me 503 must not permanently cache an empty profile for a developer code agent."""
-
-    class FlakyDevApi(FakeApi):
-        def __init__(self):
-            super().__init__(me={"kind": "bot", "tool_profile": "developer"})
-            self.fail_me = True
-
-        def get(self, path, /, **query):
-            if path == "me" and self.fail_me:
-                raise APIError("unavailable", "Service Unavailable", status=503, retryable=True)
-            return super().get(path, **query)
-
-    api = FlakyDevApi()
-    protocol = hubtools.Protocol(api, api_error=APIError, local=True)
-    before = protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
-    assert len(before) > len(hubtools.DEVELOPER_TOOLS)
-    assert protocol.profile() is None
-
-    api.fail_me = False
-    after = {
+def test_counsel_is_refused_both_tools():
+    api = FakeApi(me={"kind": "counsel"})
+    protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind="counsel", off=frozenset())
+    listed = {
         t["name"]
-        for t in protocol.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})["result"]["tools"]
+        for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
     }
-    assert after == hubtools.DEVELOPER_TOOLS - {"tico_bot_app_view"}
+    assert "tico_find" not in listed and "tico_call" not in listed
+    for name, args in (("tico_find", {"query": "task"}), ("tico_call", {"tool": "tico_whoami"})):
+        reply = _rpc_call(protocol, name, args)
+        assert reply["result"]["isError"] is True
+        assert reply["result"]["structuredContent"]["error"] == "forbidden"
 
 
-def test_assistant_and_counsel_are_refused_both_tools():
-    for kind in ("assistant", "counsel"):
-        api = FakeApi(me={"kind": kind})
-        protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind=kind, off=frozenset())
-        listed = {
-            t["name"]
-            for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"][
-                "tools"
-            ]
-        }
-        assert "tico_find" not in listed and "tico_call" not in listed
-        for name, args in (("tico_find", {"query": "task"}), ("tico_call", {"tool": "tico_whoami"})):
-            reply = _rpc_call(protocol, name, args)
-            assert reply["result"]["isError"] is True
-            assert reply["result"]["structuredContent"]["error"] == "forbidden"
+def test_assistant_can_find_and_call_within_assistant_gates():
+    api = FakeApi(me={"kind": "assistant"}, openapi=_sample_openapi())
+    protocol = hubtools.Protocol(api, api_error=APIError, local=False, kind="assistant", off=frozenset())
+    listed = {
+        t["name"]
+        for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})["result"]["tools"]
+    }
+    assert {"tico_find", "tico_call"} <= listed
+    # Assistant can discover routes and person tools, never agents-only tools like tico_update_create.
+    found = _rpc_call(protocol, "tico_find", {"query": "update create", "limit": 20})["result"]["structuredContent"]
+    assert all(t["name"] != "tico_update_create" for t in found["tools"])
+    found_route = _rpc_call(protocol, "tico_find", {"query": "undo answer", "limit": 5})["result"]["structuredContent"]
+    assert any(rt["path"] == "/api/v2/answers/{answer_id}/undo" for rt in found_route["routes"])
+    # Calling an agents-only tool through tico_call stays forbidden.
+    bot_only = _rpc_call(protocol, "tico_call", {"tool": "tico_update_create", "arguments": {"body": "x"}})
+    assert bot_only["result"]["isError"] is True
+    assert bot_only["result"]["structuredContent"]["error"] == "forbidden"
 
 
 def test_tico_find_respects_gate_rules_limit_and_openapi_cache():
-    forget_openapi_cache()
     openapi = _sample_openapi()
 
     # 1. Owner finds snooze tool with schema, plus tool-less OpenAPI routes, cached after one read.
@@ -398,7 +390,6 @@ def test_tico_find_default_answer_stays_small():
 
 def test_local_mcp_marks_tico_call_tool_form_with_target_tool_name():
     """Local MCP marks `tico_call` tool-form calls under the target tool name, route-form under `tico_call`, and `tico_find` under `tico_find`."""
-    forget_openapi_cache()
 
     class _Response(io.BytesIO):
         def __init__(self, payload):
@@ -470,7 +461,6 @@ def test_tico_find_cli_command_parses_and_runs():
 
 def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     """End-to-end check on `/api/v2/mcp` for owner, bot, external agent, Agent Ops, Assistant, and Rules Owner."""
-    forget_openapi_cache()
     hermes_bot(api)
     bot_token = setup_attempt(api, "ops")[2]["token"]
     agent_token = credential(api)["token"]
@@ -522,12 +512,20 @@ def test_tico_find_and_call_over_http_mcp(api, agent_ops):
     err, cc = call(api, "tico_call", {"tool": "tico_rules_list"}, token=counsel_tok)
     assert err and cc["error"] == "forbidden"
 
-    # Assistant turn: neither tool is listed, and both are refused.
+    # Assistant turn: both tools are listed and work inside Assistant's own gates.
     _, asst_attempt = assistant_turn(api, "ben-test", "Check my tasks")
     asst_tok = asst_attempt["token"]
     asst_listed = {t["name"] for t in rpc(api, "tools/list", token=asst_tok)["result"]["tools"]}
-    assert "tico_find" not in asst_listed and "tico_call" not in asst_listed
-    err, af = call(api, "tico_find", {"query": "task"}, token=asst_tok)
-    assert err and af["error"] == "forbidden"
-    err, ac = call(api, "tico_call", {"tool": "tico_whoami"}, token=asst_tok)
-    assert err and ac["error"] == "forbidden"
+    assert {"tico_find", "tico_call"} <= asst_listed
+    err, af = call(api, "tico_find", {"query": "phone number", "limit": 10}, token=asst_tok)
+    assert not err and any(rt["path"] == "/api/v2/inbound/phone-requests" for rt in af["routes"]), af
+    err, ac_read = call(api, "tico_call", {"method": "GET", "path": "me"}, token=asst_tok)
+    assert not err and ac_read["actor"] == "human:ben"
+    err, ac_stats = call(
+        api, "tico_call", {"tool": "tico_weekly_stats", "arguments": {"metric": "runs"}}, token=asst_tok
+    )
+    assert not err and ac_stats["metric"] == "runs", ac_stats
+    err, ac_bot_only = call(
+        api, "tico_call", {"tool": "tico_update_create", "arguments": {"body": "x"}}, token=asst_tok
+    )
+    assert err and ac_bot_only["error"] == "forbidden"

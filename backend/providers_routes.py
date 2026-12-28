@@ -5,6 +5,7 @@ from .store import H
 from fastapi.responses import JSONResponse
 from . import models as M
 from .store import Problem
+from . import judge as decide
 from . import providers as Providers
 from fastapi import Request, Response
 from . import cloud_access
@@ -21,6 +22,8 @@ import hashlib
 import hmac
 import json
 from . import model_login
+from . import openrouter_key
+from . import outbound_lane
 from . import releases
 import sqlite3
 import threading
@@ -44,6 +47,7 @@ class Services:
 
 
 def wire(app: Any, *, updater_only: Callable[..., Any], gateway_image_slots: int) -> None:
+    outbound_lane.wire(app)
     app.state.image_slots = threading.BoundedSemaphore(gateway_image_slots)
     app.state.providers_routes_services = Services(
         updater_only=updater_only, data_slots=threading.BoundedSemaphore(gateway_image_slots)
@@ -73,6 +77,17 @@ def system_update(request: Request, body: M.SystemUpdate, deps: Injected):
     return result
 
 
+def _providers_answer(request, c, record, settings):
+    """The company's providers, and which provider answers Decide now (`decide`: its mode and a label, never a key)
+    and whether the Assistant holds an OpenRouter key."""
+    view = Providers.view(record, Providers.accepted(c))
+    return {
+        **view,
+        "decide": decide.summary(request.app.state.judge, c, settings),
+        "openrouter_connected": openrouter_key.connected(c, settings.assistant_bot),
+    }
+
+
 @router.get("/api/v2/providers")
 def providers_view(request: Request, deps: Injected):
     """Which AI providers this company uses and its default model; every signed-in
@@ -82,7 +97,7 @@ def providers_view(request: Request, deps: Injected):
     settings = deps.settings
     auth.domain(request.state.identity)
     with store.read() as c:
-        return Providers.view(Providers.load(c, settings))
+        return _providers_answer(request, c, Providers.load(c, settings), settings)
 
 
 def _require_owner_live(auth, c, who, detail="Only the owner may choose the company's AI providers"):
@@ -139,7 +154,8 @@ def providers_save(request: Request, body: M.ProvidersUpdate, deps: Injected):
                 },
             },
         )
-        return Providers.view(after)
+        request.app.state.onboarding.hand_off(c)  # the company's model may be what makes the Assistant ready
+        return _providers_answer(request, c, after, settings)
 
     return mutate(request, body, work, check=lambda c: _require_owner_live(auth, c, who))
 
@@ -162,7 +178,7 @@ def gateway_view(request: Request, deps: Injected):
 
 @router.get("/api/v2/gateway")
 def gateway_overview(request: Request, deps: Injected):
-    """The Tico Gateway card on Settings > Models: the connection (with spend against the cap for the owner), the picks the bots use, the
+    """The Tico Gateway card on Settings > Providers: the connection (with spend against the cap for the owner), the picks the bots use, the
     models and the services."""
     store = deps.store
     auth = deps.auth
@@ -190,6 +206,7 @@ def gateway_catalog(request: Request, deps: Injected, query: str = ""):
 
 
 @router.post("/api/v2/gateway/search")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
     """Web search through the Tico AI Gateway (`tico_gateway_search`), asked with the company's gateway key and, for a
     bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -207,7 +224,7 @@ def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.search(base, key, body.query, body.max_results, header)
@@ -223,6 +240,7 @@ def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
 
 
 @router.post("/api/v2/gateway/fetch")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
     """Read a web page or PDF through the Tico AI Gateway (`tico_gateway_fetch`), asked with the company's gateway key
     and, for a bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -240,7 +258,7 @@ def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.fetch(base, key, body.url, body.max_tokens, header)
@@ -256,6 +274,7 @@ def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
 
 
 @router.post("/api/v2/gateway/digest")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
     """Group many items into one digest through the Tico AI Gateway (`tico_gateway_digest`), asked with the company's
     gateway key and, for a bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -273,7 +292,7 @@ def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.digest(base, key, body.items, body.focus, body.style, header)
@@ -289,6 +308,7 @@ def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
 
 
 @router.post("/api/v2/gateway/images")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_images(request: Request, body: M.GatewayImage, deps: Injected):
     """Make an image through the Tico AI Gateway (`tico_gateway_image`), asked with the company's gateway key and, for a
     bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -308,7 +328,7 @@ def gateway_images(request: Request, body: M.GatewayImage, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     _video_budget_refusal(store, telemetry, who, "images")
@@ -358,7 +378,7 @@ def _gateway_for(store, vault, settings, who):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     return key, base, header
@@ -377,6 +397,7 @@ def _video_budget_refusal(store, telemetry, who, what):
 
 
 @router.post("/api/v2/gateway/videos", status_code=202)
+@outbound_lane.on(outbound_lane.GATEWAY, status_code=202)
 def gateway_video(request: Request, body: M.GatewayVideo, deps: Injected):
     """Start a video through the Tico AI Gateway (`tico_gateway_video`), asked with the company's gateway key and, for a
     bot, as that bot. The answer is the job, queued: its id is checked with `GET /api/v2/gateway/videos/{id}`."""
@@ -460,6 +481,7 @@ def shots_reconcile(tid: str, request: Request, body: M.ShotsReconcile, deps: In
 
 
 @router.get("/api/v2/gateway/videos/{job_id}")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_video_status(job_id: str, request: Request, deps: Injected):
     """A video job's state, and its price once it is done (`tico_gateway_video_status`)."""
     store = deps.store
@@ -478,6 +500,7 @@ def gateway_video_status(job_id: str, request: Request, deps: Injected):
 
 
 @router.get("/api/v2/gateway/videos/{job_id}/content")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_video_content(job_id: str, request: Request, deps: Injected):
     """The MP4 of a done video, read through the server (`tico_gateway_video_status` saves it). HQ keeps none."""
     store = deps.store
@@ -570,6 +593,7 @@ def _read_data_job(base, key, job_id, headers, *, replay=False):
 
 
 @router.post("/api/v2/gateway/data/{service}")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_data(service: str, request: Request, body: M.GatewayData, deps: Injected):
     """Run a paid lookup. The same caller and operation can only submit once within the retry window."""
     store = deps.store
@@ -621,6 +645,7 @@ def gateway_data(service: str, request: Request, body: M.GatewayData, deps: Inje
 
 
 @router.get("/api/v2/gateway/data/jobs/{job_id}")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_data_job(job_id: str, request: Request, deps: Injected):
     """Read a data job with the same company's Gateway key."""
     store = deps.store
@@ -633,6 +658,43 @@ def gateway_data_job(job_id: str, request: Request, deps: Injected):
         raise Problem("rehearsal", "Data lookups are off in rehearsal mode", 503)
     key, base, headers = _gateway_for(store, vault, settings, who)
     return _read_data_job(base, key, job_id, headers)
+
+
+def _openrouter_admin(auth, c, who):
+    """`who` as they stand under the write's lock: an owner or admin demoted since the request began changes nothing."""
+    live = auth.fresh_identity(c, who)
+    validate_identity(c, live)
+    openrouter_key.require_admin(auth, live)
+    return live
+
+
+@router.post("/api/v2/providers/openrouter")
+def openrouter_save(request: Request, body: openrouter_key.OpenRouterKey, deps: Injected):
+    """Paste the company's OpenRouter key, or a new one in its place. The key is sealed at once and never in an answer."""
+    auth = deps.auth
+    assistant = deps.settings.assistant_bot
+    who = request.state.identity
+    auth.domain(who)
+    vault: Vault = request.app.state.vault
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        lambda c, w: _openrouter_admin(auth, c, w),
+        lambda c: openrouter_key.save(c, auth.fresh_identity(c, who), vault, assistant, body),
+    )
+
+
+@router.delete("/api/v2/providers/openrouter")
+def openrouter_remove(request: Request, deps: Injected):
+    auth = deps.auth
+    assistant = deps.settings.assistant_bot
+    who = request.state.identity
+    auth.domain(who)
+    vault: Vault = request.app.state.vault
+    with deps.store.transaction(notify=True) as c:  # a key that goes tells the computers
+        return openrouter_key.remove(c, _openrouter_admin(auth, c, who), vault, assistant)
 
 
 @router.put("/api/v2/providers/gateway")

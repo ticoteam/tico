@@ -3,8 +3,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import agent_subscriptions as paid_by
+from backend import bot_settings as BS
 from backend import model_subscriptions as MS
-from backend import claude_login, providers
+from backend import claude_login, execution, login_holds, providers, start_places, views, wait_reasons
 from backend import subscription_refresh as refresh
 from backend.auth import Identity
 from backend.models import Claim
@@ -57,6 +58,41 @@ def test_saving_check_rights_only_for_changed_tools(api):
         assert no_plans.value.code == "wrong_runtime"
 
 
+def test_a_company_key_starts_only_the_agents_whose_owner_could_assign_it(api):
+    """A member's agent can run on the member's own computer, which would then hold the company's key."""
+    setup(api)
+    with api.app.state.store.transaction() as c:
+        for slug, owner in (("ops", "ana"), ("cpo", "ben")):  # ben is an admin
+            c.execute("UPDATE bot_config SET owner_id=? WHERE bot=?", (owner, bot_id(c, slug)))
+    made = post(api, "bots", {"slug": "early", "display_name": "Early"}, "cara-test")
+    body = {"kind": "anthropic_key", "secret": "sk-ant-synthetic-test-key-0000", "owner_id": ""}
+    key = post(api, "model-subscriptions", body)["id"]
+    late = post(api, "bots", {"slug": "late", "display_name": "Late"}, "cara-test")
+    with api.app.state.store.read() as c:
+        for slug in ("ops", "cpo"):
+            assert paid_by.picks(c, bot_id(c, slug))["claude"]["subscription_id"] == key
+        assert paid_by.picks(c, made["id"]) == paid_by.picks(c, late["id"]) == {}
+
+
+def test_picking_the_payer_tico_started_an_agent_on_makes_it_the_persons(api):
+    """The same payer picked by a person is a choice: Tico no longer changes it by itself."""
+    setup(api)
+    body = {"kind": "anthropic_key", "secret": "sk-ant-synthetic-test-key-0000", "owner_id": ""}
+    key = post(api, "model-subscriptions", body)["id"]
+    store, auth = api.app.state.store, api.app.state.auth
+    pick = {"claude": paid_by.Pick(kind="key", subscription_id=key)}
+    with store.transaction() as c:
+        bot = bot_id(c, "ops")
+        paid_by.save(c, auth, Identity("human:ana", "owner"), bot, pick)
+        c.execute("UPDATE agent_subscriptions SET set_by=? WHERE bot=?", (H.TICO_ACTOR, bot))
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+        member = Identity("human:cara", "human", email="cara@acme.example")
+        paid_by.save(c, auth, member, bot, pick)  # a member may not assign a company key
+        assert paid_by.picks(c, bot)["claude"]["set_by"] == H.TICO_ACTOR
+        paid_by.save(c, auth, Identity("human:ana", "owner"), bot, pick)
+        assert paid_by.picks(c, bot)["claude"]["set_by"] == "human:ana"
+
+
 def reading(c, sid, used, reset):
     key = refresh.plan_key(sid)
     now = H.now()
@@ -106,7 +142,38 @@ def test_pool_uses_next_reset_with_headroom_and_waits_without_falling_back(api):
         paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="plan", subscription_id=first)})
         assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == first
         assert paid_by.resolve(c, bot, "claude", providers.recommended("openai")["id"]).subscription is None
-        assert paid_by.resolve(c, bot, "codex", "") is None
+        # Nobody picked a payer for Codex, and nothing else can run it: the ChatGPT plan pays (first_payer.py).
+        assert paid_by.resolve(c, bot, "codex", "").subscription["name"] == "Another provider"
+
+
+def test_reconnecting_plan_rotates_only_to_eligible_plans_in_its_pool_or_company(api):
+    setup(api)
+    first = add(api, name="Selected plan")["id"]
+    other = add(api, name="Other person's plan", token="ben-test")["id"]
+    shared = add(api, name="Company plan")["id"]
+    second = add(api, name="Pool spare")["id"]
+    add(api, "codex_login", codex_file(), name="Different runtime")
+    add(api, "anthropic_key", "sk-ant-synthetic-test-key-0000")
+    store = api.app.state.store
+    with store.transaction() as c:
+        bot = bot_id(c, "ops")
+        c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (shared,))
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (first,))
+    choose(api, "ops", {"kind": "plan", "subscription_id": first})
+    with store.transaction() as c:
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == second
+        reading(c, second, 100, datetime.now(timezone.utc) + timedelta(hours=2))
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == shared
+    choose(api, "ops", {"kind": "pool", "person": "ana"})
+    with store.transaction() as c:
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == shared
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (shared,))
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription is None
+        assert MS.row(c, other)["status"] != "needs_reconnect"
+    choose(api, "ops", {"kind": "plan", "subscription_id": first})
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='new' WHERE id=?", (first,))
+        assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == first
 
 
 def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
@@ -118,10 +185,13 @@ def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
         bot, other = (bot_id(c, slug) for slug in ("ops", "cpo"))
         paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="plan", subscription_id=plan)})
         paid_by.save(c, auth, owner, other, {"claude": paid_by.Pick(kind="pool", person="ana")})
+        # The first plan also started Ana's other agents on her pool (first_payer.saved), so its removal names them too.
+        started = {row[0] for row in c.execute("SELECT bot FROM agent_subscriptions WHERE set_by=?", (H.TICO_ACTOR,))}
+        assert started and not started & {bot, other}
         with pytest.raises(Problem) as refused:
             MS.remove(c, store.settings, owner, plan)
         assert refused.value.status == 409
-        assert {a["bot"] for a in refused.value.extra["agents"]} == {bot, other}
+        assert {a["bot"] for a in refused.value.extra["agents"]} == {bot, other} | started
         MS.remove(c, store.settings, owner, plan, confirm=True)
         assert paid_by.resolve(c, bot, "claude", "sonnet") is None
         assert paid_by.resolve(c, other, "claude", "sonnet") is None
@@ -167,20 +237,21 @@ def test_new_agent_defaults_to_owners_pool_and_leaving_removes_its_providers(api
             "INSERT INTO subscription_connects(login_id,kind,subscription_id) VALUES('ongoing','claude_token',?)",
             (plan,),
         )
+        # Ben's plan had also started the other agents he owns (first_payer.saved), so they lose it too.
+        bens = {row[0] for row in c.execute("SELECT bot FROM agent_subscriptions WHERE person='human:ben'")}
+        assert {bot, coworker} <= bens
     post(api, "humans/ben", {"left": True})
     with store.read() as c:
         assert MS.row(c, plan) is None and MS.row(c, key) is None
         assert MS.row(c, surviving) is not None
         assert not c.execute("SELECT 1 FROM credentials WHERE id='departing-key'").fetchone()
-        assert paid_by.picks(c, bot) == paid_by.picks(c, coworker) == {}
+        assert paid_by.picks(c, bot) == {}
+        assert {p["person"] for p in paid_by.picks(c, coworker).values()} == {"human:ana"}  # her own plan stays
         assert c.execute("SELECT state FROM model_logins WHERE id='ongoing'").fetchone()[0] == "canceled"
         assert not c.execute("SELECT 1 FROM subscription_connects WHERE login_id='ongoing'").fetchone()
         assert {
             row[0] for row in c.execute("SELECT target FROM events WHERE action='agent_subscription.owner_left'")
-        } == {
-            bot,
-            coworker,
-        }
+        } == bens
 
 
 def report(api, computer, bots, *, modern=True, codex=False, signed_in=True):
@@ -262,17 +333,22 @@ def test_a_refusal_from_work_the_viewer_cannot_read_says_only_its_code_in_their_
     company(api)
     on(api, "ops", "claude", "claude-sonnet-5-5")
     box = machine(api, signed_in=True)
+    plan = add(api)["id"]
+    choose(api, "ops", {"kind": "plan", "subscription_id": plan})
     report(api, box, ["ops"])
     post(api, "chat/ops", {"text": "Ana's private question."})
     post(api, "chat/ops", {"text": "Ben's question."}, "ben-test")
     store = api.app.state.store
     with store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", H.now(), error="usage limit reached")
         jobs = c.execute(
             "SELECT j.id, j.message_id, m.sender_id, coalesce(t.root_id,t.id) AS root FROM jobs j JOIN messages m "
             "ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id WHERE j.bot_id='ops'"
         ).fetchall()
     ben = next(j for j in jobs if j["sender_id"] == "human:ben")
     ana = next(j for j in jobs if j["sender_id"] == "human:ana")
+    with store.transaction() as c:
+        queue_refusals.observe(c, store.settings)
     until = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     refusal = {"reason": "payer_wait", "runner_id": box["runner_id"], "job": ana["id"]}
     refusal["payer"] = {"plan": "Ana's own plan", "until": until}
@@ -281,6 +357,12 @@ def test_a_refusal_from_work_the_viewer_cannot_read_says_only_its_code_in_their_
     assert his["code"] == "payer_wait" and "Ana's own plan" not in his["detail"]
     [hers] = get(api, f"threads/{ana['root']}/bot-status")["bots"]
     assert "Ana's own plan" in hers["detail"]
+    # Ben's own turn waits on a plan too: its label says so in plain words, the plan's name kept to the recorded turn's.
+    with store.read() as c:
+        assert queue_refusals.state(c, "ops")["job"] == ana["id"]
+        job = c.execute("SELECT * FROM jobs WHERE id=?", (ben["id"],)).fetchone()
+        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), store.settings, human=True, job=job)
+    assert label == "Saved — waiting: " + wait_reasons.say("payer_wait")[0]
     # Review 2: inside a root its reader reads, the refused message itself can still be restricted (a sub-thread or a
     # message about work the reader may not see). The plan follows that message's own check, not the root's.
     from backend import task_privacy
@@ -699,3 +781,405 @@ def test_full_plan_and_pool_waits_name_live_turns_in_chat_without_leaking_to_non
 
     # Privacy guard: limit_words ignores plain {'text'} (such as an exit computer wait) so private labels never leak.
     assert queue_refusals.limit_words({"text": "Waiting for Owner exit"}) == ""
+
+
+def test_each_queued_turn_shows_its_own_wait_beside_an_older_turn_its_plan_holds(api):
+    """An agent's oldest queued turn waits on its full plan while the agent is at its turn limit. Its other turns run on
+    a plan with room: their task, their chat and Health's counts say what each one waits for, never the plan's hold."""
+    from backend import queue_refusals
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    plan = add(api)["id"]
+    key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {
+        "claude": {"kind": "plan", "subscription_id": plan},
+        "codex": {"kind": "key", "subscription_id": key},
+    }
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    post(api, "chat/ops", {"text": "This Claude turn must wait."})
+    review = {"owner": "ops", "body": "Review it.", "check_model": "codex", "check_role": "review"}
+    subs = [
+        post(api, "tasks", {**review, "title": title, "parent": running["task"]["id"]}, running["token"])
+        for title in ("Review the import", "Review the export")
+    ]
+    asked = post(api, f"tasks/{subs[1]['id']}/comments", {"text": "@ops please look at the totals first"})["comment"]
+    store = api.app.state.store
+    with store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "turns_at_once": 1})
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", H.now(), error="usage limit reached")
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE bot_id='ops' AND state='queued'", (H.shift(H.now(), minutes=-30),)
+        )
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE message_id IN (SELECT id FROM messages WHERE body LIKE 'This Claude%')",
+            (H.shift(H.now(), minutes=-40),),
+        )
+        queue_refusals.observe(c, store.settings)
+        assert queue_refusals.state(c, "ops")["reason"] == "payer_wait"
+        root = c.execute(
+            "SELECT coalesce(root_id,id) FROM conversations WHERE id=?", (asked["conversation_id"],)
+        ).fetchone()[0]
+
+    assert get(api, f"tasks/{subs[0]['id']}")["waiting_for"] == "At its turn limit"
+    [row] = get(api, f"threads/{root}/bot-status")["bots"]
+    assert (row["state"], row["code"], row["fix"]) == ("up_next", None, None), row
+
+    health = get(api, "health")
+    [stuck] = [r for r in health["stuck"] if r["bot"] == "ops"]
+    [item] = [i for check in health["checks"] if check["id"] == "queue" for i in check["items"]]
+    for shown in (stuck, item):
+        assert shown["queued"] == sum(r["queued"] for r in shown["queue_reasons"])
+        counts = {r["reason"]: r["queued"] for r in shown["queue_reasons"]}
+        assert counts["payer_wait"] == 1 and counts["bot_limit"] >= 1, counts
+
+    # Health's Turns line, which asks the claim only about late agents, splits the same queue the same way.
+    with store.read() as c:
+        turns = start_places.summary(c, box["runner_id"], store.settings, classify=False)
+    waits = {w.get("code"): w["count"] for w in turns["waits"]}
+    assert (waits["payer_wait"], waits["bot_limit"]) == (counts["payer_wait"], counts["bot_limit"]), turns
+    assert turns["waiting"] + turns["queued"] == shown["queued"], turns
+
+
+def test_a_queued_turn_its_plan_holds_says_so_behind_an_older_turn_that_is_not_refused(api):
+    """Nothing is recorded for the agent when its oldest queued turn is held on purpose (its task is snoozed) or can
+    start. A later turn waiting on its own plan still says so, on its task and in its chat."""
+    from backend import queue_refusals
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    free = add(api)["id"]
+    held = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {
+        "claude": {"kind": "plan", "subscription_id": free},
+        "codex": {"kind": "key", "subscription_id": held},
+    }
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    oldest = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])
+    asked = post(api, f"tasks/{check['id']}/comments", {"text": "@ops please look at the totals first"})["comment"]
+    store = api.app.state.store
+    reset = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
+    with store.transaction() as c:
+        login_holds.record(
+            c, "", login_holds.subscription_login(held), "codex", H.now(), reset=reset, error="usage limit"
+        )
+        first = c.execute(
+            "SELECT j.id, j.message_id FROM jobs j JOIN messages m ON m.id=j.message_id "
+            "WHERE json_extract(m.refs,'$.task')=? AND j.state='queued'",
+            (oldest["id"],),
+        ).fetchone()
+        c.execute("UPDATE jobs SET created_at=? WHERE id=?", (H.shift(H.now(), minutes=-40), first["id"]))
+        c.execute("UPDATE messages SET sender_id=? WHERE id=?", (H.TICO_ACTOR, first["message_id"]))
+        root = c.execute(
+            "SELECT coalesce(root_id,id) FROM conversations WHERE id=?", (asked["conversation_id"],)
+        ).fetchone()[0]
+
+    def says_its_plan():
+        with store.transaction() as c:
+            queue_refusals.observe(c, store.settings)
+            assert queue_refusals.state(c, "ops") == {}, "the scheduler has no refusal to record"
+        waits = "Waiting: " + wait_reasons.say("payer_wait")[0]
+        assert get(api, f"tasks/{check['id']}")["waiting_for"] == waits
+        [row] = get(api, f"threads/{root}/bot-status")["bots"]
+        assert (row["state"], row["code"]) == ("cant_reply", "payer_wait"), row
+
+    says_its_plan()
+    with store.transaction() as c:
+        H.task_snooze(c, "human:ana", oldest["id"], "Decide on the plan first.")
+        # A job that exists anyway, as a deferred delivery's deadline does: the snooze took back the engine's wakes.
+        c.execute("UPDATE jobs SET state='queued' WHERE id=?", (first["id"],))
+        assert (
+            next(
+                w
+                for j, w in execution.queued_reasons(c, store.settings, box["runner_id"], "ops")
+                if j["id"] == first["id"]
+            )
+            == "task_wait"
+        )
+    says_its_plan()
+
+
+def test_two_turns_waiting_on_two_logins_each_name_their_own_reset(api):
+    """The agent's Claude login and the Codex login its check runs on are both at their limit: the same reason for both
+    turns, but each task and chat names its own login, never the other turn's reset."""
+    from backend import queue_refusals
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    # A pick for a third tool: the claim then judges each turn by its own login, not the agent's for all of them.
+    put(api, "bots/ops/subscriptions", {"subscriptions": {"antigravity": {"kind": "pool", "person": "ana"}}})
+    report(api, box, ["ops"], codex=True)
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    waiting = {
+        "Claude Code": post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."}),
+        "Codex": post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"]),
+    }
+    store, rooms = api.app.state.store, {}
+    for name, task in waiting.items():
+        rooms[name] = post(api, f"tasks/{task['id']}/comments", {"text": "@ops please start"})["comment"][
+            "conversation_id"
+        ]
+    with store.transaction() as c:
+        now = datetime.now(timezone.utc)
+        for hours, runtime in ((3, "claude"), (5, "codex")):
+            login_holds.record(
+                c,
+                box["runner_id"],
+                "",
+                runtime,
+                H.now(),
+                reset=(now + timedelta(hours=hours)).isoformat(),
+                error="usage limit",
+            )
+        queue_refusals.observe(c, store.settings)
+        assert queue_refusals.state(c, "ops")["reason"] == "cooling_off"
+        roots = {
+            name: c.execute("SELECT coalesce(root_id,id) FROM conversations WHERE id=?", (room,)).fetchone()[0]
+            for name, room in rooms.items()
+        }
+    resets = set()
+    for name, task in waiting.items():
+        assert f"It hit its {name} usage limit" in get(api, f"tasks/{task['id']}")["waiting_for"]
+        [row] = [r for r in get(api, f"threads/{roots[name]}/bot-status")["bots"] if r["actor"].startswith("bot:")]
+        assert row["code"] == "cooling_off" and f"It hit its {name} usage limit" in row["detail"], row
+        resets.add(row["until"])
+    assert len(resets) == 2, resets
+
+
+@pytest.mark.parametrize("signs_in", ["plan", "computer"])
+def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api, signs_in):
+    """The agent's Claude plan is at its usage limit and its Codex plan has room. A queued check on Codex and the task
+    its running turn is on are not Paused; a task whose turn waits on the Claude plan is. Whether Tico wakes the agent
+    or picks it for a stage still follows the agent's own limit. The same with the computer's own logins, which judge
+    each turn by itself once the agent has a Paid by for any tool."""
+    from backend import task_wakes, waiting_on
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    picks, paid = {"antigravity": {"kind": "pool", "person": "ana"}}, {}
+    if signs_in == "plan":
+        paid = {"claude": add(api)["id"], "codex": add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]}
+        picks = {runtime: {"kind": "plan", "subscription_id": sub} for runtime, sub in paid.items()}
+        picks["codex"]["kind"] = "key"
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    going = post(api, "tasks", {"owner": "ops", "title": "Write the summary", "body": "Write it."})["id"]
+    assert claim(api, box, "ops")["task"]["id"] == going
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"]
+    held = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})["id"]
+    store = api.app.state.store
+    with store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "turns_at_once": 1, "fallback": {"off": True}})
+
+    def limit(c, runtime):
+        login = ("", login_holds.subscription_login(paid[runtime])) if paid else (box["runner_id"], "")
+        login_holds.record(c, *login, runtime, H.now(), error="usage limit reached")
+
+    def shown():
+        """{task: its status line, and whose turn it says}, the same on its board card and in its own Details."""
+        listed = {t["id"]: t for t in get(api, "tasks?brief=true")["tasks"]}
+        out = {}
+        for tid in (check, held, going):
+            task = get(api, f"tasks/{tid}")
+            task = task.get("task", task)
+            out[tid] = (task["status_line"], task["turn"]["state"])
+            assert (listed[tid]["status_line"], listed[tid]["turn"]["state"]) == out[tid]
+            assert any("usage limit" in w["line"] for w in task["waits"]) == (out[tid][1] == "paused"), task["waits"]
+        return out
+
+    before = shown()
+    assert before == {check: ("up_next", "bot"), held: ("up_next", "bot"), going: ("starting", "bot")}
+    with store.transaction() as c:
+        limit(c, "claude")
+    assert shown() == {**before, held: ("paused", "paused")}
+    with store.read() as c:
+        assert task_wakes.cannot_run(c, "bot:ops") == task_wakes.USAGE_LIMIT
+        assert [w.state for w in waiting_on.waiting_on(c, check)] == [waiting_on.PAUSED], "what the engine reads"
+
+    # Anything else that stops the agent still shows on a task the limit does not hold.
+    with store.transaction() as c:
+        kept = c.execute("SELECT onboarding_state FROM bot_config WHERE bot='ops'").fetchone()[0]
+        c.execute("UPDATE bot_config SET onboarding_state='needs_setup' WHERE bot='ops'")
+    task = get(api, f"tasks/{check}")
+    assert task_wakes.ONBOARDING in task.get("task", task)["turn"]["line"]
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET onboarding_state=? WHERE bot='ops'", (kept,))
+
+    # The check's own plan reaches its limit too: now it is held.
+    with store.transaction() as c:
+        limit(c, "codex")
+    assert shown()[check] == ("paused", "paused")
+
+
+def says(api, tid):
+    """(status line, whose turn, its sentence) as Details says it, checked to be what the board card says."""
+    task = get(api, f"tasks/{tid}")
+    task = task.get("task", task)
+    row = next(t for t in get(api, "tasks?brief=true")["tasks"] if t["id"] == tid)
+    assert (row["status_line"], row["turn"]["state"]) == (task["status_line"], task["turn"]["state"])
+    return task["status_line"], task["turn"]["state"], task["turn"]["line"]
+
+
+def test_a_turn_saved_on_another_login_is_not_paused_by_the_agents_limit(api):
+    """No Paid by: the agent's own login at its limit holds its whole queue, except a turn whose fallback session is
+    saved on another login with room, which the claim continues there. That task is not Paused; its other one is."""
+    from backend import queue_refusals, task_wakes
+
+    setup(api)
+    box = machine(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    put(api, "bots/ops/subscriptions", {"subscriptions": {}})
+    report(api, box, ["ops"], codex=True)
+    saved, other = (
+        post(api, "tasks", {"owner": "ops", "title": title, "body": "Do it."})["id"]
+        for title in ("Write the summary", "Read the notes")
+    )
+    session = {"runtime": "codex", "profile": "", "thread_id": "th-1", "model": "synthetic"}
+    with api.app.state.store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "fallback": {"off": True}})
+        assert not paid_by.loaded_picks(c, "ops")
+        login_holds.record(c, box["runner_id"], "", "claude", H.now(), error="usage limit reached")
+        [job] = queue_refusals._task_jobs(c, "ops")[saved]
+    assert says(api, saved)[1] == says(api, other)[1] == "paused"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at,"
+            "finished_at,result) VALUES('att-saved',?,'ops',?,0,'th-saved','failed',?,?,?,?)",
+            (job, box["runner_id"], *[H.now()] * 3, encode({"source_continue": True, "source_continuation": session})),
+        )
+    assert says(api, saved)[:2] == ("up_next", "bot")
+    assert says(api, other)[:2] == ("paused", "paused")
+    with api.app.state.store.transaction() as c:
+        assert task_wakes.cannot_run(c, "bot:ops") == task_wakes.USAGE_LIMIT
+        login_holds.record(c, box["runner_id"], "", "codex", H.now(), error="usage limit reached")
+    assert says(api, saved)[1] == "paused", "the login its session is saved on is at its limit too"
+
+
+@pytest.mark.parametrize("broken", ["sign_in", "update"])
+def test_a_turn_its_own_plan_cannot_take_says_that_and_not_the_agents_usage_limit(api, broken):
+    """The agent's Claude plan is at its usage limit, and the Codex key its queued check runs on needs a reconnect or a
+    newer computer: the check is Paused for that, never "at its usage limit", and names no plan."""
+    from backend import task_wakes
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {"claude": {"kind": "plan", "subscription_id": claude}, "codex": {"kind": "key", "subscription_id": codex}}
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"]
+    with api.app.state.store.transaction() as c:
+        login_holds.record(
+            c, "", login_holds.subscription_login(claude), "claude", H.now(), error="usage limit reached"
+        )
+        if broken == "sign_in":
+            c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (codex,))
+    if broken == "update":
+        report(api, box, ["ops"], codex=True, modern=False)
+    cause = task_wakes.PAYER_WAIT if broken == "sign_in" else task_wakes.PAYER_UPDATE
+    status, state, line = says(api, check)
+    assert (status, state) == ("paused", "paused") and cause in line, line
+    assert "usage limit" not in line
+
+
+def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
+    from backend import execution, start_places
+
+    setup(api)
+    company(api)
+    available = add(api)["id"]
+    box = machine(api)
+    assign(api, box, "cpo")
+    for bot in ("ops", "cpo"):
+        on(api, bot, "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "pool", "person": "ben"})
+    choose(api, "cpo", {"kind": "plan", "subscription_id": available})
+    report(api, box, ["ops", "cpo"])
+    for i in range(3):
+        post(api, "chat/ops", {"text": f"Waiting on its own provider {i}"})
+    post(api, "chat/cpo", {"text": "Independent review"})
+    monkeypatch.setattr(execution, "PRIME_QUEUED", 2)
+    store = api.app.state.store
+    with store.read() as c:
+        counts = start_places.summary(c, box["runner_id"], store.settings)
+    assert counts["queued"] == 3, counts
+    assert [(w["code"], w["count"]) for w in counts["waits"]] == [("payer_wait", 1)]
+    assert claim(api, box)["bot"] == "cpo"
+
+
+@pytest.mark.parametrize(
+    "said, refused",
+    [
+        ("Invalid API key · Fix external API key", True),
+        ("Incorrect API key provided: sk-proj-0000", True),
+        ("unexpected status 401 Unauthorized: invalid_api_key", True),
+        ("API key expired. Please renew the API key.", True),
+        ("Invalid API key · Please run /login", False),
+        ("You've hit your weekly limit · resets 3pm", False),
+    ],
+)
+def test_a_refused_api_key_is_not_called_a_usage_limit(api, said, refused):
+    setup(api)
+    key = add(api, "anthropic_key", "sk-ant-synthetic-test-key-0000", name="Company key")["id"]
+    choose(api, "ops", {"kind": "key", "subscription_id": key})
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(key), "claude", H.now(), error=said)
+        wait = paid_by.resolve(c, "ops", "claude", "sonnet")
+    assert wait.subscription is None and wait.until
+    assert ("the provider refused this API key" in wait.reason) is refused, wait.reason
+    assert ("next reset" in wait.reason) is not refused
+
+
+def test_a_computers_queued_work_is_read_together_and_says_the_same_as_job_by_job(api):
+    """The computers page asks why each queued job waits. The jobs' messages, chats, sessions and payers are read once
+    for all of them, so each job more adds its task's two one-row reads and nothing else."""
+    from backend import start_places
+
+    setup(api)
+    company(api)
+    available = add(api)["id"]
+    box = machine(api)
+    assign(api, box, "cpo")
+    for bot in ("ops", "cpo"):
+        on(api, bot, "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "pool", "person": "ben"})
+    choose(api, "cpo", {"kind": "plan", "subscription_id": available})
+    report(api, box, ["ops", "cpo"])
+    store = api.app.state.store
+
+    def ask(n):
+        for i in range(n):
+            for bot in ("ops", "cpo"):
+                task = post(api, "tasks", {"title": f"Check {bot} {i} of {n}", "body": "Check.", "owner": bot})["id"]
+                post(api, f"tasks/{task}/comments", {"text": "Please look."})
+        with store.read() as c:
+            alone = start_places.summary(c, box["runner_id"], store.settings)
+        with store.read_transaction() as c:
+            seen = []
+            c.set_trace_callback(seen.append)
+            together = start_places.summary(c, box["runner_id"], store.settings)
+            c.set_trace_callback(None)
+        assert together == alone
+        return together, len(seen)
+
+    ask(1)
+    few, statements = ask(1)
+    many, more = ask(6)
+    assert many["queued"] > few["queued"] and many["waits"][0]["count"] > few["waits"][0]["count"], (few, many)
+    assert more - statements <= 2 * 12 + 2, (statements, more)  # 12 jobs more

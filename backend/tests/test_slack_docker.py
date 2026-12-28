@@ -342,13 +342,13 @@ def test_the_gateway_with_no_tokens_says_where_to_paste_them(tmp_path, monkeypat
     clients = len(FakeClient.instances)
     assert G.main([], make_slack=FakeClient) == 1
     assert len(FakeClient.instances) == clients  # no Slack client was built from the environment pair
-    assert "No Slack tokens: paste them in Tools > Slack or set TICO_SLACK_SECRET_ARN" in caplog.text
+    assert "No Slack tokens: paste them in Library > Apps > Slack or set TICO_SLACK_SECRET_ARN" in caplog.text
     # Waiting (TICO_SLACK_WAIT=1, as compose runs it), it says the same and checks again until stopped.
     monkeypatch.setenv("TICO_SLACK_WAIT", "1")
     monkeypatch.setattr(G, "_sleep", lambda stopping, seconds: False)
     caplog.set_level("INFO")
     assert G.main([], make_slack=FakeClient) == 0
-    assert "No Slack tokens yet; paste them in Tools > Slack" in caplog.text
+    assert "No Slack tokens yet; paste them in Library > Apps > Slack" in caplog.text
 
 
 def test_the_waiting_gateway_reports_a_refused_start_and_a_failed_socket_then_connects(tmp_path, monkeypatch, caplog):

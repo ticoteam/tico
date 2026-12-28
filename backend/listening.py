@@ -15,7 +15,7 @@ An item a run's steps did not deliver (the spend cap stopped them, or they faile
 next send hands it only to the others (backend/automation_engine.py `_fresh`).
 
 Posts arrive four ways, all through `save`: a bot that read a Search source, the server reading a Page source
-(`read_pages`, the market watch's reader) or a GitHub source (`read_github`, backend/listening_github.py: one item per
+(`read_pages`, the page reader below) or a GitHub source (`read_github`, backend/listening_github.py: one item per
 merged PR or release), and a Push address anyone holding its token may post to.
 
 `run_pass` is the scheduler's pass, once per `automations.tick`, outside that tick's transaction: the model calls and
@@ -31,8 +31,10 @@ import re
 import secrets
 import threading
 import time
+import difflib
 from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from typing import cast
 import sqlite3
@@ -41,10 +43,10 @@ from contextlib import AbstractContextManager
 from fastapi import Request
 from pydantic import Field
 
+from clients import doc_fetch as DF
 from clients import judge as J
 
 from . import api_routing
-from . import area_hooks
 from . import automation_engine as E
 from . import automation_flow as F
 from . import decide_groups as DG
@@ -96,8 +98,15 @@ RECENT_TEXT = 240
 LIST_MAX = 500  # items in one answer; a longer list goes on with its next_cursor
 DEFAULT_AT = "08:00"
 
-# The Page source's reader: Market's (`area_hooks.market().read_page`, the market watch's read), or a test's own.
+# The Page source's reader: `read_page` below, or a test's own.
 READER = None
+PAGE_TEXT_MAX = 50_000  # of a page's normalized text kept for the next comparison
+PAGE_MIN_CHANGE = 40  # characters added or removed before a change counts
+PAGE_EXCERPT_MAX = 1_200  # of the diff kept as the item's text
+PAGE_LINES_MAX = 3_000  # lines compared; a longer page is cut before the diff
+# Test seams: the name resolver and socket the page fetch uses.
+RESOLVER = None
+OPENER = None
 
 
 def CLOCK():
@@ -334,47 +343,49 @@ def source_view(row, now):
     }
 
 
-def sources_of(c, aid, now=None):
-    now = now or H.now()
-    rows = c.execute(
-        "SELECT * FROM listening_sources WHERE automation_id=? AND deleted_at IS NULL ORDER BY created_at, key", (aid,)
-    ).fetchall()
-    return [source_view(r, now) for r in rows]
-
-
 def summary(c, row, flow, now=None):
-    """What the list and the editor show of a listening beside its flow: when it last sent and sends next, how many
-    kept items wait, each source's state, and one dot. Hollow: no source yet, a source that is not being read, or
-    posts waiting unscored (decisions are off, or the spend cap is reached)."""
-    if not H._has_table(c, "listening_sources"):
-        return None
+    """What the list and the editor show of one listening beside its flow (`summaries`), or None before its tables."""
+    return summaries(c, [(row, flow)], now).get(row["id"])
+
+
+def summaries(c, pairs, now=None):
+    """{automation id: summary} for these (row, flow) pairs, two reads for all of them: when each last sent and sends
+    next, how many kept items wait, each source's state, and one dot. Hollow: no source yet, a source that is not being
+    read, or posts waiting unscored (decisions are off, or the spend cap is reached)."""
+    if not pairs or not H._has_table(c, "listening_sources"):
+        return {}
     now = now or H.now()
-    aid = row["id"]
-    sources = sources_of(c, aid, now)
-    counts = {
-        r[0]: r[1]
+    stalled = H.shift(now, minutes=-STALLED_MINUTES)
+    sources, items = {}, {}
+    for ids in H.chunks(row["id"] for row, _ in pairs):
+        marks = ",".join("?" * len(ids))
         for r in c.execute(
-            "SELECT status, count(*) FROM listening_items WHERE automation_id=? AND status IN ('new','kept') "
-            "GROUP BY status",
-            (aid,),
-        ).fetchall()
-    }
-    waiting_long = c.execute(
-        "SELECT 1 FROM listening_items WHERE automation_id=? AND status='new' AND created_at<? LIMIT 1",
-        (aid, H.shift(now, minutes=-STALLED_MINUTES)),
-    ).fetchone()
-    last = c.execute(
-        "SELECT max(sent_at) FROM listening_items WHERE automation_id=? AND status='sent'", (aid,)
-    ).fetchone()[0]
-    filled = bool(sources) and all(s["dot"] == "filled" for s in sources) and not waiting_long
-    return {
-        "dot": "filled" if filled else "hollow",
-        "last_sent_at": last,
-        "next_send_at": row["next_due_at"] if flow.get("enabled") and not F.ended(flow, now) else None,
-        "waiting": counts.get("kept", 0),
-        "unscored": counts.get("new", 0),
-        "sources": sources,
-    }
+            f"SELECT * FROM listening_sources WHERE automation_id IN ({marks}) AND deleted_at IS NULL "
+            "ORDER BY created_at, key",
+            ids,
+        ):
+            sources.setdefault(r["automation_id"], []).append(source_view(r, now))
+        for r in c.execute(
+            "SELECT automation_id, status, count(*) AS n, min(created_at) AS oldest, max(sent_at) AS sent_at "
+            f"FROM listening_items WHERE automation_id IN ({marks}) AND status IN ('new','kept','sent') "
+            "GROUP BY automation_id, status",
+            ids,
+        ):
+            items.setdefault(r["automation_id"], {})[r["status"]] = r
+    out = {}
+    for row, flow in pairs:
+        mine, found = sources.get(row["id"], []), items.get(row["id"], {})
+        new, kept, sent = (found.get(status) for status in ("new", "kept", "sent"))
+        filled = mine and all(s["dot"] == "filled" for s in mine) and not (new and new["oldest"] < stalled)
+        out[row["id"]] = {
+            "dot": "filled" if filled else "hollow",
+            "last_sent_at": sent["sent_at"] if sent else None,
+            "next_send_at": row["next_due_at"] if flow.get("enabled") and not F.ended(flow, now) else None,
+            "waiting": kept["n"] if kept else 0,
+            "unscored": new["n"] if new else 0,
+            "sources": mine,
+        }
+    return out
 
 
 def worst(c):
@@ -494,13 +505,86 @@ def _push_allowed(source_id):
 
 
 # ----------------------------------------------------------------------------- the pass
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+# A line that is only digits and the marks between them, a date, or a copyright line: they change on every visit.
+_PAGE_NOISE = re.compile(
+    r"^(?:[\d\s.,:;/\\|+*#%$€£–—-]+"
+    rf"|(?:{_MONTHS}\.?\s+)?\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:{_MONTHS}\.?\s+)?\d{{4}}"
+    rf"|{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?"
+    r"|(?:©|\(c\)|copyright\b).*)$",
+    re.I,
+)
+
+
+def page_text(text):
+    """A page's visible text as kept to compare with the next read: whitespace collapsed, one line per line, the lines
+    that are only digits, dates or a copyright notice dropped, cut at PAGE_TEXT_MAX."""
+    lines = []
+    for raw in str(text or "").splitlines():
+        line = " ".join(raw.split())
+        if line and not _PAGE_NOISE.match(line):
+            lines.append(line)
+    return "\n".join(lines)[:PAGE_TEXT_MAX]
+
+
+def _page_lines(old, new):
+    """(removed lines, added lines) between two kept page texts, as the diff sees them."""
+    before, after = old.splitlines()[:PAGE_LINES_MAX], new.splitlines()[:PAGE_LINES_MAX]
+    removed, added = [], []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if tag != "equal":
+            removed.extend(before[i1:i2])
+            added.extend(after[j1:j2])
+    return removed, added
+
+
+def _page_excerpt(removed, added):
+    """What changed, for a person: added lines first, then removed, as short as PAGE_EXCERPT_MAX allows."""
+    out, left = [], PAGE_EXCERPT_MAX
+    for sign, lines in (("+", added), ("-", removed)):
+        for line in lines:
+            piece = f"{sign} {line}"
+            if len(piece) + 1 > left:
+                piece = piece[: max(0, left - 2)].rstrip() + "…"
+            if left < 4:
+                return "\n".join(out)
+            out.append(piece)
+            left -= len(piece) + 1
+    return "\n".join(out)
+
+
+def page_change(old, new):
+    """What changed between two kept page texts when it is enough to count (PAGE_MIN_CHANGE characters added or
+    removed), as (the first changed line, an excerpt of what was added and removed); else None."""
+    removed, added = _page_lines(old, new)
+    if sum(len(line) for line in removed) + sum(len(line) for line in added) < PAGE_MIN_CHANGE:
+        return None
+    return (added or removed)[0], _page_excerpt(removed, added)
+
+
+def read_page(url):
+    """{status, text?, error?} for one public page, never raising, through `clients/doc_fetch.py`, the guard `tico doc
+    fetch` uses (public addresses only, every redirect checked): a refusal by the guard is `blocked`, the rest `error`."""
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    try:
+        page = DF.fetch(url, PAGE_TEXT_MAX * 2, env={}, resolver=RESOLVER or DF.resolve, opener=OPENER or DF.connect)
+        return {"status": "ok", "text": page_text(page["text"])}
+    except DF.FetchError as exc:
+        blocked = exc.code in ("scheme", "userinfo", "url", "port", "private_address")
+        log.warning("Could not read the watched page on %s (%s: %s)", host, exc.code, exc.message)
+        return {"status": "blocked" if blocked else "error", "error": f"{exc.code}: {exc.message}"[:300]}
+    except Exception as exc:  # noqa: BLE001 - a page can be anything: the source says so and the rest still run
+        log.warning("Could not read the watched page on %s (%s)", host, DF.failure_words(exc))
+        return {"status": "error", "error": DF.failure_words(exc)[:300]}
+
+
 def _reader(settings):
     if READER is not None:
         return READER
-    # As the market watch: a rehearsal or a test server reads no page.
+    # A rehearsal or a test server reads no page.
     if getattr(settings, "rehearsal", False) or getattr(settings, "test_identities", False):
         return None
-    return area_hooks.market().read_page
+    return read_page
 
 
 def _budget(seconds=PASS_SECONDS):
@@ -511,7 +595,7 @@ def _budget(seconds=PASS_SECONDS):
 
 def read_pages(store, aid, now, left=None):
     """The server reads each Page source once a day. The first read is what later ones are compared with; after it, a
-    page that changed enough (the market watch's measure) saves one item: its title the first changed line, its text
+    page that changed enough (`page_change`) saves one item: its title the first changed line, its text
     what was added and removed."""
     reader = _reader(store.settings)
     if reader is None:
@@ -534,9 +618,8 @@ def read_pages(store, aid, now, left=None):
         result = reader(row["target"])
         items, text = [], None
         if result.get("status") == "ok":
-            market = area_hooks.market()
-            text = market.page_text(result.get("text") or "")
-            change = market.page_change(row["snapshot"], text) if row["snapshot"] is not None else None
+            text = page_text(result.get("text") or "")
+            change = page_change(row["snapshot"], text) if row["snapshot"] is not None else None
             if change is not None:
                 first, excerpt = change
                 items.append(
@@ -720,26 +803,31 @@ def score(store, row, flow, now, primary=None, left=None):
     from .judge import server_engine
 
     aid, rules = row["id"], flow["trigger"].get("rules") or []
-    with store.transaction() as c:
-        engine = None
+    engine, stale = None, H.shift(now, minutes=-CLAIM_MINUTES)
+    claimable = (
+        "FROM listening_items WHERE automation_id=? AND status='new' AND (claimed_at IS NULL OR claimed_at<?) "
+        "ORDER BY created_at DESC, rowid DESC LIMIT ?"
+    )
+    # What may be claimed, and whether Decide may be asked, are read before the claim's write, not in it: the spend
+    # reads (the month's decision spend, summed from the audit on a process's first ask) held the write lock 5-11 s
+    # after each start of a large company, with every runner's write waiting behind them. A pass with nothing to claim
+    # stops here. `ask` checks the cap again before each paid call.
+    with store.read() as c:
+        if not c.execute(f"SELECT 1 {claimable}", (aid, stale, 1)).fetchone():
+            return {"scored": 0}
         if rules:
             engine = None if _capped(c, aid, flow, now) else server_engine(store, c, primary)
             if engine is None:
                 return {"off": True}
-        claimed = [
-            dict(r)
-            for r in c.execute(
-                "SELECT rowid AS n, * FROM listening_items WHERE automation_id=? AND status='new' "
-                "AND (claimed_at IS NULL OR claimed_at<?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (aid, H.shift(now, minutes=-CLAIM_MINUTES), MAX_SCORE),
-            )
-        ]
+    with store.transaction() as c:
+        claimed = [dict(r) for r in c.execute(f"SELECT rowid AS n, * {claimable}", (aid, stale, MAX_SCORE))]
         if not claimed:
             return {"scored": 0}
         c.execute(
             f"UPDATE listening_items SET claimed_at=? WHERE id IN ({','.join('?' * len(claimed))})",
             (now, *(r["id"] for r in claimed)),
         )
+    with store.read() as c:  # the texts the copy check compares, read after the claim and outside its write
         others = [
             dict(r)
             for r in c.execute(
@@ -749,7 +837,14 @@ def score(store, row, flow, now, primary=None, left=None):
                 (COPY_TEXT, COPY_TEXT, aid, H.shift(now, days=-COPY_DAYS), COPY_COMPARISONS + MAX_SCORE),
             )
         ]
-        sources = {r["id"]: dict(r) for r in c.execute("SELECT * FROM listening_sources WHERE automation_id=?", (aid,))}
+        ids = sorted({r["source_id"] for r in claimed})
+        # Only what `site_label` reads: a page source keeps the page's whole text (snapshot).
+        sources = {
+            r["id"]: dict(r)
+            for r in c.execute(
+                f"SELECT id, kind, site, target FROM listening_sources WHERE id IN ({','.join('?' * len(ids))})", ids
+            )
+        }
     questions = questions_of(rules)
     label = "listening." + aid
     words, gone = {}, set()
@@ -1262,7 +1357,7 @@ def _visible(c, who):
 
 
 def stats(c, who, since=None):
-    """The Market page's What are buyers saying? chart and list: items sent each UTC day by site, and the newest sent
+    """The Listening page's What are buyers saying? chart and list: items sent each UTC day by site, and the newest sent
     items, each one's text clipped. Only from the listenings the caller may see."""
     since = since or H.shift(H.now(), days=-7)
     seen = _visible(c, who) if _has_tables(c) else {}

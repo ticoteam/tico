@@ -11,7 +11,7 @@ import { alignmentSearch, fromGoals, fromUpdates } from './routing';
 const person = (id: string, name: string, reportsTo?: string): Actor => ({ id: `human:${id}`, kind: 'person', name, ...(reportsTo && { reportsTo: `human:${reportsTo}` }) });
 const agent = (slug: string, name: string, reportsTo: string): Actor => ({ id: `bot:${slug}`, kind: 'agent', name, slug, reportsTo });
 const goal = (id: string, owner: string, more: Partial<TreeGoal> = {}): TreeGoal =>
-  ({ id, title: `Goal ${id}`, owner_id: owner, parent_id: null, rank: null, status: null, created_at: `2026-11-0${id.length}T00:00:00Z`, kpis: [], open_tasks: 0, ...more }) as TreeGoal;
+  ({ id, title: `Goal ${id}`, owner_id: owner, parent_id: null, rank: null, status: null, created_at: `2026-11-0${id.length}T00:00:00Z`, open_tasks: 0, ...more }) as TreeGoal;
 const update = (id: string, bot: string, more: Partial<Update> = {}): Update => ({ id, bot, kind: 'daily', created_at: '2026-12-01T00:00:00Z', headline: `Update ${id}`, ...more }) as Update;
 
 const ANA = person('ana', 'Ana');
@@ -131,27 +131,22 @@ describe('goals and updates', () => {
 });
 
 describe('the address', () => {
-  it('keeps open, scope, status, q, goal and panel; an old update link opens its update; day is dropped', () => {
+  it('keeps open, scope, status, q and goal; an old update link opens its update; day is dropped', () => {
     expect(alignmentSearch({ update: 'u1', day: '2026-12-01', scope: 'all', status: 'at_risk', q: ' acme ', goal: 'g1', panel: 'proposals', x: 1 })).toEqual({
       open: 'u1',
       scope: 'all',
       status: 'at_risk',
       q: 'acme',
       goal: 'g1',
-      panel: 'proposals',
     });
     expect(alignmentSearch({ scope: 'team', status: 'red' })).toEqual({});
   });
-  it('sends old Updates and Goals addresses on: a KPI to Growth, a goal to its row', () => {
+  it('sends old Updates and Goals addresses on: a goal to its row', () => {
     expect(fromUpdates({ open: 'u1', day: 'x' })).toEqual({ open: 'u1' });
     expect(fromUpdates({ update: 'u2' })).toEqual({ open: 'u2' });
     expect(fromUpdates({})).toEqual({});
-    expect(fromGoals('kpi:k1')).toEqual({ to: '/company/strategy', search: { panel: 'kpi:k1' } });
     expect(fromGoals('goal:g1')).toEqual({ to: '/alignment', search: { goal: 'g1' } });
-    // Add KPI lands on Growth's own form, on the goal it named
-    expect(fromGoals('kpi-new:g1')).toEqual({ to: '/company/strategy', search: { panel: 'kpi-new:g1' } });
-    expect(fromGoals('kpi-new:')).toEqual({ to: '/company/strategy', search: { panel: 'kpi-new' } });
-    expect(fromGoals('kpi-new')).toEqual({ to: '/company/strategy', search: { panel: 'kpi-new' } });
+    expect(fromGoals('kpi:k1')).toEqual({ to: '/alignment', search: {} });
     expect(fromGoals(undefined)).toEqual({ to: '/alignment', search: {} });
   });
 });

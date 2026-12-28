@@ -464,14 +464,17 @@ def mentions(c: Any, thread: Any, body: Any, *, author: Any = None, refused: Any
 def mention_names(c: Any, bots: Any = None, people: Any = None) -> list[tuple[str, list[str]]]:
     """[(actor, [name, ...])]: every name `mentions` reads as each one, agents first. An agent that is not archived by
     slug, name or display name; a person by id, the part of their email before the @, their full name, or a first name
-    no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already."""
+    no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already; read here,
+    they are only the columns a name comes from, and the agents are shared until one changes, which a finished turn
+    does not (H.bot_roster)."""
     out: list[tuple[str, list[str]]] = []
     b: dict[str, Any]
-    for b in H.bots(c) if bots is None else bots:
+    for b in H.bot_roster(c) if bots is None else bots:
         if b.get("state") != "archived":
             names = [b.get("slug"), b.get("name"), b.get("display_name")]
             out.append(("bot:" + b["id"], list(dict.fromkeys(n for n in names if n))))
-    people = H.humans(c) if people is None else people
+    if people is None:
+        people = [dict(r) for r in cast(Any, read_cache).rows(c, "SELECT id,name,email FROM humans ORDER BY id")]
     p: dict[str, Any]
     firsts: dict[str, int] = {}
     for p in people:
@@ -1128,9 +1131,10 @@ def _answers(c: Any, thread_id: Any, bot: Any, person: Any, before: Any, own_pla
 
 
 def unsolicited_today(c: Any, author: Any, person: Any):
-    """The unsolicited posts by `author` that reached `person` today, counted per delivery."""
+    """The unsolicited posts by `author` that reached `person` today, counted per delivery. CROSS JOIN: the person's few
+    deliveries first, or it reads every message `author` ever wrote, inside the write."""
     return c.execute(
-        "SELECT COUNT(*) FROM message_deliveries d JOIN messages m ON m.id=d.message_id "
+        "SELECT COUNT(*) FROM message_deliveries d CROSS JOIN messages m ON m.id=d.message_id "
         "WHERE d.recipient=? AND d.created_at>=? AND d.unsolicited=1 AND m.sender_id=?",
         (person, H.now()[:10], author),
     ).fetchone()[0]
@@ -1265,14 +1269,15 @@ def quiet_notice(message: dict[str, Any] | None) -> bool:
 
 
 def carrier_current(c: Any, carrier: Any, bot: Any) -> bool:
-    """Whether a carrier may still start `bot`'s run: the message it carries is still there, undeleted, in the same
-    thread, the bot is still in that thread's audience, and the per-message check passes for it. Checked when the
-    carrier is written and again when its job is claimed (execution.start_claimed)."""
+    """Whether a carrier may still start `bot`'s run: the message it carries is still there, undeleted and not withdrawn
+    by its author (thread_edits.withdraw_mentions), in the same thread, the bot is still in that thread's audience, and
+    the per-message check passes for it. Checked when the carrier is written and again when its job is claimed
+    (execution.start_claimed) or its deferral comes due (delivery._fire)."""
     T = _T()
     carrier = dict(carrier or {})
     refs: dict[str, Any] | str | None = carrier.get("refs") or H._json(carrier.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     source = H.message(c, refs.get("carries")) if isinstance(refs, dict) and refs.get("carries") else None
-    if not source or source.get("conversation_id") != carrier.get("conversation_id"):
+    if not source or source.get("conversation_id") != carrier.get("conversation_id") or source.get("withdrawn_at"):
         return False
     return T.source_readable(c, T.thread_row(c, source["conversation_id"]), source, bot)
 
@@ -1471,14 +1476,18 @@ def wake_note_threads(c: Any, bot: Any, notes: Any) -> list[Any]:
     """One run in each thread whose notes a run of `bot` had to leave, in that thread's own session, where they fit. A bot's
     plain mention still waits for the bot's next run: this is called only at one, per thread and not per message, and a
     thread with such a run waiting gets no other. The run it starts carries them, so it writes no further one for them.
+    A thread whose task lets no such run start (it ended, or it is not the bot's turn: task_wakes.may_carry) gets none:
+    its claim would cancel it, and the bot's next run would only write it again. Its notes wait for a run there.
     Returns the notices written."""
+    from . import task_wakes
+
     T = _T()
     written: list[Any]
     seen: set[Any]
     written, seen = [], set()
     for item in notes:
         source, thread, root = T._note_source(c, item)  # pyright: ignore[reportPrivateUsage]
-        if source is None or got(root)["id"] in seen:
+        if source is None or got(root)["id"] in seen or not task_wakes.may_carry(c, got(thread), source, str(bot)):
             continue
         seen.add(got(root)["id"])
         if len(seen) > T.NOTE_WAKE_THREADS:

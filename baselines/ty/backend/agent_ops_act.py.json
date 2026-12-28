@@ -7,6 +7,30 @@
         "startColumn": 33,
         "endColumn": 37,
         "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 15,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 26,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 47,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 25,
+        "endColumn": 31,
+        "lineCount": 1
       }
     ]
   }

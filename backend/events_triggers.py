@@ -19,6 +19,7 @@ __all__ = [
     "_ASKED",
     "_task_parties",
     "_ANY_COLUMN",
+    "_NEWS",
     "FAN_CAP",
     "_NOT_CARRIER",
     "_fan",
@@ -36,7 +37,6 @@ __all__ = [
     "_letters_for_thread",
     "TRIGGERS",
     "OWN_TRIGGERS",
-    "_MARKET_TASK",
     "_setup",
     "SETUP_TRIGGERS",
     "NEEDS",
@@ -98,6 +98,9 @@ def _task_parties(task: str) -> tuple[str, ...]:
 # A WHEN that is true when any column of its table changed. ensure() fills it in from PRAGMA table_info, so a
 # column added later is covered without a change here, and the trigger is rebuilt because its SQL changed.
 _ANY_COLUMN = "__any_column_changed__"
+# The same but for the row's own `updated_at`: a pull request read again with the same answer moves only that stamp (the
+# next read takes the oldest first, backend/github.py), and no page shows it.
+_NEWS = "__any_column_but_updated_at_changed__"
 
 
 FAN_CAP = 100  # more tasks than this in one change: one `bulk` row, and lists read in full
@@ -401,9 +404,9 @@ TRIGGERS: list[Trigger] = [
         + _needs("task", *("OLD." + p for p in _PARTIES), lists=("OLD.readers",)),
     ),
     ("changes_task_links_insert", "INSERT", "task_links", None, _row("tasks", "link", "NEW.task_id")),
-    # Only a write that changes a column: a rewrite with the same values wakes no stream (a worktree heartbeat did this
-    # every few minutes per closed task).
-    ("changes_task_links_update", "UPDATE", "task_links", _ANY_COLUMN, _row("tasks", "link", "NEW.task_id")),
+    # Only a write that says something new: a rewrite with the same values wakes no stream (a worktree heartbeat did this
+    # every few minutes per closed task), nor does one that only moves the row's time stamp.
+    ("changes_task_links_update", "UPDATE", "task_links", _NEWS, _row("tasks", "link", "NEW.task_id")),
     ("changes_task_links_delete", "DELETE", "task_links", None, _row("tasks", "link", "OLD.task_id")),
     # A relation (parent, related, duplicate, follow-up) changes how both ends show.
     (
@@ -824,8 +827,7 @@ OWN_TRIGGERS: tuple[Trigger, ...] = tuple(TRIGGERS)
 
 # Setup gaps (backend/setup_gaps.py): a write that may open or close one rings `setup` with the area, and a page that
 # shows setup marks reads GET /api/v2/setup/gaps again. Each fires only when the gap can move (the first or the last
-# row of its kind), so building a market of hundreds of entities rings once.
-_MARKET_TASK = "NEW.owner_id='bot:librarian' AND NEW.title LIKE 'Set up the market map%'"
+# row of its kind).
 
 
 def _setup(area: str) -> str:
@@ -833,53 +835,6 @@ def _setup(area: str) -> str:
 
 
 SETUP_TRIGGERS: list[Trigger] = [
-    (
-        "changes_setup_entities_insert",
-        "INSERT",
-        "entities",
-        "NEW.status='active' AND NOT EXISTS (SELECT 1 FROM entities WHERE status='active' AND id<>NEW.id)",
-        _setup("market"),
-    ),
-    (
-        "changes_setup_entities_update",
-        "UPDATE",
-        "entities",
-        "OLD.status IS NOT NEW.status AND 'active' IN (OLD.status, NEW.status)",
-        _setup("market"),
-    ),
-    ("changes_setup_entities_delete", "DELETE", "entities", "OLD.status='active'", _setup("market")),
-    ("changes_setup_market_pages_insert", "INSERT", "market_pages", "NEW.seeded=0", _setup("market")),
-    ("changes_setup_market_pages_update", "UPDATE", "market_pages", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
-    ("changes_setup_market_pages_delete", "DELETE", "market_pages", "OLD.seeded=0", _setup("market")),
-    ("changes_setup_market_docs_insert", "INSERT", "market_docs", "NEW.seeded=0", _setup("market")),
-    ("changes_setup_market_docs_update", "UPDATE", "market_docs", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
-    ("changes_setup_market_docs_delete", "DELETE", "market_docs", "OLD.seeded=0", _setup("market")),
-    (
-        "changes_setup_market_docs_archive",
-        "UPDATE",
-        "docs",
-        "OLD.archived IS NOT NEW.archived AND NEW.id IN (SELECT doc_id FROM market_docs)",
-        _setup("market"),
-    ),
-    ("changes_setup_market_task_insert", "INSERT", "tasks", _MARKET_TASK, _setup("market")),
-    (
-        "changes_setup_market_task_update",
-        "UPDATE",
-        "tasks",
-        "OLD.status IS NOT NEW.status AND " + _MARKET_TASK,
-        _setup("market"),
-    ),
-    ("changes_setup_strategy_insert", "INSERT", "strategy_versions", None, _setup("strategy")),
-    (
-        "changes_setup_strategy_update",
-        "UPDATE",
-        "strategy_versions",
-        "(OLD.summary='') IS NOT (NEW.summary='')",
-        _setup("strategy"),
-    ),
-    ("changes_setup_brand_draft_insert", "INSERT", "brand_drafts", None, _setup("strategy")),
-    ("changes_setup_brand_draft_update", "UPDATE", "brand_drafts", "OLD.body IS NOT NEW.body", _setup("strategy")),
-    ("changes_setup_brand_versions_insert", "INSERT", "brand_versions", None, _setup("strategy")),
     (
         "changes_setup_goals_insert",
         "INSERT",
@@ -913,7 +868,6 @@ SETUP_TRIGGERS: list[Trigger] = [
 # Tables (and `table.column`s) a trigger's body reads besides its own: without them it is skipped,
 # so a write never fails on a table this install does not have.
 NEEDS: dict[str, tuple[str, ...]] = {
-    "changes_setup_market_docs_archive": ("market_docs",),
     "changes_tags_update": ("task_tags",),
     "changes_rule_due_dates_insert": ("rule_due_dates.task_id",),
     "changes_rule_due_dates_update": ("rule_due_dates.task_id",),
@@ -933,7 +887,11 @@ NEEDS: dict[str, tuple[str, ...]] = {
         "conversations.archived_at",
         "conversations.audience",
         "conversations.audience_group_id",
+        "conversations.closed_at",
     ),
+    "changes_threads_bot_status_deferrals_insert": ("conversations.root_id",),
+    "changes_threads_bot_status_deferrals_update": ("conversations.root_id",),
+    "changes_threads_bot_status_notes_update": ("messages", "conversations.root_id"),
     "changes_threads_bot_status_posts": ("message_deliveries", "conversations.root_id"),
     "changes_threads_bot_status_attempts_insert": ("jobs", "messages", "conversations.root_id"),
     "changes_threads_bot_status_attempts_update": ("jobs", "messages", "conversations.root_id"),

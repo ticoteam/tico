@@ -1,7 +1,9 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { api, ApiError, operation, type OperationInput } from '@/api/client';
+import { api, ApiError, operation, saved, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
+  BotDetail,
+  BotFallbackSetting,
   BotToolGuideList,
   BotToolGuideRow,
   BotDreamView,
@@ -15,13 +17,13 @@ import type {
   CloudAgentAdd,
   CloudAgentAdded,
   CloudAgentRequest,
+  ComputerTurnLimit,
   Problem,
   ScreenSession,
   Seat as ChartSeat,
   SeatAgent,
   SeatCanceled,
   SetBotSubscriptionsBody,
-  Place,
   Task,
   TeammateAccessView,
   ToolGuideRow,
@@ -38,7 +40,7 @@ const q = (params: Record<string, string | number>) =>
 const at = (s: string) => encodeURIComponent(s);
 /* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: the roster
    (/api/employees, /api/humans, /api/runs), an agent's memory, settings history, status line, own tool guides, task
-   tab lists, branches and copies, its definition, transitions, compact-at, control, archive, owners and credential;
+   tab lists, branches and copies, its definition, transitions, compact-at, fallback, control, archive, owners and credential;
    the add-agent and access-humans writes, the computers list, performance, restarts and logins; templates, Access and
    a person's Slack threads (no api_v2 mark on their routes). A browser frame is an image, read by fetch. */
 
@@ -383,6 +385,8 @@ export interface Model {
   efforts?: string[];
   default_effort?: string;
   deprecated?: boolean;
+  /** A provider the company turned on runs it, which need not be its maker: OpenRouter runs every pi model. */
+  served?: boolean;
   /** A Codex model's oldest Codex (backend/providers.py MODEL_CATALOG): an older one cannot run it. */
   codex_min_version?: string;
 }
@@ -464,9 +468,15 @@ export interface AccessPerson {
   role: 'owner' | 'admin' | 'member';
   removable?: boolean;
   left?: boolean;
+  create_bots?: boolean;
+  add_people?: boolean;
+  add_people_default?: boolean;
 }
 export interface Access {
   you: 'owner' | 'admin' | 'member';
+  /** Whether this server makes Tico accounts, so a password can be made for a person. */
+  account_password?: boolean;
+  rules?: { members_add_bots_and_keys?: boolean };
   people: AccessPerson[];
 }
 
@@ -485,6 +495,11 @@ export const accessQuery = queryOptions({
 
 /* ---------------------------------------------------------------- computers */
 
+/** Older shared runners keep their original label until someone renames them. */
+export function machineLabel(label: string) {
+  return label.replace(/^Shared cloud machine(?= ?[0-9]*$)/i, 'Tico machine');
+}
+
 export interface Computer {
   id: string;
   label: string;
@@ -497,10 +512,16 @@ export interface Computer {
   platform?: string;
   /** Bot ids. */
   bots?: string[];
+  /** Whether this computer is an auto-managed overflow pool runner. */
+  overflow?: boolean;
   restarting?: unknown;
+  turns_at_once?: number | null;
+  turn_limit?: number;
   screen_available?: boolean;
   /** Who may open its screen from the app: 'off', 'view' or 'control' (backend/screen.py listing). */
   screen?: string;
+  /** Active per-turn isolated virtual displays reported by the runner (backend/screen.py displays). */
+  screen_displays?: Array<{ display: string; bot: string }>;
   performance?: string;
   may_manage?: boolean;
   gateway_fallback?: boolean;
@@ -541,6 +562,18 @@ export const computersQuery = queryOptions({
     ((await api.get<{ computers?: Computer[] }>('/api/v2/operations', { signal })).computers ?? []).filter((c) => !c.revoked_at),
 });
 
+export function setComputerTurnLimit(rid: string, limit: number | null) {
+  return write<ComputerTurnLimit>({
+    key: computersQuery.queryKey,
+    wait: true,
+    optimistic: (rows: Computer[] | undefined) => rows,
+    settle: (rows: Computer[] | undefined, updated) => rows?.map((row) => row.id === rid ? { ...row, ...updated } : row),
+    send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/turns-at-once', {
+      path: { rid }, body: { turns_at_once: limit },
+    }, { idempotencyKey }),
+  });
+}
+
 /** [t, cpu, cpuPeak, mem, memPeak, load, swap, diskFree, activeTurns] every 30 s while performance is on. */
 export type PerfPoint = [number, number, number, number, number, number, number, number, number];
 export interface Performance {
@@ -578,7 +611,7 @@ const PAGES = 50;
 
 type TaskQuery = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
 /** One page of a teammate's tasks: `brief` rows, which carry the fields OwnTask reads. */
-const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api/v2/tasks', { query }, { signal }).then((r) => r as OwnTasks);
+const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api/v2/tasks', { query: { ...query, links: false } }, { signal }).then((r) => r as OwnTasks);
 
 /**
  * Every page of a task list (GET /api/v2/tasks: a page names the next with `next_after`, passed back as `after`), in one
@@ -663,7 +696,7 @@ export const othersQuery = (slug: string) =>
 
 /* ---------------------------------------------------------------- its sidebar */
 
-/** One thing on its sidebar, in its order: a built-in (`updates`, `tasks`, `files`), `page:<file id>` or `card:<id>`. */
+/** One thing on its sidebar, in its order: a built-in (`updates`, `tasks`, `files`, `tools`) or `page:<file id>`. */
 export type SidebarWidget = BotSidebar['widgets'][number];
 
 /** Its sidebar: its widgets in order and its fixed task tabs (GET /api/v2/bots/{bot}/task-tabs). */
@@ -673,22 +706,11 @@ export const taskTabsQuery = (slug: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/task-tabs', { path: { bot: slug } }, { signal }),
   });
 
-/** Every 5 minutes while the page is in sight, and on coming back to it: a sidebar counting tasks reads again. */
-export const TASK_COUNTS_EVERY = 5 * 60_000;
-
-/** Whether its sidebar holds a card that counts a pipeline's tasks (backend/cards.py `tasks_by_stage`). Its page hears
-    only the tasks of this agent and the viewer (live/follow.ts `party`), not another agent's move in that pipeline, so
-    it reads again now and then too. */
-export const countsTasks = (place: Place | undefined) => !!place?.pins?.some((p) => p.card?.template === 'tasks_by_stage');
-
-/** What its pinned pages and cards show the viewer (GET /api/v2/places/bot:<slug>): each pin by its `item`, a card
-    with what it shows this reader. */
+/** The pages pinned to its sidebar that the viewer may read (GET /api/v2/places/bot:<slug>), each pin by its `item`. */
 export const sidebarPinsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'pins', slug] as const,
     queryFn: ({ signal }) => operation('GET /api/v2/places/{place}', { path: { place: `bot:${slug}` } }, { signal }),
-    refetchInterval: (q) => (countsTasks(q.state.data) ? TASK_COUNTS_EVERY : false),
-    refetchOnWindowFocus: (q) => (countsTasks(q.state.data) ? 'always' : false),
   });
 
 /** A read refused (signed out, no Read, gone): what it showed before is shown no more. */
@@ -701,10 +723,10 @@ export const readable = <T>(read: { data?: T; error: unknown }): T | undefined =
 /** Whether a read failed because the reader may not have it (not because it could not be made). */
 export const refused = (error: unknown) => error instanceof ApiError && REFUSED.has(error.status);
 
-/** A pinned page or card, not a built-in. */
-export const isPinned = (id: string) => id.startsWith('page:') || id.startsWith('card:');
+/** A pinned page, not a built-in. */
+export const isPinned = (id: string) => id.startsWith('page:');
 
-/** Whether its sidebar shows any pinned page or card (its pins are read only then). */
+/** Whether its sidebar shows any pinned page (its pins are read only then). */
 export const showsPins = (widgets: SidebarWidget[] | undefined) => !!widgets?.some((w) => !w.hidden && isPinned(w.id));
 
 /* ---------------------------------------------------------------- its files */
@@ -883,12 +905,17 @@ export interface ModelPick {
 }
 
 /** A new model: a transition, applied at once, against the agent's computer generation and revision. */
-export function setAgentModel(slug: string, pick: ModelPick) {
+export async function setAgentModel(slug: string, pick: ModelPick) {
   const row = queryClient.getQueryData(agentsQuery.queryKey)?.find((r) => r.slug === slug);
   const effort = pick.effort ?? '';
-  return write({
-    key: agentsQuery.queryKey,
-    optimistic: patchRows(slug, { model: pick.model, resolved_model: pick.model, reasoning_effort: effort, model_source: 'bot', ...(pick.harness ? { harness: pick.harness } : {}) }),
+  const patch: Partial<AgentRow> = {
+    model: pick.model, resolved_model: pick.model, reasoning_effort: effort, model_source: 'bot',
+    ...(pick.harness ? { harness: pick.harness } : {}),
+  };
+  const detail = agentQuery(slug).queryKey;
+  const result = await write({
+    key: [agentsQuery.queryKey, detail],
+    optimistic: (cur: AgentRow[] | AgentDetail | undefined) => Array.isArray(cur) ? patchRows(slug, patch)(cur) : cur,
     send: (idempotencyKey) =>
       api.post<{ id: string }>(
         `/api/v2/bots/${at(slug)}/transitions`,
@@ -902,6 +929,31 @@ export function setAgentModel(slug: string, pick: ModelPick) {
         },
         { idempotencyKey },
       ),
+  });
+  // The next setting can use the revision from this read as soon as the model picker closes.
+  await queryClient.refetchQueries({ queryKey: detail, exact: true, type: 'active' }, { cancelRefetch: false });
+  return result;
+}
+
+type FallbackSaved = { fallback: BotFallbackSetting | null; revision: number };
+
+export type FallbackPick = Pick<BotFallbackSetting, 'harness' | 'model' | 'compact_at'> & { effort?: string };
+
+export function setAgentFallback(slug: string, fallback: FallbackPick | null, revision: number) {
+  return write<FallbackSaved>({
+    key: [agentQuery(slug).queryKey, agentsQuery.queryKey],
+    wait: true,
+    optimistic: (current: BotDetail | AgentRow[] | undefined) => current,
+    settle: (current: BotDetail | AgentRow[] | undefined, updated) => {
+      if (Array.isArray(current)) {
+        return current.map((row) => row.slug === slug && (row.revision ?? 0) < updated.revision
+          ? { ...row, revision: updated.revision } : row);
+      }
+      return current && (current.revision ?? 0) <= updated.revision ? { ...current, ...updated } : current;
+    },
+    send: (idempotencyKey) => api.post<FallbackSaved>(
+      `/api/v2/bots/${at(slug)}/fallback`, { fallback, expected_revision: revision }, { idempotencyKey },
+    ),
   });
 }
 
@@ -923,13 +975,14 @@ export async function setCompactAt(slug: string, compactAt: number | null) {
   return result;
 }
 
-/** Pause or resume: against the pause state's revision. */
+/** Pause or resume, on the roster (the agent's page) and the pause state a paused card reads. */
 export function controlAgent(slug: string, action: 'pause' | 'resume') {
-  const key = pauseQuery(slug).queryKey;
-  const revision = queryClient.getQueryData(key)?.revision ?? revisionOf(slug);
+  const pause = pauseQuery(slug).queryKey;
+  const state = action === 'pause' ? 'paused' : 'active';
+  const revision = queryClient.getQueryData(pause)?.revision ?? revisionOf(slug);
   return write({
-    key,
-    optimistic: (cur: PauseState | undefined) => (cur ? { ...cur, state: action === 'pause' ? 'paused' : 'active' } : cur),
+    key: [agentsQuery.queryKey, pause],
+    optimistic: (cur: AgentRow[] | PauseState | undefined) => (Array.isArray(cur) ? patchRows(slug, { state })(cur) : cur && { ...cur, state }),
     send: (idempotencyKey) => api.post(`/api/v2/bots/${at(slug)}/control`, { action, expected_revision: revision }, { idempotencyKey }),
   });
 }
@@ -1020,6 +1073,21 @@ export function setPersonRole(person: string, role: 'member' | 'admin') {
   });
 }
 
+export async function setMemberPermission(person: string, field: 'create_bots' | 'add_people', enabled: boolean) {
+  await write({
+    key: accessQuery.queryKey,
+    wait: true,
+    optimistic: (a: Access | null | undefined) => a && {
+      ...a,
+      people: a.people.map((p) => p.id === person ? {
+        ...p, [field]: enabled, ...(field === 'add_people' && { add_people_default: false }),
+      } : p),
+    },
+    send: (idempotencyKey) => api.post(`/api/v2/access/humans/${at(person)}`, { [field]: enabled }, { idempotencyKey }),
+  });
+  void queryClient.invalidateQueries({ queryKey: ['settings', 'access'] });
+}
+
 export async function setPersonTitle(person: string, title: string) {
   const out = await write({
     key: peopleQuery.queryKey,
@@ -1071,8 +1139,16 @@ export function restartComputer(id: string) {
   return write({
     key: computersQuery.queryKey,
     optimistic: (rows: Computer[] | undefined) => rows?.map((c) => (c.id === id ? { ...c, restarting: true } : c)),
-    send: (idempotencyKey) => api.post<{ requested?: boolean; running?: number }>(`/api/v2/computers/${at(id)}/restart`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => api.post<{ requested?: boolean; running?: number }>(`/api/v2/computers/${at(id)}/restart`, { interrupt: true }, { idempotencyKey }),
   });
+}
+
+export async function placeAgent(bot: string, body: { pool: string } | { computer: string }) {
+  const result = await operation('POST /api/v2/bots/{bot}/place', { path: { bot }, body });
+  await Promise.all([agentsQuery.queryKey, agentQuery(bot).queryKey, computersQuery.queryKey, ['settings', 'pools'], ['settings', 'cloud-machines']].map(
+    (queryKey) => queryClient.invalidateQueries({ queryKey }),
+  ));
+  return !!(result && typeof result === 'object' && 'waiting' in result && result.waiting);
 }
 
 /** Onto another computer: a transition, against the agent's computer generation and revision. */
@@ -1118,7 +1194,7 @@ export async function giveTask(actor: string, title: string, message?: string) {
   return write<{ task?: OwnTask }>({
     key: openTasksQuery(actor).queryKey,
     optimistic: (cur: OwnTasks | undefined) => (cur ? { ...cur, tasks: [row, ...cur.tasks] } : cur),
-    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey }),
+    send: async (idempotencyKey) => saved(await operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey })),
   });
 }
 
@@ -1286,8 +1362,11 @@ export async function setProfile(slug: string, profile: ProfileName, dropRules?:
 export type { ScreenSession };
 
 /** The computer's operator or an admin, in person: the server refuses the Assistant and API tokens. */
-export const openScreenSession = (rid: string, control: boolean) =>
-  operation('POST /api/v2/computers/{rid}/screen/sessions', { path: { rid }, body: { control } });
+export const openScreenSession = (rid: string, control: boolean, display?: string | null) =>
+  operation('POST /api/v2/computers/{rid}/screen/sessions', {
+    path: { rid },
+    body: display ? { control, display } : { control },
+  });
 
 /** Who may open the screen: off, view or control. Off closes open sessions; view closes the ones in control. */
 export function setScreenMode(rid: string, mode: 'off' | 'view' | 'control') {

@@ -25,9 +25,10 @@ from fastapi import Request, Response
 from urllib.parse import quote
 from pydantic import Field
 
+from . import mail_values
 from . import mailbox_access as access
 from backend import outbound_email as OE
-from backend import api_routing, area_hooks
+from backend import api_routing, area_hooks, read_cache
 from backend.deps import Injected
 from backend import rule_links
 from backend import task_asks
@@ -43,7 +44,7 @@ DEFAULTS = {
     "daily_cap": 50,
     "mailbox_daily_cap": 200,
     "company_daily_cap": 1000,
-    "max_outside_recipients": 1,
+    "max_outside_recipients": 10,
     "pacing_seconds": 10,
     "undo_seconds": 120,
     "ask_new_address": True,
@@ -58,19 +59,9 @@ DEFAULTS = {
     "who_can_ok": "bot_managers",
     "approvers": [],
 }
-MODES = {"on_their_own": 0, "ask_first": 1, "never": 2}
-# A child layer may turn an ask on, never off; lower a cap, never raise it; add to a list, never remove from it.
-ASKS = (
-    "ask_new_address",
-    "ask_attachments",
-    "ask_many_recipients",
-    "ask_outside_cc",
-    "ask_legal_money",
-    "ask_lint",
-    "second_review",
-)
-CAPS = ("daily_cap", "mailbox_daily_cap", "company_daily_cap", "max_outside_recipients")
+MODES = ("on_their_own", "ask_first", "never")
 LISTS = ("blocked_recipients", "owner_handles")
+CAP_SCOPES = {"company_daily_cap": ("company",), "mailbox_daily_cap": ("company", "inbox")}
 ACTIVE = ("waiting_approval", "pending", "dispatching")
 LIST_BYTES = 128 * 1024
 LOG = logging.getLogger("tico.email_sending")
@@ -101,16 +92,12 @@ NO_REASON = (
     "again to review it again. Queued as it is, it waits for a person's OK."
 )
 UNANSWERED = {
-    "incomplete_content": "The second reviewer could not read the whole email (a part that is not plain text or HTML, "
-    "or over 16,000 characters), so it gave no verdict. Queued as it is, it waits for a person's OK.",
+    "incomplete_content": "The second reviewer could not read the whole email because it contains unsupported "
+    "content or exceeds the review size limit. Queued as it is, it waits for a person's OK.",
     "unavailable": "The second reviewer did not answer (the decision model is off, at its spend cap or did not reply), "
     "so it gave no verdict. Draft it again with the same words to review it again; queued as it is, it waits for a "
     "person's OK.",
 }
-# A sentence of the email's own (not a quoted line) that says something is attached or enclosed.
-SAYS_ATTACHED = re.compile(r"\b(?:attached|attaching|attachments?|enclosed|enclosing|enclosures?)\b", re.I)
-NOT_ATTACHED = re.compile(r"\b(?:not|no|without|never)\s+(?:\w+\s+){0,2}(?:attached|attachments?|enclosed)\b", re.I)
-QUOTE_START = re.compile(r"^\s*(?:On .{0,300}wrote:|-{2,} ?Original Message ?-{2,}|From: .+)\s*$", re.I | re.M)
 THREAD_CHARS = 6000
 INSTRUCTION_CHARS = 2000
 
@@ -182,58 +169,27 @@ def saved(c, scope):
 
 
 def effective(c, mailbox="", bot="", read=None):
-    """Company Ask first is a default. Never and company safeguards are ceilings on every override. `read`: how a
-    layer's saved settings are read (`saved`), memoized by a caller that resolves many."""
+    """Resolve scoped overrides, keeping Never and the caps for shared send counts at their own scope."""
     read = read or (lambda scope: saved(c, scope))
     layers = [("company", read("company"))]
     if mailbox:
         layers.append(("inbox", read("inbox:" + mailbox)))
     if bot:
         layers.append(("bot", read("bot:" + bot)))
-    out, sources, never = dict(DEFAULTS), {key: "company" for key in DEFAULTS}, None
-    recipient_rules, approval_rules = [], []
+    out, sources = dict(DEFAULTS), dict.fromkeys(DEFAULTS, "company")
     for label, settings in layers:
-        if settings.get("mode") == "never":
-            never = never or label
-        for key in DEFAULTS:
-            if key not in settings:
+        for key in DEFAULTS.keys() & settings.keys():
+            if key == "mode" and out["mode"] == "never":
                 continue
-            value, source = settings[key], label
-            if key in LISTS:
-                value = sorted(set(out[key]) | set(value)) if label != "company" else sorted(set(value))
-                source = label if set(value) - set(out[key]) or label == "company" else sources[key]
-            elif label != "company":
-                if key in ASKS and out[key]:
-                    value, source = True, sources[key]
-                elif key in CAPS and out[key] <= value:
-                    value, source = out[key], sources[key]
-                elif key in ("pacing_seconds", "undo_seconds") and out[key] >= value:
-                    value, source = out[key], sources[key]
-                elif key == "what" and out[key] == "replies_only":
-                    value, source = out[key], sources[key]
-                elif key in ("to", "who_can_ok", "approvers"):
-                    continue  # These permissions intersect below; a child never replaces its parent's restriction.
-            out[key], sources[key] = value, source
-        recipient = settings.get("to", DEFAULTS["to"] if label == "company" else "anyone")
-        if recipient != "anyone":
-            recipient_rules.append({"value": recipient, "source": label})
-        if "who_can_ok" in settings or label == "company":
-            approval_rules.append(
-                {
-                    "value": settings.get("who_can_ok", DEFAULTS["who_can_ok"]),
-                    "approvers": settings.get("approvers", []),
-                    "source": label,
-                }
-            )
-    if never:
-        out["mode"], sources["mode"] = "never", never
-    if recipient_rules:
-        out["to"], sources["to"] = recipient_rules[0]["value"], recipient_rules[0]["source"]
-    # The visible rule names the company's ceiling; all additional rules must also be satisfied.
-    out["who_can_ok"], out["approvers"] = approval_rules[0]["value"], approval_rules[0]["approvers"]
-    out["recipient_rules"], out["approval_rules"] = recipient_rules, approval_rules
+            if key in CAP_SCOPES and label not in CAP_SCOPES[key]:
+                continue
+            out[key], sources[key] = settings[key], label
     out["sources"] = sources
     out["company_restrictions_set"] = bool(layers[0][1])
+    out["recipient_rules"] = [] if out["to"] == "anyone" else [{"value": out["to"], "source": sources["to"]}]
+    out["approval_rules"] = [
+        {"value": out["who_can_ok"], "approvers": out["approvers"], "source": sources["who_can_ok"]}
+    ]
     return out
 
 
@@ -272,9 +228,13 @@ def listed(values, address):
     )
 
 
-def update_policy(c, who, scope, body):
+def update_policy(c, who, scope, body, setup=""):
+    """Write one scope's rules. `setup` is the mail setup being applied, when one writes them (mail_setup)."""
     values = body.model_dump(exclude_none=True)
     inherit = values.pop("inherit")
+    for key in values.keys() & CAP_SCOPES.keys():
+        if scope.partition(":")[0] not in CAP_SCOPES[key]:
+            raise Problem("policy", "Set " + key + " at its company or inbox scope", 422)
     for key, allowed in (
         ("mode", MODES),
         ("what", ("replies_only", "replies_and_new")),
@@ -288,6 +248,8 @@ def update_policy(c, who, scope, body):
             values[key] = entries(values[key])
     if any(not access._Facts(c).person(pid) for pid in values.get("approvers", [])):
         raise Problem("policy", "Approvers must be people on the team", 422)
+    kind, _, ref = scope.partition(":")
+    before = saved(c, scope)
     if inherit:
         c.execute("DELETE FROM email_sending_policies WHERE scope=?", (scope,))
     else:
@@ -300,6 +262,11 @@ def update_policy(c, who, scope, body):
             "settings=excluded.settings,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
             (scope, dump({**current, **values}), H.now(), who.actor),
         )
+    if kind == "bot":
+        after = saved(c, scope)
+        event = mail_values.APPLIED if setup else mail_values.CHANGED
+        for key in values if setup else DEFAULTS:
+            mail_values.record(c, who.actor, ref, key, before.get(key), after.get(key), setup=setup, event=event)
     H.event(c, who.actor, "email.policy", scope, {"fields": sorted(values), "inherit": inherit})
 
 
@@ -314,21 +281,18 @@ def can_ok(c, auth, actor, mailbox, bot, policy):
     except Problem:
         return False
 
-    def permits(rule):
-        if rule["value"] == "named_people":
-            return H.actor_id(actor) in rule["approvers"]
-        if rule["value"] == "bot_managers" and bot:
-            return auth.bot_manager(c, who, bot)
-        try:
-            row = access._row(c, mailbox)
-            if row:
-                access._manager(c, who, row, "approve sends")
-                return True
-            return who.email.lower() == mailbox and access.may(c, who, mailbox)["send"]
-        except Problem:
-            return False
-
-    return all(permits(rule) for rule in policy["approval_rules"])
+    if policy["who_can_ok"] == "named_people":
+        return H.actor_id(actor) in policy["approvers"]
+    if policy["who_can_ok"] == "bot_managers" and bot:
+        return auth.bot_manager(c, who, bot)
+    try:
+        row = access._row(c, mailbox)
+        if row:
+            access._manager(c, who, row, "approve sends")
+            return True
+        return who.email.lower() == mailbox and access.may(c, who, mailbox)["send"]
+    except Problem:
+        return False
 
 
 def approver(c, auth, row, policy):
@@ -382,6 +346,7 @@ def seen(c, actor, row):
     )
 
 
+REPLY_DUPLICATE_MINUTES = 10
 REFERENCES_READ = 5  # the newest Message-IDs of a reply's References that are looked up in Gmail
 
 
@@ -429,7 +394,7 @@ def warm(c, row):
     known), so the decision inside the write finds it cached and holds the write lock for no Gmail call."""
     _original(c, row)
     policy = effective(c, row["mailbox"], row["bot"])
-    if policy["ask_new_address"] or any(rule["value"] == "known_addresses" for rule in policy["recipient_rules"]):
+    if policy["ask_new_address"] or policy["to"] == "known_addresses":
         for address in json.loads(row["recipients"]):
             if not known(c, row["mailbox"], address):
                 break  # the decision stops at the first unknown address too
@@ -509,8 +474,6 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         and original["from_addr"].lower() != row["mailbox"]
     )
     legality = checks.get("legal_or_money")
-    if not isinstance(legality, bool):
-        reasons.append("legal_or_money_or_unclassified")
     if policy["mode"] == "ask_first":
         reasons.append("ask_first")
     if policy["what"] == "replies_only" and not is_reply and not (row["reply_to_id"] and unchecked):
@@ -525,7 +488,9 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         reasons.append("outside_recipients")
     if policy["ask_outside_cc"] and set(checks.get("copied") or ()) & set(outside):
         reasons.append("outside_cc")
-    if policy["ask_legal_money"] and legality is True:
+    if row["via"] == "finance" and checks.get("status") == "finance_preview_required":
+        reasons.append("finance_preview_required")
+    if policy["ask_legal_money"] and legality is not False:
         reasons.append("legal_or_money_or_unclassified")
     if own_writing(row) and policy["ask_lint"] and checks.get("lint"):
         reasons.append("lint")
@@ -533,11 +498,9 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         reasons.append("second_review")
     if checks.get("ok_again"):
         reasons.append("revised_after_ok")
-    if any(rule["value"] == "known_addresses" for rule in policy["recipient_rules"]) and any(
-        not known_to(a) for a in recipients
-    ):
+    if policy["to"] == "known_addresses" and any(not known_to(a) for a in recipients):
         blocked.append("known_addresses_only")
-    if any(rule["value"] == "internal" for rule in policy["recipient_rules"]) and outside:
+    if policy["to"] == "internal" and outside:
         blocked.append("internal_only")
     if row["automation_action_id"]:
         found = c.execute(
@@ -569,21 +532,12 @@ def decision(c, auth, row, *, dispatch=False, wait_for_gmail=False):
         blocked.append("bounce_suppression")
     if original:
         headers = original.get("send_facts") or {}
-        auto = str(headers.get("auto-submitted") or "").lower()
-        sender = original["from_addr"].lower()
-        # Header facts come from Gmail; the sender check also catches a bounce without them.
-        if (
-            (auto and auto != "no")
-            or sender.startswith(("mailer-daemon@", "postmaster@"))
-            or str(headers.get("precedence") or "").lower() in ("bulk", "list", "junk")
-        ):
+        auto = str(headers.get("auto-submitted") or "").strip().lower()
+        precedence = str(headers.get("precedence") or "").strip().lower()
+        if original["from_addr"].lower().startswith(("mailer-daemon@", "postmaster@")):
             blocked.append("reply_loop")
-        if c.execute(
-            "SELECT 1 FROM outbound_email WHERE mailbox=? AND reply_to_id=? AND id<>? "
-            "AND queue_state IN ('queued','attempting','done','unknown') LIMIT 1",
-            (row["mailbox"], row["reply_to_id"], row["id"]),
-        ).fetchone():
-            blocked.append("already_replied")
+        elif (auto and auto != "no") or precedence in ("bulk", "list", "junk"):
+            reasons.append("reply_loop")
     lifted = approved(c, auth, row, policy)
     if unchecked and not blocked:
         return {
@@ -672,42 +626,47 @@ SHOWN_ENDED_HOURS = 24  # a send that ended is shown this long
 ENDED_REACH_DAYS = 7  # how far back an ended send's own window (`send_after`) may have opened and still be shown
 
 
-def for_tasks(c, ids):
-    """{task id: the newest of its sends still open or ended in the last SHOWN_ENDED_HOURS, as TASK_FIELDS}, for the
-    tasks among `ids` that a send belongs to (`task_id`) or whose OK it sits on (`approval_task_id`). Read by state and
-    window (the outbound_email_dispatch index), so a page of tasks reads only the sends that may be shown, however many
-    the company has sent."""
-    ids = list(dict.fromkeys(i for i in ids if i))
-    if not ids:
-        return {}
+def _active_sends(c):
+    """{task id: the newest send it may show}, by the task a send belongs to and the one its OK sits on: every send
+    still open or ended in the last SHOWN_ENDED_HOURS. Read by state and window (the outbound_email_dispatch index), so
+    it is about a day's sends, however many the company has sent."""
     now = H.now()
-    marks = ",".join("?" * len(ids))
-    mine = f"(task_id IN ({marks}) OR approval_task_id IN ({marks}))"
     fields = ",".join(TASK_FIELDS)
     # An open send's matter dates come in the same read (DATES_SQL): its not before, on its own case's row.
     rows = c.execute(
         f"SELECT task_id,approval_task_id,{fields},created_at,s.rowid AS n,{DATES_SQL} AS dates,mailbox,bot "
         "FROM outbound_email s "
-        f"WHERE queue_state IN ({','.join('?' * len(OPEN_STATES))}) AND {mine} "
+        f"WHERE queue_state IN ({','.join('?' * len(OPEN_STATES))}) "
         f"UNION ALL SELECT task_id,approval_task_id,{fields},created_at,rowid AS n,NULL,mailbox,bot FROM outbound_email "
-        f"WHERE queue_state IN ({','.join('?' * len(ENDED_STATES))}) AND send_after>=? AND finished_at>=? AND {mine}",
+        f"WHERE queue_state IN ({','.join('?' * len(ENDED_STATES))}) AND send_after>=? AND finished_at>=?",
         (
             *(OE.STATES.get(state, state) for state in OPEN_STATES),
-            *ids,
-            *ids,
             *(OE.STATES.get(state, state) for state in ENDED_STATES),
             H.shift(now, days=-ENDED_REACH_DAYS),
             H.shift(now, hours=-SHOWN_ENDED_HOURS),
-            *ids,
-            *ids,
         ),
-    ).fetchall()
-    wanted, newest = set(ids), {}
+    )
+    newest = {}
     for row in rows:
-        for task in {row["task_id"], row["approval_task_id"]} & wanted:
+        for task in {row["task_id"], row["approval_task_id"]} - {None}:
             held = newest.get(task)
             if held is None or (row["created_at"], row["n"]) > (held["created_at"], held["n"]):
                 newest[task] = row
+    return newest
+
+
+def for_tasks(c, ids):
+    """{task id: the newest of its sends still open or ended in the last SHOWN_ENDED_HOURS, as TASK_FIELDS}, for the
+    tasks among `ids` that a send belongs to (`task_id`) or whose OK it sits on (`approval_task_id`). The sends are read
+    once a snapshot (`_active_sends`): a list, and each stream of a round, asks for its own tasks."""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    if not ids:
+        return {}
+    active = read_cache.value(c, ("email_sends_active",), lambda: _active_sends(c), shared=True)
+    newest = {task: active[task] for task in ids if task in active}
+    if not newest:
+        return {}
+    now = H.now()
     out, layers, policies = {}, {}, {}
 
     def read(scope):
@@ -828,7 +787,7 @@ def shown_to(c, who, row):
     """The whole frozen email was put in front of `who`. Only a person's own session counts as having seen it
     (task_asks.own_click): that showing is recorded, and the OK they give is bound to it. Returns the hash their OK
     sends back, or None when the send has no OK to give."""
-    own = task_asks.own_click(who)
+    own = task_asks.own_click(who, c)
     if own:
         c.execute(
             "INSERT INTO email_send_previews VALUES(?,?,?,?) ON CONFLICT(send_id,actor) DO UPDATE SET "
@@ -905,6 +864,54 @@ def existing(c, auth, actor, body, operation_key="", request=None, draft_verifie
     }
 
 
+def reuses_send(row):
+    """Same-content retries reuse active or uncertain sends. A delivered reply can be repeated after ten minutes."""
+    if not row:
+        return False
+    if row["state"] == "sent" and row["reply_to_id"]:
+        delivered = row["finished_at"] or row["provider_attempted_at"] or row["created_at"]
+        return delivered > H.shift(H.now(), minutes=-REPLY_DUPLICATE_MINUTES)
+    return row["state"] in (*ACTIVE, "sent", "unknown")
+
+
+def reply_copy_exists(c, row, parts_hash, *, enqueue=False):
+    """Match MIME parts and recipients within a thread, independently of the frozen approval proof."""
+    if not row["thread_id"]:
+        return False
+    # At dispatch, a copy already in the queue when its twin went out cannot age into a fresh intent.
+    cutoff = H.shift(row["created_at"], minutes=-REPLY_DUPLICATE_MINUTES)
+    # Older rows lack the MIME parts hash. Their retained body hash and attachment list supply a fallback.
+    return bool(
+        c.execute(
+            "SELECT 1 FROM outbound_email "
+            "WHERE mailbox=? AND thread_id=? AND recipients=? AND id<>? "
+            "AND (json_extract(classification,'$.reply_parts_sha256')=? "
+            "OR ((? IS NULL OR json_extract(classification,'$.reply_parts_sha256') IS NULL) "
+            "AND body_sha256=? AND attachments=?)) "
+            "AND (queue_state='unknown' "
+            "OR (queue_state='done' AND coalesce(finished_at,provider_attempted_at,created_at)>?) "
+            "OR (queue_state='attempting' AND (? OR provider_attempted_at IS NOT NULL)) "
+            "OR (? AND queue_state IN ('queued','waiting_approval') "
+            "AND (?='' OR coalesce(draft_id,'')<>?))) LIMIT 1",
+            (
+                row["mailbox"],
+                row["thread_id"],
+                row["recipients"],
+                row["id"],
+                parts_hash,
+                parts_hash,
+                row["body_sha256"],
+                row["attachments"],
+                cutoff,
+                enqueue,
+                enqueue,
+                row["draft_id"] or "",
+                row["draft_id"] or "",
+            ),
+        ).fetchone()
+    )
+
+
 def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verified=True, snap=None):
     """Read only, before the rule check: whether `enqueue` will queue nothing new for this email (`existing`: a send it
     has, by its receipt, its draft or its key, another sender's included, which it refuses), or refuse it outright (a
@@ -913,8 +920,7 @@ def duplicate(c, auth, actor, body, operation_key="", request=None, draft_verifi
         found = existing(c, auth, actor, body, operation_key, request, draft_verified, snap)
     except Problem:
         return True
-    old = found["old"]
-    return bool(found["prior"] or found["same_draft"] or (old and old["state"] in (*ACTIVE, "sent", "unknown")))
+    return bool(found["prior"] or found["same_draft"] or reuses_send(found["old"]))
 
 
 def enqueue(
@@ -963,12 +969,27 @@ def enqueue(
         return public(drafts[0])
     # Whether a version it replaces had an OK asked for it: the new one needs its own, whatever the edit took out.
     ok_again = any(r["approval_id"] or json.loads(r["classification"]).get("ok_again") for r in drafts)
-    if old and old["state"] in (*ACTIVE, "sent", "unknown"):
+    if old and reuses_send(old):
         if old["actor"] != actor:
             raise Problem("duplicate", "This email is already queued or sent", 409)
         if operation_key:
             remember(c, actor, operation_key, old["id"], asked)
         return public(old)
+    now, ident = H.now(), H.new_id()
+    reply = {
+        "id": ident,
+        "mailbox": mailbox,
+        "thread_id": thread_id,
+        "reply_to_id": reply_id,
+        "recipients": dump(snap["recipients"]),
+        "attachments": dump(snap["attachments"]),
+        "body_sha256": snap["body_sha256"],
+        "draft_id": draft_id,
+        "created_at": now,
+    }
+    parts_hash = snap["reply_parts_sha256"] if reply_id else None
+    if reply_copy_exists(c, reply, parts_hash, enqueue=True):
+        raise Problem("duplicate", "An identical reply is already queued or was recently sent", 409)
     if old:
         OE.update(c, old["id"], idempotency_key="retired:" + old["id"])
     if (
@@ -988,6 +1009,8 @@ def enqueue(
         raise Problem("queue_full", "The email queue content limit is reached", 429)
     groups = snap["recipient_headers"]
     checks = {**classification, "copied": sorted(set(groups["cc"]) | set(groups["bcc"]))}
+    if parts_hash:
+        checks["reply_parts_sha256"] = parts_hash
     if ok_again:
         # It replaces a version an OK was asked for: the new one needs its own, whatever the edit took out.
         checks["ok_again"] = True
@@ -1001,10 +1024,15 @@ def enqueue(
             raw = with_warning(raw, gate["warning_line"])
             checks["source_sha256"] = snap["content_sha256"]
             snap = snapshot(raw, mailbox)
-    now, ident = H.now(), H.new_id()
+            reply.update(
+                recipients=dump(snap["recipients"]),
+                attachments=dump(snap["attachments"]),
+                body_sha256=snap["body_sha256"],
+            )
+    now = H.now()
     row = {
-        "id": ident,
-        "mailbox": mailbox,
+        **reply,
+        "created_at": now,
         "actor": actor,
         "bot": bot,
         "via": "automation:" + body.automation_action_id
@@ -1017,15 +1045,8 @@ def enqueue(
         "content_sha256": snap["content_sha256"],
         "idempotency_key": key,
         "operation_key": operation_key,
-        "recipients": dump(snap["recipients"]),
-        "attachments": dump(snap["attachments"]),
         "subject": snap["subject"],
-        "body_sha256": snap["body_sha256"],
         "raw": raw,
-        # Stored only when Gmail read the draft or Tico named it: what a revision is found by (`revised`).
-        "draft_id": draft_id,
-        "thread_id": thread_id,
-        "reply_to_id": reply_id,
         # An OK is asked for this snapshot once it is written (`request_approval`): nothing named in the request is
         # one. `body.approval_id` is only ever a person's message the second reviewer reads (`review_context`).
         "approval_id": "",
@@ -1034,7 +1055,6 @@ def enqueue(
         "classification": dump(checks),
         "decision": "{}",
         "state": "pending",
-        "created_at": now,
         "send_after": H.shift(now, seconds=effective(c, mailbox, bot)["undo_seconds"]),
         "detail": "",
     }
@@ -1256,34 +1276,11 @@ def turn_task(c, who):
     return H.message_task_id(message, H.conversation(c, message["conversation_id"])) if message else None
 
 
-def lint_findings(c, actor, mailbox, snap, reply_id):
-    """The deterministic lint (backend/modules/channels/mail/mail_lib/lint.py) on an email's frozen copy: {errors, warnings}, each finding
-    {id, severity, message, fix}. A bot's signature is checked against its own name."""
+def lint_findings(snap):
+    """The deterministic lint on an email's frozen copy."""
     from .mail_lib import lint
 
-    bot = (H.bot(c, H.actor_id(actor)) or {}) if str(actor).startswith("bot:") else {}
-    groups = snap["recipient_headers"]
-    domains = tuple(str(d) for d in access.company_domains(c)) or (str(mailbox).rpartition("@")[2],)
-    found = lint.run(
-        snap["body"],
-        snap["subject"],
-        groups["to"],
-        [*groups["cc"], *groups["bcc"]],
-        slug=bot.get("slug", ""),
-        reply_to=reply_id,
-        is_reply=bool(reply_id),
-        internal_domains=domains,
-    )
-    keep = ("id", "severity", "message", "fix")
-    return {
-        "errors": [{k: item.get(k, "") for k in keep} for item in found["errors"]],
-        "warnings": [{k: item.get(k, "") for k in keep} for item in found["warnings"]],
-    }
-
-
-def lint_errors(c, actor, mailbox, snap, reply_id):
-    """The deterministic lint's error ids on a bot's own email, read on the frozen copy."""
-    return sorted({item["id"] for item in lint_findings(c, actor, mailbox, snap, reply_id)["errors"]})
+    return lint.run(snap["body"], snap["subject"])
 
 
 def review_context(c, auth, actor, body, mailbox, snap):
@@ -1313,27 +1310,8 @@ def review_context(c, auth, actor, body, mailbox, snap):
     return {"thread": thread, "approver_instruction": instruction}
 
 
-def says_attached_without_files(snap):
-    """The email's own words say files are attached or enclosed, and it carries none. Quoted lines (`>`) and an earlier
-    message quoted below the reply are not its own words."""
-    if snap["attachments"]:
-        return False
-    text = str(snap.get("body") or "")
-    found = QUOTE_START.search(text)
-    own = text[: found.start()] if found else text
-    return any(
-        SAYS_ATTACHED.search(line) and not NOT_ATTACHED.search(line)
-        for line in own.splitlines()
-        if not line.lstrip().startswith(">")
-    )
-
-
-def reviewed(found, snap, why=None):
-    """The second reviewer's verdict with the words that go with it: `review_reason` is empty on a send and a sentence
-    on anything else. An email that says files are attached and has none is stopped for exactly that, whatever the
-    model answered; a stop without one of `STOPPED` and a review that gave no verdict say so, and what to do."""
-    if says_attached_without_files(snap):
-        return {**found, "review": False, "review_reason": STOPPED["missing_file"]}
+def reviewed(found, why=None):
+    """Attach the reason for a stop or a review that gave no verdict."""
     if found["review"] is True:
         return {**found, "review_reason": ""}
     if found["review"] is False:
@@ -1344,17 +1322,17 @@ def reviewed(found, snap, why=None):
 def classify(app, store, snap, review=None):
     """One decision-model call: whether the email concerns legal or money matters and, for a bot's own email
     (`review`, its thread and approver's instruction), the second reviewer's verdict and its reason (`reviewed`).
-    Unknown asks a person: this is triage, not a defense against malicious mail."""
+    The sending policy decides which unanswered questions require a person."""
     from backend.judge import audit_detail, server_engine
-    from clients.judge import JudgeError
+    from clients.judge import JudgeError, fits
 
     def done(found, why=None):
-        return found if review is None else reviewed(found, snap, why)
+        return found if review is None else reviewed(found, why)
 
     with store.read() as c:
         engine = server_engine(store, c, app.state.judge)
     visible = snap["visible_bodies"]
-    if not snap["classification_complete"] or not visible or sum(len(part["text"]) for part in visible) > 16000:
+    if not snap["classification_complete"] or not visible or sum(len(part["text"]) for part in visible) > 64_000:
         return done({"legal_or_money": None, "review": None, "status": "incomplete_content"})
     if engine is None:
         return done({"legal_or_money": None, "review": None, "status": "unavailable"})
@@ -1385,6 +1363,8 @@ def classify(app, store, snap, review=None):
             attachments=[f["name"] for f in snap["attachments"]] or "(no files attached)",
             **({"approver_instruction": review["approver_instruction"]} if review["approver_instruction"] else {}),
         )
+    if not fits(state, questions):
+        return done({"legal_or_money": None, "review": None, "status": "incomplete_content"})
     try:
         result = engine(state, questions, "email.sending")
         answers = result.get("answers") or {}
@@ -1474,10 +1454,17 @@ def _lease(c, auth, mailbox, runner_id, *, permit=False, lease=True):
             continue
         OE.update(c, row["id"], checked_at=now)
         found = decision(c, auth, row)
+        parts_hash = json.loads(row["classification"]).get("reply_parts_sha256")
+        if reply_copy_exists(c, row, parts_hash):
+            found.update(outcome="blocked", reasons=["duplicate_reply", *found["reasons"]])
         rid = row["approval_id"]
         bound = task_asks.grant(c, rid) if rid else None
         bound = bound if bound and bound["subject"] == SUBJECT + row["id"] else None
         standing = task_asks.standing(c, rid) if bound else None
+        if row["queue_state"] == "waiting_approval" and standing in (None, task_asks.WAITING) and kept_by_setup(c, row):
+            # It was waiting for its OK when an owner-confirmed setup changed the bot's rules (mail_setup): the setup
+            # never decides it. It waits, its OK open, until a person answers; dispatch checks the rules then.
+            continue
         if bound and standing == task_asks.SENT_BACK and not bound["filed"]:
             # Sent back on its case: this version never goes. It waits for the next version of its draft, whose new
             # ask replaces this one once it is written (task_asks.ask_ok), so the case never moves on in between;
@@ -1536,6 +1523,11 @@ def _lease(c, auth, mailbox, runner_id, *, permit=False, lease=True):
         moved(c, row["id"])
         return leased
     return None
+
+
+def kept_by_setup(c, row):
+    """Whether a send was waiting for its OK when an owner-confirmed setup was applied or revoked (mail_setup)."""
+    return bool(c.execute("SELECT 1 FROM mail_setup_kept_sends WHERE send_id=? LIMIT 1", (row["id"],)).fetchone())
 
 
 def _asked_of(c, rid):
@@ -1698,7 +1690,7 @@ def drain(store, auth, limit=20, budget=None):
                 try:
                     token = google_tokens.token(c, mailbox, "gmail", write=True)
                 except Problem as problem:
-                    # A failing key or a grant Google refused: the email waits; Tools > Settings > Email says why.
+                    # A failing key or a grant Google refused: the email waits; Library > Apps > More > Email settings says why.
                     # A grant that can only read, or no credential at all, can never send it: it fails.
                     gone = problem.code == "not_connected" and not google_tokens.covered(c, mailbox)
                     refused = problem if problem.code == "read_only" or gone else None
@@ -1910,7 +1902,7 @@ def _company(auth, who, *, write=False):
 
         require_person(who)
     if not auth.bot_admin(who):
-        raise Problem("forbidden", "Only an admin manages company sending policy", 403)
+        raise Problem("forbidden", "Only a company admin manages email sending policy", 403)
 
 
 def _bot_ref(auth, c, who, bot, *, write=False):
@@ -2000,7 +1992,7 @@ def read_inbox(request: Request, mailbox: str, deps: Injected):
     **api_v2(
         "Email sending",
         "setInboxSendingPolicy",
-        "Set inbox policy (its person or a shared inbox admin)",
+        "Set inbox policy (a company admin who manages the inbox)",
         "EmailSendingPolicy",
     ),
 )
@@ -2008,6 +2000,7 @@ def write_inbox(request: Request, mailbox: str, body: PolicyUpdate, deps: Inject
     mutate = deps.mutate
 
     def work(c):
+        _company(deps.auth, request.state.identity, write=True)
         address = _inbox(c, mailbox, request.state.identity, manage=True)
         update_policy(c, request.state.identity, "inbox:" + address, body)
         return policy_view(c, address)
@@ -2039,7 +2032,7 @@ def read_bot(request: Request, bot: str, deps: Injected, mailbox: str = ""):
     **api_v2(
         "Email sending",
         "setBotEmailSendingPolicy",
-        "Set bot override (a person who manages it)",
+        "Set bot override (a company admin who manages the bot)",
         "EmailSendingPolicy",
     ),
 )
@@ -2048,6 +2041,7 @@ def write_bot(request: Request, bot: str, body: PolicyUpdate, deps: Injected):
     mutate = deps.mutate
 
     def work(c):
+        _company(auth, request.state.identity, write=True)
         ref = _bot_ref(auth, c, request.state.identity, bot, write=True)
         update_policy(c, request.state.identity, "bot:" + ref, body)
         return policy_view(c, bot=ref)
@@ -2176,11 +2170,7 @@ def queue(request: Request, body: Enqueue, deps: Injected):
         # A bot's own email (not one Tico composed for an automation or the calendar) is linted and reviewed.
         writing = actor.startswith("bot:") and not body.automation_action_id and not body.calendar_action_id
         review = review_context(c, auth, actor, body, mailbox, snap) if writing else None
-        lint = (
-            lint_errors(c, actor, mailbox, snap, resolve_reply(c, mailbox, snap, body.reply_to_id, body.thread_id)[0])
-            if writing
-            else []
-        )
+        lint = [item["id"] for item in lint_findings(snap)["errors"]] if writing else []
     classification = {**classify(request.app, store, snap, review), "lint": lint}
     # Every bot's writing, the Assistant's for its person included, meets the org rules (`rule_gate` answers None
     # for a person's own mail); Tico's own automation and calendar email does not.
@@ -2276,6 +2266,36 @@ def _preview_row(auth, c, request, sid):
     return row
 
 
+def _detail_fields(c, auth, who, row):
+    held = not_before(c, row["task_id"]) if row["state"] in OPEN_STATES and _reads(auth, c, who, row["task_id"]) else ""
+    # Its undo deadline: set once it may go, else what an OK now would set.
+    undo = effective(c, row["mailbox"], row["bot"])["undo_seconds"]
+    due = row["send_after"] if row["state"] != "waiting_approval" else H.shift(H.now(), seconds=undo)
+    return (
+        with_archived(c, auth, who, row, public(row)),
+        # The later day a send still to go is held for (its matter's not before past its undo deadline), or null.
+        in_company_zone(held) if held > max(due, H.now()) else None,
+    )
+
+
+def _detail_response(send, not_before_value, snap, shown):
+    # Who each address is to, as its frozen headers say (the stored `recipients` is all of them in one list);
+    # empty once the frozen copy is gone, as `body` is.
+    groups = (snap or {}).get("recipient_headers") or {}
+    return {
+        "send": send,
+        "not_before": not_before_value,
+        "body": (snap or {}).get("body", ""),
+        "bodies": (snap or {}).get("visible_bodies", []),
+        "preview_complete": bool(snap),
+        "to": groups.get("to", []),
+        "cc": groups.get("cc", []),
+        "bcc": groups.get("bcc", []),
+        # What the OK button sends back: POST /api/v2/tasks/{task}/asks/{approval_id}/ok {"shown_hash"}.
+        "shown_hash": shown,
+    }
+
+
 @router.get(
     "/api/v2/email/sends/{sid}",
     **api_v2(
@@ -2290,35 +2310,37 @@ def send_detail(request: Request, sid: str, response: Response, deps: Injected):
     auth: Any = deps.auth
     response.headers["Cache-Control"] = "no-store"
     who = request.state.identity
+    # Read first and parse MIME outside the write lock; only record a durable preview when this person's own click on a
+    # waiting send is not yet recorded.
+    with store.read_transaction() as c:
+        row = _preview_row(auth, c, request, sid)
+        raw, mailbox = row["raw"], row["mailbox"]
+        bound = task_asks.grant(c, row["approval_id"]) if row["approval_id"] else None
+        bound_ok = bool(bound and bound["subject"] == SUBJECT + row["id"])
+        digest = task_asks.content_hash(content(row)) if bound_ok else None
+        own = bool(raw) and row["state"] == "waiting_approval" and task_asks.own_click(who, c)
+        needs_write = own and (
+            not seen(c, who.actor, row)
+            or (
+                bound_ok
+                and task_asks.is_human(who.actor)
+                and not c.execute(
+                    "SELECT 1 FROM ok_shown WHERE requirement_id=? AND person_id=? AND content_hash=?",
+                    (row["approval_id"], who.actor, digest),
+                ).fetchone()
+            )
+        )
+        send, not_before_value = _detail_fields(c, auth, who, row) if not needs_write else (None, None)
+    snap = snapshot(raw, mailbox) if raw else None
+    if not needs_write:
+        return _detail_response(send, not_before_value, snap, digest if snap else None)
     with store.transaction(durable=True) as c:
         row = _preview_row(auth, c, request, sid)
-        snap = snapshot(row["raw"], row["mailbox"]) if row["raw"] else None
+        if row["raw"] != raw:
+            snap = snapshot(row["raw"], row["mailbox"]) if row["raw"] else None
         shown = shown_to(c, who, row) if snap else None
-        # Who each address is to, as its frozen headers say (the stored `recipients` is all of them in one list);
-        # empty once the frozen copy is gone, as `body` is.
-        groups = (snap or {}).get("recipient_headers") or {}
-        held = (
-            not_before(c, row["task_id"])
-            if row["state"] in OPEN_STATES and _reads(auth, c, who, row["task_id"])
-            else ""
-        )
-        # Its undo deadline: set once it may go, else what an OK now would set.
-        undo = effective(c, row["mailbox"], row["bot"])["undo_seconds"]
-        due = row["send_after"] if row["state"] != "waiting_approval" else H.shift(H.now(), seconds=undo)
-        return {
-            "send": with_archived(c, auth, who, row, public(row)),
-            # The later day a send still to go is held for (its matter's not before past its undo deadline), or
-            # null.
-            "not_before": in_company_zone(held) if held > max(due, H.now()) else None,
-            "body": (snap or {}).get("body", ""),
-            "bodies": (snap or {}).get("visible_bodies", []),
-            "preview_complete": bool(snap),
-            "to": groups.get("to", []),
-            "cc": groups.get("cc", []),
-            "bcc": groups.get("bcc", []),
-            # What the OK button sends back: POST /api/v2/tasks/{task}/asks/{approval_id}/ok {"shown_hash"}.
-            "shown_hash": shown,
-        }
+        send, not_before_value = _detail_fields(c, auth, who, row)
+        return _detail_response(send, not_before_value, snap, shown)
 
 
 @router.get(

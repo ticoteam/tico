@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
-import { Avatar } from '@/kit/Avatar';
+import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
@@ -10,8 +10,8 @@ import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
-import { Line, Verb, act } from './parts';
-import { accessQuery, type AccessFull, type AccessPerson, type RetiredRuleOverride } from './queries';
+import { HeldPlace, Line, RowFace, Verb, act } from './parts';
+import { accessQuery, type AccessFull, type Added, type AccessPerson, type RetiredRuleOverride } from './queries';
 
 /* What People could do in the old app (ui/app/settings-people.ts) and the first pass left out: who can join, the
    agents a person may have, and the people who left. */
@@ -19,7 +19,10 @@ import { accessQuery, type AccessFull, type AccessPerson, type RetiredRuleOverri
 /** The People section's head button: only for owners and admins. */
 export function AddPersonButton() {
   const access = useQuery({ ...accessQuery, retry: false });
+  const owner = useQuery(meQuery).data?.role === 'owner';
   const v = access.data as AccessFull | undefined;
+  // the owner's button keeps its place while the list is read, so the search beside it stays put
+  if (access.isLoading && owner) return <HeldPlace>Add person</HeldPlace>;
   return v && Array.isArray(v.people) && (v.you === 'owner' || v.you === 'admin') ? <AddPerson v={v} /> : null;
 }
 
@@ -36,7 +39,10 @@ function AddPerson({ v }: { v: AccessFull }) {
     const r = await run('settings.invite', { email: email.trim(), ...(name.trim() ? { name: name.trim() } : {}) }, { via: 'click' });
     setBusy(false);
     if (!r.ok) return toast(refusal(r, "Couldn't add"));
-    toast({ text: invites ? 'Invite sent' : 'Added', kind: 'done' });
+    const out = r.out as Added | undefined;
+    // On the roster either way; a failed invite says so, and their row offers Send invite.
+    if (out?.invite === 'failed') toast({ text: 'Added, but the invite was not sent', ...(out.why && { name: out.why }), kind: 'failed' });
+    else toast({ text: out?.invite === 'sent' ? 'Invite sent' : 'Added', kind: 'done' });
     setOpen(false);
     setEmail('');
     setName('');
@@ -53,7 +59,7 @@ function AddPerson({ v }: { v: AccessFull }) {
       }
       actions={
         <>
-          <Button variant="quiet" onClick={() => setOpen(false)}>
+          <Button onClick={() => setOpen(false)}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => add()}>
@@ -124,8 +130,8 @@ export function Joining({ v }: { v: AccessFull }) {
           </Line>
         )}
         <Line label="Permissions" target="setting:permissions-link">
-          <Link to="/permissions" search={{ tab: 'rules' }}>
-            Manage in Permissions
+          <Link to="/rules" search={{ panel: 'defaults' }}>
+            Company defaults
           </Link>
         </Line>
       </Facts>
@@ -137,7 +143,7 @@ export function Joining({ v }: { v: AccessFull }) {
         description="Only people added here keep signing in."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsking(false)}>
+            <Button onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button
@@ -187,7 +193,7 @@ export function RetiredRuleOverrides({ v }: { v: AccessFull }) {
         description="This removes the retired restriction and restores the default company behavior."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setClearing(null)}>
+            <Button onClick={() => setClearing(null)}>
               Cancel
             </Button>
             <Button
@@ -216,7 +222,7 @@ export function LeftPeople({ v }: { v: AccessFull }) {
     <Section name="Left" count={left.length} defaultOpen={false} target="setting:left">
       {left.map((p) => (
         <div key={p.id} className="row g-person is-off" data-target={`person:${p.id}`} title={p.name}>
-          <Avatar kind="person" name={p.name} decorative />
+          <RowFace actor={`human:${p.id}`} name={p.name} />
           <span className="row-title">{p.name}</span>
           <span className="row-sub">{p.email}</span>
           <span className="row-cell">{owner && p.removable && <Verb quiet onClick={() => setForgetting(p)}>Remove</Verb>}</span>
@@ -231,7 +237,7 @@ export function LeftPeople({ v }: { v: AccessFull }) {
         description="This can't be undone."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setForgetting(null)}>
+            <Button onClick={() => setForgetting(null)}>
               Cancel
             </Button>
             <Button

@@ -144,13 +144,15 @@ def test_the_whole_window_is_read_in_the_same_few_statements_however_many_days_h
     assert many <= few, f"{few} statements for two days, {many} for twelve"
 
 
-def test_only_the_person_signed_in_reads_the_feed_never_their_assistant_or_a_personal_token(api):
+def test_a_person_reads_their_own_feed_with_a_session_or_personal_api_token(api):
     api.app.state.store.settings.test_identities["ana-via-test"] = Identity(ANA, "owner", via="assistant")
     assert get(api, "assistant/feed", "ana-via-test", expected=403)["error"]["code"] == "forbidden"
     with api.app.state.store.transaction() as c:
         token = personal_tokens.mint(c, "ana", "Laptop", 30, ANA)["token"]
-    assert get(api, "needs-you", token)["items"] is not None, "the token is Ana on another route"
-    assert get(api, "assistant/feed", token, expected=403)["error"]["code"] == "forbidden"
+    assert get(api, "assistant/feed", token) == get(api, "assistant/feed", "ana-test")
+    service = post(api, "service-keys", {"label": "Billing job"})["key"]
+    for path in ("assistant/feed", "me/assistant"):
+        assert get(api, path, service, expected=403)["error"]["code"] == "forbidden"
 
 
 @pytest.mark.usefixtures("inside_one_half_hour")
@@ -213,7 +215,7 @@ def test_each_days_read_is_a_bounded_seek_on_its_partial_index_without_a_sort(ap
     notices = {sql: plan for sql, plan in plans.items() if "FROM messages m" in sql}
     assert len(done) == 2 and len(notices) == 1, list(plans)
     for sql, plan in done.items():  # each day's subquery, whether it counts or reads rows
-        assert plan.count("USING INDEX tasks_requested_done") == sql.count("requester_id=") > 0, plan
+        assert plan.count("USING INDEX tasks_requested_done") == sql.count("status='done' AND requester_id=") > 0, plan
         assert "SCAN tasks" not in plan and "TEMP B-TREE" not in plan, plan
     for sql, plan in notices.items():
         assert plan.count("USING INDEX messages_live_notices") == sql.count("LIMIT") == 3, plan
@@ -250,3 +252,7 @@ def test_a_spending_hold_is_a_blocker_while_it_holds_then_its_notice_is_news(api
     assert after["blockers"] == []
     [news] = [d for d in after["days"] if d["notices"]]
     assert news["notices"]["count"] == 3, "cleared, its alert is news with the others"
+
+
+def test_overlong_timezone_returns_422(api):
+    get(api, "assistant/feed?tz=" + "A" * 3000, expected=422)

@@ -16,8 +16,8 @@ export const atUsageLimit = (s: Subscription) => s.usage?.used_pct != null && s.
 export const providerReady = (s: Subscription) => !s.problem && !needsReconnect(s) && s.available !== false;
 
 export function providerBadge(s: Subscription) {
+  if (needsReconnect(s)) return { label: 'Needs connection', detail: s.status_detail || s.problem };
   if (s.problem) return { label: 'Problem', detail: s.problem };
-  if (needsReconnect(s)) return { label: 'Reconnect needed', detail: s.status_detail };
   const hold = s.usage?.quota_hold_until;
   if (hold) return { label: `At limit until ${fmtWhen(hold)}` };
   if (atUsageLimit(s)) {

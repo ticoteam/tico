@@ -394,7 +394,7 @@ def test_a_bot_turn_a_later_step_reads_waits_for_what_the_bot_wrote():
     nested under a path counts too."""
     brief = {"id": "brief", "type": "bot_turn", "bot": "librarian", "prompt": "Write the briefing."}
     for after in (
-        {"id": "post", "type": "action", "do": "post_update", "args": {"to": ["market"]}},
+        {"id": "post", "type": "action", "do": "post_update", "args": {"to": ["updates"]}},
         note("post", "{{brief.text}}"),
         {
             "id": "fork",
@@ -418,17 +418,17 @@ def test_a_bot_turn_a_later_step_reads_waits_for_what_the_bot_wrote():
 @pytest.mark.parametrize(
     "post, text",
     [
-        ({"do": "post_update", "args": {"to": ["market"]}}, None),  # posts the briefing
-        ({"do": "post_update", "args": {"to": ["market"], "text": "{{brief.text}}"}}, "Northwind cut its price."),
+        ({"do": "post_update", "args": {"to": ["updates"]}}, None),  # posts the briefing
+        ({"do": "post_update", "args": {"to": ["updates"], "text": "{{brief.text}}"}}, "Northwind cut its price."),
     ],
 )
 def test_a_bot_turn_a_destination_reached_by_a_later_filter_waits_for_it_and_resumes_with_the_answer(post, text):
     """The destination's actions are the later filter's own reads: its post waits for the turn and gets the answer."""
     brief = {"id": "brief", "type": "bot_turn", "bot": "librarian", "prompt": "Write the briefing."}
-    route = {"id": "route", "type": "filter", "rules": [{"when": [], "then": [], "to": "market"}]}
-    market = [{"id": "market", "name": "Market", "color": "red", "then": [post]}]
+    route = {"id": "route", "type": "filter", "rules": [{"when": [], "then": [], "to": "digest"}]}
+    digest = [{"id": "digest", "name": "Digest", "color": "red", "then": [post]}]
     services = Services()
-    f = flow(brief, route, destinations=market)
+    f = flow(brief, route, destinations=digest)
     run = E.execute(f, MESSAGE, services)
     assert services.turns[0]["wait"] is True and statuses(run) == [("brief", "waiting")]
     assert not [do for do, _ in services.acted if do == "post_update"]  # nothing posted before the answer

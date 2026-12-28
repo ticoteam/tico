@@ -248,6 +248,10 @@ def seed(b):
     _gateway(b)
     _runners(b)
     _move_gateway_bots(b)
+    b.call("POST", "pools", {"name": "Production"})
+    b.call("POST", "pools/production/members", {"runner_id": b.linux["runner_id"]})
+    for slug in CONTENT["models"]:
+        b.call("POST", f"bots/{slug}/place", {"pool": "production"})
     _models(b)
     _subscription(b)
     _connectors(b)
@@ -481,7 +485,7 @@ def _gateway(b):
 
 
 def _models(b):
-    """Each bot's Gateway model, set through the API the way Settings > Bots sets it."""
+    """Each bot's Gateway model, set through the API the way the agent's Settings set it."""
     b.at(days=6.4)
     for slug, model in CONTENT["models"].items():
         with b.store.read() as c:
@@ -583,7 +587,7 @@ def _runners(b):
     codex = {
         "installed": True,
         "authenticated": "ready",
-        "version": "0.172.0",
+        "version": "0.177.1",
         "models": ["gpt-6-luna"],
         "controls": ["interrupt", "new-session"],
     }
@@ -609,7 +613,7 @@ def _runners(b):
             "name": "Codex",
             "runtime": "codex",
             "installed": True,
-            "version": "0.172.0",
+            "version": "0.177.1",
             "managed": True,
             "source": "tools",
             "authenticated": "ready",

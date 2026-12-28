@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
-import { lazy, Suspense, useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Suspense, useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { useAction } from '@/actions';
 import { meQuery } from '@/data';
 import { lineFor, TaskSend } from '@/features/task/exports';
@@ -12,23 +13,45 @@ import { Empty } from '@/kit/Empty';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
+import { isComposing } from '@/lib/keyboard';
+import { MenuItem, MenuRule } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
-import { ValueButton } from '@/kit/ValueButton';
 import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfColumn, ShelfSection, shelfRows, SnoozedFold, useShelves } from './Archived';
 import { BoardLog } from './BoardLog';
 import { BoardFit } from './BoardFit';
-import { Capped, CARD_H, COL_CAP, COL_SHOW, LIST_CAP, LIST_SHOW, moreText, PHONE_ROW_H, RowMore, ROW_H } from './capped';
+import { AllRows, CARD_H, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { FilterMenu } from './FilterMenu';
 import { SelectBar, StageMenu } from './many';
 import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
-const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
-import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
+const TasksEditorPanel = lazyRetry(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
+
+/** The editor's place while its code loads, so the board beside it is drawn once, at the width it keeps. No Panel of its
+    own: that would take the focus, and the editor could not give it back to what opened it. */
+function EditorFrame({ panel, p, onClose }: { panel: string; p: Pipeline | undefined; onClose: () => void }) {
+  const stage = panel.startsWith('stage:') ? p?.stages.find((s) => `stage:${s.id}` === panel)?.name : undefined;
+  const cards = useCards();
+  return (
+    <aside className="pane side pnl" aria-busy="true">
+      <header className="side-head">
+        {cards && (
+          <button type="button" className="ib back pk-back" aria-label="Back" title="Back" onClick={onClose}>
+            <Icon name="chevron" className="flip" />
+          </button>
+        )}
+        <b>{panel === 'new-pipeline' ? 'New pipeline' : (stage ?? p?.name ?? 'Pipeline')}</b>
+        <span className="grow" />
+        {!cards && <IconButton icon="close" label="Close" quiet onClick={onClose} />}
+      </header>
+    </aside>
+  );
+}
+import { Blocks, Faces, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
+import { PipelinePick } from './PipelinePick';
 import {
   isFiltered,
   listParams,
@@ -41,6 +64,7 @@ import {
   shelfCountQuery,
   shelfParams,
   shelfQuery,
+  shelfStageCountsQuery,
   STATUS_BACKSTOP_MS,
   stageCount,
   type Filters,
@@ -50,11 +74,12 @@ import {
   type TaskItem,
 } from './queries';
 import { stripTitleTags } from '@/lib/titleTags';
-import { roadmapPipeline } from './roadmap';
-import { ALL_TASKS, filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
+import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
 import { StepSwipe, tomorrowMorning } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
+import './pending.css';
 import './tasks.css';
+import { closingKeyboard } from '@/lib/keyboard';
 
 const FOLD_PREF = 'tasks.fold.v1';
 /** `tico-next:tasks.open.v1:<pipeline>`: what of the board is drawn open past its stages, all shut until opened: Done and
@@ -97,8 +122,11 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const needs = useNeedsYou();
   const [folds, setFolds] = usePref<string[]>(`${FOLD_PREF}:${pipeline}`, []);
   const [opens, setOpens] = usePref<string[]>(`${OPEN_PREF}:${pipeline}`, []);
-  // the pipeline's snoozed tasks, each under its stage's cards
-  const snoozedRead = useQuery({ ...shelfQuery(pipeline, 'snoozed', filters), enabled: !!p });
+  // Defer fetching the full snoozed shelf until a Snoozed fold is actually opened; keep the 1-row stage counts
+  // query for the badge while every Snoozed fold stays closed.
+  const snoozedOpen = opens.some((id) => id.startsWith(SNOOZED));
+  const snoozedCounts = useQuery({ ...shelfStageCountsQuery(pipeline, 'snoozed', filters), enabled: !!p && !snoozedOpen }).data;
+  const snoozedRead = useQuery({ ...shelfQuery(pipeline, 'snoozed', filters), enabled: !!p && snoozedOpen });
   const edit = useAction('tasks.editPipeline');
   const [fromPipeline, setFromPipeline] = useState(false);
   const [newIn, setNewIn] = useState<{ stage: string | null } | null>(null);
@@ -148,7 +176,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     }
   }
   const editorPanel = search.panel ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<EditorFrame panel={search.panel} p={p} onClose={() => setPanel(undefined)} />}>
       <TasksEditorPanel
         pipeline={pipeline}
         p={p}
@@ -187,7 +215,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     ...head,
     title: p?.name ?? 'Tasks',
     crumb: p ? <PipelinePick pipelines={pipes} current={p.id} /> : true,
-    search: !cards || finding || search.q ? <TaskFind search={search} focus={finding} placeholder="Find" /> : undefined,
+    // by pipeline: words still settling as another one is opened stay behind with the board they were typed on
+    search: !cards || finding || search.q ? <TaskFind key={pipeline} search={search} focus={finding} placeholder="Find" /> : undefined,
     actions: (
       <>
         {cards && (
@@ -212,7 +241,20 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     empty: { title: 'No such pipeline', action: <Link to="/tasks">Open Tasks</Link> },
     filter:
       picking && p ? (
-        <SelectBar p={p} ids={[...picking]} onDone={() => setPicked(null)} />
+        <SelectBar
+          p={p}
+          ids={[...picking]}
+          onDone={(remaining) => {
+            // Remove only completed picks. Someone may have selected another task during the request.
+            const skipped = new Set(remaining);
+            setPicked((current) => {
+              if (current?.pipeline !== pipeline) return current;
+              const ids = new Set(current.ids);
+              for (const id of picking) if (!skipped.has(id)) ids.delete(id);
+              return ids.size ? { pipeline, ids } : null;
+            });
+          }}
+        />
       ) : (
         <Chips search={search} />
       ),
@@ -229,9 +271,12 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const toggleOpen = (id: string) => setOpens(opens.includes(id) ? opens.filter((x) => x !== id) : [...opens, id]);
   const snoozed = new Map<string, TaskItem[]>();
   for (const t of faultHides(snoozedRead) ? [] : shelfRows(snoozedRead.data)) if (t.stage_id) snoozed.set(t.stage_id, [...(snoozed.get(t.stage_id) ?? []), t]);
-  const snoozedMore = snoozedRead.data?.next_after ? () => void loadMoreOf(shelfParams(pipeline, 'snoozed', filters)) : undefined;
-  const more = cut ? () => void loadMore(pipeline, filters) : undefined;
-  const moreStage = (stage: string) => void loadStageMore(pipeline, stage, filters);
+  const snoozedMore = snoozedRead.data?.next_after ? () => loadMoreOf(shelfParams(pipeline, 'snoozed', filters)) : undefined;
+  const snoozedByStage = snoozedCounts?.stage ?? {};
+  const snoozedLoading = snoozedOpen && snoozedRead.isPending;
+  const more = cut ? () => loadMore(pipeline, filters) : undefined;
+  const moreStage = (stage: string) => loadStageMore(pipeline, stage, filters);
+  const of = listParams(pipeline, filters);
   const stageAfter = tasks.stageAfter;
   const body: BodyProps | null = p
     ? {
@@ -244,12 +289,14 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         more,
         moreStage,
         stageAfter,
-        cut,
+        of,
         countOf,
         picking,
         toggle,
         filters,
         snoozed,
+        snoozedByStage,
+        snoozedLoading,
         snoozedMore,
         opens,
         toggleOpen,
@@ -266,7 +313,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const doneHeld = useQuery({ ...shelfCountQuery(pipeline, 'done', filters), enabled: none }).data;
   const closedHeld = useQuery({ ...shelfCountQuery(pipeline, 'closed', filters), enabled: none }).data;
   const ended = !!doneHeld || !!closedHeld || opens.includes('done') || opens.includes('closed');
-  const bare = body && none && !snoozed.size && !filtered && !ended && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
+  const hasSnoozed = snoozed.size > 0 || (snoozedCounts?.total ?? 0) > 0;
+  const bare = body && none && !hasSnoozed && !filtered && !ended && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
   return (
     <>
@@ -317,7 +365,7 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
     });
   };
   const editorPanel = search.panel ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<EditorFrame panel={search.panel} p={p} onClose={() => setPanel(undefined)} />}>
       <TasksEditorPanel
         pipeline={pipeline}
         p={p}
@@ -366,36 +414,6 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
 
 /* ---------------------------------------------------------------- the head */
 
-/** The head's pick: All tasks, every pipeline, then the Roadmap where the company has one. `current` is the open
-    pipeline's id, or All tasks' and the Roadmap's own word. */
-export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; current: string }) {
-  const open = useAction('tasks.open');
-  const navigate = useNavigate();
-  const name = current === ALL_TASKS ? 'All tasks' : current === 'roadmap' ? 'Roadmap' : (pipelines.find((x) => x.id === current)?.name ?? 'Tasks');
-  return (
-    <Menu
-      align="start"
-      trigger={
-        <ValueButton look="scope" data-target="tasks:pipeline">
-          {name}
-        </ValueButton>
-      }
-    >
-      <MenuItem label="All tasks" on={current === ALL_TASKS} onSelect={() => void navigate({ to: '/tasks/all' })} />
-      <MenuRule />
-      {pipelines.map((x) => (
-        <MenuItem key={x.id} label={x.name} on={x.id === current} onSelect={() => void open.run({ pipeline: x.id })} />
-      ))}
-      {roadmapPipeline(pipelines) && (
-        <>
-          <MenuRule />
-          <MenuItem label="Roadmap" on={current === 'roadmap'} onSelect={() => void navigate({ to: '/roadmap' })} />
-        </>
-      )}
-    </Menu>
-  );
-}
-
 /** A stage's name as a box in its head (the stage menu's Rename): Enter saves the new name, Esc or leaving it keeps the
     old one. Only the name changes; the stage keeps its id, so its tasks stay in it. */
 function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: () => void }) {
@@ -405,7 +423,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
   const [from] = useState(stage.name);
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // Enter or Esc that confirms an input method's candidate belongs to it, not to the rename.
-    if (e.nativeEvent.isComposing) return;
+    if (isComposing(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onDone();
@@ -425,7 +443,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
       autoFocus
       onChange={(e) => setName(e.target.value)}
       onKeyDown={onKeyDown}
-      onBlur={onDone}
+      onBlur={() => closingKeyboard() || onDone()}
     />
   );
 }
@@ -485,14 +503,14 @@ interface BodyProps {
   needs: ReadonlySet<string> | undefined;
   folds: readonly string[];
   fold: (stage: string, open: boolean) => void;
-  /** Read the next page; only while the server has one. */
-  more: (() => void) | undefined;
-  /** Read remaining rows for one truncated stage. */
-  moreStage: (stage: string) => void;
+  /** Read the next page; only while the server has one. Resolves false when the read failed. */
+  more: (() => Promise<boolean>) | undefined;
+  /** Read the next rows of one truncated stage; resolves false when the read failed. */
+  moreStage: (stage: string) => Promise<boolean>;
   /** Per-stage continuation cursors returned after loading more for a stage. */
   stageAfter?: Record<string, string | null>;
-  /** The server holds more than was read. */
-  cut: boolean;
+  /** Which list `more` reads (its query's params): a filter change starts each stage's end over. */
+  of: TaskListParams;
   /** A stage's count: what was read when that is all, else the Floor's, else none. */
   countOf: (stage: string, loaded: number) => number | undefined;
   /** Select is on: the picked ids. A click picks instead of opening. */
@@ -501,8 +519,11 @@ interface BodyProps {
   filters: Filters;
   /** Each stage's snoozed tasks, as read. */
   snoozed: ReadonlyMap<string, readonly TaskItem[]>;
-  /** Read the next page of snoozed tasks; only while the server has one. */
-  snoozedMore: (() => void) | undefined;
+  /** Each stage's snoozed count from the 1-row count read while Snoozed folds stay shut. */
+  snoozedByStage: Readonly<Record<string, number>>;
+  snoozedLoading: boolean;
+  /** Read the next page of snoozed tasks; only while the server has one. Resolves false when the read failed. */
+  snoozedMore: (() => Promise<boolean>) | undefined;
   /** What is drawn open past the stages (OPEN_PREF): `done`, `closed`, `snoozed:<stage>`. */
   opens: readonly string[];
   toggleOpen: (id: string) => void;
@@ -543,7 +564,7 @@ const PausedMark = ({ why }: { why: string | null | undefined }) => (
 );
 
 /**
- * A board card: one line when its title fits (title, face, date), the title wrapping when it is long. Its state is a
+ * A board card: one line when its title fits (title, face, date); under a longer title, the face and date. Its state is a
  * mark, never words: the amber Dot before the title where it waits on you, the pause sign where it is paused or stopped,
  * a ring on the owner's face while an agent works on it now; queued shows nothing. Pills (Blocks, shots to reconcile, an
  * email's send) take a second line only when there are any. Select's box stands in the mark's place.
@@ -567,7 +588,7 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
         {stripTitleTags(t.title)}
       </span>
       <span className="card-end">
-        <Face actor={t.owner_id} live={workingOn(t)} />
+        <Faces t={t} live={workingOn(t)} />
         <Ago at={t.stage_since ?? t.updated_at} className="row-age" />
       </span>
       {pills && (
@@ -597,8 +618,8 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
       onClick={onPick}
       // opened from its board, its list is the board's pipeline
       data-list={p.id}
-      // the card's wrapper drags it, not the link (while picking nothing drags)
-      draggable={picked === undefined ? false : undefined}
+      // the card's wrapper drags it, not the link
+      draggable={false}
     >
       {inner}
     </Link>
@@ -627,7 +648,7 @@ const COLUMN = '.col[data-target^="stage:"]';
  * thin column too; a stage's snoozed tasks fold under its cards. On a phone the same columns stack as rows that open on
  * tap (tasks.css), and a linear pipeline's cards swipe on and back a stage (swipe.tsx).
  */
-function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onEdit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps) {
+function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onEdit, filters, snoozed, snoozedByStage, snoozedLoading, snoozedMore, opens, toggleOpen }: BodyProps) {
   const move = useAction('tasks.move');
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -636,11 +657,15 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
     zones: COLUMN,
     controls: '.tk-more, .card-quick',
     drop: (zone, card) => {
-      if (zone.contains(card)) return;
       const task = card.getAttribute('data-task') ?? '';
       const to = zone.getAttribute('data-target')?.slice('stage:'.length) ?? '';
+      if (rows.find((t) => t.id === task)?.stage_id === to) return;
       const name = p.stages.find((s) => s.id === to)?.name;
-      void move.run({ task, to }).then((r) => r.ok && announce(`${r.did} to ${name}`));
+      void move.run({ task, to }).then((r) => {
+        if (!r.ok) return;
+        const held = (r.out as { held?: string } | undefined)?.held;
+        announce(held ? `Held: ${held}` : `${r.did} to ${name}`);
+      });
     },
   });
   const groups = byStage(p.stages, rows);
@@ -651,7 +676,8 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
   const shape = [
     ...p.stages.map((s) => {
       const list = groups.get(s.id) ?? [];
-      return `${s.id}:${list.length}:${folds.includes(s.id) ? 1 : 0}:${list.filter((t) => waitsOnMe(t, needs)).length}:${snoozed.get(s.id)?.length ?? 0}`;
+      const asleepCount = snoozed.get(s.id)?.length ?? snoozedByStage[s.id] ?? 0;
+      return `${s.id}:${list.length}:${folds.includes(s.id) ? 1 : 0}:${list.filter((t) => waitsOnMe(t, needs)).length}:${asleepCount}`;
     }),
     ...opens.filter((x) => x === 'done' || x === 'closed'),
     closedHeld ? 'closed-held' : '',
@@ -661,12 +687,12 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
       {p.stages.map((s) => {
         const list = groups.get(s.id) ?? [];
         const asleep = snoozed.get(s.id) ?? [];
+        const asleepCount = snoozedByStage[s.id] ?? 0;
         const total = countOf(s.id, list.length);
         const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
-        const stageCut = stageTruncated || cut;
         const stageMore = stageTruncated ? () => moreStage(s.id) : more;
         const waits = list.filter((t) => waitsOnMe(t, needs)).length;
-        const empty = !list.length && !asleep.length;
+        const empty = !list.length && !asleep.length && !asleepCount;
         const folded = empty || folds.includes(s.id);
         return (
           <BoardColumn
@@ -675,7 +701,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
             count={total}
             folded={folded}
             className={empty && !total ? 'is-quiet' : undefined}
-            onToggle={!empty ? () => fold(s.id, folded) : stageTruncated ? () => moreStage(s.id) : undefined}
+            onToggle={!empty ? () => fold(s.id, folded) : stageTruncated ? () => void moreStage(s.id) : undefined}
             target={`stage:${s.id}`}
             editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
             menu={
@@ -699,33 +725,28 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
               )
             }
           >
-            <Capped
+            <AllRows
               list={yoursFirst(list, needs)}
-              cap={COL_CAP}
-              show={COL_SHOW}
-              more={stageMore}
               height={CARD_H}
               measure
               draw={(t) => (
                 // a phone swipes a card on and back a stage, as a linear pipeline allows; never while Select is on
                 <StepSwipe key={t.id} t={t} p={p} off={!cards || !!picking}>
                   <Movable
+                    off={!!picking}
                     task={t}
                     stages={p.stages}
-                    wrap={picking ? undefined : { 'data-task': t.id, ref: drag }}
+                    wrap={picking || cards ? undefined : { 'data-task': t.id, ref: drag }}
                     after={!picking && !cards && !isPending(t) && <CardQuick t={t} />}
                   >
                     <Card t={t} p={p} me={me} waits={waitsOnMe(t, needs)} picked={picking?.has(t.id)} onPick={picker(toggle, t.id)} />
                   </Movable>
                 </StepSwipe>
               )}
-              moreRow={(n, open) => (
-                <button key="more" className="col-more" type="button" onClick={open}>
-                  {moreText(n, stageCut)}
-                </button>
-              )}
             />
-            <SnoozedFold p={p} stage={s.id} rows={asleep} open={opens.includes(`${SNOOZED}${s.id}`)} onToggle={() => toggleOpen(`${SNOOZED}${s.id}`)} more={snoozedMore} />
+            {/* the stage's own end: its next cards come in as it nears the screen */}
+            <ReadOn of={[of, s.id]} more={stageMore} look="col" />
+            <SnoozedFold p={p} stage={s.id} rows={asleep} count={asleepCount} loading={snoozedLoading} open={opens.includes(`${SNOOZED}${s.id}`)} onToggle={() => toggleOpen(`${SNOOZED}${s.id}`)} more={snoozedMore} of={shelfParams(p.id, 'snoozed', filters)} />
           </BoardColumn>
         );
       })}
@@ -736,11 +757,11 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
   );
 }
 
-function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew, onEdit, edit, filters, snoozed, snoozedMore, opens, toggleOpen }: BodyProps & { edit?: boolean }) {
+function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of, countOf, picking, toggle, onNew, onEdit, edit, filters, snoozed, snoozedByStage, snoozedLoading, snoozedMore, opens, toggleOpen }: BodyProps & { edit?: boolean }) {
   const cards = useCards();
   const [renaming, setRenaming] = useState<string | null>(null);
   const groups = byStage(p.stages, rows);
-  const has = (s: Stage) => !!groups.get(s.id)?.length || !!snoozed.get(s.id)?.length;
+  const has = (s: Stage) => !!groups.get(s.id)?.length || !!snoozed.get(s.id)?.length || !!(snoozedByStage[s.id] ?? 0);
   const none = p.stages.filter((s) => !has(s));
   return (
     <>
@@ -748,7 +769,6 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
         const list = groups.get(s.id) ?? [];
         const total = countOf(s.id, list.length);
         const stageTruncated = Boolean(stageAfter?.[s.id]) || (stageAfter?.[s.id] !== null && total !== undefined && list.length < total);
-        const stageCut = stageTruncated || cut;
         const stageMore = stageTruncated ? () => moreStage(s.id) : more;
         return (
           <Section
@@ -772,23 +792,23 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
               </>
             }
           >
-            <Capped
+            <AllRows
               list={yoursFirst(list, needs)}
-              cap={LIST_CAP}
-              show={LIST_SHOW}
-              more={stageMore}
               height={cards ? PHONE_ROW_H : ROW_H}
               measure={cards}
               draw={(t) => <ListRow key={t.id} t={t} p={p} needs={needs} picking={picking} toggle={toggle} />}
-              moreRow={(n, open) => <RowMore key="more" n={n} cut={stageCut} onClick={open} />}
             />
+            <ReadOn of={[of, s.id]} more={stageMore} />
             <SnoozedFold
               p={p}
               stage={s.id}
               rows={snoozed.get(s.id) ?? []}
+              count={snoozedByStage[s.id] ?? 0}
+              loading={snoozedLoading}
               open={opens.includes(`${SNOOZED}${s.id}`)}
               onToggle={() => toggleOpen(`${SNOOZED}${s.id}`)}
               more={snoozedMore}
+              of={shelfParams(p.id, 'snoozed', filters)}
             />
           </Section>
         );
@@ -804,7 +824,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
     shots to reconcile, Blocks), owner (its ring while an agent works on it now) and age. */
 export function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
   return (
-    <Movable task={t} stages={p.stages}>
+    <Movable task={t} stages={p.stages} off={!!picking}>
       <TaskRow
         title={t.title}
         href={isPending(t) ? undefined : taskHref(p.id, t)}
@@ -821,7 +841,7 @@ export function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick
             <Blocks t={t} />
           </>
         }
-        avatar={<Face actor={t.owner_id} live={workingOn(t)} />}
+        avatar={<Faces t={t} live={workingOn(t)} />}
         at={t.stage_since ?? t.updated_at}
       />
     </Movable>

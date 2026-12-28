@@ -4,11 +4,10 @@ section, or a demo section that stops filling its page, fails here); the build d
 its moment, and every rule of the task engine holds; the services (inboxes, the phone line, letters, the Gateway,
 computers, GitHub, Slack, Billing) read as configured and never call out; the Strategy section; the Home threads, the
 org rules, Ben's suggestion and the one draft a rule held for Ben; the org chart, goals and budgets; Finance's books and
-Recruit; Growth's numbers and the automations' runs; and the demo keeps its edits, profiles, hosts and network. A build
-and an app start are most of this file's time, so there is one of each: the checks that write (a market question, the
+Recruit; the automations' runs; and the demo keeps its edits, profiles, hosts and network. A build
+and an app start are most of this file's time, so there is one of each: the checks that write (the network probe, the
 saved demo reopened with an edit) run last."""
 
-import contextlib
 import hashlib
 import re
 import socket
@@ -27,11 +26,9 @@ from backend import usage_limits as U
 from backend.modules.demo import demo, demo_billing
 from backend.modules.demo import demo_content as D
 from backend.modules.demo.demo_sections import budgets as B
-from backend.modules.demo.demo_sections import growth as growth_demo
 from backend.modules.demo.demo_sections.finance import CONTENT as FINANCE
 from backend.modules.demo.demo_sections.services import CONTENT as SERVICES
 from backend.modules.demo.demo_sections.threads_rules import CONTENT
-from backend.modules.market.market_briefing import this_week
 from backend.scheduler import next_due
 from backend.modules.demo.demo_sections.schedules import SETTLE
 from backend.tests.helpers import demo_finance as finance
@@ -93,31 +90,33 @@ PAGES = {
     "pages": page("pages", "pages"),
     # Library › Skills (ui/app/skills.ts): the directory, its usage and proposals (backend/modules/demo/demo_sections/skills.py).
     "skills": page("skills", "skills"),
-    # Library › Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
+    # Company > Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
     "contacts": page("entities/find/person", "rows"),
     "tools": page("tools", "integrations"),
     # The Tools page's one list (backend/api_tools.py); the old Connections row maps here until the nav drops it.
     "connections": page("tool-index", "rows"),
     "meetings": page("meetings", "meetings"),
     "meetings-live": page("live-meetings", "meetings"),
+    # Calls › Calendar (web/src/features/calls): the team's week, and the pages where guests book (demo_sections/calendars.py).
+    "calendar": page(
+        "calendar/events",
+        "occurrences",
+        **{"who": "human:ana,human:ben", "from": NOW.isoformat(), "to": (NOW + timedelta(days=7)).isoformat()},
+    ),
+    "calendar-links": page("availability/links", "links"),
     "threads": page("threads", "threads"),
     # The Inbox (web/src/routes/inbox.tsx): Ana's asks, threads and her own mail (demo_sections/inbox.py).
     "inbox": page("inbox", "items"),
     "inbox-mail": page("inbox", "items", lane="mail"),
-    "strategy": page("strategy", "bets"),
     # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/modules/demo/demo_sections/products.py).
     "products": page("products", "products"),
-    # The Growth page is one read (backend/modules/growth/growth_core.py): its channels, and its retention grid from
-    # the demo's customers (backend/modules/demo/demo_sections/growth.py).
-    "growth": page("growth/read", "channels"),
-    "growth-retention": page("growth/read", "retention", detail="retention"),
     "finance": page("finance/transactions", "rows"),
     # Company › Risk (ui/app/risk.ts): its risks, and the open disputes under them (backend/modules/demo/demo_sections/risk.py).
     "risk": page("risks", "risks"),
     "risk-disputes": page("matters", "matters", kind="dispute", open="true"),
     # Risk › Obligations: the dates under the risks' standing rules (backend/modules/demo/demo_sections/risk.py DATES).
     "risk-obligations": page("risk/obligations", "obligations"),
-    # Improve (web/src/features/improve): the changes proposed on the org chart (demo_sections/improve.py).
+    # Improve (web/src/features/improve): what was applied, on Changes (demo_sections/improve.py).
     "improve": page("improve", "items"),
     "rules": page("rules", "rules"),
     # The Rules section's tabs, one row each under Rules (ui/app/org-rules.ts reads).
@@ -132,10 +131,13 @@ PAGES = {
     "limits": page("limits", "pace"),
     "changelog": page("changelog", "entries"),
     "settings": page("bots"),
+    "settings-social": page("social/accounts", "accounts"),
     "permissions": page("permissions/me", "bots"),
     "settings-inboxes-letters-out": page("letters", "items"),
     # History reuses the runs, task changes and decisions the existing demo sections record.
     "settings-history": page("history", "items"),
+    # Monitor reads people's queries, refusals, and soft-refusal replies (demo_sections/monitor.py).
+    "settings-monitor": page("debug/activity", "items", range="7d"),
     "settings-email-sending": page("email/sends", "sends", mailbox="ana@acme.example", pending=True),
     "settings-alerts": page("alerts/me"),
     # Not a nav row: its seats show in the Team chart and open from there.
@@ -531,7 +533,6 @@ def _the_demo_sends_nothing_with_its_gateway_key(api, settings):
         assert api.get("/api/v2/billing/statements/2026-09.csv").status_code == 200
         assert api.get("/api/v2/hosted-servers").json()["state"] == "none"
         assert api.post("/api/v2/hosted-servers/pv-0123456789abcdef/start").status_code == 409
-        assert api.get("/api/v2/bots/assistant/pause-state").json()["company_paused"] is False
         assert api.post("/api/v2/gateway/search", json={"query": "projector"}).status_code == 409
         assert sent == []
 
@@ -625,144 +626,6 @@ SERVICES_STORY = (
     _the_demo_sends_nothing_with_its_gateway_key,
     _email_and_phone_writes_refuse_in_the_demo_before_any_call_out,
     _billing_is_a_sample_that_agrees_with_the_usage_page,
-)
-
-
-FIXED_SECTIONS = ("serve", "sell", "know", "how", "not")
-
-
-def _the_live_strategy_has_three_active_bets_and_its_sections(api, settings):
-    strategy = api.get("/api/v2/strategy").json()
-    version = strategy["current"]
-    assert version["n"] == 3
-    assert version["guide"] == "default"
-    assert version["vision"]
-    assert all(version["sections"][key].strip() for key in FIXED_SECTIONS)
-    active = [bet for bet in strategy["bets"] if bet["status"] == "active"]
-    assert len(active) == 3
-    for bet in active:
-        assert bet["why"] and bet["rules_out"]
-        assert bet["wrong_if"]["kind"] == "text" and bet["wrong_if"]["check_by"] > NOW.date().isoformat()
-    assert strategy["draft"] is not None and strategy["may_edit"] is True
-
-
-def _an_earlier_version_and_a_diff_show_the_change(api, settings):
-    versions = api.get("/api/v2/strategy/versions").json()
-    diff = api.get("/api/v2/strategy/diff?from=1&to=2").json()
-    assert [v["n"] for v in versions] == [3, 2, 1] and all(v["note"] for v in versions[1:])
-    assert [field["key"] for field in diff["fields"]] == [
-        "summary",
-        "sections.serve",
-        "sections.sell",
-        "sections.proof",
-        "sections.how",
-        "sections.not",
-    ]
-    assert [bet["statement"] for bet in diff["bets"]["added"]] == [
-        "Business installs are the margin; homes are the volume and the brand."
-    ]
-
-
-def _bets_serve_the_goals_the_core_seed_made(api, settings):
-    strategy = api.get("/api/v2/strategy").json()
-    goals = {g["id"]: g for g in api.get("/api/v2/goals?all=true").json()["goals"]}
-    active = [bet["id"] for bet in strategy["bets"] if bet["status"] == "active"]
-    assert all(strategy["goals_by_bet"].get(bet_id) for bet_id in active)
-    for bet_id, rows in strategy["goals_by_bet"].items():
-        assert all(goals[row["id"]]["bet_id"] == bet_id for row in rows)
-
-
-def _the_strategy_bot_proposal_is_accepted_and_live(api, settings):
-    """The briefing's bet was proposed by the Strategy Owner and Ana said yes on her card: it is live as a proposed
-    bet, and nothing waits on Goals."""
-    strategy = api.get("/api/v2/strategy").json()
-    pending = api.get("/api/v2/proposals?status=pending").json()["proposals"]
-    decided = api.get("/api/v2/proposals?status=confirmed").json()["proposals"]
-    needs = api.get("/api/v2/goals/needs-you").json()
-    assert pending == []
-    [proposal] = [p for p in decided if p["kind"] == "strategy_draft"]
-    assert proposal["proposed_by"] == "bot:strategy-owner" and proposal["decided_by"] == "human:ana"
-    assert proposal["payload"]["source"] == "briefing"
-    statement = "Public bids from towns and HOAs are a motion of their own, with a survey and a fixed date."
-    [bet] = [b for b in strategy["bets"] if b["statement"] == statement]
-    assert bet["status"] == "proposed"
-    assert bet["wrong_if"]["kind"] == "text" and bet["wrong_if"]["check_by"] > NOW.date().isoformat()
-    assert statement in str(strategy["current"])
-    assert not [item for item in needs["items"] if item["kind"] == "proposal"]
-
-
-def _this_weeks_briefing_is_posted_by_the_librarian(api, settings):
-    briefing = api.get("/api/v2/market/briefings/latest").json()["briefing"]
-    assert briefing["week"] == this_week(NOW)
-    assert briefing["created_by"] == "bot:librarian"
-    assert len(briefing["items"]) == 3
-
-
-def parse(stamp):
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-
-def _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes(api, settings):
-    # Her yes settled the card (backend/strategy.py settle_card), which drops its goal_asks row: the task stays.
-    with sqlite3.connect(settings.db_path) as db:
-        row = db.execute(
-            "SELECT t.owner_id, t.status, t.created_at, p.proposed_at, p.decided_at FROM goal_proposals p "
-            "JOIN tasks t ON t.title = 'Decide a suggested change to your strategy' "
-            # What it was filed with is on its chat now (its request, or Tico's instructions to its bot).
-            "AND EXISTS (SELECT 1 FROM messages m WHERE json_extract(m.refs, '$.task') = t.id "
-            "AND m.body LIKE '%from this week''s market briefing%') "
-            "WHERE p.kind = 'strategy_draft' AND p.status = 'confirmed'"
-        ).fetchone()
-        assert not db.execute("SELECT 1 FROM goal_asks WHERE kind = 'proposal'").fetchone()
-    assert row is not None
-    owner, status, created, proposed, decided = row
-    # The Strategy Owner's card, with its question to Ana (backend/person_asks.py), settled by her yes.
-    assert owner == "bot:strategy-owner" and status != "open"
-    assert parse(proposed) <= parse(created) < parse(proposed) + timedelta(minutes=1)
-    assert parse(created) > NOW - timedelta(days=2) and parse(decided) > parse(created)
-
-
-def _where_we_play_has_a_market_with_us_next_and_sized_segments(api, settings):
-    spend = api.get("/api/v2/market/spend").json()
-    assert spend["definition"]["root"] == "segment/holiday-light-shows"
-    assert spend["year"] == spend["definition"]["year"] == NOW.year
-    urls = [e["source_url"] for seg in spend["segments"] for row in seg["estimates"] for e in row["evidence"]]
-    assert urls and all(f"-{NOW.year}" in url for url in urls)
-    segments = {seg["name"]: seg for seg in spend["segments"]}
-    assert {"Home light shows", "Shops and hotels", "Towns, malls and HOAs", "Event venues"} <= set(segments)
-    assert segments["Home light shows"]["self"] and segments["Shops and hotels"]["self"]
-    assert segments["Towns, malls and HOAs"]["next"] and segments["Event venues"]["next"]
-    sized = [seg for seg in spend["segments"] if seg["size"]]
-    assert len(sized) >= 2 and all(seg["size"]["accepted"] for seg in sized)
-    assert spend["total"]["spend_usd"] > 0
-    assert "Lumenhaus" in {player["name"] for player in segments["Home light shows"]["players"]}
-
-
-def _related_news_lists_listening_finds_from_the_last_week(api, settings):
-    insights = api.get("/api/v2/market/insights").json()["insights"]
-    finds = [i for i in insights if i["about"].startswith("Listening:") and i["status"] != "rejected"]
-    recent = [i for i in finds if parse(i["reported_at"]) >= NOW - timedelta(days=7)]
-    assert {i["about"] for i in recent} >= {"Listening: rival", "Listening: market"}
-    assert all(i["source_url"].startswith("https://") for i in recent)
-
-
-def _the_brand_book_is_published_by_the_owner(api, settings):
-    published = api.get("/api/v2/brand").json()["published"]
-    assert published["n"] == 1 and published["published_by"] == "human:ana"
-    assert published["body"]["name"] == "Acme Lights"
-    assert published["body"]["words"]["avoid"] and published["body"]["claims"]["never"]
-
-
-STRATEGY_STORY = (
-    _the_live_strategy_has_three_active_bets_and_its_sections,
-    _an_earlier_version_and_a_diff_show_the_change,
-    _bets_serve_the_goals_the_core_seed_made,
-    _the_strategy_bot_proposal_is_accepted_and_live,
-    _this_weeks_briefing_is_posted_by_the_librarian,
-    _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes,
-    _where_we_play_has_a_market_with_us_next_and_sized_segments,
-    _related_news_lists_listening_finds_from_the_last_week,
-    _the_brand_book_is_published_by_the_owner,
 )
 
 
@@ -1036,48 +899,6 @@ RECRUIT_STORY = (
 )
 
 
-GROWTH_CHANNELS = ["creator-videos", "online-store", "marketplace", "retail-partners", "paid-ads", "unknown"]
-
-
-def _growth_numbers_tell_one_seasons_story(api, settings):
-    """The numbers page tells one season's story from one model: the five channels and unknown with their stages, units
-    ramping into the holiday, and the inputs and guardrails named."""
-    numbers = api.get("/api/v2/growth/numbers").json()
-    assert [channel["slug"] for channel in numbers["channels"]] == GROWTH_CHANNELS
-    assert numbers["months"] == ["2026-07", "2026-08", "2026-09"]
-    assert {channel["slug"]: channel["stage"] for channel in numbers["channels"]} == {
-        "creator-videos": "scaling",
-        "online-store": "scaling",
-        "marketplace": "scaling",
-        "retail-partners": "testing",
-        "paid-ads": "paused",
-        "unknown": None,
-    }
-    north = numbers["kpis"]["north_star"]
-    series = [point["value"] for point in north["series"]]
-    assert north["name"] == "Units sold" and len(series) == 8 and series[-1] > series[0]
-    assert {kpi["name"] for kpi in numbers["kpis"]["guardrails"]} == {"First-try calibration rate", "Returns"}
-
-
-def _retention_is_computed_from_the_loaded_customers_and_no_typed_actual_differs(api, settings):
-    """The store's customer export, loaded when the demo is built, makes the Retention card compute its cohorts, and
-    they agree with the typed rows: no owner is asked to choose between them."""
-    by_channel = api.get("/api/v2/growth/computed", params={"by": "channel", "month": "2026-07"}).json()
-    assert by_channel["computed_from"] > 0 and by_channel["loads"][0]["source"] == "upload"
-    creators = {row["value"]: row for row in by_channel["cohorts"]}["creator-videos"]["kept_d30"]
-    assert creators["status"] == "ok" and creators["origin"] == "computed" and 80 <= creators["value"] < 90
-    cohorts = api.get("/api/v2/growth/cohorts", params={"limit": 100}).json()["cohorts"]
-    differs = [
-        (row["channel"], row["month"], field)
-        for row in cohorts
-        for field, origin in (row.get("origins") or {}).items()
-        if (origin or {}).get("differs")
-    ]
-    assert differs == []
-    with sqlite3.connect(settings.db_path) as db:
-        assert db.execute("SELECT count(*) FROM growth_computed_choices").fetchone()[0] == 0
-
-
 def automation_ids(api):
     return {row["name"]: row["id"] for row in api.get("/api/v2/automations?limit=100").json()["automations"]}
 
@@ -1130,9 +951,7 @@ def _every_seeded_schedule_ran_at_its_times_this_week_and_is_next_in_the_future(
         assert {run["status"] for run in this_week} == {"ok"}, row["name"]
 
 
-GROWTH_AND_AUTOMATIONS_STORY = (
-    _growth_numbers_tell_one_seasons_story,
-    _retention_is_computed_from_the_loaded_customers_and_no_typed_actual_differs,
+AUTOMATIONS_STORY = (
     _each_automation_shows_its_runs_and_drops_and_the_run_guard_held_a_loop,
     _every_seeded_schedule_ran_at_its_times_this_week_and_is_next_in_the_future,
 )
@@ -1164,7 +983,7 @@ PROBED = ["example.com", "93.184.216.34", "api.github.com"]
 
 def _nothing_leaves_the_machine(api, settings):
     """Run inside the app's own network block: a connection or name lookup out of the machine is refused and recorded,
-    this machine is fine, and so is every page of the demo, a market question included (it falls back to the graph)."""
+    this machine is fine, and so is every page of the demo."""
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen()
@@ -1175,20 +994,13 @@ def _nothing_leaves_the_machine(api, settings):
     with pytest.raises(OSError):
         socket.getaddrinfo("api.github.com", 443)
     socket.create_connection(server.getsockname(), timeout=1).close()  # this machine is fine
-    for path in ("/api/v2/config", "/api/v2/health", "/api/v2/updates", "/api/v2/market/entities"):
+    for path in ("/api/v2/config", "/api/v2/health", "/api/v2/updates", "/api/v2/listening/stats"):
         assert api.get(path).status_code == 200
-    asked = api.post(
-        "/api/v2/market/ask", json={"question": "Who competes with us?"}, headers={"Idempotency-Key": "net-1"}
-    )
-    assert asked.status_code == 200  # falls back to the graph, no model
-    from backend.modules.market import market
-
-    assert market.complete.__module__ == "backend.modules.market.market"  # the demo never replaces the model call
     server.close()
     assert demo.ATTEMPTS[tried:] == PROBED  # only the three we tried
 
 
-# Last, with the app still open: a market question is asked with the network blocked.
+# Last, with the app still open: the network is blocked and every page still answers.
 PROFILES_HOSTS_AND_NETWORK = (
     _every_bot_has_a_profile_and_no_one_is_told_of_a_change,
     _only_localhost_may_ask,
@@ -1247,11 +1059,10 @@ def test_the_built_demo_tells_its_whole_story(built, subtests):
             stories = (
                 RECORDS_STORY
                 + SERVICES_STORY
-                + STRATEGY_STORY
                 + THREADS_AND_RULES_STORY
                 + COMPANY_STORY
                 + RECRUIT_STORY
-                + GROWTH_AND_AUTOMATIONS_STORY
+                + AUTOMATIONS_STORY
             )
             for check in stories:
                 with subtests.test(check.__name__):
@@ -1296,55 +1107,3 @@ def test_a_demo_built_long_after_its_dates_keeps_its_message_bodies():
         with time_machine.travel(NOW + timedelta(days=200), tick=False), demo_seed.fixed(demo_seed.Clock(NOW)):
             assert inbound.Inbound.expire(SimpleNamespace(), c) == 0
         assert c.execute("SELECT body, retention_removed FROM inbound_messages").fetchone() == ("kept", 0)
-
-
-def loaded(people, now):
-    """The rows the demo's load step sends when the demo is built at `now`."""
-
-    class Build:
-        def __init__(self):
-            self.now, self.sent = now, []
-
-        def call(self, method, path, body):
-            self.sent.append((method, path, body))
-
-    build = Build()
-    growth_demo.load_customers(build, people)
-    ((method, path, body),) = build.sent
-    assert (method, path) == ("POST", "growth/customers")
-    return body["rows"]
-
-
-@pytest.mark.parametrize(
-    "day",
-    [
-        datetime(2026, 1, 1, 18, 30, tzinfo=timezone.utc),  # the year's first day
-        datetime(
-            2026, 3, 9, 2, 0, tzinfo=timezone.utc
-        ),  # Sunday evening in Pacific, Monday in UTC, after spring-forward
-        datetime(2026, 3, 9, 13, 59, tzinfo=timezone.utc),  # Monday, a minute before the 07:00 Pacific run
-        datetime(2026, 3, 9, 14, 1, tzinfo=timezone.utc),  # Monday, a minute after it
-        datetime(2026, 8, 30, 18, 30, tzinfo=timezone.utc),  # the day July's last customers reach day 30
-        NOW,
-        datetime(2026, 12, 31, 18, 30, tzinfo=timezone.utc),  # the year's last day
-    ],
-)
-def test_a_month_whose_day_30_has_filled_sends_every_stop_on_any_build_day(day):
-    """The demo is built on the real clock, so on any build day the export sends each lost customer's stop day once
-    their month's day 30 has filled, and the computed share is the typed one (day 30 filling between the last Monday
-    and the build day once left those customers kept, and asked an owner to choose)."""
-    start, runs = growth_demo.window(day)
-    people = growth_demo.customers(growth_demo.model(start, runs))
-    today = day.astimezone(growth_demo.ZONE).date()
-    sent = {row["customer key"]: row["churned"] for row in loaded(people, day)}
-    months = {}
-    for person in people:
-        months.setdefault((person["channel"], f"{person['day']:%Y-%m}"), []).append(person)
-    filled = 0
-    for group in months.values():
-        if max(p["day"] for p in group) + timedelta(days=30) > today:
-            continue  # not yet: Growth shows when day 30 fills
-        kept = sum(1 for p in group if sent[p["key"]] is None)
-        assert round(kept * 100 / len(group), 1) == growth_demo.kept_share(group), group[0]["channel"]
-        filled += 1
-    assert filled

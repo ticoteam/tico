@@ -32,7 +32,10 @@ def month_end(start: date) -> date:
 def add_months(start: date, n: int) -> date:
     """The first of the month `n` months from `start`'s month."""
     index = start.year * 12 + start.month - 1 + n
-    return date(index // 12, index % 12 + 1, 1)
+    try:
+        return date(index // 12, index % 12 + 1, 1)
+    except ValueError:
+        raise invalid(f"date out of range from {start.isoformat()}") from None
 
 
 def month_bounds(at: date) -> tuple[date, date]:

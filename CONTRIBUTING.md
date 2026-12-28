@@ -1,37 +1,47 @@
 # Contributing to Tico
 
-Thanks for helping. Tico is released under the [PolyForm Perimeter License 1.0.1](LICENSE).
-By submitting a contribution, you license that contribution under both PolyForm Perimeter 1.0.1
-and [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). This lets the maintainers
-include your contribution in the current Tico or in a future Apache 2.0 release. It does not
-license Tico as a whole under Apache 2.0.
+Tico is open source under the [Apache License, Version 2.0](LICENSE). **We take bug reports and feature requests from
+everyone, and no outside pull requests**: only the core team can open one. Please follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
-There is no separate contributor license agreement (CLA): outside contributors sign off each
-commit instead (see below). Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Something is broken, or missing: [open an issue](https://github.com/ticoteam/tico/issues/new/choose) that states the
+  current behavior, the wanted outcome and how to see it. If you know the cause or a fix, say so there.
+- A question or an idea: [Discussions](https://github.com/ticoteam/tico/discussions).
+- A security problem: privately, as described in [SECURITY.md](SECURITY.md).
 
-## Before you start
+You are free to fork Tico and change your copy under its license. The rest of this page is for the core team, and for
+anyone who runs Tico from source.
 
-- Open an issue on [ticoteam/tico](https://github.com/ticoteam/tico/issues) that states the
-  current behavior, the wanted outcome and how you will check it. Small fixes can go straight
-  to a pull request.
-- Report security problems privately, as described in `SECURITY.md`.
+## Run from source
+
+```bash
+scripts/dev_setup.sh                           # once per clone; needs Python 3.15 or uv, and Node 24.15 or later
+.venv/bin/python -m backend.demo               # the server with demo data, on port 8765
+(cd web && npm run dev)                        # in a second terminal: the web app with live reload, on port 5173
+```
+
+Open <http://127.0.0.1:8765> once: it signs you in as the demo's owner, and says "Not found" until you build the web app.
+Then work at <http://127.0.0.1:5173>, at that same address, since the sign-in belongs to `127.0.0.1`. The first demo start
+compiles the screen relay, which needs Rust 1.92 or later on your PATH. [docs/demo.md](docs/demo.md) says what the demo
+does and does not do.
 
 ## Running the tests
 
 ```bash
-scripts/dev_setup.sh                           # .venv, node_modules and the pre-push hook; quick when done
+scripts/dev_setup.sh                           # .venv, node_modules, web/node_modules and the pre-push hook; quick when done
 .venv/bin/python -m pytest -q                  # the default Python suite, in parallel (about a minute)
-(cd web && npm ci && npx vitest run)           # the web app's tests (npm run typecheck and npm run lint beside them)
+(cd web && npx vitest run)                     # the web app's tests (npm run typecheck and npm run lint beside them)
 ```
 
 `scripts/dev_setup.sh` does only what is missing or stale, so run it again after a pull; `--rust` adds the Rust toolchain
 (it does that by itself when your branch touches a Rust crate).
 
-Run both locally before you open a pull request. GitHub Actions lints the pull request again and, once it is ready, runs its selected tests (the PR checks workflow);
+Before you mark a pull request ready, run the tests for what you changed. Once it is ready, GitHub Actions lints each
+push and runs its selected tests (the PR checks workflow);
 the merge queue runs them again on the merged result before a change lands. The default run leaves out
 tests marked `@pytest.mark.slow` (real git, Docker, servers, long timers); `python -m pytest -q -m slow` runs them,
 and the release check does. Run them too when you change what they cover. To run less while you work:
-`python -m pytest -q backend/tests/test_x.py` for one file. If you touch `app/`, also run `cargo check`
+`python -m pytest -q backend/tests/test_x.py` for one file. If you touch `runner-rs/`, also run `cargo check`
 there. `python3 scripts/remote.py -- <command>` runs a command on a fresh VM instead: it exits 75 when it never dispatched
 the run and 76 when the run ended without a result; any other code is the command's own (`--help` lists them).
 
@@ -43,6 +53,15 @@ Turn it on once (every worktree of the clone shares the setting):
 ```bash
 git config core.hooksPath .githooks
 ```
+
+To keep heavy checks off this computer, set `git config tico.prePushRepo OWNER/REPO` for the
+GitHub destination. Sign in with `gh` and enable the Remote run workflow on its main branch.
+This sends committed Git objects to that repository as Actions inputs **before** the push.
+Inputs, logs and artifacts can be public, even for a failed push. Each outgoing branch tip
+runs on a GitHub-hosted runner (RunsOn when `TICO_CI_HOSTED=false`) using dependencies installed from
+the merge base. Uncommitted files stay local. A failed or missing result, mismatched destination,
+or pack larger than 64,000 base64 characters stops the push without local fallback.
+`git config --unset tico.prePushRepo` restores the local gate.
 
 Each `git push` then runs, in order: a quiet `git fetch origin main` (20 seconds at most; an offline push goes on with the
 main fetched last time), `scripts/check.sh`, and `scripts/check_conflicts.sh`. A failure stops the push and prints what to
@@ -107,8 +126,7 @@ uv pip compile backend/requirements-dev.in --python-version 3.15 -o backend/requ
 ```
 
 Upgrade a small compatible group with `--upgrade-package NAME` on the first command, then regenerate
-the development lock. Keep major migrations separate. The desktop GLib backport and its provenance checks are
-documented in `app/vendor/README.md`; retain them when updating Cargo locks.
+the development lock. Keep major migrations separate.
 
 ### Advisory scan
 
@@ -125,24 +143,6 @@ advisory, never on an older version, and prints RustSec maintenance notices with
 
 The drift gate (`scripts/gates/advisory_inputs.py`) fails a pull request whose vendored files or uv pins no longer match
 those two inventories. Run `python3 scripts/osv_gate.py scan` to check locally.
-
-## Developer Certificate of Origin
-
-Every commit in an outside contributor's pull request must be signed off, which says you wrote it or have the right to
-submit it under the contribution licenses above, as set out in the
-[Developer Certificate of Origin](https://developercertificate.org/). Add the sign-off with `-s`:
-
-```bash
-git commit -s -m "Fix the thing"
-```
-
-That appends `Signed-off-by: Your Name <you@example.com>`, using your git `user.name` and
-`user.email`, which must be your real name and an address you use. To add it to commits you
-have already made: `git rebase --signoff main` (then `git push --force-with-lease`). A pull request
-with unsigned commits will be asked to sign them before it is merged.
-
-This applies to outside contributors. Tico team members and the company's own bots commit work the
-company already owns, so their commits need no sign-off, and their pull requests are never held for one.
 
 ## Pull requests
 
@@ -164,13 +164,12 @@ company already owns, so their commits need no sign-off, and their pull requests
   the Spec link, the steps to see the change work in the Acme Lights demo company, and the risk level with what could go
   wrong.
 
-## How we work
+## How the core team works
 
 - Trunk-based: everything lands on `main` through short-lived branches named `<who>/<topic>`, one ticket per PR.
 - Open the PR as a draft (`gh pr create --draft`). Draft PRs run no CI, so push as often as you like.
-- When it is done, mark it ready with `gh pr ready`. Marking it ready starts its checks (lint and the selected tests;
-  a fork's pull request runs lint and the other cheap checks only, so a green `checks` there does not mean the tests
-  ran); each later push runs them again, so batch your fixes. `python3 scripts/pr_checks.py local --ready` applies the
+- When it is done, mark it ready with `gh pr ready`. Marking it ready starts its checks (lint and the selected tests);
+  each later push runs them again, so batch your fixes. `python3 scripts/pr_checks.py local --ready` applies the
   same selection rules on your computer first and prints a receipt line naming the head commit; when the time cap
   applies, the files it keeps can differ from CI's. It is optional, for when a heavy slot is free, and never waited for.
 - Once the PR is reviewed and its `checks` pass, enqueue it with `gh pr merge <N> --merge`. The merge queue tests the PR merged onto current main before the change lands.
@@ -179,6 +178,8 @@ company already owns, so their commits need no sign-off, and their pull requests
 - If the queue removes the PR, read why before you push again. Never use `--admin` or the REST merge endpoint:
   both skip the queue.
 - If a release candidate goes red because of your merge, fixing it comes before anything else.
+- Coding agents read `AGENTS.md`. Claude Code does so by itself from version 2.1.281, but not when there is a `CLAUDE.md`
+  or `CLAUDE.local.md` in the clone or a folder above it, so keep personal notes in `~/.claude/CLAUDE.md`.
 
 ## Releases
 

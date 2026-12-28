@@ -180,6 +180,63 @@ def test_a_backlog_of_private_notes_ends_with_nothing_left_and_no_loop(api):
     assert waiting(api) == []
 
 
+def test_a_note_about_an_ended_task_wakes_nothing_run_after_run(api):
+    """Its wake was written at each of the bot's runs and cancelled at its claim, for as long as the bot ran: at one
+    company, half of everything Tico wrote."""
+    r = bot_runner(api)
+    public = new_thread(api, audience="company", title="Handbook")
+    private = new_thread(api)
+    tid = task_about(api)
+    bot_says(api, private, "@cpo Zebrawire", refs={"task": tid})
+    with api.app.state.store.transaction() as c:
+        H.task_update(c, "human:ben", tid, status="done")
+    for text in ("first", "second"):
+        say(api, public, f"@cpo {text}")
+        assert [run["root"] for run in drain(api, r)] == [public]
+    assert wakes(api) == 0 and len(waiting(api)) == 1  # kept for a run in its thread
+
+
+def test_a_note_in_an_ended_tasks_own_thread_wakes_nothing(api):
+    """The claim drops a notice in the conversation of a task that ended, whatever the note itself names."""
+    r = bot_runner(api)
+    public = new_thread(api, audience="company", title="Handbook")
+    room = new_thread(api)
+    tid = task_about(api)
+    bot_says(api, room, "@cpo Zebrawire", refs={"task": task_of(api)})  # a live task, and cpo's turn
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET task_id=? WHERE id=?", (tid, room))
+        H.task_update(c, "human:ben", tid, status="done")
+    say(api, public, "@cpo work here")
+    assert [run["root"] for run in drain(api, r)] == [public]
+    assert wakes(api) == 0 and len(waiting(api)) == 1
+
+
+def test_a_note_about_a_task_not_the_bots_turn_holds_back_no_other_note_in_its_thread(api):
+    r = bot_runner(api)
+    private, public = new_thread(api), new_thread(api, audience="company", title="Handbook")
+    bot_says(api, private, "@cpo Zebrawire", refs={"task": task_about(api)})  # ben's turn: it could start no run
+    bot_says(api, private, "@cpo Quillframe")
+    say(api, public, "@cpo work here")
+    runs = drain(api, r)
+    assert [run["root"] for run in runs] == [public, private] and len(runs[1]["notes"]) == 2
+    assert wakes(api) == 1 and waiting(api) == []
+
+
+def test_threads_whose_task_ended_take_no_live_threads_wake(api, monkeypatch):
+    monkeypatch.setattr(threads, "NOTE_WAKE_THREADS", 1)
+    r = bot_runner(api)
+    ended, live = new_thread(api, title="Ended"), new_thread(api, title="Live")
+    public = new_thread(api, audience="company", title="Handbook")
+    tid = task_about(api)
+    bot_says(api, ended, "@cpo Zebra ended", refs={"task": tid})
+    bot_says(api, live, "@cpo Zebra live")
+    with api.app.state.store.transaction() as c:
+        H.task_update(c, "human:ben", tid, status="done")
+    say(api, public, "@cpo work here")
+    runs = drain(api, r)
+    assert [run["root"] for run in runs] == [public, live] and "Zebra live" in runs[1]["notes"][0]
+
+
 # ----------------------------------------------------------------------------- /notes asks who is reading
 def private_note(api):
     thread = new_thread(api, members=("human:ben", "bot:cpo", "bot:ops"), token="ben-test")
@@ -262,21 +319,33 @@ def task_about(api, requester="bot:cpo"):
         return H.task_create(c, requester, "Launch plan", "Plan it.", "human:ben", lint=False)["id"]
 
 
+def task_of(api, requester="bot:cpo"):
+    """A task on cpo: a bot's news about a task wakes only the bot whose turn it is (task_wakes.may_start). The task's
+    own turn is set aside, so a note's wake is the one left."""
+    with api.app.state.store.transaction() as c:
+        tid = H.task_create(c, requester, "Launch plan", "Plan it.", "bot:cpo", lint=False)["id"]
+        c.execute(
+            "UPDATE jobs SET state='canceled' WHERE state='queued' AND message_id IN "
+            "(SELECT id FROM messages WHERE wake_key LIKE ? || ':%')",
+            (tid,),
+        )
+    return tid
+
+
+def take_away(api, tid):
+    """The task goes to a person and turns private: cpo, no party to it now, reads nothing about it."""
+    with api.app.state.store.transaction() as c:
+        H.task_update(c, "human:ana", tid, owner="human:ben")
+    turn_task_private(api, tid)
+
+
 def test_the_wake_for_a_note_narrower_than_its_public_thread_runs_in_a_private_session(api):
     r = bot_runner(api)
     company, other = (
         new_thread(api, audience="company", title="Launch"),
         new_thread(api, audience="company", title="Handbook"),
     )
-    # The note is about a task cpo has the turn on: a bot's news about a task wakes only the bot whose turn it is
-    # (task_wakes.may_start). The task's own turn is set aside so the note's wake is the one left.
-    with api.app.state.store.transaction() as c:
-        tid = H.task_create(c, "bot:cpo", "Launch plan", "Plan it.", "bot:cpo", lint=False)["id"]
-        c.execute(
-            "UPDATE jobs SET state='canceled' WHERE state='queued' AND message_id IN "
-            "(SELECT id FROM messages WHERE wake_key LIKE ? || ':%')",
-            (tid,),
-        )
+    tid = task_of(api)
     bot_says(api, company, "@cpo Zebrawire", refs={"task": tid})
     turn_task_private(api, tid)  # cpo owns the task, so it still reads the message
     say(api, other, "@cpo work here")
@@ -376,9 +445,9 @@ def test_deleting_the_wakes_anchor_starts_a_new_wake_for_the_other_note(api):
 
 def test_the_wakes_anchor_turning_unreadable_starts_a_new_wake_for_the_other_note(api):
     r = bot_runner(api)
-    tid = task_about(api, requester="human:ana")
+    tid = task_of(api, requester="human:ana")
     private, _ = two_notes_and_a_wake(api, r, refs={"task": tid})
-    turn_task_private(api, tid)  # cpo is no party to it: its note is taken back with the wake
+    take_away(api, tid)  # cpo is no party to it: its note is taken back with the wake
     assert claim(api, r, "cpo") is None
     assert len(sweep(api)) == 1 and wakes(api) == 2
     runs = drain(api, r)
@@ -389,7 +458,7 @@ def test_the_wakes_anchor_turning_unreadable_starts_a_new_wake_for_the_other_not
 def test_a_whole_read_of_unreadable_notes_does_not_strand_the_readable_one_behind_it(api, monkeypatch):
     monkeypatch.setattr(threads, "NOTES_READ", 2)
     r = bot_runner(api)
-    tid = task_about(api, requester="human:ana")
+    tid = task_of(api, requester="human:ana")
     private, public = new_thread(api), new_thread(api, audience="company", title="Handbook")
     for word in ("Zebrawire", "Larkspindle", "Copperfen"):
         bot_says(api, private, f"@cpo {word}", refs={"task": tid})
@@ -397,7 +466,7 @@ def test_a_whole_read_of_unreadable_notes_does_not_strand_the_readable_one_behin
     say(api, public, "@cpo work here")
     finish(api, r, claim(api, r, "cpo"))
     assert wakes(api) == 1
-    turn_task_private(api, tid)  # every note a read of two can see is taken back, and one more after them
+    take_away(api, tid)  # every note a read of two can see is taken back, and one more after them
     assert claim(api, r, "cpo") is None
     assert len(sweep(api)) == 1 and wakes(api) == 2
     runs = drain(api, r)
@@ -408,14 +477,14 @@ def test_a_whole_read_of_unreadable_notes_does_not_strand_the_readable_one_behin
 def test_a_wake_whose_notes_are_all_unreadable_writes_no_other(api, monkeypatch):
     monkeypatch.setattr(threads, "NOTES_READ", 2)
     r = bot_runner(api)
-    tid = task_about(api, requester="human:ana")
+    tid = task_of(api, requester="human:ana")
     private, public = new_thread(api), new_thread(api, audience="company", title="Handbook")
     for word in ("Zebrawire", "Larkspindle", "Copperfen"):
         bot_says(api, private, f"@cpo {word}", refs={"task": tid})
     say(api, public, "@cpo work here")
     finish(api, r, claim(api, r, "cpo"))
     assert wakes(api) == 1
-    turn_task_private(api, tid)
+    take_away(api, tid)
     assert claim(api, r, "cpo") is None
     sweep(api)
     assert wakes(api) == 1 and waiting(api) == [] and claim(api, r, "cpo") is None

@@ -48,6 +48,27 @@ FIGURES = obj(
             "description": "Priced runs whose estimate may be low: the model "
             "charges more for long prompts and the runner did not report every request's tokens",
         },
+        "empty_runs": {"type": "integer", "description": "Runs that changed nothing: no write Tico counts"},
+        "empty_usd": {
+            "type": "number",
+            "description": "API-equivalent spend of the runs that changed nothing (estimate plus subscription), exact "
+            "to the nano-dollar (1e-9 USD) and unrounded, so rows add up to the totals",
+        },
+        "cold_runs": {
+            "type": "integer",
+            "description": "Cold starts: runs that resumed a session more than an hour after the bot's last run on "
+            "the same task settled, measured to the run's start. The rule is elapsed time; past the provider's "
+            "1-hour cache, the prompt is likely written to the cache again",
+        },
+        "cold_usd": {
+            "type": "number",
+            "description": "API-equivalent spend of the cold starts, each whole run (estimate plus subscription), exact "
+            "to the nano-dollar (1e-9 USD) and unrounded, so rows add up to the totals",
+        },
+        "cold_cache_write_tokens": {
+            "type": "integer",
+            "description": "Cache-write tokens the cold starts' runners reported (0 where the runtime reports none)",
+        },
     }
 )
 # What a bot or pool has spent so far in each window, capped or not.
@@ -74,6 +95,7 @@ SCHEMAS.update(
                         "bot": "n",
                         "name": "n",
                         "department": "n",
+                        "model": "n",
                         "limit": ref("UsageLimitView"),
                         "day": "s",
                         "hour": "s",
@@ -84,7 +106,8 @@ SCHEMAS.update(
                     required=["share"],
                 ),
             ),
-            "description": "By bot: bot, name, department and limit; by day: day; by hour: hour, its UTC start "
+            "description": "By bot: bot, name, department, model (what it is set to run on now; null when none resolves, "
+            "the bot is archived or the caller may not read it) and limit; by day: day; by hour: hour, its UTC start "
             "(YYYY-MM-DDTHH:00:00Z), every hour of the window up to now in order, empty ones as zeros; by routine: "
             "routine (null for runs that came from none), title, bot and name (null with it); by task: value and name "
             "(its title, 'A private task', or null and 'Chats and other runs' for runs with none); by harness, model, "

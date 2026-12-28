@@ -3,7 +3,7 @@ webhook, listening and a schedule (DST-safe), with trigger filters, batch times,
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import time_machine
@@ -161,7 +161,7 @@ def test_only_the_inboxs_person_or_the_top_sets_its_switch(api):
 
 # ---------------------------------------------------------------------------------------------- Slack, webhooks, listening
 def listed(api, name):
-    """A channel on the team's Slack list (Settings > Tools > Slack)."""
+    """A channel on the team's Slack list (Library > Apps > Slack)."""
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO slack_channels(key,name,created_at,updated_at) VALUES(?,?,?,?)",
@@ -266,6 +266,75 @@ def test_step_detail_is_pruned_after_30_days_and_the_run_row_stays(api):
     assert kept["id"] == run["id"] and kept["status"] == "ok" and kept["steps"] is None
 
 
+def test_prune_batches_old_run_detail_effects_and_answers_over_store(api):
+    """When given a Store (as clean_up calls it), prune clears old finished runs, effects and answers across short
+    write batches while leaving recent and wake-scheduled runs alone."""
+    aid = make(api, {"type": "schedule", "cron": "0 9 * * *", "tz": "UTC"})
+    store = api.app.state.store
+    from backend.store import H
+
+    now = H.now()
+    old = H.shift(now, days=-(automations.KEEP_DAYS + 2))
+    fresh = H.shift(now, days=-1)
+    with store.transaction() as c:
+        for i in range(5):
+            c.execute(
+                "INSERT INTO automation_runs(id,automation_id,version,trigger_ref,started_at,finished_at,status,"
+                "saved_state,chain) VALUES(?,?,1,'manual',?,?,'ok','{\"steps\":[]}','[]')",
+                (f"run-old-{i}", aid, old, old),
+            )
+            c.execute(
+                "INSERT INTO automation_effects(key,run_id,created_at,result) VALUES(?,?,?,'{}')",
+                (f"eff-old-{i}", f"run-old-{i}", old),
+            )
+            c.execute(
+                "INSERT INTO automation_turn_answers(run_id,ref,text,cost,ok,created_at) VALUES(?,?,'ok',0,1,?)",
+                (f"run-old-{i}", f"ref-{i}", old),
+            )
+        c.execute(
+            "INSERT INTO automation_runs(id,automation_id,version,trigger_ref,started_at,finished_at,status,"
+            "saved_state,wake_at,chain) VALUES('run-wake',?,1,'manual',?,?,'ok','{\"steps\":[]}',?,'[]')",
+            (aid, old, old, fresh),
+        )
+        c.execute(
+            "INSERT INTO automation_runs(id,automation_id,version,trigger_ref,started_at,finished_at,status,"
+            "saved_state,chain) VALUES('run-fresh',?,1,'manual',?,?,'ok','{\"steps\":[]}','[]')",
+            (aid, fresh, fresh),
+        )
+        c.execute(
+            "INSERT INTO automation_effects(key,run_id,created_at,result) VALUES('eff-fresh','run-fresh',?,'{}')",
+            (fresh,),
+        )
+        c.execute(
+            "INSERT INTO automation_turn_answers(run_id,ref,text,cost,ok,created_at) "
+            "VALUES('run-fresh','ref-fresh','ok',0,1,?)",
+            (fresh,),
+        )
+
+    writes = 0
+    orig_tx = store.transaction
+
+    def counted_tx():
+        nonlocal writes
+        writes += 1
+        return orig_tx()
+
+    store.transaction = counted_tx
+    try:
+        automations.prune(store, now, batch=2)
+    finally:
+        store.transaction = orig_tx
+
+    assert writes == 10  # 3 batches each for runs, effects, answers + 1 for listening.prune
+    with store.read() as c:
+        kept_state = {
+            r[0] for r in c.execute("SELECT id FROM automation_runs WHERE saved_state IS NOT NULL").fetchall()
+        }
+        assert kept_state == {"run-wake", "run-fresh"}
+        assert [r[0] for r in c.execute("SELECT key FROM automation_effects")] == ["eff-fresh"]
+        assert [r[0] for r in c.execute("SELECT run_id FROM automation_turn_answers")] == ["run-fresh"]
+
+
 # ---------------------------------------------------------------------------------------------- mail fields
 NOOP = {
     "id": "sort",
@@ -356,13 +425,10 @@ def test_on_mail_sets_the_fields_on_the_payload(api):
 
 
 # ------------------------------------------------------------------------------------------- what mail counts as news
-T0 = datetime(2026, 10, 28, 12, 0, tzinfo=timezone.utc)
-
-
 DRAFT = {"id": "draft", "type": "llm", "as": "bot:ops", "prompt": "Sort this mail", "out": "reply"}
 
 
-def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api):
+def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api, monkeypatch):
     """The migrated inbox shape: one llm step, last. Its run ends while its turn is still going, so the turn holds the
     automation's slot until it answers. A turn that never answers frees its slot after TURN_SLOT_MINUTES."""
     r = runner(api)
@@ -379,7 +445,10 @@ def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api):
             holds = c.execute("SELECT count(*) FROM automation_holds WHERE automation_id=?", (aid,)).fetchone()[0]
         return queued, holds
 
-    with time_machine.travel(T0, tick=False):
+    # Only the stored hold timestamps and their expiry need a fake clock. The test client's portal runs on another thread.
+    at = H.now()
+    with monkeypatch.context() as clock:
+        clock.setattr(H, "now", lambda: at)
         with store.transaction() as c:
             for i in range(45):  # the server's check of the mailbox hears 45 new messages
                 automations.on_mail(c, "ana@acme.example", mail(msg_id=f"m{i:02d}", subject="Invoice"))
@@ -388,7 +457,8 @@ def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api):
         finish(api, r)  # one turn answers: its slot is free
         store.automations.drain()
         assert counts() == (34, 10)  # the eleventh turn starts, and only one
-    with time_machine.travel(T0 + timedelta(minutes=automations.TURN_SLOT_MINUTES + 1), tick=False):
+
+        at = H.shift(at, minutes=automations.TURN_SLOT_MINUTES + 1)
         store.automations.drain()  # the turns that never answered: slots lapse
         assert counts() == (24, 20)  # ten more start; the old holds wait for the sweep
         with store.read() as c:
@@ -493,14 +563,3 @@ def test_automations_pure_helpers_answer():
     assert automations._calendar_invite(["x.ics"])  # a bare name is read as the name alone
     assert not automations._calendar_invite([{"name": "notes.txt"}, "notes.txt"])
     assert automations._key("person:ana") == "p:ana"
-
-
-def test_the_market_briefing_built_in_reads_automations_names_when_it_runs(monkeypatch):
-    # automation_builtins reaches the Librarian's slug through automations, so a patch there reaches the built-in.
-    assert automations.briefing_flow is automation_builtins.briefing_flow
-    monkeypatch.setattr(automations, "LIBRARIAN", "scribe")
-    flow = automations.briefing_flow(tz="UTC")
-    assert flow["owner"] == "bot:scribe" and flow["steps"][0]["bot"] == "bot:scribe"
-    routine = {"bot": "scribe", "title": "Daily briefing", "routine_key": None, "event_name": None}
-    assert automations.is_briefing_routine(routine)
-    assert not automations.is_briefing_routine({**routine, "event_name": "mail.received"})

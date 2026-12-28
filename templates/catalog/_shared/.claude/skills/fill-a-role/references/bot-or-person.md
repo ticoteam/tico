@@ -65,6 +65,6 @@ Write the split as a table on the role page:
 - its first task was narrow and its instructions said what "done" means;
 - someone read the failed runs end to end and found the cause;
 - one fix was made (instructions first, then Tools, then reasoning effort, then model) and the review was repeated;
-- the readings came from the KPI, not from an impression.
+- the numbers came from their source, not from an impression.
 
 If any of those is missing, the verdict is "trial not fair, run again", not "a bot can't".

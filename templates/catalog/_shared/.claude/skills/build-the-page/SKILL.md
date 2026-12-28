@@ -15,14 +15,18 @@ plain and visual. `examples/change-spec.html` is a real one: read it before you 
 1. **Less is more.** Few words, plain English, no jargon. If two lines can be one, merge them.
 2. **The line under the title says what the page is.** `<p class="desc">This is a spec to ...</p>`, one plain
    sentence, at most 40 words. It is the summary: no Summary section, no boxed opening, no date line.
-3. **Clickable contents.** `<nav class="toc">` right after that line, linking every H2. Sections stay open.
+3. **Clickable contents.** `<nav class="toc">` right after that line, linking every H2. Keep the main story open; on
+   `qa` and `review` pages, keep the audit trail (checks, lens table, risk, manifest) in collapsed `<details>` folds
+   below the fold.
 4. **Semantic headings.** One H1 (the title), then H2 for each section and H3 inside it. Headings say what is inside.
 5. **Bullets, one line each.** One style per item. Never stack a heading, a bullet and a grey caption that say one
    thing; no eyebrow labels over headings. No paragraph over 50 words.
 6. **Pictures first.** Numbers as a chart, screens as real screenshots. A chart reads without explanation: every bar
    labelled, its value on it.
 7. **No picks or decision forms.** What to do is plain from what the page is: a spec is OK'd, a QA page approved. No
-   "Decide" line, no options to choose from, no form.
+   "Decide" line, no options to choose from, no form. CSS-only `<input type="radio" class="ui-tab">` toggles outside
+   any `<form>` are allowed strictly to switch view tabs or change-map steps (`qa` and `review` templates), never to
+   ask the reader to pick an option.
 8. **Facts, not filler.** Numbers, screens, files and real cases. One word for one thing, the same on every line. Cut
    any sentence that would fit another page.
 
@@ -39,7 +43,14 @@ The page brings the proof. It never asks its reader to test, look at the app, or
 | The QA page | `qa` | Feature Owner or Builder, QA |
 | The release report for a batch | `release` | Release Owner |
 | Checked in production | `validation` | Feature Owner, Validate |
-| Anything else: a plan, a research report, an update | the closest template's shape | Anyone |
+| A company or teammate plan | `plan` | Anyone with a goal or plan |
+| Anything else: a research report, an update | the closest template's shape | Anyone |
+
+When publishing a `plan` page as a bot, pass `--audience everyone` by default so teammates and reporting bots can read
+it (omit `--audience` if the plan holds restricted details or your bot's own access is restricted, so it inherits its
+container's access). Link your own plan with `tico page link <id> --bot <id> --as plan`. Linking the company plan
+(`--company --as plan`) requires the owner or an admin (or the Assistant acting for one); linking a teammate's plan
+(`--person <slug> --as plan`) requires that person, their manager, or an admin.
 
 Each template is `templates/<kind>.html`. Keep its sections in order. Delete an optional section that would say
 nothing, and its contents link; `page.py check` names the sections a kind must keep. A section it requires that has
@@ -100,7 +111,7 @@ Without the kit a tag shows what is inside it, so put the figure inside too.
 **Widgets.** A widget is a page pinned to your sidebar; it shows the page's card view, as a chat card does. In the card
 view (`html[data-tico-view=card]`) show one stat or one chart and hide the rest (`[data-tico-view=card] .full
 {display:none}`); the card's Expand opens the full page. `examples/widget.html` is one. Pin it at the top with
-`tico_pin_add`: place `bot:<your slug>`, item `page:<file id>`, position 0 (arrange-your-sidebar has the rest).
+`tico pin add bot:<your slug> page:<file id> --position 0` (arrange-your-sidebar has the rest).
 
 `page.py kit <page>.html` names a tag or attribute the kit does not know; `check` shows the same hints. Neither
 fails on them. A widget is not a report: check it with `kit` alone, then publish and pin it (Steps 5 and 6 below).

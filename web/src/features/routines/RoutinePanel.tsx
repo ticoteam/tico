@@ -8,15 +8,16 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Markdown } from '@/kit/Markdown';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
-import { fmtDate, fmtMoney } from '@/lib';
+import { fmtDate, fmtMoney, isTico, TICO_NAME } from '@/lib';
 import { ReadFault, SidePanel } from '@/pagekinds';
 import { BoardItemEditor, BoardView, type ItemRef } from './BoardEditor';
 import { routineBoard, takesTemplate } from './board';
-import { Ends, Face, HeadSwitch, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, Verb, Word } from './parts';
-import { reposQuery, routineQuery, routinesQuery, runsQuery, useEndRefresh, versionsQuery } from './queries';
+import { Ends, Face, HeadSwitch, NoRuns, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, useWhoName, Verb, Word } from './parts';
+import { hooksQuery, reposQuery, routineQuery, routinesQuery, runsQuery, useEndRefresh, versionsQuery } from './queries';
 import { ApplyTemplate } from './Templates';
 import type { OnlyIf, Routine, Trigger, Version } from './types';
 import {
@@ -53,6 +54,13 @@ export function RoutinePanel({ id, onClose }: { id: string; onClose: () => void 
 
 const stepOf = (r: Routine | undefined) => r?.steps?.find((s) => s.type === 'bot_turn');
 
+/** The names a trigger's words need: the webhook's caller and the teammate a task goes to. */
+function useTriggerNames(t: Trigger | undefined) {
+  const hooks = useQuery({ ...hooksQuery, enabled: t?.type === 'webhook' && !!t.id });
+  const who = useWhoName();
+  return { hook: (id: string) => hooks.data?.find((h) => h.id === id)?.name, who };
+}
+
 function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
   const listed = useQuery(routinesQuery).data?.find((r) => r.id === id);
   const one = useQuery({ ...routineQuery(id), enabled: !listed && !id.startsWith('tmp:') });
@@ -64,6 +72,7 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
   const [item, setItem] = useState<ItemRef | null>(null);
   const [applying, setApplying] = useState(false);
   const remove = useConfirmRemove();
+  const names = useTriggerNames(r?.trigger);
   useEndRefresh(r);
   if (!r) {
     return (
@@ -107,7 +116,7 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
     >
       <section className="rail-sec">
         <Facts label="About">
-          <LabelValue label="Trigger">{triggerWords(r.trigger)}</LabelValue>
+          <LabelValue label="Trigger">{triggerWords(r.trigger, names)}</LabelValue>
           {r.trigger.only_if && <OnlyIfFact value={r.trigger.only_if} />}
           {together && <LabelValue label="Batch">{`Once per run, for new ${String(together.source)} since the last run`}</LabelValue>}
           <LabelValue label="Does">
@@ -132,11 +141,13 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
       {step?.prompt && (
         <section className="rail-sec">
           <h3>Instruction</h3>
-          <p className="inst t-read">{step.prompt}</p>
+          <div className="inst t-read">
+            <Markdown text={step.prompt} compact flow />
+          </div>
         </section>
       )}
       {board && <BoardView routine={r} board={board} onOpen={setItem} />}
-      {!tmp && <Runs id={r.id} />}
+      {!tmp && <Runs id={r.id} runnable={!r.readonly} />}
       {remove.node}
       {testing && <TestRun routine={r} onClose={() => setTesting(false)} />}
       {applying && <ApplyTemplate routine={r} onClose={() => setApplying(false)} />}
@@ -187,7 +198,7 @@ function TestRun({ routine, onClose }: { routine: Routine; onClose: () => void }
       description={dropped ? "Dropped by the trigger's filters" : undefined}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => go()}>
@@ -326,7 +337,7 @@ function HoldLine({ routine, held, dropped }: { routine: Routine; held: number; 
         alert
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsking(false)}>
+            <Button onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button
@@ -387,7 +398,7 @@ function Runner({ id }: { id: string | null | undefined }) {
    directory does not know is shown as it is. */
 function Made({ id, via }: { id: string; via?: string }) {
   const named = useName(id);
-  const name = id === 'keeper' ? 'Tico' : named || id;
+  const name = isTico(id) ? TICO_NAME : named || id;
   const who =
     via === 'botops' ? `Agent Ops for ${name}` : via === 'assistant' ? `${name}'s Assistant` : via === 'token' ? `${name} with a token` : name;
   return <p className="made">{`Made by ${who}`}</p>;
@@ -401,25 +412,30 @@ function useStageName() {
 
 function OnlyIfFact({ value }: { value: OnlyIf }) {
   const stageName = useStageName();
-  return <LabelValue label="Only if">{onlyIfWords(value, stageName)}</LabelValue>;
+  const who = useWhoName();
+  return <LabelValue label="Only if">{onlyIfWords(value, stageName, who)}</LabelValue>;
 }
 
-function Runs({ id }: { id: string }) {
+/** `runnable`: a built-in that only shows work Tico runs itself has nothing to run now. */
+function Runs({ id, runnable }: { id: string; runnable: boolean }) {
   const runs = useQuery(runsQuery(id));
   const list = runs.data ?? [];
   return (
     <section className="rail-sec">
       <h3>
         Last runs
-        <Verb onClick={() => void press('routines.runNow', { routine: id })} target={`routine-runs:${id}`}>
-          Run now
-        </Verb>
+        {runnable && (
+          <Verb onClick={() => void press('routines.runNow', { routine: id })} target={`routine-runs:${id}`}>
+            Run now
+          </Verb>
+        )}
       </h3>
       {runs.isError && (
         <Word>
           <ReadFault what="Runs" reads={[runs]} inline />
         </Word>
       )}
+      {runs.data?.length === 0 && <NoRuns />}
       {list.map((run) => {
         const at = run.started_at ?? run.finished_at;
         // A skipped run (its Only if, or dropped mid-run): one dim word, its reason on hover; a cost only when work was done.
@@ -450,6 +466,7 @@ function RoutineEditor({ routine, onDone, onClose }: { routine?: Routine; onDone
   const agents = (useIdentities()?.actors ?? []).filter((a) => a.kind === 'agent');
   const step = stepOf(routine);
   const t = routine?.trigger;
+  const names = useTriggerNames(t);
   // A trigger the editor cannot draw (a webhook, a due date, a message) is kept as it is.
   const fixed = !!t && t.type !== 'schedule' && t.type !== 'event';
   const [name, setName] = useState(routine?.name ?? '');
@@ -508,7 +525,7 @@ function RoutineEditor({ routine, onDone, onClose }: { routine?: Routine; onDone
         <Select label="Agent" options={options} value={agent} onValueChange={setAgent} placeholder="Pick an agent" />
         {fixed && t ? (
           <Facts>
-            <LabelValue label="Trigger">{triggerWords(t)}</LabelValue>
+            <LabelValue label="Trigger">{triggerWords(t, names)}</LabelValue>
           </Facts>
         ) : (
           <>

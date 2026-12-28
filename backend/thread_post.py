@@ -65,9 +65,22 @@ def _guard_used(c: Any, root_id: Any):
     ).fetchone()[0]
 
 
+def _human_active(c: Any, root_id: Any) -> bool:
+    """A recent human post anywhere in the root keeps its collaboration moving."""
+    return (
+        c.execute(
+            "SELECT 1 FROM conversations cv JOIN messages m ON m.conversation_id=cv.id "
+            "WHERE (cv.id=? OR cv.root_id=?) AND m.created_at>=? AND m.deleted_at IS NULL "
+            f"AND m.sender_id LIKE 'human:%' AND {H.typed_by_person_sql()} LIMIT 1",
+            (root_id, root_id, _guard_window()),
+        ).fetchone()
+        is not None
+    )
+
+
 def _over_guard(c: Any, root_id: Any):
     T = _T()
-    return T._guard_used(c, root_id) >= T.LOOP_GUARD_PER_HOUR  # pyright: ignore[reportPrivateUsage]
+    return T._guard_used(c, root_id) >= T.LOOP_GUARD_PER_HOUR and not _human_active(c, root_id)  # pyright: ignore[reportPrivateUsage]
 
 
 def _guard_primary(c: Any, root: Any, message: Any, bot: Any):
@@ -80,7 +93,7 @@ def _guard_primary(c: Any, root: Any, message: Any, bot: Any):
         "AND recipient LIKE 'bot:%' AND mode IN ('steer','queue') AND state<>'capped' AND message_id<>?",
         (root["id"], T._guard_window(), message["id"]),  # pyright: ignore[reportPrivateUsage]
     ).fetchone()[0]
-    if n < T.LOOP_GUARD_PER_HOUR:
+    if n < T.LOOP_GUARD_PER_HOUR or _human_active(c, root["id"]):
         return
     c.execute(
         "UPDATE message_deliveries SET state='capped', updated_at=? WHERE message_id=? AND recipient=?",
@@ -170,14 +183,16 @@ def _reopened(c: Any):
     """[(root_id, room)]: the roots with capped wakes whose rolling hour has room, those waiting longest first, at most
     REOPEN_ROOTS. A root with no room has had a full hour's wakes, so it soon gives way to the older ones."""
     T = _T()
-    out: list[tuple[str, int]] = []
+    out: list[tuple[str, int | None]] = []
     for r in c.execute(
         "SELECT root_id FROM message_deliveries WHERE state='capped' AND root_id IS NOT NULL "
         "GROUP BY root_id ORDER BY MIN(created_at) LIMIT ?",
         (T.REOPEN_ROOTS,),
     ).fetchall():
         room = T.LOOP_GUARD_PER_HOUR - T._guard_used(c, r[0])  # pyright: ignore[reportPrivateUsage]
-        if room > 0:
+        if _human_active(c, r[0]):
+            out.append((r[0], None))
+        elif room > 0:
             out.append((r[0], room))
     return out
 
@@ -218,7 +233,16 @@ def _held_answer(c: Any, v: Any, gate: Any) -> dict[str, Any]:
 
 
 def _post_making(
-    c: Any, principal: Any, thread_id: Any, body: Any, start: Any, parent_message_id: Any, checked: Any, args: Any
+    c: Any,
+    principal: Any,
+    thread_id: Any,
+    body: Any,
+    start: Any,
+    parent_message_id: Any,
+    checked: Any,
+    args: Any,
+    *,
+    judged: str | None = None,
 ) -> dict[str, Any]:
     """The part of a post that makes its thread: everything is checked, then the org-rule verdict is applied, and only
     a message that goes makes the thread (or the sub-thread). Returns {"held": answer} or the thread to post in."""
@@ -274,7 +298,9 @@ def _post_making(
         }
         gate = cast(
             "dict[str, Any] | None",
-            org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay)),  # pyright: ignore[reportUnknownMemberType]
+            org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType]
+                c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay), judged=judged
+            ),
         )
         if gate and gate.get("moved"):
             raise Problem(
@@ -305,11 +331,12 @@ def post(
     via: Any = None,
     origin: Any = None,
     checked: Any = None,
+    judged: str | None = None,
     attachments: Any = None,
     start: Any = None,
     in_reply_to: Any = None,
     reach: Any = False,
-    unmarked: Any = None,
+    turn_post: bool = False,
 ):
     """Write a message (contract §3.1). Inside the caller's write transaction; `checked` is the org-rule verdict its
     preflight returned outside it.
@@ -319,10 +346,7 @@ def post(
     nothing, and its Send anyway replays this same post.
 
     `reach`: the post is a bot's own write through the API, so whoever it reaches must be in the bot's reach
-    (backend/reach.py check_post); a run's reply to what woke it, and a held post a person sends anyway, are not.
-
-    `unmarked`: digests of suspect keys the person un-marked in the Tools chat (backend/secret_drop.py), the only
-    suspects its backstop lets through, and only from the web."""
+    (backend/reach.py check_post); a run's reply to what woke it, and a held post a person sends anyway, are not."""
     T = _T()
     H.check_message_refs(refs)
     thread = T.thread_row(c, thread_id) if thread_id else start
@@ -343,11 +367,12 @@ def post(
                 via=via,
                 origin=origin,
                 checked=checked,
+                judged=judged,
                 attachments=attachments,
                 start=start,
                 in_reply_to=in_reply_to,
                 reach=reach,
-                unmarked=unmarked,
+                turn_post=turn_post or bool(reach),
             ),
         )
 
@@ -382,11 +407,12 @@ def _post(
     via: Any,
     origin: Any,
     checked: Any,
+    judged: str | None = None,
     attachments: Any,
     start: Any,
     in_reply_to: Any,
     reach: Any,
-    unmarked: Any = None,
+    turn_post: bool = False,
 ):
     T = _T()
     actor, v = T._actor_of(principal)  # pyright: ignore[reportPrivateUsage]
@@ -424,6 +450,7 @@ def _post(
                 attachments=attachments,
                 in_reply_to=in_reply_to,
             ),
+            judged=judged,
         )
         if made.get("held") is not None:
             return made["held"]
@@ -457,7 +484,7 @@ def _post(
     if not text.strip() and not attachments:
         raise Problem("empty", "Write the message", 422)
     # A key in a person's message to the Tools owner is refused before it is stored, delivered or mirrored.
-    secret_drop.refuse(c, thread, actor, text, via, unmarked)
+    secret_drop.refuse(c, thread, actor, text, via)
     # A key in text from Slack or mail on a task is stored as a mark (backend/task_text_keys.py): typed in Tico, the
     # request guard refused it already.
     text = task_text_keys.mask_outside(c, thread, actor, text, via)
@@ -526,7 +553,9 @@ def _post(
         }
         gate = cast(
             "dict[str, Any] | None",
-            org_rule_check.apply(c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay)),  # pyright: ignore[reportUnknownMemberType]
+            org_rule_check.apply(  # pyright: ignore[reportUnknownMemberType]
+                c, checked, text, replay, audience_now=org_rule_check.thread_people(c, replay), judged=judged
+            ),
         )
         if gate and gate.get("moved"):
             raise Problem(
@@ -541,9 +570,11 @@ def _post(
     token = T.POSTING.set({"origin": origin or {}, "attachments": bool(attachments), "via": via})
     try:
         if target and not str(target).startswith(T.OUTSIDE_PREFIXES):
-            message = H.say(c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to)
+            message = H.say(
+                c, actor, target, text, thread["id"], kind, refs, in_reply_to=in_reply_to, turn_post=turn_post
+            )
         else:
-            message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to)  # pyright: ignore[reportPrivateUsage]
+            message = T._write_open(c, actor, text, thread, kind, refs, target, in_reply_to, turn_post=turn_post)  # pyright: ignore[reportPrivateUsage]
     finally:
         T.POSTING.reset(token)
     if message and (gate or made_gate):
@@ -658,13 +689,24 @@ def _emit_message_held(c: Any, thread: Any, actor: Any, verdict: Any):
     )
 
 
-def _write_open(c: Any, actor: Any, text: Any, thread: Any, kind: Any, refs: Any, target: Any, in_reply_to: Any = None):
+def _write_open(
+    c: Any,
+    actor: Any,
+    text: Any,
+    thread: Any,
+    kind: Any,
+    refs: Any,
+    target: Any,
+    in_reply_to: Any = None,
+    *,
+    turn_post: bool = False,
+):
     """A message addressed to nobody (or to an outside destination): the guards hubdb.say runs that do not need a
     recipient, then the same insert."""
     on_task = H.message_task_id({"refs": refs}, thread)
     H._writer(c, actor, task_id=on_task)  # pyright: ignore[reportPrivateUsage]
     H.path_mentioned(c, actor, "task note" if on_task else "message", text, on_task)
-    return H._write_message(c, actor, target, text, thread, kind, refs, in_reply_to, None)  # pyright: ignore[reportPrivateUsage]
+    return H._write_message(c, actor, target, text, thread, kind, refs, in_reply_to, None, turn_post=turn_post)  # pyright: ignore[reportPrivateUsage]
 
 
 def _message_view(c: Any, message: Any, warnings: Any = None):

@@ -319,7 +319,9 @@ def _candidates(conn: Any, found: list[Row], at: str) -> list[tuple[Row, Row]]:
             if H.is_bot(owner) and str(rule.get("do") or "") != _mod_actions().TELL_MANAGER:
                 row = _mod("task_engine").task(conn, task["id"])
                 if row and (
-                    task_wakes.live_run(conn, row, owner, at, live) or task_wakes.queued(conn, task["id"], owner)
+                    task_wakes.live_run(conn, row, owner, at, live)
+                    or task_wakes.queued(conn, task["id"], owner)
+                    or task_wakes.background_pending(conn, row, owner, at)
                 ):
                     continue
             out.append((rule, task))
@@ -830,7 +832,14 @@ def _on_the_way(conn: Any, task: Row, at: str) -> bool:
         return False
     task_wakes = _mod("task_wakes")
     row = _mod("task_engine").task(conn, task["id"])
-    return bool(row and (task_wakes.live_run(conn, row, owner, at) or task_wakes.queued(conn, task["id"], owner)))
+    return bool(
+        row
+        and (
+            task_wakes.live_run(conn, row, owner, at)
+            or task_wakes.queued(conn, task["id"], owner)
+            or task_wakes.background_pending(conn, row, owner, at)
+        )
+    )
 
 
 def _release(conn: Any, rule_id: str, task_id: str) -> None:

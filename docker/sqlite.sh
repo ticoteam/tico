@@ -37,6 +37,8 @@ zipfile.ZipFile(path).extractall(sys.argv[1] + ".d")
 PY
     # Debian's feature set (its libsqlite3-0 pragma compile_options), so nothing Tico relies on changes.
     # ENABLE_UPDATE_DELETE_LIMIT is left out: it needs the full source tree, and Tico has no DELETE/UPDATE ... LIMIT.
+    # DEFAULT_MEMSTATUS=0 is not Debian's: memory statistics take one process-wide mutex on every allocation, which
+    # the free-threaded server's request threads would all queue for (Tico never reads them).
     mkdir -p "$2"
     gcc -O2 -fPIC -shared -Wl,-soname,libsqlite3.so.0 -o "$2/libsqlite3.so.0" \
       -DSQLITE_THREADSAFE=1 -DSQLITE_USE_URI -DSQLITE_SECURE_DELETE -DSQLITE_SOUNDEX -DSQLITE_LIKE_DOESNT_MATCH_BLOBS \
@@ -45,7 +47,7 @@ PY
       -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS3_TOKENIZER \
       -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS5 \
       -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_STMTVTAB \
-      -DSQLITE_ENABLE_UNLOCK_NOTIFY \
+      -DSQLITE_ENABLE_UNLOCK_NOTIFY -DSQLITE_DEFAULT_MEMSTATUS=0 \
       "$dl/s.zip.d/sqlite-amalgamation-$SQLITE_ID/sqlite3.c" -lm ;;
   install)
     ext=$(python -c 'import _sqlite3; print(_sqlite3.__file__)')
@@ -100,7 +102,7 @@ if sqlite3.sqlite_version != want:
     raise SystemExit(f"Python's sqlite3 is SQLite {sqlite3.sqlite_version}, expected {want}")
 c = sqlite3.connect(":memory:")
 options = {row[0] for row in c.execute("pragma compile_options")}
-missing = {"ENABLE_FTS5", "ENABLE_DBSTAT_VTAB", "ENABLE_MATH_FUNCTIONS", "MAX_VARIABLE_NUMBER=250000"} - options
+missing = {"ENABLE_FTS5", "ENABLE_DBSTAT_VTAB", "ENABLE_MATH_FUNCTIONS", "MAX_VARIABLE_NUMBER=250000", "DEFAULT_MEMSTATUS=0"} - options
 if missing:
     raise SystemExit(f"SQLite {want} lacks {sorted(missing)}")
 print(f"SQLite {want} ok")

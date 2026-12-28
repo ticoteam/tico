@@ -71,6 +71,9 @@ NO_RECENT_COPY = "Litestream has not sent any copy of the database to the backup
 SYNC_INTERVAL_DEFAULT = 60
 # The replica fields write_status keeps when it has no mirror to read, and drops when the generation changes.
 REPLICA_FIELDS = ("last_replicated_at", "reason", "replica_txid", "behind_since", "pending_txid")
+# How the loop's reads of the backup location last failed. Dropped with the replica fields when the generation changes, so
+# a new generation's first failed read starts its own run of failures.
+LISTING_FIELDS = ("listing_error", "listing_failed_at", "listing_failing_since")
 _LTX_NAME = re.compile(r"([0-9a-f]{16})-([0-9a-f]{16})\.ltx")
 _SYNC_UNITS = {"s": 1, "m": 60, "h": 3600}
 FILES_PREFIX = "files"
@@ -304,7 +307,9 @@ def status(env=None, path=None):
     """{mode, last_replicated_at, reason, behind_since, checked_at, unsent_files, target_kind, warning, credential_key,
     key_files} for the config payload. `reason` says why there is no copy at all; `behind_since` is when the backup location
     fell behind the database (null when caught up); `checked_at` is when the loop last read the backup location, and
-    `unsent_files` is the local level-0 pile-up (local_level_zero())."""
+    `unsent_files` is the local level-0 pile-up (local_level_zero()). `listing_error` names the error type of the
+    loop's last read of the backup location when it failed (null when it worked), at `listing_failed_at`;
+    `listing_failing_since` is when the failures in a row began."""
     env = os.environ if env is None else env
     if rehearsal_on(env) or env.get("TICO_BACKUP_MODE") == "rehearsal":
         return {"mode": "rehearsal", "last_replicated_at": None, "target_kind": "none", "warning": ""}
@@ -338,6 +343,9 @@ def status(env=None, path=None):
         "reason": saved.get("reason"),
         "behind_since": saved.get("behind_since"),
         "checked_at": saved.get("checked_at"),
+        "listing_error": saved.get("listing_error"),
+        "listing_failed_at": saved.get("listing_failed_at"),
+        "listing_failing_since": saved.get("listing_failing_since"),
         "unsent_files": saved.get("unsent_files"),
         "target_kind": kind,
         "warning": warning,
@@ -388,13 +396,15 @@ class LocalMirror:
 class S3Mirror:
     def __init__(self, client, bucket, prefix):
         self.s3, self.bucket, self.prefix = client, bucket, prefix.strip("/")
+        self._last_ltx = {}
 
     def _key(self, key):
         return (self.prefix + "/" if self.prefix else "") + key
 
-    def _objects(self, prefix):
+    def _objects(self, prefix, start_after=None):
         base = self._key(prefix) + "/"
-        for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=base):
+        options = {"StartAfter": base + start_after} if start_after else {}
+        for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=base, **options):
             for item in page.get("Contents", []):
                 yield item["Key"][len(base) :], item["LastModified"]
 
@@ -419,7 +429,20 @@ class S3Mirror:
             raise
 
     def _files(self, prefix):
-        return [(key.rsplit("/", 1)[-1], modified.timestamp()) for key, modified in self._objects(prefix)]
+        # The prefix includes the generation. Omit the suffix from StartAfter so the last file itself is listed
+        # even on an idle level. If it disappeared, compaction or a reset may have left only smaller TXIDs.
+        previous = self._last_ltx.pop(prefix, None)
+        files = list(self._objects(prefix, previous.removesuffix(".ltx") if previous else None))
+        if previous and (not files or files[0][0] != previous):
+            files = list(self._objects(prefix))
+            previous = None
+        if files and (previous or len(files) > 1000):
+            # S3 pages hold up to 1,000 objects. Skip older pages only if the last key covers both status values.
+            key, modified = files[-1]
+            span = ltx_range(key)
+            if span and modified == max(t for _, t in files) and span[1] == max_txid(k for k, _ in files):
+                self._last_ltx[prefix] = key
+        return [(key.rsplit("/", 1)[-1], modified.timestamp()) for key, modified in files]
 
     def latest(self, prefixes, replica=""):
         """As LocalMirror.latest, from the listing: names and dates only, nothing downloaded."""
@@ -449,7 +472,7 @@ def max_txid(names):
 def _first_level(levels):
     """(newest time, highest end TXID) of the first level that has any file, the levels given in the order to try them.
     Litestream writes level 0 first and compacts upward, and compaction keeps the highest TXID, so the first non-empty
-    level is where the replica is. The levels after it are not listed: the higher ones keep the 30-day history (tens of
+    level is where the replica is. The levels after it are not listed: the higher ones keep the replica history (tens of
     thousands of files) that a status check run every 30 seconds must not list each time."""
     for files in levels:
         if files:
@@ -620,15 +643,28 @@ def _blob_files(blob_dir):
     }
 
 
-def sync_blobs(blob_dir, mirror):
-    """Uploads the blobs the mirror lacks; returns how many."""
-    have = mirror.keys(FILES_PREFIX + "/blobs")
-    sent = 0
-    for key, path in sorted(_blob_files(blob_dir).items()):
-        if key not in have:
-            mirror.put(FILES_PREFIX + "/blobs/" + key, path)
-            sent += 1
-    return sent
+class BlobSync:
+    """The mirror only gains blobs, shared by all backup generations. One complete listing lasts for the loop."""
+
+    def __init__(self, mirror, known=None):
+        self.mirror, self.known = mirror, known
+
+    def sync(self, blob_dir):
+        files = _blob_files(blob_dir)
+        if not files:
+            return 0
+        if self.known is None:
+            self.known = set(self.mirror.keys(FILES_PREFIX + "/blobs"))
+        missing = files.keys() - self.known
+        for key in sorted(missing):
+            self.mirror.put(FILES_PREFIX + "/blobs/" + key, files[key])
+            self.known.add(key)
+        return len(missing)
+
+
+def sync_blobs(blob_dir, mirror, known=None):
+    """Uploads the blobs the mirror lacks and returns how many. A supplied set of known keys is updated in place."""
+    return BlobSync(mirror, known).sync(blob_dir)
 
 
 def restore_blobs(mirror, blob_dir):
@@ -1020,15 +1056,16 @@ def write_status(
 
     Lag is judged by TXIDs (_next_lag). `last_replicated_at` is the newest copy of the first replica level that has one,
     so an idle replica still shows a time; it is null, with `reason`, only when the replica holds no database file at all.
-    When the listing fails, the replica fields are kept, the error type is recorded as `listing_error`, the local pile-up is
+    When the listing fails, the replica fields are kept, the error type is recorded as `listing_error` (and when, as
+    `listing_failed_at`, with `listing_failing_since` for when the failures in a row began), the local pile-up is
     still written, and `checked_at` is left where it was, so health sees the status age. Without a mirror (backups off) the
     replica fields are carried over, not read. `warn_after` is the warning time, for the cell stats to judge by."""
     now = time.time() if now is None else now
     saved = _status_file({}, path)
     if (saved.get(GENERATION_FIELD) or "") != generation:
         # Written for another backup generation: a reset may have moved the data to a new folder, so none of its lag or
-        # copy times apply here and they are dropped before anything is compared.
-        saved = {key: value for key, value in saved.items() if key not in REPLICA_FIELDS}
+        # copy times, nor its failed reads, apply here and they are dropped before anything is compared.
+        saved = {key: value for key, value in saved.items() if key not in REPLICA_FIELDS + LISTING_FIELDS}
     data = {
         "unsent_files": unsent,
         "warn_after_s": warn_after,
@@ -1044,6 +1081,13 @@ def write_status(
         except Exception as exc:  # unreachable or unreadable: the type only, nothing a message might quote
             data.update({key: saved[key] for key in REPLICA_FIELDS if key in saved})
             data["listing_error"] = type(exc).__name__
+            data["listing_failed_at"] = _stamp(now)
+            # When this run of failures began; a successful listing drops it, so the next failure starts a new run.
+            data["listing_failing_since"] = (
+                (saved.get("listing_failing_since") or saved.get("listing_failed_at") or _stamp(now))
+                if saved.get("listing_error")
+                else _stamp(now)
+            )
             if saved.get("checked_at"):
                 data["checked_at"] = saved["checked_at"]
             else:
@@ -1554,6 +1598,7 @@ def loop(env=None, interval=30, warn_every=3600, sleep=time.sleep, rounds=None, 
         return
     mirror = mirror_from_env(env)
     blob_dir = env.get("TICO_BLOB_DIR", "/data/blobs")
+    blobs = BlobSync(mirror)
     path = env.get("TICO_BACKUP_STATUS_FILE") or STATUS_FILE
     warning = status(env, path)["warning"]
     last_warned, done = 0.0, 0
@@ -1571,7 +1616,7 @@ def loop(env=None, interval=30, warn_every=3600, sleep=time.sleep, rounds=None, 
             last_warned = time.monotonic()
         try:
             if not env.get("TICO_BLOB_BUCKET"):
-                sync_blobs(blob_dir, mirror)
+                blobs.sync(blob_dir)
         except Exception as exc:  # keep trying: the next round may find the bucket back
             print("tico: warning: backup sync failed: " + type(exc).__name__ + ": " + str(exc)[:200], flush=True)
         try:

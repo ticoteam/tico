@@ -1,8 +1,8 @@
 import * as z from 'zod/mini';
 import type { AnyAction, Ctx } from '@/actions';
 import { isGoneView, isOffView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
-import type { IconName } from '@/kit/Icon';
 import { stripTitleTags } from '@/lib/titleTags';
+import { pageIcon } from './helpers';
 import type { SearchHit, SearchProvider } from './providers';
 
 export interface Group {
@@ -32,6 +32,10 @@ const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Leading marks a name may carry ("#concierge", "#412"), not part of what is typed. */
 const bare = (t: string) => t.replace(/^[^\p{L}\p{N}]+/u, '');
 
+/** Every word of the query starts a word of the text (both in lower case). */
+const starts = (t: string, ws: string[]) =>
+  ws.every((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(bare(w) || w)}`, 'u').test(t));
+
 /**
  * How well a text answers the words, for ranking: 0 when a word is missing. The whole text, then its start, then the
  * start of a word for every word, then anywhere; and among those a short text the words mostly fill beats a long one,
@@ -43,15 +47,22 @@ export function score(text: string, q: string): number {
   if (!ws.length || !ws.every((w) => t.includes(w))) return 0;
   const phrase = bare(ws.join(' '));
   const name = bare(t);
-  const atWord = (w: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(bare(w) || w)}`, 'u').test(t);
-  const base = name === phrase ? 1000 : name.startsWith(phrase) ? 600 : ws.every(atWord) ? 400 : 200;
+  const base = name === phrase ? 1000 : name.startsWith(phrase) ? 600 : starts(t, ws) ? 400 : 200;
   return base + Math.round(400 * Math.min(1, phrase.length / Math.max(1, name.length)));
 }
 
-/** A hit's score: by its title or its own name, whichever answers better. */
-export const hitScore = (h: SearchHit, q: string): number => Math.max(score(h.title, q), h.name ? score(h.name, q) : 0);
+/** Found by what else a thing is called: after any match at the start of a name's words. */
+const ALSO = 350;
 
-const runKey = (h: SearchHit) => `${h.run.id}:${JSON.stringify(h.run.input)}`;
+/** A hit's score: by its title, its own name or what else it is called, whichever answers best. */
+export function hitScore(h: Pick<SearchHit, 'title' | 'name' | 'words'>, q: string): number {
+  const named = Math.max(score(h.title, q), h.name ? score(h.name, q) : 0);
+  const also = !!h.words && starts(`${h.title} ${h.words}`.toLowerCase(), words(q));
+  return also ? Math.max(named, ALSO) : named;
+}
+
+/** What a hit does: two hits that do the same are one thing. */
+export const runKey = (h: SearchHit) => `${h.run.id}:${JSON.stringify(h.run.input)}`;
 
 /**
  * The groups, best answer first: each by its best hit, ties in provider order (Actions last). Nothing shows twice: a
@@ -74,6 +85,18 @@ export function rank(groups: Group[], q: string): Group[] {
     .filter((g) => g.hits.length);
 }
 
+/**
+ * The groups as they are drawn side by side: People first, then best answer first. With `drawn` (the person is on them,
+ * by pointer or arrows) every row drawn keeps its place, and what came since goes after: a group's late rows come as a
+ * second group of its name, at the end.
+ */
+export function steady(drawn: Group[], next: Group[]): Group[] {
+  const order = [...next.filter((g) => g.name === PEOPLE), ...next.filter((g) => g.name !== PEOPLE)];
+  const had = new Set(drawn.flatMap((g) => g.hits.flatMap((h) => [runKey(h), `${g.name}:${h.key}`])));
+  const late = order.map((g) => ({ ...g, hits: g.hits.filter((h) => !had.has(runKey(h)) && !had.has(`${g.name}:${h.key}`)) }));
+  return drawn.length ? [...drawn, ...late.filter((g) => g.hits.length)] : order;
+}
+
 /** The text cut into plain and matched runs, for `<mark>`. */
 export function highlight(text: string, q: string): { text: string; hit: boolean }[] {
   const ws = words(q).map(esc);
@@ -91,6 +114,7 @@ export const PEOPLE = 'People';
 const KINDS = [PEOPLE, TASKS, 'Threads', 'Files'];
 /** A pill's name where it is not its group's: a thread is found by what was said in it. */
 const PILL_NAME: Record<string, string> = { Threads: 'Comments' };
+export const labelOf = (group: string): string => PILL_NAME[group] ?? group;
 
 export interface Pill {
   /** The group it shows (Group.name). */
@@ -102,9 +126,10 @@ export interface Pill {
 
 /** The results as pills: the fixed kinds, empty or not, then the other groups that found something, best first. All,
     the pill none picked is, is the dialog's own. */
-export function pillsOf(groups: Group[]): Pill[] {
+export function pillsOf(found: Group[]): Pill[] {
+  const groups = joined(found);
   const by = new Map(groups.map((g) => [g.name, g.hits]));
-  const pill = (group: string, hits: SearchHit[]): Pill => ({ group, label: PILL_NAME[group] ?? group, hits: finishedLast(hits) });
+  const pill = (group: string, hits: SearchHit[]): Pill => ({ group, label: labelOf(group), hits: finishedLast(hits) });
   return [...KINDS.map((k) => pill(k, by.get(k) ?? [])), ...groups.filter((g) => !KINDS.includes(g.name)).map((g) => pill(g.name, g.hits))];
 }
 
@@ -313,31 +338,11 @@ export async function gather(
   return groups();
 }
 
-/** A Recent view's icon, by the first part of its address: the menu's own mark where there is one, else a clock. Read
-    by pattern, not `new URL`: a stored address can be one URL would throw on ('//['). */
-const VIEW_ICONS: Record<string, IconName> = {
-  task: 'tasks',
-  tasks: 'tasks',
-  'needs-you': 'tasks',
-  roadmap: 'tasks',
-  updates: 'updates',
-  threads: 'threads',
-  library: 'file',
-  settings: 'gear',
-  calendar: 'calendar',
-  company: 'company',
-};
-export function viewIcon(v: RecentView): IconName {
-  if (v.key.startsWith('task:')) return 'tasks';
-  const top = /^\/([^/?#]+)/.exec(v.to)?.[1] ?? '';
-  return VIEW_ICONS[top] ?? 'clock';
-}
-
-/** A Recent views row as a Search row: it opens the view as it was last seen. */
+/** A Recent views row as a Search row: it opens the view as it was last seen. A clock where the menu has no icon for it. */
 export const viewHit = (v: RecentView): SearchHit => ({
   key: `view:${v.key}`,
   title: v.trail.join(' › '),
-  lead: { icon: viewIcon(v) },
+  lead: { icon: v.key.startsWith('task:') ? 'tasks' : (pageIcon(v.to) ?? 'clock') },
   run: { id: 'shell.openView', input: { to: v.to } },
 });
 export const isViewHit = (h: SearchHit) => h.key.startsWith('view:');

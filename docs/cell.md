@@ -89,7 +89,7 @@ python3 -m setup cell add --company boatyard --domain boatyard.tico.team --owner
   [--gateway-invite-file F] [--backup-url s3://bucket/prefix --backup-region us-west-2 --backup-credentials-file F] \
   [--company-name "Boatyard"] [--memory 2g] [--version vX.Y.Z] \
   [--hosted own|invited] [--signin-label "Tico account"] [--timeout 300] \
-  [--own-domain] [--alias HOST]... [--env-file F] [--import-data FILE] [--sleep-minutes N] --json
+  [--own-domain] [--alias HOST]... [--env-file F] [--import-data FILE] [--brief F] [--sleep-minutes N] --json
 python3 -m setup cell list --json
 python3 -m setup cell status --company boatyard --json
 python3 -m setup cell stop|start --company boatyard --json
@@ -118,6 +118,7 @@ Each command prints exactly one JSON object on stdout and exits 0 or 1. An error
 | `secret_file` | A secret file is missing, empty, readable by others or has the wrong content |
 | `data_exists` | `--import-data`, but the company's data folder is not empty. Nothing was touched |
 | `bad_archive` | `--import-data`'s file is missing, a symlink, not a .tar/.tar.gz, or has a member it refuses. Nothing was written |
+| `bad_brief` | `--brief`'s file is missing, not a regular file, or not a valid brief (`backend/setup_brief.py`). Nothing was written |
 | `import_failed` | Unpacking the archive failed (for example, the disk is full). Nothing is left of it |
 | `not_initialized` | `init` has not run, or the metadata firewall rule is missing or not first |
 | `not_found` | No such company, or it was removed |
@@ -159,6 +160,10 @@ before KMS gets `"kms": false` and a `"warning"` instead; it runs as before unti
 `add` adds `"ignored"` (the `--env-file` keys it did not keep, names only) and `"unused"` (kept keys the stock
 `compose.yaml` does not pass to the server, so they do nothing) when given `--env-file`, and `"imported": true` with
 `"imported_bytes"` (the size of the files unpacked) when given `--import-data`.
+
+`--brief F` is the onboarding brief from the site (a JSON file, [Finish setup](onboarding.md#from-a-brief)). It is
+checked before anything is written, then left in the company's data folder as `setup-brief.json` (0600). The server
+keeps it on its first start and deletes the file.
 
 They return only once `/healthz` answers through the router (`wake`: on the server's own port, since the route
 changes only after that). `ready_ms` is the time from the start of the command
@@ -214,7 +219,7 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
   without `--keep-data`.
 - **Updates.** `update` pulls the new image first: if the pull fails, nothing changes. It then stops the server and
   waits until Docker says it is stopped, copies its database to `snapshots/` (the last two are kept; the oldest goes
-  before the copy; short of room for it plus 1 GB, `update` runs `prune` before it stops the server, and a copy that
+  once the copy is made, or before it when there is no room for both; short of room for it plus 1 GB, `update` runs `prune` before it stops the server, and a copy that
   still does not fit fails as `disk_full`), and only then
   points `.env` at the new release, with the update marked pending in `company.json`. If the stop or the copy fails,
   nothing changes and the old release is started again. A running company starts the new release at once. A stopped
@@ -223,6 +228,10 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
   pending, a release that does not answer `/healthz` is rolled back: the server is stopped (Docker must say so before
   the database files are touched), the database copy and the old release are put back, and the old release must
   answer `/healthz`. `update` back to the old release while an update is still pending is that same rollback.
+  With Slack enabled, Compose itself waits for a healthy server before starting Slack. The cell gives
+  the server 255 seconds of startup grace before counting four failed probes 15 seconds apart, so
+  a migration has the usual five minutes to finish. A successful probe counts immediately. The
+  updater then checks the company route separately.
 - **Remove.** `remove` deletes the containers, volumes, route and folder. With `--keep-data`, it deletes only the
   containers and the route. The folder (data, `.env`) and the slot stay, and a later `add` brings the company back.
   The slot is freed only after the router has reloaded without the company's route, under the cell lock, so its port
@@ -402,7 +411,7 @@ python3 -m setup cell add --company ticoteam --own-domain --domain hub.tico.team
   companies that are not removed. Passing `--alias` replaces the saved list; `--alias ""` alone clears it; leaving it
   out keeps it. The router sends the domain, every alias and the visuals host to the server's port.
 - **The tunnel and DNS.** Cloudflare's `*.<domain>` matches exactly one label: `hub.tico.team` and `runner.tico.team`
-  yes; `a.b.tico.team` or `tidy.rocks` no. `add` and `remove` write every host it misses into the tunnel's routes,
+  yes; `a.b.tico.team` or `portal.acme.example` no. `add` and `remove` write every host it misses into the tunnel's routes,
   ahead of the wildcard, and restart the tunnel when that list changes (cloudflared reads its routes only when it
   starts, so every company drops for a few seconds; a restart that fails puts the old routes back, and the next run
   tries again). DNS is staff's job: give each such host a proxied CNAME to the tunnel (`<tunnel id>.cfargotunnel.com`),
@@ -439,7 +448,7 @@ python3 -m setup cell add --company ticoteam --own-domain --domain hub.tico.team
 
 ## Routes
 
-A route is something on the host that is not a company, such as Tico's public demo (docs/demo.md): its hosts go to
+A route is something on the host that is not a company, such as [Tico's public demo](dev/hosted-operations.md#ticos-public-demo): its hosts go to
 its own loopback ports.
 
 ```sh

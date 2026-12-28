@@ -51,7 +51,7 @@ on the defaults at once. Save the answers, dated, under "Setup answers" in `know
 1. **What do we want partners for first?** Default: new customers in the segment the Strategy names under "Who we
    serve", through referral partners, because that is the cheapest kind to test.
 2. **What may a partner be paid?** Default: I work out a ceiling from the team's own gross margin and what a customer
-   costs to win today (`tico growth numbers`, `tico finance report pnl`) and propose standard terms for your OK.
+   costs to win today (`tico finance report pnl`, the billing Tool) and propose standard terms for your OK.
    Until then I offer nothing in money. `references/partner-types-and-terms.md` has the method.
 3. **Who is off limits?** Default: direct competitors, anyone in "What we won't do" in the Strategy, and any company
    the team is in a dispute with.

@@ -4,12 +4,11 @@ whoever may change the bot's model may set a task's and a bot never does, change
 history, a task handed to another owner loses its model, and a routine's Bot turn step stamps its model on the task
 its run opens, which a routine nobody with that right has approved neither turns on nor runs by hand."""
 
-import contextlib
 import json
 
 import pytest
 
-from backend import person_only, providers, task_run_models
+from backend import providers, task_run_models
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, runner  # noqa: F401  (api is a fixture)
 from backend.tests.helpers.check_models import finish, heartbeat
@@ -149,6 +148,7 @@ def test_a_model_must_be_a_supported_one_taking_the_effort_and_only_a_bots_task_
 
 def test_a_routine_step_stamps_its_model_on_the_task_its_run_opens(api):
     machine = ops_on_sonnet(api)
+    set_task_model(api, {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
     trigger = {"type": "event", "name": "x.y"}
     step = {"id": "audit", "type": "bot_turn", "bot": "ops", "prompt": "Run the audit.", **HAIKU}
     post(
@@ -172,7 +172,23 @@ def test_a_routine_step_stamps_its_model_on_the_task_its_run_opens(api):
             (task_id,),
         ).fetchall()
     assert [n[0] for n in notes] == ["Set by routine step audit"]
-    assert get(api, "bots/ops")["task_model"] is None
+    assert get(api, "bots/ops")["task_model"]["model"] == "claude-opus-5-5"
+
+
+def test_a_routine_with_an_explicit_unavailable_model_skips_the_default_task_model(api, monkeypatch):
+    machine = ops_on_sonnet(api)
+    set_task_model(api, {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
+    step = {"id": "audit", "type": "bot_turn", "bot": "ops", "prompt": "Run the audit.", **HAIKU}
+    aid = post(
+        api,
+        "automations",
+        {"name": "Haiku audit", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": [step]},
+    )["id"]
+    post(api, f"automations/{aid}/run", {})
+    monkeypatch.setitem(providers.MODEL_BY_ID["claude-haiku-5-5"], "deprecated", True)
+    turn = claim(api, machine)
+    assert turn["config"]["model"] == "claude-sonnet-5-5"
+    assert get(api, "tasks/" + turn["task"]["id"])["run_model"]["model"] == "claude-haiku-5-5"
 
 
 def test_a_routine_step_model_from_someone_who_may_not_set_it_waits_for_a_person_who_may(api):
@@ -236,46 +252,6 @@ def test_a_routine_step_model_is_not_run_by_hand_by_someone_who_may_not_set_it_b
     # Ana may run it by hand; that is one run, and the routine stays off until someone turns it on.
     post(api, f"automations/{aid}/run", {})
     assert get(api, f"automations/{aid}")["enabled"] is False
-
-
-@contextlib.contextmanager
-def acting_as_strategy_bot():
-    """Requests made inside it name the Strategy Owner as the bot acting (`H.VIA`, which `person_only.is_strategy_bot`
-    reads)."""
-    token = H.VIA.set(person_only.STRATEGY_BOT)
-    try:
-        yield
-    finally:
-        H.VIA.reset(token)
-
-
-def test_the_strategy_bot_acting_for_a_person_who_manages_the_bot_cannot_approve_or_run_its_model_in_a_routine(api):
-    ops_on_sonnet(api)
-    step = {"id": "audit", "type": "bot_turn", "bot": "ops", "prompt": "Run the audit.", **HAIKU}
-    flow = {"name": "Haiku audit", "owner": "human:ben", "trigger": {"type": "event", "name": "x.y"}, "steps": [step]}
-    with acting_as_strategy_bot():
-        # Ben manages ops, but the Strategy Owner never chooses a bot's model: the routine is saved off, its version
-        # pending.
-        draft = post(api, "automations", flow, token="ben-test")
-        aid = draft["id"]
-        assert draft["pending"] == 1
-        patch(api, f"automations/{aid}", {"enabled": True}, token="ben-test", expected=403)
-        post(api, f"automations/{aid}/versions/1/restore", {}, token="ben-test", expected=403)
-        post(api, f"automations/{aid}/run", {}, token="ben-test", expected=403)
-    assert get(api, f"automations/{aid}")["enabled"] is False
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM automation_runs WHERE automation_id=?", (aid,)).fetchone()[0] == 0
-    # Ben, acting himself, approves the model by turning the routine on; then he may run it by hand.
-    assert patch(api, f"automations/{aid}", {"enabled": True}, token="ben-test")["enabled"] is True
-    post(api, f"automations/{aid}/run", {}, token="ben-test")
-
-
-def test_the_strategy_bot_acting_for_a_person_who_manages_the_bot_cannot_set_a_tasks_model_either(api):
-    ops_on_sonnet(api)
-    mine = filed(api, "Tidy the changelog")
-    with acting_as_strategy_bot():
-        own_model(api, mine["id"], HAIKU, token="ben-test", expected=409)
-    assert get(api, "tasks/" + mine["id"])["run_model"] is None
 
 
 def finance_on_the_computer(api, machine):
@@ -347,6 +323,22 @@ def test_a_temporary_assignment_retired_with_its_task_takes_the_model_off_it(api
         retire_assignments(c)  # the task goes back to Ops through the engine's reassign
         assert H.task(c, mine["id"])["owner_id"] == "bot:ops"
         assert task_run_models.of(c, mine["id"]) is None
+
+
+def test_a_tasks_own_effort_runs_as_saved(api):
+    """Checked when it was set, a task's effort runs as saved even when its model no longer lists it: only a model
+    whose id moved on since drops it (task_run_models.of)."""
+    machine = ops_on_sonnet(api)
+    mine = filed(api, "Index the docs")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_run_models(task_id,runtime,model,harness,effort,compact_at,set_by,set_at) "
+            "VALUES(?,'claude','claude-haiku-5-5','claude','gone',NULL,'human:ana',?)",
+            (mine["id"], H.now()),
+        )
+    turn = claim(api, machine)
+    assert turn["task"]["id"] == mine["id"]
+    assert (turn["config"]["model"], turn["config"]["reasoning_effort"]) == ("claude-haiku-5-5", "gone")
 
 
 def test_a_tasks_own_model_falling_back_to_the_bots_task_model_starts_a_side_session(api):

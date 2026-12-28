@@ -77,6 +77,25 @@ def as_json_integers(value, schema):
     return value
 
 
+def as_lists_and_objects(args, schema):
+    """`args` with a list or an object that arrived as text read as what its argument is: assistants often send one as
+    JSON text, or a lone word where a list of words goes. Text that is neither is left for `argument_error` to refuse."""
+    out = dict(args)
+    for key, prop in schema.get("properties", {}).items():
+        value, kinds = args.get(key), _kinds(prop)
+        if not isinstance(value, str) or not value.strip() or "string" in kinds:
+            continue
+        try:
+            read = json.loads(value)
+        except (ValueError, RecursionError):
+            read = value
+        if (isinstance(read, dict) and "object" in kinds) or (isinstance(read, list) and "array" in kinds):
+            out[key] = read
+        elif "array" in kinds and "string" in _kinds(prop.get("items", {})):
+            out[key] = [value]
+    return out
+
+
 def json_equal(a, b):
     """JSON's equality, which Python's == is not: true is not 1, and 1.0 is 1."""
     if isinstance(a, bool) or isinstance(b, bool):
@@ -156,9 +175,11 @@ class Protocol:
     is a bug and surfaces as a JSON-RPC error.
     """
 
-    def __init__(self, api, api_error=Exception, local=False, kind=None, profile=None, off=None):
+    def __init__(self, api, api_error=Exception, local=False, kind=None, off=None, packs=None):
         self.api, self.api_error, self.local = api, api_error, local
-        self._kind, self._profile, self._me, self._off = kind, profile, None, off
+        self._kind, self._me, self._off = kind, None, off
+        self._packs = tuple(packs) if packs is not None else None
+        self._packs_loaded = packs is not None or kind is not None
 
     def off(self):
         """The optional modules this company runs off (MODULE_TOOLS): given by the server that binds this protocol to
@@ -196,15 +217,17 @@ class Protocol:
             return resolved or None
         return self._kind or None
 
-    def profile(self):
-        """The tool list a bot's own turn is offered (`GET /me` `tool_profile`: `developer` for a code bot, `feature` for a Feature Owner), or None for
-        the whole list. Only a bot has one."""
-        if self._profile is None:
-            kind = self.kind()
-            if kind is None:
+    def packs(self):
+        """Tool packs for this caller (`GET /me` `tool_packs`), or None for the full listing.
+        Cached once `/me` succeeds so a session's list stays fixed; not cached on `/me` failure."""
+        if not self._packs_loaded:
+            data = self.me()
+            if not data:
                 return None
-            self._profile = str(self.me().get("tool_profile") or "") if kind == "bot" else ""
-        return self._profile or None
+            raw = data.get("tool_packs")
+            self._packs = tuple(raw) if isinstance(raw, list) and all(isinstance(p, str) for p in raw) else None
+            self._packs_loaded = True
+        return self._packs
 
     def handle(self, message):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -231,7 +254,11 @@ class Protocol:
         if method == "ping":
             return self._result(rid, {})
         if method == "tools/list":
-            return self._result(rid, {"tools": listing(self.local, self.kind(), self.profile(), self.off())})
+            kind = self.kind()
+            packs = self.packs()
+            if kind is None and self._me is not None:
+                kind = self.kind()
+            return self._result(rid, {"tools": listing(self.local, kind, self.off(), packs=packs)})
         if method == "tools/call":
             return self._call(rid, params)
         return self._error(rid, -32601, f"Method not found: {method}")
@@ -280,6 +307,8 @@ class Protocol:
                 },
             )
         properties = entry["inputSchema"].get("properties", {})
+        args = as_lists_and_objects(args, entry["inputSchema"])
+        unknown = [k for k in args if k not in properties]
         missing = [
             k
             for k in entry["inputSchema"].get("required", [])
@@ -288,10 +317,13 @@ class Protocol:
             or (args[k] == "" and properties.get(k, {}).get("minLength") != 0)
         ]
         if missing:
-            return self._tool_error(
-                rid, {"error": "usage", "detail": f"{name} needs {_described(missing, properties)}", "retryable": False}
-            )
+            detail = f"{name} needs {_described(missing, properties)}"
+            if unknown:  # `query` sent for `q`: say both, or the next call only drops the wrong name
+                detail += f". It has no {', '.join(unknown)}"
+            return self._tool_error(rid, {"error": "usage", "detail": detail, "retryable": False})
         if error := argument_error(args, entry["inputSchema"]):
+            if unknown:
+                error = f"{name} has no {', '.join(unknown)}. It takes {', '.join(properties) or 'no arguments'}"
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
         if name == "tico_call":

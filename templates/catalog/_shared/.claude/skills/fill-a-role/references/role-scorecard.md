@@ -15,7 +15,7 @@ Written <date> by <bot>. Evidence: <task ids or links that show the work exists>
 ## Outcomes
 | # | Outcome | Target | By | Read from | Tolerance |
 |---|---------|--------|----|-----------|-----------|
-| 1 | <result, not activity> | <number + unit> | <date or "every week"> | <KPI, report or Tool> | <how far off is still a pass> |
+| 1 | <result, not activity> | <number + unit> | <date or "every week"> | <report, query or Tool> | <how far off is still a pass> |
 
 ## Owns
 - <A thing this role is answerable for. Each line is a noun someone could ask "who owns this?" about.>

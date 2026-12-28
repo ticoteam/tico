@@ -1,5 +1,5 @@
 # pyright: strict
-"""An OK bound to exactly what was shown, used once (docs/dev/pipelines-v3-cutover.md, "Approvals and questions").
+"""An OK bound to exact content, used once (docs/dev/pipelines-v3-cutover.md, "Approvals and questions").
 
 Anything that leaves the company or spends (send this email, mail this letter, spend this, raise
 this cap, send this report) waits on an OK from a named person. The OK is a requirement on the task the work belongs to
@@ -19,17 +19,16 @@ this cap, send this report) waits on an OK from a named person. The OK is a requ
 
 What an OK has to be, every check the old approval objects made (hubdb.approval_* before the cut-over):
 - asked of a person by name, never "anyone", and given by that person (the one it was given to, after a give);
-- given by the person's own click in their own session: not a token, an Assistant, Agent Ops, a run, Tico support;
-- for exactly the content they were shown: the preview they opened (`show`, recorded by the server) has the hash of
-  the content asked about, and that is the hash they send back;
+- given directly by the person in their own session or with a personal credential allowed by the company;
+- for the content stored on the grant. If they send a hash from a preview, it must match;
 - used only by whoever asked, for the same subject and exactly the same content, once. A push past is never an OK, a
   content change after the OK needs a new OK, and an OK that was taken back (undo), sent back, withdrawn, or whose task
   was moved back or closed is not one either.
 Who may still OK it under the subject's own rules (an inbox's approvers, a bot's managers) is checked by the module
-that owns the subject, when it asks, when the OK is given (its preview route) and again before it acts.
+that owns the subject, when it asks, when the OK is given and again before it acts.
 
-A plain `task_answer` of `ok` on a requirement with a grant is refused by the engine (`refuses_plain_ok`): "OK this from
-its preview." Even if one got through, `use` would not pass it: only `give_ok` marks a grant OK'd.
+Both the answer and preview routes give bound OKs through `give_ok`. The engine refuses an answer that would
+bypass it: only `give_ok` marks the grant OK'd and runs the subject's own step.
 
 There is no OK that expires: Late handles one nobody gives.
 """
@@ -42,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from . import hubdb_core
+from .plain_time import day_time
 from .store_hooks import OFF, Off, StoreHooks
 
 if TYPE_CHECKING:
@@ -58,7 +58,6 @@ STANDINGS = (WAITING, OK, SENT_BACK, WITHDRAWN, USED)
 # How a visit ends that takes its asks with it: the task moved back, through a side stage, to another pipeline, or was
 # closed or reopened.
 ENDS_ASKS = ("back", "side", "closed", "reopened", "moved")
-FROM_PREVIEW = "OK this from its preview in Tico."
 
 # Each module's step is imported by name inside a small function: lazily, so task_asks imports none of them at load
 # (they import task_asks), and by name, so the test selector (scripts/pr_checks.py) can see what depends on what.
@@ -101,6 +100,13 @@ def _rule_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> o
     from . import org_rules
 
     module: Any = org_rules  # its functions are typed loosely
+    return module.ok_given(conn, grant, ctx)
+
+
+def _improve_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
+    from . import improve
+
+    module: Any = improve  # its functions are typed loosely
     return module.ok_given(conn, grant, ctx)
 
 
@@ -180,6 +186,7 @@ ON_OK: dict[str, Callable[..., object]] = {
     "outbound": _outbound_ok,
     "proposal": _proposal_ok,
     "rule": _rule_ok,
+    "improve": _improve_ok,
 }
 
 
@@ -187,8 +194,8 @@ _ON_OK_STORES: StoreHooks[Callable[..., object]] = StoreHooks()
 
 
 def register_on_ok(kind: str, step: Callable[..., object] | None, *, store: object = None) -> None:
-    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Growth
-    proposal: backend/modules/growth/registration.py, a Finance action: backend/modules/finance/registration.py). With
+    """A module's own step for an OK on its kind (Support's report: backend/modules/support/registration.py, a Finance
+    action: backend/modules/finance/registration.py). With
     `store`, that store's own step (backend/store_hooks.py), never another store's; None there is its module off in that
     store, where an OK of its kind is refused rather than handed to the process's step."""
     if store is not None:
@@ -206,10 +213,6 @@ def on_ok(conn: "sqlite3.Connection", kind: str) -> Callable[..., object] | Off 
     return own if own is not None else ON_OK.get(kind)
 
 
-# Kinds whose OK is its module's registered step (register_on_ok) under its module's own rule (register_may_ok): a
-# Growth proposal is added only by its step, and OK'd only by whom its rule allows. With either not registered, the OK
-# is refused, never recorded with nothing done or given by whoever it was asked of.
-NEEDS_STEP = ("growth",)
 # Kinds whose OK is its module's step and nothing else, under the usual rule for who may give it: a Finance action is
 # done by Finance's step in the OK's transaction (backend/modules/finance/registration.py). With no step registered in
 # the OK's store, the OK is refused and stays waiting, never recorded with its action skipped.
@@ -226,15 +229,14 @@ OWNED = (
     "webhook",
     "publish",
     "finance",
-    "growth",
     "rule",
     "outbound",
+    "improve",
 )
 
 # Who may OK a subject of this kind under the subject's own rule, called as fn(conn, person, grant) -> the refusal's
-# words, or None when `person` may. Checked when the OK is given and again when it is used. A NEEDS_STEP kind (Growth)
-# that is not here is OK'd by nobody until its module registers its rule. An OWNED kind that is not here is OK'd only
-# by the person its module asked: giving the ask to someone else never hands on the right to OK it.
+# words, or None when `person` may. Checked when the OK is given and again when it is used. An OWNED kind that is not
+# here is OK'd only by the person its module asked: giving the ask to someone else never hands on the right to OK it.
 # A module whose check needs the caller's sign-in (an inbox's approvers, a letter's) checks it itself, in its ON_OK
 # step and again before it acts: CHECKS_ITSELF.
 MAY_OK: dict[str, Callable[..., str | None]] = {
@@ -246,14 +248,9 @@ CHECKS_ITSELF = ("email_send", "letter")
 
 
 def register_may_ok(kind: str, check: Callable[..., str | None]) -> None:
-    """A module's own rule for who may OK its kind (a Growth proposal's: backend/modules/growth/registration.py). Until
-    it registers, nobody may OK a NEEDS_STEP kind (Growth's)."""
+    """A module's own rule for who may OK its kind."""
     MAY_OK[kind] = check
 
-
-# Kinds whose OK anyone its MAY_OK rule lets OK it may give, not only the person it waits on: a bot's Growth proposal is
-# asked of the owner, and any admin may OK it (backend/modules/growth/growth_proposals.py). Shown, own click and used once still hold.
-ANY_ALLOWED = ("growth",)
 
 # The kinds a bot may ask for and use through the generic routes (POST /api/v2/tasks/{id}/oks, POST
 # /api/v2/oks/{id}/use), each with who may OK it. Nothing else: a kind not here is refused when asked, and an OK of a
@@ -297,7 +294,6 @@ FILED_TITLES: dict[str, str] = {
     "webhook": "Make a webhook endpoint",
     "publish": "Publish to the roadmap",
     "finance": "OK a Finance action",
-    "growth": "Add to Growth",
     "outbound": "Approve a send",
 }
 
@@ -371,7 +367,7 @@ FINANCE_ABOUT_CHARS = 200  # room for a full payee and amount before the reasons
 
 def _published_title(content: object) -> str:
     """The public title a roadmap OK publishes: its content's text is the JSON of the published values
-    (roadmaps.publication_payload). "" when the change does not set one (a summary only); about() then reads the task's
+    (task_publication.publication_payload). "" when the change does not set one (a summary only); about() then reads the task's
     own public title."""
     text = cast("dict[str, object]", content).get("text") if isinstance(content, dict) else None
     try:
@@ -462,15 +458,26 @@ def kind_of(subject: str) -> str:
     return str(subject or "").partition(":")[0]
 
 
-def own_click(who: object) -> bool:
-    """Whether a request is a person's own click in their own session: a signed-in person, with no personal token, no
-    Assistant or Agent Ops acting for them (confirmed or not), no bot run, external agent, service key, computer or Tico
-    support session."""
+def own_click(who: object, conn: "sqlite3.Connection") -> bool:
+    """Whether the person acts directly, from their session or an API credential the company allows for OKs."""
     role = getattr(who, "role", "")
     if role not in ("owner", "human") or not is_human(getattr(who, "actor", "")):
         return False
-    acting = ("via", "via_token", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id")
-    return not any(getattr(who, name, None) for name in acting)
+    acting = ("via", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id", "view")
+    if any(getattr(who, name, None) for name in acting):
+        return False
+    if not (getattr(who, "via_token", False) or getattr(who, "local_bearer", False)):
+        return True
+    from . import team_rules
+    from .auth import is_agent_token
+
+    if not team_rules.load(conn)[team_rules.PERSONAL_TOKEN_APPROVALS]:
+        return False
+
+    token_id = getattr(who, "token_id", "")
+    if not token_id:
+        return True
+    return not is_agent_token(conn, token_id)
 
 
 # ----------------------------------------------------------------------------- reads
@@ -573,7 +580,7 @@ def _state(conn: "sqlite3.Connection", row: Row) -> tuple[str, Row | None, Row |
 
 
 def standing(conn: "sqlite3.Connection", requirement_id: str) -> str:
-    """How an OK stands: waiting (on its person), ok (given from its preview, not used yet), sent_back, withdrawn (it
+    """How an OK stands: waiting (on its person), ok (given, not used yet), sent_back, withdrawn (it
     is not asked any more: withdrawn, replaced, its task diverted, moved back, closed, deleted or pushed past it),
     or used."""
     row = grant(conn, requirement_id)
@@ -629,16 +636,7 @@ def refuses_plain_ok(conn: "sqlite3.Connection", requirement_id: str, value: obj
     it is not give_ok answering it, else None. A send back and an undo stay plain answers."""
     if value != "ok" or _GIVING.get() == requirement_id:
         return None
-    return FROM_PREVIEW if bound(conn, requirement_id) else None
-
-
-def given_by_another_allowed(conn: "sqlite3.Connection", requirement_id: str, value: object) -> bool:
-    """For the engine's answer check: whether give_ok is answering `ok` to an OK of an ANY_ALLOWED kind, whose giver
-    it already checked against the kind's rule (MAY_OK), so someone other than the person it waits on may answer."""
-    if value != "ok" or _GIVING.get() != requirement_id:
-        return False
-    found = grant(conn, requirement_id)
-    return bool(found) and kind_of(found["subject"]) in ANY_ALLOWED
+    return "A bound OK must be recorded with its grant" if bound(conn, requirement_id) else None
 
 
 # The bots that act for a person (backend/assistant.py, backend/agent_ops_act.py): they never give an OK of any kind.
@@ -650,26 +648,34 @@ SHARED_NOT_HELD = "A page several people approve takes its answer now, never sen
 
 
 def refuses_ok_by(conn: "sqlite3.Connection", who: object, requirement_id: str, value: object) -> str | None:
-    """For every answer path before the engine (the answer route, a batch decision): the refusal's words when `ok` to
-    an OK requirement, bound or plain, on anyone's ask, does not come from the person's own session: the Assistant or
-    Agent Ops (acting for a person, confirmed or not, or as itself), a personal token, or anything else acting for them.
-    Else None. A send back stays theirs to give, except on a page several people approve: its first answer, OK or send
-    back, settles it for all of them, so either is only an approver's own click."""
-    said = str(value or "").strip().casefold()
+    """Guard personal OKs before the answer engine. Either answer on a shared page needs the approver's own
+    authority, since the first answer settles it for everyone. A single approver's send back keeps its usual path."""
+    from . import answers
+
+    found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
+    kind = str(found[0] or "") if found else ""
+    said = answers.normalize_value(kind, value).casefold() if kind else str(value or "").strip().casefold()
     if said not in ("ok", "no"):
         return None
     via = str(getattr(who, "via", "") or "")
     actors = {str(getattr(who, name, "") or "") for name in ("actor", "task_actor")}
     if via in ("assistant", "botops") or actors & set(ACTS_FOR_PEOPLE):
         words = NOT_YOURS
-    elif via or getattr(who, "via_token", False):
-        words = OWN_IN_TICO
-    else:
+    elif own_click(who, conn):
         return None
+    elif (
+        not via
+        and getattr(who, "role", "") == "bot"
+        and hubdb_core.is_bot(getattr(who, "actor", ""))
+        and not bound(conn, requirement_id)
+    ):
+        # Pipeline checks can name a bot. The engine decides which checks that bot may answer.
+        return None
+    else:
+        words = OWN_IN_TICO
     if shared_page(conn, requirement_id):
         return SHARED_OWN
-    found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
-    return words if found and found[0] == "ok" and said == "ok" else None
+    return words if kind in ("ok", "page") and said == "ok" else None
 
 
 def shared_page(conn: "sqlite3.Connection", requirement_id: str) -> bool:
@@ -700,7 +706,6 @@ def ask_ok(
     why: str = "Asked again",
     renew: bool = False,
     opening: str | None = None,
-    from_plan: bool = False,
 ) -> Row:
     """Ask `person` (always a person by name) to OK `content` before `subject` is done. The OK goes on `task_id`, the
     task the work belongs to; with none, a task is filed in General first, asked for by `by`: owned by `by` when that is
@@ -710,8 +715,7 @@ def ask_ok(
     asker's on the same task), so the task never moves on between the two; `renew` asks anew even for the same content
     (its old ask is no longer good: whom it waits on may not approve it now). `opening` is a filed task's first message
     when it must say less than `line`: the task's chat reaches its readers, who may be more than the OK's parties, and
-    only the ask's own line is kept to its parties. `from_plan`: `line` is built by the server from the action's plan
-    (task_calls.task_ask). Returns {task_id, requirement_id}."""
+    only the ask's own line is kept to its parties. Returns {task_id, requirement_id}."""
     H = _h()
     subject = str(subject or "").strip()
     if not kind_of(subject) or ":" not in subject:
@@ -797,7 +801,6 @@ def ask_ok(
         shows=shows,
         seen_version=row.get("version"),
         for_action=True,
-        from_plan=from_plan,
     )
     requirement_id = str(asked["requirement_id"])
     conn.execute(
@@ -962,16 +965,18 @@ def give_ok(
     conn: "sqlite3.Connection",
     person: str,
     requirement_id: str,
-    shown_hash: str,
+    shown_hash: str | None,
     *,
     own_click: bool,
     ctx: Context | None = None,
+    note: str | None = None,
+    seen_version: int | str | None = None,
 ) -> str | None:
-    """The only way a bound OK is given. Passes when `person` is the one it waits on now, clicked it themselves in
-    their own session, and was shown exactly the content asked about (`shown_hash` is the hash of the preview they
-    were shown). Then it answers the requirement `ok` and marks the grant, and the subject's own step runs (ON_OK) in
-    the same transaction. Returns the answer's id, which takes it back (POST /api/v2/answers/{id}/undo); an OK already
-    given returns its own. Otherwise H.Refused, with nothing written."""
+    """The only way a bound OK is given. The person it waits on approves the grant's current content directly.
+    If they supply a preview hash, it must match. This answers the requirement `ok` and marks the grant, and the
+    subject's own step runs (ON_OK) in the same transaction. Returns the answer's id, which takes it back
+    (POST /api/v2/answers/{id}/undo). A valid retry by the recorded approver returns the existing answer.
+    Otherwise H.Refused, with nothing written."""
     from . import task_requirements as R
 
     H = _h()
@@ -990,32 +995,35 @@ def give_ok(
     if state == USED:
         _refuse(conn, person, "consumed", "This OK was already used", task_id)
     if state == OK:
-        return row.get("answer_id")
-    # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
-    if isinstance(found, Off) or found is None and kind_of(row["subject"]) in (*NEEDS_STEP, *STEP_REQUIRED):
-        _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
-    if row.get("revoked_at"):
-        _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
-    if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
-        _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
-    asked_of = R.person_of(conn, requirement, visit["id"])
-    if asked_of != person and kind_of(row["subject"]) not in ANY_ALLOWED:
+        asked_of = row["ok_by_id"]
+    else:
+        # A waiting OK whose module is off here, or whose step it needs is not registered, is refused and stays waiting.
+        if isinstance(found, Off) or found is None and kind_of(row["subject"]) in STEP_REQUIRED:
+            _refuse(conn, person, "task_requirement", "The module this OK is for is not running here: nothing is given")
+        if row.get("revoked_at"):
+            _refuse(conn, person, "task_requirement", "This was sent back or taken back: it needs a new ask", task_id)
+        if state == WITHDRAWN or not requirement or not visit or visit.get("left_at"):
+            _refuse(conn, person, "task_requirement", "This is not asked any more", task_id)
+        asked_of = R.person_of(conn, requirement, visit["id"])
+    if asked_of != person:
         name = H.actor_name(conn, asked_of) if asked_of else "someone who is here: give it to them"
         _refuse(conn, person, "task_requirement", f"This is asked of {name}", task_id)
-    if str(shown_hash or "") != row["content_hash"]:
+    if shown_hash is not None and shown_hash != row["content_hash"]:
         _refuse(conn, person, "task_changed", "What you saw is not what is asked now. Open it again.", task_id)
-    seen = conn.execute(
-        "SELECT 1 FROM ok_shown WHERE requirement_id=? AND person_id=? AND content_hash=?",
-        (requirement_id, person, row["content_hash"]),
-    ).fetchone()
-    if not seen:
-        _refuse(conn, person, "task_requirement", "Open its preview in Tico first", task_id)
+    if state == OK:
+        return row.get("answer_id")
     refused = _authority(conn, person, row)
     if refused:
         _refuse(conn, person, "task_requirement", refused, task_id)
+    if seen_version is not None and task_id:
+        from . import task_engine as E
+
+        task_row = E.task(conn, task_id)
+        if task_row:
+            E.check_version(conn, person, task_row, seen_version)
     token = _GIVING.set(requirement_id)
     try:
-        answered: Row = H.task_answer(conn, person, task_id, requirement_id, "ok", own_click=True)
+        answered: Row = H.task_answer(conn, person, task_id, requirement_id, "ok", note, seen_version, own_click=True)
     finally:
         _GIVING.reset(token)
     conn.execute(
@@ -1040,7 +1048,7 @@ def _problem(
     if by != row["asked_by_id"]:
         return ("identity", "Only whoever asked for this OK may use it", task_id)
     if state == USED:
-        return ("consumed", f"This OK was already used at {row['used_at']}", task_id)
+        return ("consumed", f"This OK was already used on {day_time(row['used_at'])}", task_id)
     if row["subject"] != subject:
         return ("identity", "This OK is for something else", task_id)
     if content_hash(content) != row["content_hash"]:
@@ -1066,8 +1074,6 @@ def _authority(conn: "sqlite3.Connection", person: str, row: Row) -> str | None:
     check = MAY_OK.get(kind)
     if check:
         return check(conn, person, row)
-    if kind in NEEDS_STEP:
-        return "The module this OK is for is not running here: nobody may OK it"  # its own rule says who: fail closed
     if kind not in OWNED:
         return "Nobody may OK this kind of act"  # no rule says who may: fail closed
     named = str(row.get("asked_of_id") or "")

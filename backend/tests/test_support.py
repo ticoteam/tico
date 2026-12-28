@@ -1,8 +1,12 @@
 """Contact support (PRIVACY.md, "Support tickets"): the form's request is forwarded to HQ, only on submit and never in demo
 mode, and a person sees their own tickets and HQ's replies, and no one else's."""
 
+import base64
 import json
 import logging
+import threading
+import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,7 +17,7 @@ from backend.auth import Identity
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.onboarding import TOKEN, as_person, environment, signed_in  # noqa: F401
 from backend import bot_settings as BS
-from backend.tests.helpers.support import ContractHQ, TICKET_ID, documented, file, hq
+from backend.tests.helpers.support import ContractHQ, FakeHQ, TICKET_ID, documented, file, hq
 
 
 def test_submit_forwards_exactly_what_the_form_showed_and_keeps_the_secret_on_the_server(environment, hq):
@@ -329,10 +333,14 @@ def consumed(api, approval_id):
         return (task_asks.grant(c, approval_id) or {}).get("used_at")
 
 
+def bots_send(api, on=True):
+    """The owner's own setting: whether bots send reports without asking (backend/team_rules.py bot_reports_direct). A
+    self-hosted install has it off until its owner turns it on."""
+    assert api.put("/api/v2/access/rules", json={"bot_reports_direct": on}, headers=signed_in()).status_code == 200
+
+
 def drafts_only(api):
-    """Bots send without asking when the team lets them, which it does by default. The tests of a drafted report turn
-    that off first: the owner's own setting (backend/team_rules.py bot_reports_direct)."""
-    assert api.put("/api/v2/access/rules", json={"bot_reports_direct": False}, headers=signed_in()).status_code == 200
+    bots_send(api, False)
 
 
 def test_a_bot_drafts_a_person_approves_and_the_bot_sends_one_ticket_owned_by_the_person(environment, hq):  # noqa: F811  (the fixture)
@@ -539,22 +547,21 @@ def test_a_persons_own_draft_is_theirs_to_approve_and_is_filed_as_them(environme
     assert draft(api, signed_in("riley-assistant")).json()["error"]["code"] == "confirm_required"
     from backend import task_asks
 
-    for token, message in (("riley-token", REPORT), ("riley-token", "A second report from Riley's token")):
-        approval = draft(api, signed_in(token), message=message).json()
+    for approver, message in (("riley-token", REPORT), ("riley", "A second report from Riley's token")):
+        approval = draft(api, signed_in("riley-token"), message=message).json()
         with api.app.state.store.read() as c:
             to = task_asks.grant(c, approval["id"])["asked_of_id"]
         assert to == "human:riley"  # not the default person
-        # Neither their token nor the Assistant says yes for them, nor the owner (it isn't theirs): only Riley at
-        # their browser.
-        for proxy in (token, "riley-assistant", TOKEN):
+        # Riley is the approver whether they sign in or use a personal token.
+        for proxy in ("riley-assistant", TOKEN):
             _, refused = decide(api, approval["id"], token=proxy)
             assert refused.status_code in (403, 404), (proxy, refused.text)
             assert consumed(api, approval["id"]) is None
         with api.app.state.store.read() as c:
             assert task_asks.standing(c, approval["id"]) == task_asks.WAITING
-        _, given = decide(api, approval["id"], token="riley")
+        _, given = decide(api, approval["id"], token=approver)
         assert given.status_code == 200, given.text
-        sent = send(api, signed_in(token), approval["id"])
+        sent = send(api, signed_in("riley-token"), approval["id"])
         assert sent.status_code == 200, sent.text
         assert sent.json()["filed_as"] == "human:riley"
     riley = api.get("/api/v2/support/tickets", headers=signed_in("riley")).json()["tickets"]
@@ -575,7 +582,7 @@ def test_with_the_team_rule_on_a_bots_report_is_sent_at_once_filed_as_the_defaul
 
     api = environment()
     bot = as_bot(api)
-    assert api.get("/api/v2/access", headers=signed_in()).json()["rules"]["bot_reports_direct"] is True
+    bots_send(api)
     r = draft(api, bot)
     assert r.status_code == 200, r.text
     body = r.json()
@@ -605,6 +612,7 @@ def test_a_copy_run_from_source_sends_no_bots_report_by_the_rule_until_it_names_
     monkeypatch.setenv("TICO_VERSION", "dev")
     api = environment()
     bot = as_bot(api)
+    bots_send(api)
     waiting = draft(api, bot)
     assert waiting.status_code == 200, waiting.text
     assert waiting.json()["status"] == "pending" and "sent" not in waiting.json() and hq.seen == []
@@ -613,6 +621,39 @@ def test_a_copy_run_from_source_sends_no_bots_report_by_the_rule_until_it_names_
     monkeypatch.setenv("TICO_HQ_URL", "https://updates.tico.team")
     sent = draft(api, bot, message="A second report, once an HQ is named.")
     assert sent.status_code == 200 and sent.json()["sent"] is True and len(hq.tickets) == 1
+
+
+def test_a_fresh_self_hosted_install_sends_no_bots_report_without_a_persons_yes(environment, hq, monkeypatch):  # noqa: F811
+    """Nobody has touched the switch: a self-hosted install asks first and sends nothing, one the Tico team runs sends,
+    and what the owner saved wins over either default."""
+    from backend import task_asks
+
+    for name in ("TICO_HOSTED", "TICO_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    api = environment()
+    bot = as_bot(api)
+
+    def switch():
+        return api.get("/api/v2/access", headers=signed_in()).json()["rules"]["bot_reports_direct"]
+
+    assert switch() is False
+    waiting = draft(api, bot).json()
+    assert waiting["status"] == "pending" and "sent" not in waiting and hq.seen == []
+    assert grants(api) == [(waiting["id"], task_asks.WAITING, None)]
+    monkeypatch.setenv("TICO_HOSTED", "false")  # only own or invited says the Tico team runs it
+    assert switch() is False
+    for name, value in (("TICO_HOSTED", "own"), ("TICO_HOSTED", "invited"), ("TICO_CELL", "1")):
+        with monkeypatch.context() as run_by_tico:
+            run_by_tico.setenv(name, value)
+            assert switch() is True
+            sent = draft(api, bot, message=f"A report from an install with {name}={value}.")
+            assert sent.status_code == 200 and sent.json()["sent"] is True, sent.text
+    assert len(hq.tickets) == 3
+    bots_send(api, False)
+    monkeypatch.setenv("TICO_HOSTED", "own")
+    assert switch() is False
+    assert draft(api, bot, message="After the owner turned it off.").json()["status"] == "pending"
+    assert len(hq.tickets) == 3
 
 
 def test_with_the_team_rule_off_a_bots_report_waits_for_a_yes_and_only_the_owner_turns_the_rule_on(environment, hq):  # noqa: F811
@@ -628,14 +669,15 @@ def test_with_the_team_rule_off_a_bots_report_waits_for_a_yes_and_only_the_owner
 
 
 def test_a_persons_token_may_decline_a_report_and_nothing_is_sent(environment, hq):  # noqa: F811
-    from backend import task_asks
+    from backend import task_asks, team_rules
 
     api = environment()
     bot = as_bot(api)
     drafts_only(api)
     declined, waiting = draft(api, bot, message="Declined through a token").json(), draft(api, bot).json()
-    with api.app.state.store.read() as c:
+    with api.app.state.store.transaction() as c:
         approver = task_asks.grant(c, declined["id"])["asked_of_id"]
+        team_rules.save(c, approver, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
     me = api.get("/api/me", headers=signed_in()).json()
     api.app.state.store.settings.test_identities["approver-token"] = Identity(
         approver, me.get("role") or "owner", email=me.get("email") or "", via_token=True
@@ -684,12 +726,16 @@ def test_a_report_the_privacy_check_refuses_waits_for_a_person(environment, hq):
 
     api = environment()
     as_bot(api)
+    bots_send(api)  # so only the privacy check stands between the report and Tico support
+    checked = []
 
     def refuses(c):
+        checked.append(True)
         raise Problem("privacy", "This report may not leave the install from here.", 403)
 
     who = Identity("bot:assistant", "bot", agent="hermes")
     asked = api.app.state.support.report(who, _payload(), check=refuses)
+    assert checked == [True]
     assert asked["status"] == "pending" and "sent" not in asked
     assert hq.seen == [] and grants(api) == [(asked["id"], task_asks.WAITING, None)]
 
@@ -704,7 +750,8 @@ def test_a_bots_ticket_is_not_in_the_persons_chat_and_its_replies_do_not_count(e
     api = environment()
     mine = file(api).json()["id"]
     bot = as_bot(api)
-    filed = draft(api, bot).json()  # the team rule is on by default: sent at once
+    bots_send(api)
+    filed = draft(api, bot).json()
     assert filed["sent"] is True and filed["ticket"]["sent"]["source"] == "bot_report"
     bot_ticket = filed["ticket"]["id"]
     older_bot = draft(api, bot, message="The checkout button does nothing").json()["ticket"]["id"]
@@ -843,3 +890,366 @@ def test_one_person_runs_setup_check_at_most_twice_a_minute(environment, monkeyp
     assert busy.status_code == 429 and "half a minute" in busy.text
     clock[0] += setup_check.EVERY
     assert api.post("/api/v2/support/setup-check", headers=signed_in()).status_code == 200
+
+
+def test_a_reply_says_whether_ai_or_a_person_wrote_it_and_never_who(environment, hq):
+    """HQ's `by.kind` comes through as `by` ("ai" or "human"); an unmarked or odd one has none, and the staff
+    member's email never reaches the page."""
+    api = environment()
+    file(api)
+    ((tid, _),) = hq.tickets.items()
+    hq.staff_replies(tid, "From the AI", {"kind": "ai", "name": "chris@tico.team"})
+    hq.staff_replies(tid, "From Chris", {"kind": "human", "name": "chris@tico.team"})
+    hq.staff_replies(tid, "Before HQ kept it")
+    hq.staff_replies(tid, "Odd", {"kind": "person"})
+    api.post("/api/v2/support/tickets/refresh", headers=signed_in())
+    listed = api.get("/api/v2/support/tickets", headers=signed_in()).json()
+    (ticket,) = listed["tickets"]
+    assert [(m["body"], m.get("by")) for m in ticket["messages"]] == [
+        ("From the AI", "ai"),
+        ("From Chris", "human"),
+        ("Before HQ kept it", None),
+        ("Odd", None),
+    ]
+    assert "chris@tico.team" not in json.dumps(listed)
+
+
+def test_a_refresh_asks_hq_a_few_at_a_time_and_keeps_every_answer_in_one_write(environment, monkeypatch):
+    """Up to 20 tickets used to be asked about one after another, each with a write of its own."""
+    api = environment()
+    hq = FakeHQ()
+    together = threading.Barrier(support.ASK_AT_ONCE, timeout=10)
+    waiting, most, lock = [0], [0], threading.Lock()
+
+    def answer(request):
+        if request.method == "GET":
+            with lock:
+                waiting[0] += 1
+                most[0] = max(most[0], waiting[0])
+            together.wait()  # breaks, and fails the refresh, unless a batch is asked at once
+            with lock:
+                waiting[0] -= 1
+        return hq(request)
+
+    monkeypatch.setattr(support, "TRANSPORT", httpx.MockTransport(answer))
+    count = support.ASK_AT_ONCE * 2
+    for n in range(count):
+        assert file(api, message=f"Problem {n}").status_code == 200
+    for ticket in hq.tickets.values():
+        ticket["status"] = "answered"
+    store, desk, writes, kept = api.app.state.store, api.app.state.support, [], []
+    transaction, keep = store.transaction, desk._keep
+    monkeypatch.setattr(store, "transaction", lambda *a, **k: writes.append(waiting[0]) or transaction(*a, **k))
+    monkeypatch.setattr(desk, "_keep", lambda answers: kept.append(len(answers)) or keep(answers))
+    told = api.post("/api/v2/support/tickets/refresh", headers=signed_in()).json()
+    assert [t["status"] for t in told["tickets"]] == ["answered"] * count and told["refresh_failed"] is False
+    assert most[0] == support.ASK_AT_ONCE
+    assert kept == [count] and set(writes) == {0}  # one write, and none while a call to HQ waits
+
+
+def test_a_refresh_stops_after_the_batch_hq_does_not_answer(environment, hq):
+    api = environment()
+    for n in range(support.ASK_AT_ONCE * 2):
+        file(api, message=f"Problem {n}")
+    hq.seen.clear()
+    hq.read_status = 429
+    assert api.post("/api/v2/support/tickets/refresh", headers=signed_in()).json()["refresh_failed"] is True
+    assert len(hq.seen) == support.ASK_AT_ONCE
+
+
+def test_one_malformed_answer_from_hq_does_not_lose_the_others(environment, monkeypatch):
+    api, hq = environment(), FakeHQ()
+
+    def answer(request):
+        if request.method == "GET" and request.url.path.endswith(broken):
+            return httpx.Response(200, content=b"null")
+        return hq(request)
+
+    monkeypatch.setattr(support, "TRANSPORT", httpx.MockTransport(answer))
+    for n in range(3):
+        assert file(api, message=f"Problem {n}").status_code == 200
+    broken = list(hq.tickets)[1]
+    for ticket in hq.tickets.values():
+        ticket["status"] = "answered"
+    told = api.post("/api/v2/support/tickets/refresh", headers=signed_in())
+    assert told.status_code == 200 and told.json()["refresh_failed"] is True
+    assert sorted(t["status"] for t in told.json()["tickets"]) == ["answered", "answered", "open"]
+
+
+def test_an_older_answer_from_hq_never_replaces_a_newer_one(environment, hq):
+    """A message sent while a refresh waits on HQ: the refresh's answer, asked for before it, does not hide it."""
+    api = environment()
+    ticket = file(api).json()["id"]
+    desk = api.app.state.support
+    with api.app.state.store.read() as c:
+        owner = SimpleNamespace(actor=c.execute("SELECT actor FROM support_tickets").fetchone()[0])
+    before = desk._ask(desk._own(owner, ticket))
+    assert _write(api, ticket, signed_in(), message="One more thing").status_code == 200
+    desk._keep([before])
+    assert [m["body"] for m in desk.one(owner, ticket)["messages"]] == ["One more thing"]
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+
+
+def picture(raw=PNG, kind="image/png", name="shot.png"):
+    return {"name": name, "type": kind, "data": base64.b64encode(raw).decode()}
+
+
+def _write(api, ticket, headers, key="", **body):
+    """A message on `ticket`, under `key` or a new Idempotency-Key."""
+    headers = {**headers, "Idempotency-Key": key or str(uuid.uuid4())}
+    return api.post(f"/api/v2/support/tickets/{ticket}/messages", json={"message": "", **body}, headers=headers)
+
+
+def test_images_go_to_hq_after_the_ticket_and_come_back_with_their_ids(environment, hq):
+    """A new ticket goes to HQ in words only; its images follow as a message with no words, over the 2 MB a plain send
+    may be, and HQ's ids for them come back on it. A follow-up's words and images are one message."""
+    api = environment()
+    riley = as_person(api, "riley")
+    assert file(api, riley, images=[picture()]).status_code == 422  # a ticket carries no images
+    r = file(api, riley)
+    assert r.status_code == 200, r.text
+    assert "images" not in json.loads(hq.seen[-1].content)
+    ticket = r.json()["id"]
+    big = b"\x89PNG\r\n\x1a\n" + b"\x01" * (3 * 1024 * 1024)  # 4 MB as base64: over the guard's 2 MB
+    r = _write(api, ticket, riley, images=[picture(name="C:\\Users\\riley\\shot.png"), picture(big, name="big.png")])
+    assert r.status_code == 200, r.text
+    assert json.loads(hq.seen[-2].content) == {
+        "message": "",
+        "images": [picture(name="shot.png"), picture(big, name="big.png")],
+    }
+    (message,) = r.json()["messages"]
+    assert message["body"] == "" and [(i["name"], i["type"], i["size"]) for i in message["images"]] == [
+        ("shot.png", "image/png", len(PNG)),
+        ("big.png", "image/png", len(big)),
+    ]
+    assert all(support.IMAGE_ID.fullmatch(i["id"]) for i in message["images"])
+
+    r = _write(api, ticket, riley, message="And the error", images=[picture(JPEG, "image/jpeg", "err.jpg")])
+    assert r.status_code == 200, r.text
+    assert json.loads(hq.seen[-2].content) == {
+        "message": "And the error",
+        "images": [picture(JPEG, "image/jpeg", "err.jpg")],
+    }
+    assert [(i["name"], i["type"]) for i in r.json()["messages"][-1]["images"]] == [("err.jpg", "image/jpeg")]
+    # No words and no images is no message; a message without images says nothing of them, to HQ or the page.
+    mark = len(hq.seen)
+    assert _write(api, ticket, riley).status_code == 422 and len(hq.seen) == mark
+    _write(api, ticket, riley, message="Thanks")
+    assert json.loads(hq.seen[-2].content) == {"message": "Thanks"}
+    assert "images" not in api.get("/api/v2/support/tickets", headers=riley).json()["tickets"][0]["messages"][-1]
+
+
+def test_images_hq_keeps_on_a_tickets_opening_message_are_shown_on_it(environment, hq):
+    api = environment()
+    riley = as_person(api, "riley")
+    file(api, riley)
+    image = {"id": "im_" + "a" * 24, "name": "shot.png", "type": "image/png", "size": len(PNG)}
+    next(iter(hq.tickets.values()))["images"] = [image]
+    api.post("/api/v2/support/tickets/refresh", headers=riley)
+    (listed,) = api.get("/api/v2/support/tickets", headers=riley).json()["tickets"]
+    assert listed["images"] == [image]
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        [picture(kind="image/svg+xml")],  # not one of the four types
+        [picture(JPEG, "image/png")],  # the bytes are a JPEG's
+        [picture(b"RIFF\x00\x00\x00\x00WAVE" + b"\x00" * 8, "image/webp")],  # RIFF, but not WebP
+        [{"name": "x.png", "type": "image/png", "data": "not base64!"}],
+        [picture(b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024), name="huge.png")],  # over 5 MiB decoded
+        [picture()] * 5,  # over 4 to a message
+    ],
+)
+def test_images_that_break_the_limits_are_refused_before_anything_reaches_hq(environment, hq, images):
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    reached = len(hq.seen)
+    r = _write(api, ticket, riley, message="Hi", images=images)
+    assert r.status_code == 422 and r.json()["error"]["detail"] == support.IMAGES_REFUSED, r.text
+    assert len(hq.seen) == reached
+
+
+def test_images_come_only_from_a_persons_own_browser(environment, hq):
+    """A personal API token, the local owner token, the Assistant or Agent Ops never send images, and keep the guard's
+    2 MB; only a person's own session may send more. Someone else's ticket is not found before any image is read."""
+    api = environment()
+    riley = as_person(api, "riley")
+    settings = api.app.state.store.settings
+    settings.test_identities["riley-token"] = Identity(
+        "human:riley", "human", email="riley@acme.example", via_token=True
+    )
+    settings.test_identities["riley-ops"] = Identity(
+        "human:riley", "human", email="riley@acme.example", via="botops", confirmed=True
+    )
+    ticket = file(api, riley).json()["id"]
+    mark = len(hq.seen)
+    for headers in (signed_in("riley-token"), signed_in("riley-ops"), _assistant(api)):
+        r = _write(api, ticket, headers, message="Hi", images=[picture()])
+        assert r.status_code == 403, r.text
+    big = [picture(b"\x89PNG\r\n\x1a\n" + b"\x01" * (2 * 1024 * 1024), name="big.png")]
+    assert _write(api, ticket, signed_in("riley-token"), message="Hi", images=big).status_code == 413
+    assert len(hq.seen) == mark
+    # The local owner token is a bearer too; and another's ticket is not found, its images never checked.
+    owners = file(api).json()["id"]
+    mark = len(hq.seen)
+    assert _write(api, owners, signed_in(), message="Hi", images=[picture()]).status_code == 403
+    r = _write(api, ticket, signed_in(), message="Hi", images=[{"name": "x.png", "type": "image/png", "data": "!"}])
+    assert r.status_code == 404 and len(hq.seen) == mark
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "code"),
+    [
+        (413, {"error": "too_large"}, "images_rejected"),
+        (422, {"error": "invalid", "field": "images"}, "images_rejected"),  # HQ's checks, or a ticket it holds as spam
+        (409, {"error": "too_many_images"}, "too_many_images"),
+        (429, {"error": "busy"}, "support_busy"),
+        (429, {"error": "images_busy"}, "support_busy"),
+    ],
+)
+def test_hq_refusing_the_images_is_said_and_they_are_never_dropped(environment, hq, status, answer, code):
+    """HQ's refusal of a message's images is said as such and nothing is sent again without them; busy may be tried
+    again later."""
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    mark = len(hq.seen)
+    hq.write_answer = (status, answer)
+    r = _write(api, ticket, riley, message="Hi", images=[picture()])
+    assert r.status_code == {413: 422}.get(status, status) and r.json()["error"]["code"] == code, r.text
+    assert bool(r.json()["error"].get("retryable")) is (status == 429)
+    assert len(hq.seen) == mark + 1
+
+
+def test_an_hq_from_before_images_refusing_them_is_said(environment, hq):
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    hq.knows_images = False
+    r = _write(api, ticket, riley, message="Hi", images=[picture()])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "images_rejected"
+    assert all(not t["messages"] for t in hq.tickets.values())
+
+
+def test_a_message_sent_again_under_its_key_goes_to_hq_once(environment, hq):
+    """The same Idempotency-Key again (an answer lost on the way) is answered as before, not sent twice; the key on a
+    different message is refused. A send HQ refused keeps nothing, so the same key goes through once it can."""
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    first = _write(api, ticket, riley, "send-1", images=[picture()])
+    mark = len(hq.seen)
+    again = _write(api, ticket, riley, "send-1", images=[picture()])
+    assert first.status_code == again.status_code == 200 and again.json() == first.json()
+    assert len(hq.seen) == mark and len(next(iter(hq.tickets.values()))["messages"]) == 1
+    r = _write(api, ticket, riley, "send-1", message="Other")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "idempotency_conflict"
+    hq.write_answer = (429, {"error": "busy"})
+    assert _write(api, ticket, riley, "send-2", message="Later").status_code == 429
+    hq.write_answer = None
+    assert _write(api, ticket, riley, "send-2", message="Later").status_code == 200
+    assert len(next(iter(hq.tickets.values()))["messages"]) == 2
+
+
+def test_a_ticket_sent_again_while_the_first_is_on_its_way_is_filed_once(environment, hq, monkeypatch):
+    import threading
+
+    class Watched:
+        """The key's lock, saying when a second send is at it."""
+
+        def __init__(self):
+            self.lock, self.second, self.at = threading.Lock(), threading.Event(), 0
+
+        def __enter__(self):
+            self.at += 1
+            if self.at == 2:
+                self.second.set()
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    api = environment()
+    who = Identity("human:riley", "human", email="riley@acme.example")
+    as_person(api, "riley")
+    started, release = threading.Event(), threading.Event()
+
+    def slow(request):
+        if request.url.path == "/v1/support":
+            started.set()
+            release.wait(5)
+        return hq(request)
+
+    monkeypatch.setattr(support, "TRANSPORT", httpx.MockTransport(slow))
+    answers, lock = [], Watched()
+    api.app.state.support.keyed[("file", who.actor, "idem:k1")] = (lock, 0)
+    body = support.SupportTicket(message="The board will not load")
+
+    def send():
+        answers.append(api.app.state.support.file(who, body, "idem:k1"))
+
+    first, second = threading.Thread(target=send), threading.Thread(target=send)
+    first.start()
+    assert started.wait(5)
+    second.start()
+    assert lock.second.wait(5)  # the second is waiting on the first
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert len(answers) == 2 and answers[0]["id"] == answers[1]["id"]
+    assert sum(1 for r in hq.seen if r.method == "POST" and r.url.path == "/v1/support") == 1
+
+
+def test_only_image_metadata_that_reads_right_is_kept():
+    good = {"id": "im_" + "a" * 24, "name": "a/b/shot.png", "type": "image/png", "size": 10}
+    kept = support._messages(
+        [
+            {
+                "id": 1,
+                "from": "staff",
+                "body": "See this",
+                "images": [
+                    good,
+                    {**good, "id": "im_short"[:6]},  # too short
+                    {**good, "id": "im_../../secrets"},  # not url-safe
+                    {**good, "id": 7},
+                    {**good, "type": "image/svg+xml"},
+                    {**good, "size": 6 * 1024 * 1024},
+                    {**good, "size": "10"},
+                    "im_" + "b" * 24,
+                ],
+            },
+            {"id": 2, "from": "person", "body": "No images", "images": "lots"},
+        ]
+    )
+    assert kept[0]["images"] == [{**good, "name": "shot.png"}]
+    assert "images" not in kept[1]
+
+
+def test_an_image_is_served_to_the_tickets_owner_only_as_the_type_it_is(environment, hq):
+    api = environment()
+    riley, morgan = as_person(api, "riley"), as_person(api, "morgan")
+    ticket = file(api, riley).json()
+    (image,) = _write(api, ticket["id"], riley, images=[picture(name="shot.png")]).json()["messages"][0]["images"]
+    url = f"/api/v2/support/tickets/{ticket['id']}/images/{image['id']}"
+    r = api.get(url, headers=riley)
+    assert r.status_code == 200 and r.content == PNG
+    assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, max-age=3600"
+    assert r.headers["content-disposition"] == 'inline; filename="shot.png"'
+    # Another person, an id HQ could not have made, and one it does not have: not found, the last asked of HQ only.
+    mark = len(hq.seen)
+    assert api.get(url, headers=morgan).status_code == 404
+    assert api.get(f"/api/v2/support/tickets/{ticket['id']}/images/..%2Fx", headers=riley).status_code == 404
+    assert len(hq.seen) == mark
+    missing = f"/api/v2/support/tickets/{ticket['id']}/images/im_{'z' * 24}"
+    assert api.get(missing, headers=riley).status_code == 404
+    # Bytes HQ sends that are not what their type says are not passed on.
+    hq.images[image["id"]]["data"] = b"<svg onload=alert(1)>"
+    assert api.get(url, headers=riley).status_code == 502

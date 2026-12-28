@@ -1,19 +1,8 @@
-// Tico's service worker, served at /sw.js with scope / (backend/web_routes.py). Browsers that installed it keep it and
-// ask that same URL for updates; it shows Web Push (backend/web_push.py, docs/push.md), and caches nothing itself: the
-// page goes to the network with cache: 'no-store', everything else is left to the browser. The API in particular is
-// never served from a cache: Tico is a live view of what the bots are doing.
+// Tico's service worker, served at /sw.js with scope / (backend/web_routes.py), for Web Push only (backend/web_push.py,
+// docs/push.md). A browser that takes push registers it (web/src/data/push.ts) and asks that URL for its updates. It has
+// no fetch handler on purpose: pages open without waiting for it, and nothing it does can serve an old answer.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) return; // untouched: no interception, no cache
-  // The build's files are named by their content, immutable at their URL: the browser's own cache serves them.
-  if (url.pathname.startsWith('/next/assets/')) return;
-  // Scripts, styles, icons and images keep the server's own caching: only the page itself is fetched past every cache,
-  // so a deploy shows on the next load.
-  if (event.request.mode !== 'navigate') return;
-  event.respondWith(fetch(event.request, { cache: 'no-store' }));
-});
 // Web Push: each message is {title, body, url, tag, ring}. Every one is shown, a Tico tab open or not: Safari takes a
 // site's push permission away when a push shows nothing. A ring (a call) sounds again under its tag and stays up until
 // it is answered or dismissed, where the browser supports that.

@@ -77,7 +77,8 @@ def model_settings(c, settings_admin, settings, bot, config):
     """(choice, effort, harness) for the copy: the original's where it is a model the company still offers and runs, else the company's
     default. A bot run by an external agent (a Hermes profile) has no model of its own to copy."""
     company = providers.load(c, settings)
-    choice = settings_admin.models.get(config.get("model"))
+    models = providers.accepted(c)
+    choice = models.get(config.get("model"))
     harness = resolve_harness(config, None)
     effort = bot.get("effort") or config.get("reasoning_effort")
     if (
@@ -86,9 +87,7 @@ def model_settings(c, settings_admin, settings, bot, config):
         or harness in EXTERNAL_HARNESSES
         or (company["enabled"] and not providers.runtime_enabled(choice["runtime"], company["enabled"], choice))
     ):
-        choice = settings_admin.models.get(company.get("model")) or next(
-            (m for m in settings_admin.models.values() if not m.get("deprecated")), None
-        )
+        choice = models.get(company.get("model")) or next((m for m in models.values() if not m.get("deprecated")), None)
         effort = harness = None
         if not choice:
             raise Problem("model", "Choose the company's AI provider first (Settings > Providers)", 422)

@@ -1,2 +1,2 @@
-// Tico support's chat in the address (`?chat=support`): the shell reads it before the support actions load.
+// Tico support's word in an old link's address (`?chat=support`, `#/help`): the shell opens the popover from it.
 export const SUPPORT_CHAT = 'support';

@@ -4,6 +4,7 @@ value; who keeps what.
 
 Ana owns the company, Ben is an admin, Cara a member who does not manage ops; ana and ben are credential admins."""
 
+from backend import tool_guides
 from backend.store import H
 from backend.tool_proxy import url_env
 from backend.tests.helpers.api import get, headers, put, restrict, setup_attempt
@@ -77,10 +78,9 @@ def test_the_registry_is_the_shipped_guides_the_companys_and_every_vendor_in_too
     assert (cara["guidance"], cara["shipped"]) == ("", True)
     assert (rows(api, "cara-test")["stripe"]["connections"], rows(api, "cara-test")["stripe"]["used_by"]) == (0, 0)
     put(api, "tool-guides/stripe", {"guidance": "Mine now"}, "cara-test", expected=404)
-    put(api, "tool-guides/stripe", {"guidance": "STRIPE_API_KEY=" + SECRET}, expected=422)  # never a key
-    r = api.put(
-        "/api/v2/tool-guides/stripe", json={"commands": ["xK9mPq2vR7wL4nB8jT3yF6cH"]}, headers=headers("ana-test")
-    )
+    put(api, "tool-guides/stripe", {"guidance": "STRIPE_API_KEY=" + SECRET})
+    sample_key = "sk_" + "live_" + "0123456789abcdefghij"
+    r = api.put("/api/v2/tool-guides/stripe", json={"commands": [sample_key]}, headers=headers("ana-test"))
     assert (r.status_code, r.json()["error"]["code"]) == (422, "looks_like_key"), r.text  # in a list too
 
     # Archiving hides a guide, a shipped one too; a vendor in Tools stays, with no guide.
@@ -169,3 +169,29 @@ def test_who_may_archive_a_guide_and_who_keeps_an_agents_list(api):
     delete(api, "tool-guides/refund-report", bot)
     delete(api, "tool-guides/weekly-revenue", "ben-test")
     assert not {"refund-report", "weekly-revenue"} & set(rows(api))
+
+
+def test_one_agents_uses_are_read_without_the_others(api):
+    setup(api)
+    stripe = tool(api, "Stripe")["id"]
+    key(api, stripe, SECRET)
+    for bot in ("ops", "ops", "dev", ""):  # with no run, an agent's call is told by who made it
+        call(api, stripe, bot)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tool_calls SET actor='bot:ops' WHERE bot=''")
+        held = c.execute("SELECT id FROM credentials WHERE tool_id=?", (stripe,)).fetchone()[0]
+        for actor, bot in (("bot:ops", "ops"), ("bot:dev", "dev"), ("human:ana", "")):
+            c.execute(
+                "INSERT INTO credential_uses(credential_id,actor,bot,used_at) VALUES(?,?,?,?)",
+                (held, actor, bot, H.now()),
+            )
+    seen = []
+    with api.app.state.store.read() as c:
+        everyone = tool_guides.usage(c, [{"tool_id": stripe, "delivery": "key"}])
+        c.set_trace_callback(seen.append)
+        own = tool_guides.usage(c, [{"tool_id": stripe, "delivery": "key"}], "ops")
+        c.set_trace_callback(None)
+        plans = [c.execute("EXPLAIN QUERY PLAN " + sql).fetchall()[0][3] for sql in seen if "FROM tool_calls" in sql]
+    assert everyone[stripe]["ops"][0] == 4 and set(everyone[stripe]) == {"ops", "dev"}
+    assert own == {stripe: {"ops": everyone[stripe]["ops"]}}
+    assert len(plans) == 2 and all("COVERING INDEX" in p and "tool_id=? AND created_at>?" in p for p in plans), plans

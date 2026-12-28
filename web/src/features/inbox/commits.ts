@@ -10,6 +10,7 @@ export type Send = (opts: { keepalive: boolean }) => Promise<unknown>;
 interface Waiting {
   timer: ReturnType<typeof setTimeout>;
   run: Send;
+  undo: () => void;
   toastId: string;
 }
 
@@ -36,7 +37,18 @@ export class Commits {
       },
     });
     const timer = setTimeout(() => this.send(key), ms);
-    this.waiting.set(key, { timer, run, toastId });
+    this.waiting.set(key, { timer, run, undo, toastId });
+  }
+
+  /** Undo the most recently scheduled pending triage (e.g. keyboard Z): whether anything was undone. */
+  undoLast(): boolean {
+    let lastKey: string | undefined;
+    for (const k of this.waiting.keys()) lastKey = k;
+    if (lastKey === undefined) return false;
+    const w = this.waiting.get(lastKey);
+    if (!w || !this.cancel(lastKey)) return false;
+    w.undo();
+    return true;
   }
 
   /** Cancel what waits for `key`: whether anything did. */

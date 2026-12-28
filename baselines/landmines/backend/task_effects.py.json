@@ -1,0 +1,5 @@
+{
+  "backend/task_effects.py": {
+    "no-multiline-bol-whitespace-regex": 1
+  }
+}

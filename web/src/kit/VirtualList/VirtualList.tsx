@@ -1,9 +1,33 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import './VirtualList.css';
 
 /** Within this many px of its end, a timeline counts as at it: a change in its window's height keeps it there. */
 const END_PX = 24;
+
+/** Rows drawn past each edge of the window. */
+const OVERSCAN = 6;
+
+/** How long after a wheel, touch, press or key a scroll still counts as the person's own (a flick glides on). */
+const HAND_MS = 1000;
+/** The keys that scroll up, away from the end; Space does with Shift. */
+const UP_KEYS = new Set(['PageUp', 'ArrowUp', 'Home']);
+
+/* Paper has no window to scroll: from the moment the browser prints until it is done, a list draws every row
+   (styles/print.css sets them one under the other). */
+let printing = false;
+const onPrint = (tell: () => void) => {
+  const set = (e: Event) => {
+    printing = e.type === 'beforeprint';
+    tell();
+  };
+  window.addEventListener('beforeprint', set);
+  window.addEventListener('afterprint', set);
+  return () => {
+    window.removeEventListener('beforeprint', set);
+    window.removeEventListener('afterprint', set);
+  };
+};
 
 /** What a list's owner may do to it: a chat goes to its end when the person sends. */
 export type VirtualListHandle = {
@@ -20,8 +44,9 @@ export type VirtualListHandle = {
   /** A timeline stops following its end until the person is back at it (their scroll, or `scrollToEnd`): a row they
       open in place grows under its own line instead of carrying it up out of view. */
   unpin: () => void;
-  /** Bring a drawn row into the window: all of it when it fits (the nearest edge), else its top at the top. */
-  reveal: (key: string) => void;
+  /** Bring a drawn row (by key) or element inside the list into the window: all of it when it fits (the nearest edge),
+      else its top at the top. */
+  reveal: (target: string | HTMLElement) => void;
 };
 
 export type VirtualListProps<T> = {
@@ -45,6 +70,8 @@ export type VirtualListProps<T> = {
   onReachEnd?: () => void;
   /** The scroll position changed, even if the same rows are still drawn. */
   onScroll?: () => void;
+  /** The scroller or measured content height changed (a row expanded or collapsed). */
+  onResize?: () => void;
   /** The scroll container's class from the page (`tl-list`, `tasks-body`); it owns overflow and padding. */
   className?: string;
   /** Use a containing scroller, keeping section heads and neighboring lists in the same scrolling area. */
@@ -66,6 +93,7 @@ export function VirtualList<T>({
   onReachStart,
   onReachEnd,
   onScroll,
+  onResize,
   className,
   scrollParent,
   label,
@@ -75,6 +103,10 @@ export function VirtualList<T>({
   // The virtualizer mutates itself between renders; the React Compiler must not memoize what it returns.
   'use no memo';
   const scrollRef = useRef<HTMLDivElement>(null);
+  const onResizeRef = useRef(onResize);
+  useLayoutEffect(() => {
+    onResizeRef.current = onResize;
+  });
   // A timeline follows its end while the person is at it: the scroller's own check (atEnd) and, for the virtualizer's
   // follow on append and on a row's growth, `pinned` (its end threshold). `unpin` clears both; being at the end again
   // sets both.
@@ -85,6 +117,7 @@ export function VirtualList<T>({
     setPinned(on);
   };
   const [scrollMargin, setScrollMargin] = useState(0);
+  const whole = useSyncExternalStore(onPrint, () => printing);
   const scroller = () => (scrollParent ? scrollRef.current?.closest<HTMLElement>(scrollParent) ?? null : scrollRef.current);
   useLayoutEffect(() => {
     const list = scrollRef.current;
@@ -116,7 +149,8 @@ export function VirtualList<T>({
     estimateSize: () => estimateSize,
     scrollMargin,
     getItemKey: (i) => getKey(items[i]!),
-    overscan: 6,
+    overscan: OVERSCAN,
+    rangeExtractor: whole ? () => items.map((_, i) => i) : defaultRangeExtractor,
     anchorTo: anchor,
     followOnAppend: anchor === 'end',
     // unpinned, no distance from the end counts as at it: neither an append nor a row's growth follows the end
@@ -138,11 +172,19 @@ export function VirtualList<T>({
     },
     scrollToKey: (key) => {
       const i = items.findIndex((it) => getKey(it) === key);
-      if (i >= 0) v.scrollToIndex(i, { align: 'center' });
-      return i >= 0;
+      if (i < 0) return false;
+      // sent to a row, the list no longer follows its end (being at it again sets that back)
+      if (anchor === 'end') pin(false);
+      v.scrollToIndex(i, { align: 'center' });
+      // a row in the last window leaves the list at its end, where it already was: no scroll says so
+      const el = scroller();
+      if (anchor === 'end' && !scrollParent && el && el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX) pin(true);
+      return true;
     },
     fromEnd: () => {
       const el = scroller();
+      // following its end: rows still being measured under it are not the person's scroll
+      if (anchor === 'end' && !scrollParent && atEnd.current && typeof ResizeObserver !== 'undefined') return 0;
       return el ? (scrollParent ? v.getTotalSize() + scrollMargin : el.scrollHeight) - el.scrollTop - el.clientHeight : 0;
     },
     height: () => scroller()?.clientHeight ?? 0,
@@ -152,9 +194,14 @@ export function VirtualList<T>({
       return i >= 0 && !!range && i >= range.startIndex && i <= range.endIndex;
     },
     unpin: () => pin(false),
-    reveal: (key) => {
+    reveal: (target) => {
       const el = scroller();
-      const row = el && [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === key);
+      const row =
+        typeof target === 'string'
+          ? el && [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === target)
+          : el && el.contains(target)
+            ? target
+            : null;
       if (!el || !row) return;
       const box = el.getBoundingClientRect();
       const r = row.getBoundingClientRect();
@@ -194,38 +241,74 @@ export function VirtualList<T>({
     const space = el?.firstElementChild;
     if (anchor !== 'end' || scrollParent || !el || typeof ResizeObserver === 'undefined') return;
     let was = el.clientHeight;
+    /* Rows measured (or an older page loaded) under a pinned list move it off its end for a moment, and that scroll is
+       told before the resize below puts it back. Only the person leaves the end: a scroll with the rows' height as it
+       was, or one that follows their hand. */
+    let tall = el.scrollHeight;
+    let hand = -Infinity;
+    const onHand = () => {
+      hand = performance.now();
+    };
     const onScroll = () => {
       const now = el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX;
-      if (now !== atEnd.current) pin(now);
+      const grew = el.scrollHeight !== tall;
+      tall = el.scrollHeight;
+      if (now === atEnd.current) return;
+      if (now || !grew || performance.now() - hand < HAND_MS) pin(now);
     };
+    const hands = ['wheel', 'touchmove', 'pointerdown'] as const;
+    for (const type of hands) el.addEventListener(type, onHand, { passive: true });
+    // Focus is mostly on the page, not in the list, so its keys are heard there; typing in a box scrolls nothing.
+    const onKey = (e: KeyboardEvent) => {
+      const up = UP_KEYS.has(e.key) || (e.key === ' ' && e.shiftKey);
+      if (up && !(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable]')) onHand();
+    };
+    document.addEventListener('keydown', onKey, { passive: true });
     const resize = new ResizeObserver(() => {
       const h = el.clientHeight;
       if (h !== was) {
-        const now = el.scrollHeight - el.scrollTop - was <= END_PX;
+        const near = (height: number, view: number) => height - el.scrollTop - view <= END_PX;
+        // A window that grew is moved to its new end by the browser. And rows can grow in the same frame (a chat's first
+        // messages, as the box under it is drawn): a list at its end leaves it only if it was away from their old end too.
+        const now = near(el.scrollHeight, was) || near(el.scrollHeight, h) || (atEnd.current && near(tall, was));
         if (now !== atEnd.current) pin(now);
         was = h;
+      } else if (!atEnd.current && el.scrollHeight < tall && el.scrollHeight - el.scrollTop - h <= END_PX) {
+        // Content shrank back to the end (such as collapsing an expanded row) without firing a scroll event.
+        pin(true);
       }
       if (atEnd.current && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
+      tall = el.scrollHeight;
+      onResizeRef.current?.();
     });
-    el.addEventListener('scroll', onScroll, { passive: true });
+    // in capture: heard before the owner's `onScroll`, which asks how far from the end the list is
+    el.addEventListener('scroll', onScroll, { passive: true, capture: true });
     resize.observe(el);
     if (space) resize.observe(space);
     return () => {
-      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('scroll', onScroll, { capture: true });
+      for (const type of hands) el.removeEventListener(type, onHand);
+      document.removeEventListener('keydown', onKey);
       resize.disconnect();
     };
   }, [anchor, scrollParent]);
 
   useEffect(() => {
-    if (first === 0 && items.length > 0) onReachStart?.();
-  }, [first, items.length, onReachStart]);
+    if (whole || first !== 0 || items.length === 0) return;
+    // A timeline is first drawn from its top, then taken to its end: the row it stands at now says whether its start
+    // is really in reach, else opening a chat would load every older page.
+    const at = anchor === 'end' && !scrollParent ? v.getVirtualItemForOffset(scrollRef.current?.scrollTop ?? 0) : undefined;
+    if (at && at.index > OVERSCAN) return;
+    onReachStart?.();
+  }, [whole, first, items.length, onReachStart, anchor, scrollParent, v]);
   useEffect(() => {
-    if (last !== undefined && last === items.length - 1) onReachEnd?.();
-  }, [last, items.length, onReachEnd]);
+    if (!whole && last !== undefined && last === items.length - 1) onReachEnd?.();
+  }, [whole, last, items.length, onReachEnd]);
 
   return (
-    // A list read from the top keeps its place for Back (router.tsx); a timeline always opens at its end.
-    <div ref={scrollRef} className={className} role={role} aria-label={label} onScroll={onScroll} data-scroll-restoration-id={!scrollParent && anchor === 'start' && label ? `vl:${label}` : undefined}>
+    // Each list keeps its own place for Back (router.tsx). A timeline is named too, though it always opens at its end:
+    // unnamed, its place would go to whichever list stands there on the next page.
+    <div ref={scrollRef} className={className} role={role} aria-label={label} onScroll={onScroll} data-scroll-restoration-id={!scrollParent && label ? `vl:${label}` : undefined}>
       <div className="vl-space" ref={v.containerRef}>
         {rows.map((r) => (
           <div key={r.key} className={itemClassName?.(items[r.index]!) ? `vl-item ${itemClassName(items[r.index]!)}` : 'vl-item'} role={role === 'list' ? 'listitem' : undefined} data-index={r.index} data-key={String(r.key)} ref={v.measureElement}>

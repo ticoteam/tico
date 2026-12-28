@@ -56,6 +56,7 @@ def run(c, ctx):
     store, now = ctx["store"], ctx["now"]
     from .. import api_tools, automations, events, flight, limits, performance, presence, rules, triggers
     from .. import channel_hooks
+    from .. import inbox_rewrite
     from .. import webhook_delivery
     from .. import system_routines as SR
 
@@ -65,26 +66,27 @@ def run(c, ctx):
         _prune_service_health,
         lambda tx, now: SR.prune(tx),  # each system job keeps its last runs
         lambda tx, now: rules.prune_events(tx),  # the webhook rules' repeat ledger keeps 30 days
-        webhook_delivery.prune,  # outgoing webhooks: events and finished sends keep a month
-        automations.prune,  # automation runs: step detail keeps 30 days
         _prune_history,
         _prune_plan_exits,
-        lambda tx, now: limits.prune(tx, limits.ms(now)),  # rate limit hits keep 31 days, past the longest window
         presence.sweep,
         lambda tx, now: channel_hooks.calendar().purge_cancelled(tx, now),  # cancelled calendar events keep 90 days
     ):
         with store.transaction() as tx:
             prune(tx, now)
+    webhook_delivery.prune(store, now)  # outgoing webhooks: events and finished sends keep a month, in short batches
+    limits.prune(store, limits.ms(now))  # rate limit hits keep 31 days, past the longest window, in short batches
     sweep_idempotency(store, now)
     sweep_deltas(store, now)  # finished runs' streamed text pieces keep a day
     sweep_tokens(store, now)  # finished runs' token rows keep a week
     sweep_events(store, now)  # bookkeeping events keep 7 or 30 days
     sweep_credential_uses(store, now)  # old credential use rows to one per USE_WINDOW a pass
     api_tools.sweep(store, now)  # tool calls and checks keep 90 days
+    automations.prune(store, now)  # automation runs: step detail keeps 30 days, in short batches
+    at = H.parse_ts(now).timestamp()
+    inbox_rewrite.prune_kept(store, at)  # kept inbox rewrites expire after 7 days, in short batches
     reclaim_free_pages(store)  # the pages those sweeps freed go back to the disk
     events.sweep(store, now)  # live events keep a day
     triggers.sweep(store, now)  # webhook bodies keep their trigger's days, delivery ids 30
-    at = H.parse_ts(now).timestamp()
     performance.sweep(store, at)  # computers' minutes become ten-minute points
     details = {}
     try:

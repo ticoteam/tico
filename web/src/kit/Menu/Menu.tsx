@@ -1,8 +1,8 @@
-import { Children, Fragment, isValidElement, useRef, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { Children, Fragment, isValidElement, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Icon } from '@/kit/Icon';
-import { sheetScrim, usePlacement } from '@/kit/Popover';
+import { sheetRef, sheetScrim, usePlacement } from '@/kit/Popover';
 import './Menu.css';
 
 type IconName = ComponentProps<typeof Icon>['name'];
@@ -15,6 +15,8 @@ export type MenuProps = {
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
   className?: string;
+  /** Category menus can leave search to the choices in their submenus. */
+  searchable?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Where focus goes once it closes: by default back to its button. `false` leaves it where an item put it (Rename's
@@ -22,28 +24,98 @@ export type MenuProps = {
   finalFocus?: () => boolean;
 };
 
-/** Whether a menu has anything to show: items left out with `cond && <MenuItem />` (in fragments too) leave nothing. */
-function hasItems(children: ReactNode): boolean {
-  return Children.toArray(children).some((c) => !(isValidElement<{ children?: ReactNode }>(c) && c.type === Fragment) || hasItems(c.props.children));
+/** Count rows across fragments, ignoring conditional items that were left out. */
+function menuRows(children: ReactNode): ReactNode[] {
+  return Children.toArray(children).flatMap((c) => (isValidElement<{ children?: ReactNode }>(c) && c.type === Fragment ? menuRows(c.props.children) : [c]));
+}
+
+// Keep short action menus compact. Lists supplied by a component (such as ActorItems)
+// can grow independently of the trigger, so give those a filter too.
+function needsSearch(items: ReactNode[]): boolean {
+  return (
+    items.length > 6 ||
+    items.some((child) => {
+      if (!isValidElement<{ on?: boolean }>(child) || typeof child.type === 'string') return false;
+      if (child.type === MenuItem) return child.props.on !== undefined;
+      return child.type !== MenuRule && child.type !== MenuSub;
+    })
+  );
+}
+
+// Adding the filter provider remounts the menu. If choices arrive while it's open,
+// keep the current layout so the row under the pointer stays mounted until selection.
+function useMenuSearch(rows: ReactNode[], open?: boolean, search?: boolean) {
+  const [held, setHeld] = useState<boolean | null>(null);
+  const searchable = held ?? search ?? needsSearch(rows);
+  if (open !== undefined && open !== (held !== null)) setHeld(open ? searchable : null);
+  return { searchable, hold: (next: boolean) => setHeld(next ? searchable : null) };
+}
+
+function Searchable({ enabled, children }: { enabled: boolean; children: ReactNode }) {
+  return enabled ? <BaseMenu.FilterProvider autoHighlight>{children}</BaseMenu.FilterProvider> : children;
+}
+
+// Observe the full list, including late arrivals and separators. By the first input
+// event, :placeholder-shown has already changed and the separators have gone.
+export function measureMenu(input: HTMLInputElement | null) {
+  const popup = input?.closest<HTMLElement>('.menu');
+  if (!input || !popup || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(() => {
+    if (input.value) return;
+    const { offsetHeight, offsetWidth } = popup;
+    if (!offsetHeight) return;
+    popup.style.setProperty('--menu-height', `${offsetHeight}px`);
+    popup.style.setProperty('--menu-width', `${offsetWidth}px`);
+  });
+  observer.observe(popup, { box: 'border-box' });
+  return () => observer.disconnect();
+}
+
+function Choices({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <>
+      <label className="search menu-search">
+        <Icon name="search" />
+        <BaseMenu.Input ref={measureMenu} aria-label={label} placeholder="Search" />
+      </label>
+      <BaseMenu.Empty className="menu-empty">No matches</BaseMenu.Empty>
+      <BaseMenu.List className="menu-options">{children}</BaseMenu.List>
+    </>
+  );
 }
 
 /** The "⋯" menu: a short list that opens from a button. On a phone it is a sheet from the bottom edge, over a scrim.
     With no items it draws nothing, not even its button. */
-export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', open, onOpenChange, finalFocus }: MenuProps) {
+export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', searchable: search, open, onOpenChange, finalFocus }: MenuProps) {
   const at = usePlacement();
-  if (!hasItems(children)) return null;
+  const rows = menuRows(children);
+  // Keep the button mounted when new choices add or remove the filter provider on close.
+  const [handle] = useState(() => BaseMenu.createHandle());
+  const { searchable, hold } = useMenuSearch(rows, open, search);
+  if (!rows.length) return null;
   return (
-    <BaseMenu.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
-      <BaseMenu.Trigger render={trigger} />
-      <BaseMenu.Portal>
-        {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
-        <BaseMenu.Positioner className={at.layer} style={at.style} side={side} align={align} sideOffset={6}>
-          <BaseMenu.Popup className={`menu ${at.look} ${className}`} finalFocus={finalFocus}>
-            {children}
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
-    </BaseMenu.Root>
+    <>
+      <BaseMenu.Trigger handle={handle} render={trigger} />
+      <Searchable enabled={searchable}>
+        <BaseMenu.Root
+          handle={handle}
+          open={open}
+          onOpenChange={(next) => {
+            if (open === undefined) hold(next);
+            onOpenChange?.(next);
+          }}
+        >
+          <BaseMenu.Portal>
+            {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
+            <BaseMenu.Positioner className={at.layer} style={at.style} side={side} align={align} sideOffset={6}>
+              <BaseMenu.Popup ref={sheetRef} className={`menu ${at.look}${searchable ? ' has-search' : ''} ${className}`} finalFocus={finalFocus}>
+                {searchable ? <Choices label="Search menu">{children}</Choices> : children}
+              </BaseMenu.Popup>
+            </BaseMenu.Positioner>
+          </BaseMenu.Portal>
+        </BaseMenu.Root>
+      </Searchable>
+    </>
   );
 }
 
@@ -74,20 +146,26 @@ export function ContextMenu({ children, items }: ContextMenuProps) {
     document.addEventListener('touchend', lift, { signal: done.signal });
     document.addEventListener('touchcancel', lift, { signal: done.signal });
   };
+  const { searchable, hold } = useMenuSearch(menuRows(items));
   return (
-    <BaseContextMenu.Root
-      onOpenChange={(open, details) => {
-        if (!open && pressing.current && !KEEPS.has(details.reason)) details.cancel();
-      }}
-    >
-      <BaseContextMenu.Trigger render={children} data-long-press="" onTouchStart={press} />
-      <BaseContextMenu.Portal>
-        {at.sheet && <BaseContextMenu.Backdrop className={sheetScrim} />}
-        <BaseContextMenu.Positioner className={at.layer} style={at.style}>
-          <BaseContextMenu.Popup className={`menu ${at.look}`}>{items}</BaseContextMenu.Popup>
-        </BaseContextMenu.Positioner>
-      </BaseContextMenu.Portal>
-    </BaseContextMenu.Root>
+    <Searchable enabled={searchable}>
+      <BaseContextMenu.Root
+        onOpenChange={(open, details) => {
+          if (!open && pressing.current && !KEEPS.has(details.reason)) return details.cancel();
+          hold(open);
+        }}
+      >
+        <BaseContextMenu.Trigger render={children} data-long-press="" onTouchStart={press} />
+        <BaseContextMenu.Portal>
+          {at.sheet && <BaseContextMenu.Backdrop className={sheetScrim} />}
+          <BaseContextMenu.Positioner className={at.layer} style={at.style}>
+            <BaseContextMenu.Popup ref={sheetRef} className={`menu ${at.look}${searchable ? ' has-search' : ''}`}>
+              {searchable ? <Choices label="Search menu">{items}</Choices> : items}
+            </BaseContextMenu.Popup>
+          </BaseContextMenu.Positioner>
+        </BaseContextMenu.Portal>
+      </BaseContextMenu.Root>
+    </Searchable>
   );
 }
 
@@ -162,28 +240,33 @@ export function MenuGroup({ label, children }: { label: string; children: ReactN
 export type MenuSubProps = {
   label: string;
   icon?: IconName;
+  searchable?: boolean;
   /** `MenuItem`s: the second level. */
   children: ReactNode;
 };
 
 /** A row that opens a second level beside the menu, on the side with room (list.css `.menu a>.ico.is-next`). On a
     phone the second level is a sheet over the first, under the same scrim. */
-export function MenuSub({ label, icon, children }: MenuSubProps) {
+export function MenuSub({ label, icon, children, searchable = true }: MenuSubProps) {
   const at = usePlacement();
   return (
-    <BaseMenu.SubmenuRoot>
-      {/* On a phone both levels are sheets in the same place: a second level opened by the mouse passing over its row
-          would cover the first's other rows, so there it opens on a press. */}
-      <BaseMenu.SubmenuTrigger render={<a />} openOnHover={!at.sheet}>
-        {icon && <Icon name={icon} />}
-        <span>{label}</span>
-        <Icon name="chevron" className="is-next" />
-      </BaseMenu.SubmenuTrigger>
-      <BaseMenu.Portal>
-        <BaseMenu.Positioner className={at.layer} style={at.style} side="left" align="start" sideOffset={6}>
-          <BaseMenu.Popup className={`menu is-select ${at.look}`}>{children}</BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
-    </BaseMenu.SubmenuRoot>
+    <Searchable enabled={searchable}>
+      <BaseMenu.SubmenuRoot>
+        {/* On a phone both levels are sheets in the same place: a second level opened by the mouse passing over its row
+            would cover the first's other rows, so there it opens on a press. */}
+        <BaseMenu.SubmenuTrigger render={<a />} openOnHover={!at.sheet}>
+          {icon && <Icon name={icon} />}
+          <span>{label}</span>
+          <Icon name="chevron" className="is-next" />
+        </BaseMenu.SubmenuTrigger>
+        <BaseMenu.Portal>
+          <BaseMenu.Positioner className={at.layer} style={at.style} side="left" align="start" sideOffset={6}>
+            <BaseMenu.Popup ref={sheetRef} className={`menu is-select ${at.look}${searchable ? ' has-search' : ''}`}>
+              {searchable ? <Choices label={`Search ${label}`}>{children}</Choices> : children}
+            </BaseMenu.Popup>
+          </BaseMenu.Positioner>
+        </BaseMenu.Portal>
+      </BaseMenu.SubmenuRoot>
+    </Searchable>
   );
 }

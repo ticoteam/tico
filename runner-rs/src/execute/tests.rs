@@ -64,6 +64,8 @@ impl Drop for RunControls {
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
         hosts::TEST_STARTS.with(|starts| starts.set(0));
+        crate::follow::OWN.with(|own| own.set(None));
+        crate::relays::PAUSED.with(|paused| paused.set(false));
     }
 }
 
@@ -260,15 +262,15 @@ fn session_keys_follow_clients_sessions() {
     );
     let agent_ops = json!({"bot": "botops", "config": {}, "conversation": {"id": "c2"}});
     assert_eq!(session_key(&agent_ops), "conversation:c2");
-    // A Strategy Owner on `session: bot`: its goals work keeps the bot thread, while the owner's chat, handed
-    // `session: task` by the server (backend/rooms.py session_config), keys every follow-up on that chat alone.
-    let strategy_turn = |config: Value, conversation: &str| json!({"bot": "strategy-owner", "config": config, "task": null, "conversation": {"id": conversation}});
+    // A bot on `session: bot` keeps the bot thread for its chatless work, while a chat handed `session: task` keys
+    // every follow-up on that chat alone.
+    let manager_turn = |config: Value, conversation: &str| json!({"bot": "general-manager", "config": config, "task": null, "conversation": {"id": conversation}});
     assert_eq!(
-        session_key(&strategy_turn(json!({"session": "bot"}), "c-goals")),
+        session_key(&manager_turn(json!({"session": "bot"}), "c-goals")),
         "bot"
     );
     assert_eq!(
-        session_key(&strategy_turn(json!({"session": "task"}), "c-owner")),
+        session_key(&manager_turn(json!({"session": "task"}), "c-owner")),
         "conversation:c-owner"
     );
 }
@@ -476,18 +478,7 @@ async fn start_place_wait_releases_capacity_and_needs_an_atomic_grant() {
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner
         .active
         .lock()
@@ -547,6 +538,7 @@ fn lease_flags() -> Flags {
     Flags {
         lost: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
         stop_reason: Mutex::new(None),
         done: AtomicBool::new(false),
         harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -727,7 +719,7 @@ async fn planned_drain_resolves_the_in_flight_start_before_deciding_to_hand_back
             std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx))).await;
         assert!(first.is_pending());
         let now = Instant::now();
-        runner.drain.begin_update(now, false);
+        runner.drain.begin(now);
         let result = request.await;
         let events = runner.state.pending(aid).unwrap();
         if status == 200 {
@@ -893,6 +885,47 @@ async fn macos_memory_never_parks_a_turn_even_with_a_previous_hold() {
         .unwrap());
     assert_eq!(seen.lock().unwrap().len(), 1);
     assert!(!seen.lock().unwrap()[0].contains("waiting"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn linux_psi_at_10_holds_start_below_85_mem_and_clears_below_5() {
+    let (url, seen) = crate::client::tests::serve(vec![
+        (200, r#"{"reserved":false}"#),
+        (200, r#"{"reserved":false}"#),
+        (200, r#"{"reserved":true}"#),
+        (200, r#"{"reserved":true}"#),
+    ])
+    .await;
+    let (runner, dir) = lease_runner(&url, "linux-psi-admission");
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    // 12% PSI holds even with plenty of MemAvailable (70% used).
+    assert!(!runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(12.0), "linux")
+        .await
+        .unwrap());
+    // 7% PSI stays held via hysteresis (clears below 5%).
+    assert!(!runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(7.0), "linux")
+        .await
+        .unwrap());
+    // 4% PSI releases the hold.
+    assert!(runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(4.0), "linux")
+        .await
+        .unwrap());
+    // macOS never parks on PSI.
+    assert!(runner
+        .start_place_with_memory_and_psi(&turn, &flags, Some(70.0), Some(25.0), "darwin")
+        .await
+        .unwrap());
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].contains("computer busy: memory 70%"));
+    assert!(requests[1].contains("computer busy: memory 70%"));
+    assert!(!requests[2].contains("waiting"));
+    assert!(!requests[3].contains("waiting"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1124,18 +1157,7 @@ async fn preparation_keeps_a_place_and_only_a_blocked_lane_releases_it() {
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner.places.lock().unwrap().insert("a1".into());
     runner
         .pre_start_lock(&turn, &flags, async { Ok(()) })
@@ -1246,7 +1268,7 @@ async fn the_owners_turn_limit_decides_how_many_starts_this_computer_admits() {
         client,
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
-    let start = |id: &str| json!({"id": id, "start_reservation_seconds": 180});
+    let start = |id: &str| json!({"id": id, "start_reservation_seconds": 180, "message": {"from_actor": "human:ana"}});
     // The owner sets 1 under the machine's 2: a turn is running, so a second start waits and asks nothing.
     runner.turn_limit.store(
         crate::config::turn_limit(Some(1), runner.capacity),
@@ -1313,6 +1335,46 @@ async fn failed_start_place_release_finishes_inflight_preparation_before_returni
         1,
         "do not reserve after the release failed"
     );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_wait_for_the_checkout_and_begins_no_further_preparation() {
+    let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"reserved":false}"#)]).await;
+    let (runner, dir) = lease_runner(&url, "stop-ends-preparation");
+    let turn = json!({"id": "a-stop", "bot": "ops", "lane": "main", "config": {}, "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    let _other_turn = runner.lanes.checkout("ops").lock_owned().await;
+    let work = runner.pre_start_lock(&turn, &flags, async {
+        runner
+            .enter_lanes(&turn, &flags.ended)
+            .await
+            .map_err(Fail::runtime)
+    });
+    let stop = async {
+        while seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        flags.stop();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(work, stop) })
+            .await
+            .expect("the wait for the checkout ignored Stop");
+    // Said as a Stop, not as a lost lease, so the turn ends stopped.
+    assert!(start_refusal(&result.err().unwrap()));
+    assert!(
+        runner.lanes.lane("ops", "main").try_lock_owned().is_ok(),
+        "a stopped turn kept its lane"
+    );
+    let began = AtomicBool::new(false);
+    let next = runner
+        .pre_start_lock(&turn, &flags, async {
+            began.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+    assert!(start_refusal(&next.unwrap_err()) && !began.load(Ordering::SeqCst));
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -1924,6 +1986,56 @@ async fn a_turn_whose_harness_never_took_its_prompt_reports_no_notes_given() {
     assert_ne!(completion["outcome"], "completed", "{completion}");
     assert!(completion.get("notes").is_none(), "{completion}");
     drop(requests);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cold_claude_turn_releases_the_hold_and_reports_an_early_reaper_exit() {
+    let _home = PrivateHome::claude(false);
+    let _controls = RunControls;
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = runner_at(&url, "cold-reaper-exit");
+    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
+    HOST_COMMANDS.with(|commands| {
+        commands
+            .borrow_mut()
+            .insert("claude".into(), vec!["/bin/true".into()]);
+    });
+    runner.runtime_rows.lock().unwrap().insert(
+        "claude".into(),
+        json!({"installed": true, "authenticated": "ready"}),
+    );
+    let path = dir.join("absent/reap-status");
+    crate::reap::tests::STATUS_PATH.with(|p| *p.borrow_mut() = Some(path.clone()));
+    let attempt = json!({
+        "id": "cold-reap", "job_id": "j1", "bot": "ops", "token": "synthetic-turn",
+        "start_reservation_seconds": 180, "lease_seconds": 120,
+        "conversation": {"id": "c1", "kind": "chat"},
+        "message": {"id": "m1", "from_actor": "human:ana", "body": "Next", "refs": {}},
+        "history": [], "config": {"runtime": "claude", "harness": "claude", "model": "synthetic"}
+    });
+    tokio::time::timeout(Duration::from_secs(10), runner.execute(attempt))
+        .await
+        .expect("an early reaper exit must settle before the 45-second sign-in hold")
+        .unwrap();
+    assert_eq!(completion(&seen, "cold-reap")["outcome"], "failed");
+    let requests = seen.lock().unwrap();
+    let error = requests
+        .iter()
+        .filter(|(_, path, _)| path.ends_with("/cold-reap/events"))
+        .flat_map(|(_, _, body)| body["events"].as_array().into_iter().flatten())
+        .find(|event| event["kind"] == "error" && event["payload"]["process_exit"] == true)
+        .expect("the process exit is reported");
+    let reason = error["payload"]["error"].as_str().unwrap();
+    assert!(
+        reason.starts_with(crate::reap::STATUS_OPEN_ERROR),
+        "{error}"
+    );
+    assert!(reason.contains("absent/reap-status"), "{error}");
+    assert!(reason.contains("No such file or directory"), "{error}");
+    drop(requests);
+    server.abort();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -4302,7 +4414,8 @@ async fn compact_first_compacts_the_resumed_pi_session_and_then_runs_the_turn_on
 }
 
 /// A Codex app server stand-in, controlled by `mode.json` in its directory (`resume`: ok | missing | refuse |
-/// refuse_once; `compact`: ok | fail; `turn`: ok | die | exit (once it has said the turn completed); `refresh`:
+/// refuse_once; `compact`: ok | fail; `turn`: ok | die | exit (once it has said the turn completed); `ua`: the
+/// userAgent `initialize` answers with; `refresh`:
 /// what a turn writes to its home's auth.json, as Codex does when it refreshes a ChatGPT login), logging each call
 /// to `calls.jsonl` with its pid, and with each turn the token its token file holds then (crate::warm).
 const FAKE_CODEX: &str = r#"#!/usr/bin/env python3
@@ -4332,7 +4445,15 @@ for line in sys.stdin:
     with open(os.path.join(D, "calls.jsonl"), "a") as f:
         f.write(json.dumps({"method": method, "params": params, "pid": os.getpid(), "token": token()}) + "\n")
     i = msg["id"]
-    if method == "thread/start":
+    if method == "initialize":
+        say({"id": i, "result": {"userAgent": m["ua"]} if m.get("ua") else {}})
+    elif method == "thread/start" and m.get("thread") == "policy":
+        say({"id": i, "error": {"code": -32600, "message": "invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite]"}})
+    elif method == "thread/start" and m.get("thread") == "signed_out_then_broken" and count("starts") > 1:
+        say({"id": i, "error": {"code": -32603, "message": "the thread store is locked"}})
+    elif method == "thread/start" and str(m.get("thread")).startswith("signed_out"):
+        say({"id": i, "error": {"code": -32603, "message": "workspace routing discovery unauthorized (401)"}})
+    elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-%d" % count("threads")}}})
     elif method == "thread/resume":
         how = m.get("resume", "ok")
@@ -4347,6 +4468,9 @@ for line in sys.stdin:
     elif method == "turn/start":
         if m.get("turn") == "die":
             os._exit(1)
+        if m.get("turn") == "policy":
+            say({"id": i, "error": {"code": -32600, "message": "invalid thread settings override: invalid value for `approval_policy`: `Granular(GranularApprovalConfig { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true })` is not in the allowed set [Never, OnRequest, UnlessTrusted]"}})
+            continue
         if m.get("refresh"):
             with open(os.path.join(os.environ["CODEX_HOME"], "auth.json"), "w") as f:
                 f.write(m["refresh"])
@@ -4563,6 +4687,49 @@ impl CodexRig {
     }
 }
 
+/// A Codex turn's standing lines (who the bot is, the goals it serves, how it works in Tico) go in turn/start's
+/// additionalContext, which Codex 0.171 on keeps through a compaction, so a long run that auto-compacts still holds
+/// them; the turn's text keeps the rest. A Codex older than that is sent them in the text, as before.
+#[tokio::test]
+async fn a_codex_turn_sends_its_standing_lines_as_additional_context() {
+    let rig = CodexRig::new().await;
+    let done = rig
+        .turn(
+            0,
+            json!({"ua": "tico-keeper/0.172.0 (Ubuntu 24.4.0; x86_64)"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(done["outcome"], "completed", "{done}");
+    let start = &rig.turns()[0]["params"];
+    let context: String = start["additionalContext"]
+        .as_object()
+        .expect("additionalContext")
+        .values()
+        .map(|e| text_of(&e["value"]))
+        .collect();
+    assert!(context.contains("an AI teammate at"), "{context}");
+    let text = rig.prompt(0);
+    assert!(
+        !text.contains("an AI teammate at") && text.contains("Question 0"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Watch the Acme release"),
+        "the task stays in the text: {text}"
+    );
+
+    let done = rig
+        .turn(
+            1,
+            json!({"ua": "tico-keeper/0.170.0 (Ubuntu 24.4.0; x86_64)"}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(done["outcome"], "completed", "{done}");
+    assert!(rig.turns()[1]["params"].get("additionalContext").is_none());
+    assert!(rig.prompt(1).contains("an AI teammate at"));
+}
 /// The thread's next message is the next turn in the app-server its last one left running: no new process and no
 /// thread/resume, each turn lent its own token, which is blank between them. Two idle minutes end it, and the turn
 /// after resumes the thread in a new one.
@@ -4986,6 +5153,242 @@ async fn a_replacement_session_that_never_comes_up_leaves_the_old_one_saved() {
 }
 
 #[tokio::test]
+async fn a_codex_managed_requirement_refusing_the_start_fails_the_turn_once_with_its_reason() {
+    let rig = CodexRig::new().await;
+    let done = rig.turn(0, json!({"turn": "policy"}), json!({})).await;
+    // Failed, not interrupted: the server neither retries it for its silence nor holds it as uncertain.
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let text = text_of(&done["text"]);
+    assert!(
+        text.contains("approval policy `Granular`") && text.contains("requirements.toml"),
+        "{text}"
+    );
+    assert!(done.get("retryable").is_none(), "{done}");
+    assert!(done.get("fallback").is_none(), "{done}");
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_codex_managed_requirement_refusing_the_thread_fails_the_turn_with_its_reason() {
+    let rig = CodexRig::new().await;
+    let done = rig.turn(0, json!({"thread": "policy"}), json!({})).await;
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let text = text_of(&done["text"]);
+    assert!(text.contains("sandbox mode `DangerFullAccess`"), "{text}");
+    assert!(done.get("retryable").is_none(), "{done}");
+    assert_eq!(rig.methods(), ["thread/start"]);
+}
+
+#[tokio::test]
+async fn a_codex_sign_in_refused_before_the_turn_starts_is_reported_as_the_refused_login() {
+    let rig = CodexRig::new().await;
+    crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+    let done = rig
+        .turn(0, json!({"thread": "signed_out"}), json!({}))
+        .await;
+    crate::follow::FEATURE_ON.with(|on| on.set(None));
+    // What the server holds the login on (backend/login_holds.py shared_failure): never a run merely cut off.
+    assert_eq!(done["outcome"], "failed", "{done}");
+    assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+    assert_eq!(done["failure"]["kind"], "permission_error", "{done}");
+    assert!(done.get("retryable").is_none(), "{done}");
+    // The event carries it too: when a fallback finishes the turn, that is what says which login was refused.
+    let seen = rig.seen.lock().unwrap().clone();
+    let errors: Vec<&Value> = seen
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/events"))
+        .flat_map(|(_, _, b)| b["events"].as_array().into_iter().flatten())
+        .filter(|e| e["kind"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["payload"]["code"], "api_error_401");
+    assert_eq!(rig.methods(), ["thread/start"]);
+}
+
+/// The requests one Codex rig turn made to the server, by the end of their path.
+fn asked(rig: &CodexRig, end: &str) -> usize {
+    posted(&rig.seen, &format!("/attempts/a-codex-0/{end}"))
+}
+
+fn pi_on(rig: &CodexRig, first: Option<&str>) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi");
+    if let Some(first) = first {
+        std::fs::copy(fixtures.join(first), rig.dir.join("fixture-0")).unwrap();
+    }
+    let pi = crate::hosts::pi::testing::fake(&rig.dir, &fixtures.join("turn.jsonl"));
+    HOST_COMMANDS.with(|commands| commands.borrow_mut().insert("pi".into(), pi));
+    for runtime in ["codex", "pi"] {
+        rig.runner.runtime_rows.lock().unwrap().insert(
+            runtime.into(),
+            json!({"installed": true, "authenticated": "ready"}),
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fallback_for_a_sign_in_refused_before_the_start_acknowledges_the_turn_before_it_acts() {
+    let rig = CodexRig::new().await;
+    pi_on(&rig, None);
+    let config = json!({"fallback": {"harness": "pi", "model": "kimi-k3"}});
+    let done = rig.turn(0, json!({"thread": "signed_out"}), config).await;
+    assert_eq!(done["outcome"], "completed", "{done}");
+    assert_eq!(done["fallback"], "pi", "{done}");
+    // The server takes neither the fallback's work nor its saved thread on a turn that never started.
+    assert_eq!(asked(&rig, "started"), 1);
+}
+
+#[tokio::test]
+async fn a_fallback_that_cannot_start_leaves_the_primarys_refused_sign_in_to_be_held() {
+    let rig = CodexRig::new().await;
+    crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+    // A harness this computer does not know runs as Codex, whose second thread cannot start.
+    let config = json!({"fallback": {"harness": "acme-missing", "model": "acme-1"}});
+    let done = rig
+        .turn(0, json!({"thread": "signed_out_then_broken"}), config)
+        .await;
+    crate::follow::FEATURE_ON.with(|on| on.set(None));
+    assert_eq!(asked(&rig, "started"), 0);
+    assert_eq!(done["outcome"], "failed", "{done}");
+    assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+    assert!(done.get("fallback").is_none(), "{done}");
+}
+
+#[tokio::test]
+async fn a_codex_fallback_whose_sign_in_is_refused_before_it_starts_names_its_own_login() {
+    // Its primary's login held by the server (never started), then out of quota on this turn (started).
+    for held in [true, false] {
+        let rig = CodexRig::new().await;
+        pi_on(&rig, (!held).then_some("error.jsonl"));
+        crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+        let mut config = json!({"runtime": "pi", "harness": "pi", "model": "kimi-k3",
+                                "fallback": {"harness": "codex", "model": "gpt-5.5"}});
+        if held {
+            config["primary_held"] = json!("2099-01-01T00:00:00Z");
+        }
+        let done = rig.turn(0, json!({"thread": "signed_out"}), config).await;
+        crate::follow::FEATURE_ON.with(|on| on.set(None));
+        assert_eq!(asked(&rig, "started"), usize::from(!held));
+        assert_eq!(done["outcome"], "failed", "{done}");
+        assert_eq!(done["fallback"], "codex", "{done}");
+        assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+        // The refusal comes after the note naming the hop, so login_holds.chain puts it on the fallback's login.
+        let seen = rig.seen.lock().unwrap().clone();
+        let events: Vec<&Value> = seen
+            .iter()
+            .filter(|(_, p, _)| p.ends_with("/attempts/a-codex-0/events"))
+            .flat_map(|(_, _, b)| b["events"].as_array().into_iter().flatten())
+            .collect();
+        let hop = events
+            .iter()
+            .position(|e| text_of(&e["payload"]["text"]).contains("running this turn on codex"));
+        let refused = events
+            .iter()
+            .position(|e| e["payload"]["code"] == "api_error_401");
+        assert!(hop.is_some() && hop < refused, "{events:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_codex_managed_requirement_refusing_a_task_goal_turn_is_not_sent_again_as_a_plain_turn() {
+    let rig = CodexRig::new().await;
+    let goal = json!({"id": "g-1", "status": "active", "objective": "Ship the release", "updated_at": "2026-12-21T00:00:00Z"});
+    let own = json!({"chat_goal": goal, "task": {"id": "t-watch", "title": "Watch the Acme release",
+                     "requester": "human:ana@acme.example", "goal": {"goal_id": "g-1"}}});
+    let done = rig
+        .turn(0, json!({"turn": "policy"}), json!({"attempt": own}))
+        .await;
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let methods: Vec<String> = rig.calls().iter().map(|c| text_of(&c["method"])).collect();
+    assert!(
+        methods.iter().any(|m| m == "thread/goal/set"),
+        "{methods:?}"
+    );
+    assert_eq!(
+        methods.iter().filter(|m| *m == "turn/start").count(),
+        1,
+        "{methods:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_codex_fallback_its_managed_requirements_refuse_keeps_the_reason_and_the_primarys_limit()
+{
+    // pi's login is out of quota; its named fallback, Codex, refuses to start under its managed requirements.
+    let rig = CodexRig::new().await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(fixtures.join("pi/error.jsonl"), rig.dir.join("fixture-0")).unwrap();
+    let pi = crate::hosts::pi::testing::fake(&rig.dir, &fixtures.join("pi/turn.jsonl"));
+    HOST_COMMANDS.with(|commands| commands.borrow_mut().insert("pi".into(), pi));
+    rig.runner.runtime_rows.lock().unwrap().insert(
+        "codex".into(),
+        json!({"installed": true, "authenticated": "ready"}),
+    );
+    let config = json!({"runtime": "pi", "harness": "pi", "model": "kimi-k3",
+                        "fallback": {"harness": "codex", "model": "gpt-5.5"}});
+    let done = rig.turn(0, json!({"turn": "policy"}), config).await;
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
+    );
+    // The primary's limit decides when the turn runs again; the fallback's reason is said in plain words.
+    assert_eq!(done["limited"], true, "{done}");
+    let errors: Vec<String> = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/attempts/a-codex-0/events"))
+        .flat_map(|(_, _, b)| b["events"].as_array().cloned().unwrap_or_default())
+        .filter(|e| e["kind"] == "error")
+        .map(|e| text_of(&e["payload"]["error"]))
+        .collect();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("approval policy `Granular`")),
+        "{errors:?}"
+    );
+    assert!(
+        !rig.diagnostics(0)
+            .iter()
+            .any(|d| d.contains("fallback harness interrupted")),
+        "{:?}",
+        rig.diagnostics(0)
+    );
+}
+
+#[tokio::test]
+async fn a_held_logins_codex_fallback_its_managed_requirements_refuse_waits_out_the_hold_and_says_why(
+) {
+    let rig = CodexRig::new().await;
+    let config = json!({"runtime": "pi", "harness": "pi", "model": "kimi-k3",
+                        "primary_held": "2026-12-22T00:00:00Z",
+                        "fallback": {"harness": "codex", "model": "gpt-5.5"}});
+    rig.runner.runtime_rows.lock().unwrap().insert(
+        "codex".into(),
+        json!({"installed": true, "authenticated": "ready"}),
+    );
+    let done = rig.turn(0, json!({"turn": "policy"}), config).await;
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
+    );
+    assert_eq!(
+        (&done["outcome"], &done["limited"]),
+        (&json!("failed"), &json!(true)),
+        "{done}"
+    );
+    let text = text_of(&done["text"]);
+    assert!(
+        text.contains("login held") && text.contains("approval policy `Granular`"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn compact_first_compacts_a_codex_thread_before_its_turn_and_a_failed_compaction_starts_a_new_session(
 ) {
     let rig = CodexRig::new().await;
@@ -5278,18 +5681,8 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         .save_session("ops", "c-cap", "pi", &th)
         .unwrap();
     let t = host.start_turn(&th, "Wait", None).await.unwrap();
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(60)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
+    *flags.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(60);
     let wake = Notify::new();
     let d = Drive {
         aid: "a-cap",
@@ -5322,6 +5715,7 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         tries_key: ("ops".into(), "c-cap".into()),
     };
     let mut carried = BTreeMap::new();
+    let mut steered = BTreeMap::new();
     let mut rejected = None;
     let work = runner.drive(
         &d,
@@ -5329,6 +5723,7 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         t,
         &mut segment,
         &mut carried,
+        &mut steered,
         &mut rejected,
         &mut goal,
     );
@@ -5368,6 +5763,115 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
             .as_str()
             .is_some_and(|line| line.contains("drain time limit"))));
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// How a turn that took a follow-up is cut off: the runner stopping at once (the end a run time limit takes too,
+/// drive.rs) fails its drive, a drain's cap cancels it.
+#[derive(Clone, Copy, Debug)]
+enum CutOff {
+    Stopping,
+    Drained,
+}
+
+/// A person's follow-up steered into a running Codex turn, which is then cut off as `cut` says: the result the turn
+/// saved, and whether the follow-up was acknowledged. `unread` is the fake's FAKE_STEER_UNREAD.
+async fn cut_off_after_a_steer(cut: CutOff, unread: &str) -> (Value, bool) {
+    let _controls = RunControls;
+    let follow =
+        json!({"id": "m-late", "body": "Also add Q3.", "from_actor": "human:ana@acme.example"});
+    let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
+        if path.ends_with("/inputs") {
+            ("200 OK", json!({"messages": [follow.clone()]}))
+        } else if path.ends_with("/start-place") {
+            ("200 OK", json!({"reserved": true}))
+        } else {
+            crate::drive::tests::events_taken(body)
+        }
+    })
+    .await;
+    let (runner, dir) = drain_runner_on(&url, 1).await;
+    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
+    let (fake, mut env) = crate::hosts::codex::tests::kept_rig("codex-cut-off");
+    env.insert("FAKE_LONG".into(), "1".into());
+    env.insert("FAKE_STEER_UNREAD".into(), unread.into());
+    HOST_CODEX.with(|e| *e.borrow_mut() = Some(env));
+    let attempt = json!({"id": "a-cut", "job_id": "j-cut", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+        "conversation": {"id": "c-cut", "kind": "task"}, "history": [],
+        "message": {"id": "m-first", "from_actor": "human:ana@acme.example", "body": "Sum up the quarter.", "refs": {}},
+        "config": {"runtime": "codex", "harness": "codex", "model": "gpt-5.5"}});
+    let work = Box::pin(runner.clone().execute(attempt)); // too big a future for a test thread's stack
+    let cutting = async {
+        // Accepted by Codex, which has not recorded it.
+        while runner
+            .state
+            .input_phase("a-cut", "m-late", None)
+            .unwrap()
+            .as_deref()
+            != Some("steered")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        match cut {
+            CutOff::Stopping => {
+                runner.shut_down();
+                runner.shut_down(); // a second stop does not wait for the turn
+            }
+            CutOff::Drained => runner.drain.begin(Instant::now() - Duration::from_secs(5)),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(work, cutting)
+    })
+    .await
+    .expect("the cut-off turn did not end")
+    .0
+    .unwrap();
+    let completion: String = runner
+        .state
+        .with(|c| {
+            c.query_row(
+                "SELECT completion FROM attempts WHERE id='a-cut'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let acked = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.contains("/inputs/m-late/ack"));
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(fake).ok();
+    (serde_json::from_str(&completion).unwrap(), acked)
+}
+
+#[tokio::test]
+async fn a_follow_up_codex_never_read_is_reported_undelivered_however_its_turn_is_cut_off() {
+    for cut in [CutOff::Stopping, CutOff::Drained] {
+        let (completion, acked) = cut_off_after_a_steer(cut, "1").await;
+        assert_eq!(completion["outcome"], "interrupted", "{cut:?}");
+        assert_eq!(
+            completion["undelivered"],
+            json!(["m-late"]),
+            "{cut:?}: {completion}"
+        );
+        assert!(!acked, "{cut:?}: acknowledged, though Codex never read it");
+    }
+}
+
+/// Codex can record a steer as it answers the interrupt: it read that one, so it is not queued to be read again.
+#[tokio::test]
+async fn a_follow_up_codex_records_as_its_turn_is_cut_off_is_acknowledged_not_sent_again() {
+    for cut in [CutOff::Stopping, CutOff::Drained] {
+        let (completion, acked) = cut_off_after_a_steer(cut, "late").await;
+        assert_eq!(
+            completion["undelivered"],
+            Value::Null,
+            "{cut:?}: {completion}"
+        );
+        assert!(acked, "{cut:?}: read, but never acknowledged");
+    }
 }
 
 fn assert_drain_settled(runner: &Runner, aid: &str) {
@@ -5643,6 +6147,143 @@ async fn a_personal_turn_is_granted_its_own_copy_alone_and_the_copy_goes_while_i
     std::fs::write(sessions.join("thread-1.jsonl"), "saved").unwrap();
     drop(place);
     assert!(lane.try_lock().is_ok() && !copy.exists() && !sessions.exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_chats_copy_comes_from_the_bots_chat_source_with_nothing_of_the_last_turn_or_what_no_branch_reaches(
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "tico-chat-source-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let (main, projects, state) = (dir.join("main"), dir.join("projects"), dir.join("state"));
+    std::fs::create_dir_all(&main).unwrap();
+    repo_git(&main, &["init", "-q"]);
+    std::fs::write(main.join("AGENTS.md"), "# Assistant\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "start"]);
+    // What no branch of the checkout reaches: another chat's staged file, and a branch the checkout then deletes.
+    std::fs::write(main.join("staged.txt"), "ann's draft\n").unwrap();
+    repo_git(&main, &["add", "staged.txt"]);
+    let staged = repo_git(&main, &["rev-parse", ":staged.txt"]);
+    repo_git(&main, &["reset", "-q"]);
+    std::fs::remove_file(main.join("staged.txt")).unwrap();
+    repo_git(&main, &["checkout", "-qb", "old"]);
+    std::fs::write(main.join("old.txt"), "bob's branch\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "old"]);
+    let old = repo_git(&main, &["rev-parse", "HEAD:old.txt"]);
+    repo_git(&main, &["checkout", "-q", "main"]);
+    let has = |repo: &Path, object: &str| {
+        std::process::Command::new("git")
+            .args(["-C", repo.to_str().unwrap(), "cat-file", "-e", object])
+            .status()
+            .unwrap()
+            .success()
+    };
+    let loose = |repo: &Path| {
+        std::fs::read_dir(repo.join(".git/objects"))
+            .unwrap()
+            .flatten()
+            .any(|d| {
+                d.file_name().len() == 2 && std::fs::read_dir(d.path()).unwrap().next().is_some()
+            })
+    };
+    let room =
+        |c: &str| json!({"id": format!("a-{c}"), "bot": "assistant", "conversation": {"id": c}});
+    let source = main.join(".git/tico-chat-source.git");
+
+    let first = crate::sessions::PersonalCopy::make(&main, &projects, &state, &room("c1"))
+        .await
+        .unwrap();
+    // A copy of the source's object files (loose objects come over as files; `--no-local` sends one pack), its own
+    // files never linked, no remote, and only what a branch reaches.
+    assert!(source.join("HEAD").is_file() && loose(&first.0));
+    assert!(!first.0.join(".git/objects/info/alternates").exists());
+    assert_eq!(repo_git(&first.0, &["remote"]), "");
+    assert!(has(&first.0, &old) && !has(&first.0, &staged));
+    std::fs::write(first.0.join("AGENTS.md"), "changed by the last turn\n").unwrap();
+    std::fs::write(first.0.join("left.txt"), "left by the last turn\n").unwrap();
+    let path = first.0.clone();
+    drop(first);
+    // A file only a copy of the source's object folder brings (the source is repacked below: no loose objects then).
+    std::fs::write(source.join("objects/info/from-source"), "").unwrap();
+    assert!(!path.exists());
+
+    repo_git(&main, &["branch", "-qD", "old"]);
+    std::fs::write(main.join("new.txt"), "since\n").unwrap();
+    repo_git(&main, &["add", "-A"]);
+    repo_git(&main, &["commit", "-qm", "since"]);
+    // Two rooms at once from the one source, each clean, on the checkout's newest commit.
+    let (c1, c2) = (room("c1"), room("c2"));
+    let (a, b) = tokio::join!(
+        crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1),
+        crate::sessions::PersonalCopy::make(&main, &projects, &state, &c2),
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.0, path);
+    for copy in [&a.0, &b.0] {
+        assert!(
+            copy.join(".git/objects/info/from-source").exists(),
+            "{} was not copied from the source",
+            copy.display()
+        );
+        assert_eq!(repo_git(copy, &["status", "--porcelain", "--ignored"]), "");
+        assert_eq!(
+            repo_git(copy, &["rev-parse", "HEAD"]),
+            repo_git(&main, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(copy.join("AGENTS.md")).unwrap(),
+            "# Assistant\n"
+        );
+        assert!(copy.join("new.txt").exists() && !copy.join("left.txt").exists());
+        assert_eq!(repo_git(copy, &["remote"]), "");
+        // The deleted branch's file is in neither copy, as a clone of the checkout would not send it.
+        assert!(!has(copy, &old) && !has(copy, &staged));
+    }
+    drop((a, b));
+
+    // An annotated tag deleted in the checkout while its commit stays on a branch: its tag object goes too.
+    repo_git(&main, &["tag", "-a", "v1", "-m", "release"]);
+    let tag = repo_git(&main, &["rev-parse", "v1"]);
+    let tagged = crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1)
+        .await
+        .unwrap();
+    assert!(has(&tagged.0, &tag));
+    drop(tagged);
+    repo_git(&main, &["tag", "-d", "v1"]);
+    let untagged = crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1)
+        .await
+        .unwrap();
+    assert!(
+        !has(&untagged.0, &tag),
+        "a deleted tag's object reached the copy"
+    );
+    drop(untagged);
+
+    // A refresh cut off before its prune: what it left behind, which no ref names any longer, goes on the next one.
+    let left = dir.join("left-behind.txt");
+    std::fs::write(&left, "cut off\n").unwrap();
+    let blob = repo_git(&source, &["hash-object", "-w", left.to_str().unwrap()]);
+    repo_git(&source, &["config", "tico.refreshing", "true"]);
+    let after = crate::sessions::PersonalCopy::make(&main, &projects, &state, &c1)
+        .await
+        .unwrap();
+    assert!(!has(&after.0, &blob) && !has(&source, &blob));
+    let marked = std::process::Command::new("git")
+        .args([
+            "-C",
+            source.to_str().unwrap(),
+            "config",
+            "--get",
+            "tico.refreshing",
+        ])
+        .status()
+        .unwrap();
+    assert!(!marked.success(), "a finished refresh leaves no mark");
+    drop(after);
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -6015,8 +6656,8 @@ async fn burst_restart_checks_the_checkout_before_recovering_its_record() {
 }
 
 #[tokio::test]
-async fn a_call_turn_on_the_main_lane_pushes_and_reports_memory() {
-    let (_threads, _prompts, completions, _injected, seen, dir) = claude_rig_kept(
+async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
+    let (_threads, _prompts, completions, _injected, _seen, dir) = claude_rig_kept(
         &[json!({"session": "task"})],
         &[],
         &[],
@@ -6052,16 +6693,6 @@ async fn a_call_turn_on_the_main_lane_pushes_and_reports_memory() {
             &["show", "main:memory/learnings.md"]
         ),
         "rewritten"
-    );
-    let (_, _, report) = seen
-        .iter()
-        .find(|(_, path, _)| path.ends_with("/bots/ops/memory/report"))
-        .expect("the call turn must report its memory update");
-    assert_eq!(report["commits"][0]["attempt"], "a-claude-0");
-    assert_eq!(report["commits"][0]["shared"], true);
-    assert_eq!(
-        report["commits"][0]["files"],
-        json!(["memory/learnings.md"])
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -6169,13 +6800,13 @@ async fn a_memory_pass_that_edits_commits_and_fails_is_discarded_before_its_turn
 async fn a_personal_turn_works_in_a_copy_and_leaves_the_shared_checkout_and_remote_as_they_were() {
     // One Assistant serves everyone: its turn in Ana's own room (`personal`, the server's call) writes memory/ and
     // knowledge/ by shell (a commit, its revert, another commit, a push) and by file. None of it reaches the
-    // checkout every other turn reads or the remote, and nothing is reported.
+    // checkout every other turn reads or the remote.
     let base = Arc::new(Mutex::new(String::new()));
     let remote_path = Arc::new(Mutex::new(PathBuf::new()));
     let (base_out, remote_out) = (base.clone(), remote_path.clone());
     let room = json!({"bot": "assistant", "personal": true,
                       "conversation": {"id": "c1", "kind": "chat", "scope": "personal", "owner_actor": "human:ana@acme.example"}});
-    let (_threads, _prompts, completions, _injected, seen, dir) =
+    let (_threads, _prompts, completions, _injected, _seen, dir) =
         claude_rig_kept(&[json!({})], &[], &[], &[], room, move |projects: &Path| {
             let root = projects.parent().unwrap().to_path_buf();
             let checkout = projects.join("bot-assistant");
@@ -6267,12 +6898,6 @@ async fn a_personal_turn_works_in_a_copy_and_leaves_the_shared_checkout_and_remo
             "{repo:?} took the chat's writes"
         );
     }
-    assert!(
-        !seen
-            .iter()
-            .any(|(_, path, _)| path.ends_with("/memory/report")),
-        "a personal turn reported memory"
-    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -6373,6 +6998,158 @@ async fn a_personal_claim_make_page_included_gets_no_git_credentials_and_only_th
         place.execution_path.starts_with(std::env::temp_dir()) && place.execution_path.exists()
     );
     drop(place);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn routine_cap_keeps_human_slot_and_starts_person_turn_at_the_start_gate() {
+    let _controls = RunControls;
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = drain_runner_on(&url, 300).await;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/turn.jsonl");
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(crate::hosts::pi::testing::fake(&dir, &fixture))
+    });
+    let turn = |id: &str, message: Value| {
+        json!({"id": id, "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+               "start_reservation_seconds": 180, "conversation": {"id": "c1"}, "message": message,
+               "config": {"runtime": "pi", "harness": "pi", "model": "synthetic"}})
+    };
+    let waits = |attempt: Value| {
+        let runner = runner.clone();
+        async move {
+            let flags = lease_flags();
+            let asked = runner.wait_start_place(&attempt, &flags);
+            tokio::time::timeout(Duration::from_millis(300), asked)
+                .await
+                .is_err()
+        }
+    };
+    // Two of three places run routine work: more of it waits here and asks the server nothing.
+    runner.turn_limit.store(3, Ordering::SeqCst);
+    *runner.places.lock().unwrap() = ["r1".into(), "r2".into()].into();
+    for message in [
+        json!({"from_actor": "bot:finance", "refs": {}}),
+        json!({"from_actor": "keeper", "sender_id": "keeper", "refs": {"from": "human:ana"}}),
+    ] {
+        assert!(waits(turn("a-routine", message)).await);
+    }
+    assert_eq!(posted(&seen, "/start-place"), 0);
+    // A person's turn takes the third place and runs to its end.
+    let person = turn("a-person", json!({"from_actor": "human:ana", "refs": {}}));
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        Box::pin(runner.clone().execute(person)),
+    )
+    .await
+    .expect("the person's turn never started")
+    .unwrap();
+    assert_eq!(posted(&seen, "/attempts/a-person/started"), 1);
+    assert!(runner.places.lock().unwrap().contains("a-person"));
+    // The limit is hard for a person too; Tico's carrier of a person's message gets the place once it frees.
+    let carried = json!({"from_actor": "keeper", "sender_id": "keeper",
+                         "refs": {"from": "human:ana", "carries": "m1"}});
+    assert!(waits(turn("a-carried", carried.clone())).await);
+    assert_eq!(runner.places.lock().unwrap().len(), 3);
+    runner.places.lock().unwrap().remove("a-person");
+    assert!(!waits(turn("a-carried", carried)).await);
+    // One turn at once: the place takes either, and nothing is kept.
+    runner.turn_limit.store(1, Ordering::SeqCst);
+    *runner.places.lock().unwrap() = ["r1".into()].into();
+    let routine = turn(
+        "a-routine",
+        json!({"from_actor": "bot:finance", "refs": {}}),
+    );
+    assert!(waits(routine.clone()).await);
+    runner.places.lock().unwrap().clear();
+    assert!(!waits(routine).await);
+    server.abort();
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A turn in line for the copy permit keeps its claim, holds no start place and spends no try. When its own checkout
+/// then runs out of time it goes back unstarted, though a fallback harness is set up: that one would run in the bot's
+/// shared checkout.
+#[tokio::test]
+async fn cold_checkout_serializes_to_one_and_hands_back_on_timeout_unstarted() {
+    let _controls = RunControls;
+    RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+    crate::sessions::WORKTREE_WAIT
+        .with(|v| v.set(Some((Duration::from_millis(50), Duration::from_millis(10)))));
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = drain_runner_on(&url, 300).await;
+    let (projects, main) = crate::gittests::bot_checkout(&dir);
+    let seed = dir.join("bot-ops-seed");
+    std::fs::write(seed.join(".gitattributes"), "*.bin filter=slow\n").unwrap();
+    std::fs::write(seed.join("a.bin"), "evidence\n").unwrap();
+    crate::gittests::sh(&seed, &["add", "-A"]);
+    crate::gittests::sh(&seed, &["commit", "-qm", "slow file"]);
+    crate::gittests::sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
+    crate::gittests::sh(&main, &["fetch", "-q"]);
+    crate::gittests::sh(&main, &["config", "filter.slow.smudge", "sleep 5; cat"]);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/turn.jsonl");
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(crate::hosts::pi::testing::fake(&dir, &fixture))
+    });
+    let attempt = json!({"id": "a-cold", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+        "start_reservation_seconds": 180, "lane": "task:t-acme", "task": {"id": "t-acme"},
+        "conversation": {"id": "c1"}, "message": {"refs": {}},
+        "config": {"runtime": "pi", "harness": "pi", "model": "synthetic",
+                   "fallback": {"harness": "pi", "model": "synthetic-2"}}});
+    // Its bot's checkout is busy, so the turn does not refresh it first.
+    let checkout = runner.lanes.checkout("ops").lock_owned().await;
+    let permit = runner.lanes.copy_permit.clone().lock_owned().await;
+    let work = Box::pin(runner.clone().execute(attempt));
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting = seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, p, b)| p.ends_with("/start-place") && b.get("waiting").is_some());
+                if waiting && runner.places.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the turn kept its start place in line for the permit");
+        tokio::time::sleep(Duration::from_millis(400)).await; // eight times the whole worktree wait
+        assert_eq!(posted(&seen, "/attempts/a-cold/complete"), 0);
+        assert!(runner.lanes.git_lock(&main).try_lock_owned().is_ok());
+        crate::sessions::ADD_TIMEOUT_S.with(|v| v.set(Some(1)));
+        drop(permit);
+    };
+    let done = tokio::time::timeout(Duration::from_secs(20), async {
+        let (result, ()) = tokio::join!(work, release);
+        result
+    })
+    .await;
+    crate::sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
+    server.abort();
+    done.expect("the turn waited for the bot's shared checkout")
+        .unwrap();
+    assert_eq!(posted(&seen, "/attempts/a-cold/started"), 0);
+    let requests = seen.lock().unwrap();
+    let completions: Vec<_> = requests
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/complete"))
+        .collect();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].2["outcome"], "interrupted");
+    let said: Vec<_> = requests
+        .iter()
+        .flat_map(|(_, _, b)| b["events"].as_array().cloned().unwrap_or_default())
+        .filter(|e| e["payload"]["error_type"] == "CheckoutTimeout")
+        .collect();
+    assert_eq!(said.len(), 1, "{requests:?}");
+    assert!(text_of(&said[0]["payload"]["runner_error"])
+        .starts_with(crate::sessions::CHECKOUT_TIMED_OUT));
+    assert!(!crate::sessions::path_for(&projects, "ops", "t-acme").exists());
+    assert!(runner.lanes.copy_permit.try_lock().is_ok());
+    drop(checkout);
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -6682,6 +7459,35 @@ print(json.dumps({'type':'result','subtype':'success','result':'Acme completed o
 #[tokio::test]
 async fn drain_cap_holds_a_fallback_turn_for_review_since_its_side_session_is_never_kept() {
     // Both harnesses resume after an interrupt; only the fallback's side session makes it unresumable.
+    // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
+    let events = drain_cap_holds(json!({"config": {
+        "runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot",
+        "fallback": {"harness": "claude", "model": "synthetic-fallback"},
+        "primary_held": "2099-01-01T00:00:00Z"}}))
+    .await;
+    assert!(
+        events.iter().any(|e| e["payload"]["fallback"] == "claude"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn drain_cap_holds_a_stateless_chat_for_review_since_it_keeps_no_session() {
+    drain_cap_holds(json!({"config": {
+        "runtime": "claude", "harness": "claude", "model": "synthetic", "stateless": true}}))
+    .await;
+}
+
+#[tokio::test]
+async fn drain_cap_holds_a_run_beside_the_saved_session_for_review_since_its_thread_is_not_kept() {
+    drain_cap_holds(json!({"fresh_session": true, "config": {
+        "runtime": "claude", "harness": "claude", "model": "synthetic", "session": "bot"}}))
+    .await;
+}
+
+/// Runs a turn that acted into an update drain's cap, checks it is held for review and not queued to continue, and
+/// returns its events. `claim` is merged into the turn's claim.
+async fn drain_cap_holds(claim: Value) -> Vec<Value> {
     let _controls = RunControls;
     let _home = PrivateHome::claude(true);
     RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
@@ -6717,12 +7523,14 @@ else:
         ])
     });
     HOST_CLAUDE.with(|on| on.set(true));
-    let mut attempt = json!({"id": "a-active", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
-                             "conversation": {"id": "c1"}, "message": {"refs": {}},
-                             "config": {"runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot"}});
-    // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
-    attempt["config"]["fallback"] = json!({"harness": "claude", "model": "synthetic-fallback"});
-    attempt["config"]["primary_held"] = json!("2099-01-01T00:00:00Z");
+    if claim["fresh_session"] == true {
+        // The conversation's saved session, which the run starts beside.
+        runner
+            .state
+            .save_session("ops", "bot", "claude", "older-session")
+            .unwrap();
+    }
+    let attempt = room_attempt("a-active", claim);
     let work = runner.clone().execute(attempt);
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
@@ -6744,7 +7552,7 @@ else:
         seen.lock().unwrap()
     );
     result.unwrap().unwrap();
-    // A side session is not kept, so a continuation would start a fresh thread after the turn acted.
+    // Its session is not kept, so a continuation would start a fresh thread after the turn acted.
     let completions: Vec<Value> = seen
         .lock()
         .unwrap()
@@ -6771,11 +7579,236 @@ else:
             .any(|e| e["payload"]["text"] == crate::drain::HELD),
         "{events:?}"
     );
-    assert!(
-        events.iter().any(|e| e["payload"]["fallback"] == "claude"),
-        "{events:?}"
-    );
     server.abort();
+    std::fs::remove_dir_all(dir).ok();
+    events
+}
+
+/// Ticks the run loop until `done`, which `what` names if it never comes.
+async fn tick_until(
+    ticks: &mut crate::runner::tests::Ticks,
+    runner: &Arc<Runner>,
+    what: &str,
+    done: impl Fn() -> bool,
+) {
+    let begun = Instant::now();
+    while !done() {
+        assert!(begun.elapsed() < Duration::from_secs(90), "never: {what}");
+        ticks.tick(runner).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// #7384 through every loop an update crosses, on a computer with 50 bots: the follower sees the release, the run loop
+/// closes claims and starts the drain, the silent turn's own drive stops it at the drain's limit, the hub takes that
+/// result but its answer is lost, and once the update has ended the other 49 bots' turns are claimed. Nobody cancels
+/// anything. A turn that can resume waits five minutes and the update then replaces the runner; one that cannot waits
+/// twenty and the update then fails, so the same runner goes on.
+#[tokio::test]
+async fn update_with_silent_qa_reopens_claims_for_other_bots() {
+    for (resumes, limit) in [
+        (true, crate::drain::UPDATE_LIMIT_S),
+        (false, crate::drain::UNRESUMABLE_LIMIT_S),
+    ] {
+        update_past_a_silent_turn(resumes, Duration::from_secs(limit)).await;
+    }
+}
+
+async fn update_past_a_silent_turn(resumes: bool, limit: Duration) {
+    const OTHERS: usize = 49;
+    const SLACK: Duration = Duration::from_secs(30);
+    let _controls = RunControls;
+    let _home = PrivateHome::claude(true);
+    RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+    crate::relays::PAUSED.with(|paused| paused.set(true));
+    let turn = |id: &str, bot: &str, stateless: bool| {
+        room_attempt(
+            id,
+            json!({"bot": bot, "token": format!("synthetic-{id}"), "conversation": {"id": format!("c-{bot}")},
+                   "config": {"runtime": "claude", "harness": "claude", "model": "synthetic", "session": "bot",
+                              "stateless": stateless}}),
+        )
+    };
+    let queue = Arc::new(Mutex::new(VecDeque::from([turn("a-qa", "qa", !resumes)])));
+    let released = Arc::new(AtomicBool::new(false));
+    let continuation = turn("a-qa-next", "qa", false);
+    let (url, seen) =
+        {
+            let (queue, released) = (queue.clone(), released.clone());
+            let (answer_lost, update_failed) = (AtomicBool::new(false), AtomicBool::new(false));
+            crate::drive::tests::hub_answering(move |path, body| {
+            if path.ends_with("/jobs/claim") {
+                let next = queue.lock().unwrap().pop_front();
+                ("200 OK", json!({"attempt": next}))
+            } else if path.contains("/runners/desired") {
+                let version = if released.load(Ordering::SeqCst) { "0.3.47" } else { "0.3.46" };
+                ("200 OK", json!({"version": version, "features": {"runner_drain": true}}))
+            } else if path == "/updater/update" {
+                update_failed.store(!resumes, Ordering::SeqCst);
+                (if resumes { "200 OK" } else { "500 Internal Server Error" }, json!({}))
+            } else if path == "/updater/status" {
+                let failed = update_failed.load(Ordering::SeqCst);
+                ("200 OK", if failed {
+                    json!({"state": "failed", "to": "v0.3.47", "message": "Synthetic failure"})
+                } else {
+                    json!({"state": "idle"})
+                })
+            } else if path.ends_with("/attempts/a-qa/complete")
+                && !answer_lost.swap(true, Ordering::SeqCst)
+            {
+                if body["yielded"] == true {
+                    queue.lock().unwrap().push_back(continuation.clone());
+                }
+                ("", Value::Null)
+            } else if path.ends_with("/start-place") {
+                ("200 OK", json!({"reserved": true}))
+            } else {
+                crate::drive::tests::events_taken(body)
+            }
+        })
+        .await
+        };
+    let asked = |end: &str| {
+        let end = format!("{end} ");
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.contains(&end))
+            .count()
+    };
+    let completions = |attempt: &str| -> Vec<Value> {
+        let start = format!("/api/v2/attempts/{attempt}/complete ");
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .filter_map(|r| r.strip_prefix(&start))
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect()
+    };
+    let (mut runner, dir) = runner_at(&url, "update-wait");
+    // More places than turns running: only the update can keep the others waiting.
+    runner.turn_limit.store(8, Ordering::SeqCst);
+    let others: Vec<String> = (0..OTHERS).map(|n| format!("acme-{n}")).collect();
+    for bot in others.iter().map(String::as_str).chain(["qa"]) {
+        std::fs::create_dir_all(dir.join(format!("projects/bot-{bot}"))).unwrap();
+    }
+    let script = dir.join("synthetic_claude.py");
+    std::fs::write(&script, r#"import json, os, signal, sys
+if '--version' in sys.argv:
+    print('2.1.999 (Claude Code)'); sys.exit(0)
+if '--help' in sys.argv:
+    sys.exit(0)
+signal.alarm(120)  # A failed drain cannot leave this synthetic process behind.
+sys.stdin.readline()
+print(json.dumps({'type':'system','subtype':'init','session_id':'session-' + os.path.basename(os.getcwd())}), flush=True)
+if os.path.basename(os.getcwd()) == 'bot-qa' and '--resume' not in sys.argv:
+    print(json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Checking the Acme release'}]}}), flush=True)
+    for line in sys.stdin:  # silent from here on
+        pass
+else:
+    said = 'Resumed.' if '--resume' in sys.argv else 'Done.'
+    print(json.dumps({'type':'result','subtype':'success','result':said}), flush=True)
+"#).unwrap();
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(vec![
+            crate::env::python().display().to_string(),
+            script.display().to_string(),
+        ])
+    });
+    HOST_CLAUDE.with(|on| on.set(true));
+    let updater = format!("{url}/updater");
+    let mut follower = crate::follow::tests::follow_here(&dir, &updater, "0.3.46");
+    follower.poll(&runner.client, None).await;
+    let mut ticks = crate::runner::tests::Ticks::new();
+    tick_until(&mut ticks, &runner, "the QA turn went silent", || {
+        asked("/attempts/a-qa/inputs") >= 2
+    })
+    .await;
+
+    // The server moves to the next release as 49 other bots get work.
+    queue.lock().unwrap().extend(
+        others
+            .iter()
+            .map(|bot| turn(&format!("a-{bot}"), bot, false)),
+    );
+    released.store(true, Ordering::SeqCst);
+    follower.poll(&runner.client, None).await;
+    let claims = asked("/jobs/claim");
+    ticks.tick(&runner).await;
+    assert!(runner.drain.claims_closed(), "the loop began no drain");
+    runner.drain.age(limit - SLACK);
+    for _ in 0..20 {
+        ticks.tick(&runner).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ticks.turns(), 1, "the turn was stopped before its limit");
+    assert!(completions("a-qa").is_empty() && asked("/updater/update") == 0);
+    assert_eq!(asked("/jobs/claim"), claims, "claimed during the drain");
+
+    runner.drain.age(SLACK);
+    tick_until(&mut ticks, &runner, "the update started", || {
+        asked("/updater/update") == 1
+    })
+    .await;
+    assert_eq!(
+        completions("a-qa").len(),
+        1,
+        "the update waited for its turn's result"
+    );
+    if resumes {
+        assert_eq!(asked("/jobs/claim"), claims, "claimed during the update");
+        // The updater replaces the runner, which starts from what this one saved.
+        runner = runner_from(&dir);
+        runner.turn_limit.store(8, Ordering::SeqCst);
+        ticks = crate::runner::tests::Ticks::new();
+        follower = crate::follow::tests::follow_here(&dir, &updater, "0.3.47");
+    }
+    follower.poll(&runner.client, None).await;
+    assert!(!follower.draining(), "the ended update still holds claims");
+    // What a start and every heartbeat pass do with a result the hub has not confirmed.
+    runner.recover_output().await;
+    tick_until(&mut ticks, &runner, "every other bot's turn ran", || {
+        others
+            .iter()
+            .all(|bot| !completions(&format!("a-{bot}")).is_empty())
+            && completions("a-qa-next").len() == usize::from(resumes)
+    })
+    .await;
+    tick_until(&mut ticks, &runner, "every result was confirmed", || {
+        runner.state.unfinished().unwrap().is_empty()
+    })
+    .await;
+
+    let handback = completions("a-qa");
+    assert_eq!(handback.len(), 2, "sent again once: {handback:?}");
+    assert_eq!(
+        handback[0], handback[1],
+        "the lost answer changed the result"
+    );
+    assert_eq!(handback[0]["outcome"], "interrupted");
+    // Queued to continue where it was, or held for a person.
+    assert_eq!(handback[0]["yielded"] == true, resumes, "{handback:?}");
+    let line = if resumes {
+        crate::drain::CAPPED
+    } else {
+        crate::drain::HELD
+    };
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("/attempts/a-qa/events ") && r.contains(line)),
+        "the turn's own events do not say why it stopped"
+    );
+    if resumes {
+        assert_eq!(completions("a-qa-next")[0]["text"], "Resumed.");
+    }
+    for bot in &others {
+        let done = completions(&format!("a-{bot}"));
+        assert_eq!(done.len(), 1, "{bot}: {done:?}");
+        assert_eq!(done[0]["outcome"], "completed", "{bot}");
+    }
+    assert!(!runner.drain.claims_closed());
+    drop(ticks);
     std::fs::remove_dir_all(dir).ok();
 }
 

@@ -6,6 +6,7 @@ with the same Idempotency-Key lands once.
 
 Every path is under /api/v2/entities, not /api/v2/directory, which is the people directory's (SSO and SCIM)."""
 
+import json
 import sqlite3
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
@@ -40,7 +41,6 @@ class ContactsUpsert(Contract):
     match: dict[str, str] = Field(default_factory=dict)  # one of: id, email, domain, name
     values: dict[str, Any] = Field(default_factory=dict)
     name: str | None = None
-    evidence_id: str | None = None
     confidence: float = Field(0.6, ge=0, le=1)
 
 
@@ -51,7 +51,6 @@ class ContactsLinkCreate(Contract):
     valid_from_on: str | None = None
     valid_until_on: str | None = None
     confidence: float = Field(0.6, ge=0, le=1)
-    evidence_id: str | None = None
 
 
 class ContactsUnlink(Contract):
@@ -87,7 +86,6 @@ class ContactsNoteCreate(Contract):
     ref: str
     body: str
     audience: str = "company"
-    evidence_id: str | None = None
 
 
 class ContactsExternalRef(Contract):
@@ -147,8 +145,9 @@ def _mutate(deps: Deps) -> "Callable[[Request, Contract, Callable[[sqlite3.Conne
 
 
 def _read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
-    # The store's read connection, typed for the Directory's functions (as heartbeat.py types its transaction).
-    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
+    # One snapshot for the request, typed for the Directory's functions (as heartbeat.py types its transaction): the
+    # caller's grants, the page and its counts agree, and what the reads share is read once (read_cache.py).
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction())
 
 
 def _caller(request: Request, auth: "Auth") -> str:
@@ -195,14 +194,19 @@ def _with_document_files(c: sqlite3.Connection, request: Request, auth: "Auth", 
     links = cast("list[dict[str, Any]]", body.get("links") or [])
     documents = [str(link["other_id"]) for link in links if link.get("other_type") in ES.NOT_CONTACTS]
     found = ES.document_files(c, documents)
+    rows: dict[str, sqlite3.Row] = {}
+    if found:
+        for row in c.execute(
+            "SELECT f.*, p.file_id AS page_id FROM bot_files f LEFT JOIN pages p ON p.file_id = f.id "
+            "WHERE f.id IN (SELECT value FROM json_each(?)) AND f.state <> 'deleted'",
+            (json.dumps(list(found.values())),),
+        ):
+            rows[row["id"]] = row
+        F.prime_visible(c, list(rows.values()))  # pyright: ignore[reportUnknownMemberType]
     cache: dict[Any, Any] = {}
     shown: dict[str, dict[str, Any] | None] = {}
     for entity_id, file_id in found.items():
-        row = c.execute(
-            "SELECT f.*, p.file_id AS page_id FROM bot_files f LEFT JOIN pages p ON p.file_id = f.id "
-            "WHERE f.id = ? AND f.state <> 'deleted'",
-            (file_id,),
-        ).fetchone()
+        row = rows.get(file_id)
         visible = bool(row) and F.file_visible(c, auth, request.state.identity, row, cache)  # pyright: ignore[reportUnknownMemberType]
         shown[entity_id] = (
             {"id": row["id"], "title": row["title"], "page": row["page_id"] is not None} if row and visible else None
@@ -287,20 +291,20 @@ def _still_seen(request: Request, store: "Store", auth: "Auth", result: dict[str
 
 def _seen_owners(c: sqlite3.Connection, request: Request, auth: "Auth", items: list[dict[str, Any]]) -> None:
     """A bot or person owner shows only to a reader who may see them; to anyone else the owner is hidden (None)."""
-    who, answers = _viewer(c, request, auth), cast("dict[str, bool]", {})
+    from backend import teammate_access as TA
+
+    who = _viewer(c, request, auth)
+    owners = {o for item in items if (o := str(item.get("owner") or "")).startswith(("bot:", "human:"))}
+    hidden = owners
+    if who is not None:
+        # Every owner at once: the page's bots in one access check, and the people hidden from this reader.
+        bots = sorted(owner[4:] for owner in owners if owner.startswith("bot:"))
+        levels = cast("dict[str, dict[str, Any]]", auth.bot_accesses(c, who, bots) if bots else {})  # pyright: ignore[reportUnknownMemberType]
+        people = cast("set[str]", TA.hidden(c, who, "see", ("human",), auth))  # pyright: ignore[reportUnknownMemberType]
+        hidden = {f"bot:{slug}" for slug, level in levels.items() if not level["see"]} | people - {str(who.actor)}
     for item in items:
-        owner = str(item.get("owner") or "")
-        if owner.startswith(("bot:", "human:")):
-            if owner not in answers:
-                if who is None:
-                    answers[owner] = False
-                elif owner.startswith("bot:"):
-                    access = cast("dict[str, Any]", auth.bot_access(c, who, owner[4:]))  # pyright: ignore[reportUnknownMemberType]
-                    answers[owner] = bool(access["see"])
-                else:
-                    answers[owner] = owner == str(who.actor) or _person_seen(c, auth, who, owner)
-            if not answers[owner]:
-                item["owner"] = None
+        if item.get("owner") in hidden:
+            item["owner"] = None
 
 
 def _page_error(error: ValueError) -> Problem:
@@ -421,7 +425,7 @@ def contacts_names(request: Request, body: ContactsNames, deps: Injected) -> Con
     auth = deps.auth
     _caller(request, auth)
     ids = list(dict.fromkeys(body.ids))
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+    with _read(store) as c:
         actor = _reader(c, request, auth)
         return {"names": ES.seen_entities(c, V.reader(c, actor, entity_ids=ids), ids)}
 
@@ -508,7 +512,7 @@ def contacts_activity(request: Request, deps: Injected, ref: str, after: str | N
     store = deps.store
     auth = deps.auth
     _caller(request, auth)
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+    with _read(store) as c:
         who = request.state.identity
         principals = cast("tuple[str, ...]", threads.entity_readers(c, who, auth))  # pyright: ignore[reportUnknownMemberType]
         if not principals:
@@ -627,7 +631,6 @@ def contacts_upsert(request: Request, body: ContactsUpsert, deps: Injected):
             match=body.match,
             values=body.values,
             name=body.name,
-            evidence_id=body.evidence_id,
             source_type=SOURCE,
             source_id=actor,
             confidence=body.confidence,
@@ -658,7 +661,6 @@ def contacts_link(request: Request, body: ContactsLinkCreate, deps: Injected):
             confidence=body.confidence,
             source_type=SOURCE,
             source_id=actor,
-            evidence_id=body.evidence_id,
         )
         return {"id": link_id, "from": from_id, "link_key": body.link_key, "to": to_id}
 
@@ -768,7 +770,7 @@ def contacts_note(request: Request, body: ContactsNoteCreate, deps: Injected):
 
     def work(c: sqlite3.Connection):
         entity_id = ES.target(c, actor, body.ref)
-        note_id = ES.note(c, actor, entity_id, body.body, audience=body.audience, evidence_id=body.evidence_id)
+        note_id = ES.note(c, actor, entity_id, body.body, audience=body.audience)
         return {"id": note_id, "entity": entity_id}
 
     return mutate(request, body, work)

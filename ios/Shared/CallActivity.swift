@@ -27,7 +27,14 @@ struct ToggleMuteCallIntent: LiveActivityIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        await CallIntentRelay.toggleMute?()
+        if let toggle = await CallIntentRelay.toggleMute {
+            await toggle()
+        } else {
+            // App was launched solely for an orphan Live Activity after a crash/kill: dismiss the stale activity.
+            for orphan in Activity<CallActivityAttributes>.activities {
+                await orphan.end(nil, dismissalPolicy: .immediate)
+            }
+        }
         return .result()
     }
 }
@@ -39,7 +46,13 @@ struct HangUpCallIntent: LiveActivityIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        await CallIntentRelay.hangUp?()
+        if let hangUp = await CallIntentRelay.hangUp {
+            await hangUp()
+        } else {
+            for orphan in Activity<CallActivityAttributes>.activities {
+                await orphan.end(nil, dismissalPolicy: .immediate)
+            }
+        }
         return .result()
     }
 }

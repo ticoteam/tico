@@ -34,12 +34,13 @@ export function LabelValue({ trail, ...line }: LabelValueProps) {
 }
 
 function Line({ label, children, num, onEdit }: Omit<LabelValueProps, 'trail'>) {
+  const whole = typeof children === 'string' ? children : undefined; // a value cut short says all of it on hover
   if (onEdit) {
     return (
       <button type="button" className="fact is-edit" onClick={onEdit}>
         <span>{label}</span>
         <span className="fact-v">
-          <span className="fact-t">{children}</span>
+          <span className="fact-t" title={whole}>{children}</span>
           <span className="fact-pick">
             <Icon name="chevdown" />
           </span>
@@ -54,7 +55,7 @@ function Line({ label, children, num, onEdit }: Omit<LabelValueProps, 'trail'>) 
         <span className="fact-v fact-num">{children}</span>
       ) : (
         <span className="fact-v">
-          <span className="fact-t">{children}</span>
+          <span className="fact-t" title={whole}>{children}</span>
         </span>
       )}
     </div>

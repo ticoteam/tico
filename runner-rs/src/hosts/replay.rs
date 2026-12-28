@@ -218,7 +218,7 @@ impl Under {
         if let Some(text) = action["steer"].as_str() {
             let ok = match self {
                 Under::Claude(h) => h.steer(thread, &turn, text).is_ok(),
-                Under::Codex(h) => h.steer(thread, &turn, text).await.is_ok(),
+                Under::Codex(h) => h.steer(thread, &turn, text, "replay-steer").await.is_ok(),
             };
             return json!({"act": "steer", "ok": ok});
         }

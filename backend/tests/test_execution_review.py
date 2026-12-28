@@ -68,6 +68,33 @@ def test_pre_start_retry_limit_fails_unstarted_jobs_and_preserves_running_work(a
         assert replies == ["Your ops couldn't start on Test Mac; check that Computer"]
 
 
+@pytest.mark.parametrize("outcome", ["failed", "interrupted"])
+def test_a_start_failure_still_notifies_the_sender_when_replay_is_held(api, outcome):
+    from backend.execution import NO_EFFECT_WITHIN
+    from backend.store import H
+
+    machine, sent, turn = setup_attempt(api)
+    aid = turn["id"]
+    post(api, f"attempts/{aid}/started", {"thread_id": "startup"}, machine["token"])
+    if outcome == "failed":
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE attempts SET started_at=? WHERE id=?",
+                (H.shift(H.now(), seconds=-NO_EFFECT_WITHIN - 1), aid),
+            )
+    post(
+        api,
+        f"attempts/{aid}/events",
+        {"events": [{"seq": 1, "kind": "error", "payload": {"error": "Provider did not take the prompt"}}]},
+        machine["token"],
+    )
+    post(api, f"attempts/{aid}/complete", {"outcome": outcome, "last_seq": 1}, machine["token"])
+    assert job_state(api, turn["job_id"]) == "uncertain"
+    messages = get(api, f"threads/{sent['conversation_id']}/timeline")["messages"]
+    [notice] = [message for message in messages if message["kind"] == "notice"]
+    assert notice["in_reply_to"] == sent["id"]
+
+
 def test_review_is_private_and_exposes_saved_output_without_credentials(api):
     machine, message, attempt = interrupted(api)
     get(api, 'bots/ops/execution-review', token='ben-test', expected=403)
@@ -86,7 +113,7 @@ def test_subscription_quota_holds_until_the_provider_reset_and_try_now_can_lift_
 
     machine, message, attempt = setup_attempt(api)
     now = H.now()
-    reset = H.shift(now, days=4)[:19] + "Z"
+    reset = H.shift(now, seconds=1200)[:19] + "Z"
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "quota"}, machine["token"])
     post(
         api,
@@ -99,6 +126,7 @@ def test_subscription_quota_holds_until_the_provider_reset_and_try_now_can_lift_
                     "payload": {
                         "error": f"Subscription quota exhausted. Your usage window resets at {reset}. (rate_limit_error)",
                         "limit": True,
+                        "code": "api_error_429",
                     },
                 }
             ]
@@ -111,16 +139,16 @@ def test_subscription_quota_holds_until_the_provider_reset_and_try_now_can_lift_
         {"outcome": "failed", "last_seq": 1, "limited": True, "text": ""},
         machine["token"],
     )
-    monkeypatch.setattr(H, "now", lambda: H.shift(now, hours=3))
+    monkeypatch.setattr(H, "now", lambda: H.shift(now, seconds=600))
     ready(api, machine, ["ops"])
     assert claim(api, machine) is None
     with api.app.state.store.read() as c:
         assert cooling_off(c, api.app.state.store.settings, "ops")
-        assert reset[:10] in H.status(c, "ops")["focus"]
+        assert reset[11:16] in H.status(c, "ops")["focus"]
     monkeypatch.setattr(H, "now", lambda: H.shift(reset, seconds=2))
     with api.app.state.store.read() as c:
         assert not cooling_off(c, api.app.state.store.settings, "ops")
-    monkeypatch.setattr(H, "now", lambda: H.shift(now, hours=3))
+    monkeypatch.setattr(H, "now", lambda: H.shift(now, seconds=600))
     ready(api, machine, ["ops"])
     post(api, "bots/ops/limit/retry", {})
     with api.app.state.store.read() as c:
@@ -839,7 +867,7 @@ def claim_at(api, monkeypatch, machine, at, continues=True, release=None):
 
 @pytest.mark.parametrize('continuation_acted', [False, True])
 def test_a_model_at_capacity_after_the_bot_acted_continues_its_thread_once(api, monkeypatch, continuation_acted):
-    from backend import execution
+    from backend import execution, login_holds
 
     machine, message, attempt = setup_attempt(api)
     at = later()
@@ -847,12 +875,13 @@ def test_a_model_at_capacity_after_the_bot_acted_continues_its_thread_once(api, 
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM jobs WHERE id=?', (attempt['job_id'],)).fetchone()[0] == 'queued'
     assert get(api, 'bots/ops/execution-review')['jobs'] == []  # not held for a person
-    assert claim_at(api, monkeypatch, machine, at(60)) is None  # the capacity hold
-    following = claim_at(api, monkeypatch, machine, at(121))
+    with api.app.state.store.read() as c:
+        assert not login_holds.every(c)
+    following = claim_at(api, monkeypatch, machine, at(60))
     assert following['job_id'] == attempt['job_id'] and following['continue_thread'] == 'capacity-thread'
     assert following['message']['body'].endswith(execution.CONTINUE_NOTE)
     # A second capacity refusal exhausts the one continuation, whether or not it ran another tool.
-    capacity_turn(api, monkeypatch, machine, following, at(180), acted=continuation_acted, continues=continuation_acted)
+    capacity_turn(api, monkeypatch, machine, following, at(90), acted=continuation_acted, continues=continuation_acted)
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM jobs WHERE id=?', (attempt['job_id'],)).fetchone()[0] == 'uncertain'
         assert execution.H.status(c, 'ops')['state'] == 'crashed'
@@ -1345,6 +1374,85 @@ def test_a_stop_on_a_lapsed_turn_ends_only_its_request_not_a_message_folded_into
         aged(api, attempt['id'], grace=True)
         assert sorted(d['state'] for d in sweep(api)) == ['canceled', 'queued']
         assert job_state(api, attempt['job_id']) == 'canceled' and job_state(api, follow['id']) == 'queued'
+
+
+def lapsed_and_moved(api):
+    """A turn that took a follow-up, whose lease then lapsed and whose bot moved to another computer: both computers,
+    the attempt and the follow-up, which is held uncertain on that attempt."""
+    old, _, attempt = setup_attempt(api)
+    post(api, f"attempts/{attempt['id']}/started", {'thread_id': 'moved'}, old['token'])
+    follow = post(api, 'chat/ops', {'text': 'Also include the weekly numbers'})
+    taken = post(api, f"attempts/{attempt['id']}/inputs", {}, old['token'])['messages']
+    assert [m['id'] for m in taken] == [follow['id']]
+    expire(api, attempt['id'])
+    assert claim(api, old) is None and job_state(api, follow['id']) == 'uncertain'
+    new = runner(api, 'ana')
+    with api.app.state.store.read() as c:
+        generation = c.execute("SELECT generation FROM assignments WHERE bot='ops'").fetchone()[0]
+    assign(api, new, 'ops', generation)
+    return old, new, attempt, follow
+
+
+def reported_unread(api, machine, attempt, follow):
+    body = {'outcome': 'interrupted', 'last_seq': 0, 'text': '', 'undelivered': [follow['id']]}
+    # Filed, and its answer (the run's words) is not read back by a computer the bot has left.
+    refused = post(api, f"attempts/{attempt['id']}/complete", body, machine['token'], expected=403)
+    assert refused['error']['code'] == 'privacy'
+    with api.app.state.store.read() as c:
+        result = c.execute('SELECT result FROM attempts WHERE id=?', (attempt['id'],)).fetchone()[0]
+    assert json.loads(result)['undelivered'] == [follow['id']]
+
+
+def held_on(api, message_id):
+    with api.app.state.store.read() as c:
+        job = c.execute('SELECT state,attempt_id FROM jobs WHERE message_id=?', (message_id,)).fetchone()
+        given = c.execute('SELECT attempt_id FROM attempt_inputs WHERE message_id=?', (message_id,)).fetchone()
+        return tuple(job), given and given[0]
+
+
+def test_a_follow_up_never_read_goes_to_the_bots_new_computer_when_the_old_one_says_so_late(api):
+    """The bot moved after the lease lapsed, so the old computer's result is only filed: its word that the runtime never
+    read the follow-up still puts it back in the queue, and the request itself stays as the lapse left it."""
+    old, new, attempt, follow = lapsed_and_moved(api)
+    reported_unread(api, old, attempt, follow)
+    assert held_on(api, follow['id']) == (('queued', None), None)
+    assert settled(api, attempt) == ('expired', 'uncertain')
+    ready(api, new, ['ops'])
+    assert claim(api, new)['job_id'] == follow['id']
+
+
+def test_a_late_unread_report_never_takes_a_follow_up_from_the_run_that_has_it_now(api):
+    """The review resumed the follow-up and the bot's new computer runs it: the old one's report changes nothing."""
+    old, new, attempt, follow = lapsed_and_moved(api)
+    aged(api, attempt['id'])
+    decide(api, attempt, follow, 'resume')
+    ready(api, new, ['ops'])
+    second = claim(api, new)
+    assert second['job_id'] == follow['id']
+    before = held_on(api, follow['id'])
+    assert before[0] == ('leased', second['id'])
+    reported_unread(api, old, attempt, follow)
+    assert held_on(api, follow['id']) == before
+
+
+def test_a_late_unread_report_never_undoes_a_dismissed_follow_up(api):
+    old, _, attempt, follow = lapsed_and_moved(api)
+    aged(api, attempt['id'])
+    decide(api, attempt, follow, 'dismiss')
+    before = held_on(api, follow['id'])
+    assert before[0][0] == 'canceled'
+    reported_unread(api, old, attempt, follow)
+    assert held_on(api, follow['id']) == before
+
+
+def decide(api, attempt, follow, decision):
+    body = {
+        'run_id': attempt['id'],
+        'decision': decision,
+        'note': 'Checked the lapsed run.',
+        'acknowledge_uncertain_effects': True,
+    }
+    post(api, f"jobs/{follow['id']}/reconcile", body)
 
 
 @pytest.mark.parametrize('decision,expected', [('resume', 'queued'), ('dismiss', 'canceled')])

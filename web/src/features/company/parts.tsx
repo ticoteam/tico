@@ -2,29 +2,30 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal as shared, useAction, type Result } from '@/actions';
 import { ApiError } from '@/api/client';
-import { useActorIdentity, useWorking } from '@/data/directory';
+import { useActorIdentity, useFace, useNaming, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
+import { idWords } from '@/lib/actors';
 import type { PageState } from '@/pagekinds';
 
-/* The small parts Company, Strategy, Products and Risk share, ported from pages/3-company/company.js and
+/* The small parts Company, Products and Risk share, ported from pages/3-company/company.js and
    pages/10-records/records.js. */
 
 const bare = (id: string) => id.slice(id.indexOf(':') + 1);
 
 /** A teammate's face by actor id ('human:<id>', 'bot:<slug>', or a bare slug). */
 export function Face({ id, size = 22, live }: { id: string | null | undefined; size?: AvatarSize; live?: boolean }) {
-  const a = useActorIdentity(id);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? bare(id)} hue={a?.hue} size={size} live={live ?? working} />;
+  return id ? <Avatar {...face} size={size} live={live ?? working} /> : null;
 }
 
 /** A teammate's name by actor id. */
 export function NameOf({ id }: { id: string | null | undefined }) {
   const a = useActorIdentity(id);
-  return <>{a?.name ?? (id ? bare(id) : '')}</>;
+  const naming = useNaming();
+  return <>{a?.name ?? (id && !naming ? idWords(id) : '')}</>;
 }
 
 /** Where a teammate's page is: `/team/<slug or id>`. */
@@ -98,41 +99,6 @@ export function useDo(id: string) {
       return r.ok;
     },
   };
-}
-
-/** How a KPI has moved: its last readings as one thin line that ends in a point (company.js trend). */
-export function Trend({ points }: { points: readonly number[] }) {
-  const w = 56;
-  const h = 16;
-  const n = points.length;
-  if (!n) return <span className="trend" />;
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const x = (i: number) => (n > 1 ? 2.5 + (i * (w - 5)) / (n - 1) : w - 2.5);
-  const y = (v: number) => (max === min ? h / 2 : h - 3 - ((v - min) / (max - min)) * (h - 6));
-  return (
-    <svg className="trend" viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
-      {n > 1 && <path d={points.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(' ')} />}
-      <circle cx={x(n - 1).toFixed(1)} cy={y(points[n - 1] ?? 0).toFixed(1)} r="2" />
-    </svg>
-  );
-}
-
-/* A number with its unit, as the server writes it (backend/kpis.py amount): '52%', '$1,200', '148 studios'. */
-const SYMBOLS = new Set(['%', 'pp', '$', '€', '£']);
-const COUNT_WORDS = /^(count|people|customers|users|orders|tasks|items|studios)$/i;
-export function amount(value: number | null | undefined, unit = ''): string {
-  if (value == null || !Number.isFinite(value)) return '';
-  const u = unit.trim();
-  const whole = Number.isInteger(value) || (!!u && !SYMBOLS.has(u) && COUNT_WORDS.test(u));
-  const abs = Math.abs(value);
-  const rounded = whole ? Math.round(abs) : Math.round(abs * 10) / 10;
-  const sign = value < 0 && rounded > 0 ? '−' : '';
-  const text = whole ? rounded.toLocaleString('en-US') : rounded.toLocaleString('en-US', { maximumFractionDigits: 1 });
-  if (!u) return sign + text;
-  if (u === '%' || u === 'pp') return sign + text + u;
-  if (u === '$' || u === '€' || u === '£') return sign + u + text;
-  return `${sign}${text} ${u}`;
 }
 
 /** Dollars, whole: '$1,284', '−$500'. Money from a figure, not from a ledger, so no cents. */

@@ -199,7 +199,7 @@ def test_a_login_whose_turns_cannot_save_a_session_names_the_folder_not_a_sign_i
     )
     line = get(api, 'bots/ops/subscription')
     assert (line['signed_in'], line['problem'], line['source']) == (None, problem, 'computer')
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == r['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == r['runner_id'])
     assert machine['readiness']['runtimes']['codex']['data_problem'] == problem
     assert [(row['bot'], row['signed_in'], row['problem']) for row in machine['bot_connections']] == [
         ('ops', None, problem)

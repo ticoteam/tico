@@ -1586,7 +1586,7 @@ def test_health_warns_a_personal_account_until_the_owner_authorizes_it(api, gh):
 
     warn = alerts()["github_repo_create"]
     assert warn["status"] == "warn"
-    assert warn["summary"] == "Tico can't create bot repositories on ana-dev until you authorize it."
+    assert warn["summary"] == "Tico can't create agent repositories on ana-dev until you authorize it."
     assert warn["fixes"][0]["href"] == "#/tools/github"
     authorize(api)
     assert "github_repo_create" not in alerts()

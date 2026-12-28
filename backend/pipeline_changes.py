@@ -28,6 +28,7 @@ STAGE = (
     ("side", "Side"),
     ("by_hand", "By hand"),
     ("requests_move_on", "Asks to move on"),
+    ("unblock_when_blocker_at", "unblocks when blocker reaches"),
     ("on_enter", "action on entering"),
     ("pick", "who it picks from"),
 )

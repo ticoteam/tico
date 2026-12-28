@@ -1,13 +1,22 @@
 # pyright: strict
 """The manager: `Manager.tick` runs `decide` for every machine (each bot's own, and the shared one) on its own thread every
 TICK seconds and carries it out against HQ: list, create, start, stop, heartbeat, resize, delete and reconcile, bind
-bots to the computers that enroll, and the owner's support switch. The policy it applies is cloud_machines' module
-docstring and `decide`.
+bots to the computers that enroll, and the owner's support switch. HQ's list, each machine's look and each old id's
+deletion are calls of their own (`HqCalls`), so one HQ is slow to answer never holds another machine's renewal. The
+policy it applies is cloud_machines' module docstring and `decide`.
 
 Split out of cloud_machines.py, which re-exports every name here, so `cloud_machines.Manager` and `from .cloud_machines import ...` callers are unchanged. This module imports nothing from cloud_machines at load, so cloud_machines can import it; it reaches cloud_machines' names (its own moved ones too) through `_CM()` when it runs, so a test that patches `cloud_machines.decide` patches every caller. Moved code logs on cloud_machines' logger (`CM.log`).
 """
 
+import asyncio
+import threading
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
+
+from .store import StoreClosed
 
 if TYPE_CHECKING:
     from .loops import Periodic
@@ -19,10 +28,21 @@ __all__ = [
 ]
 
 
+MACHINES_SQL = "SELECT bot,machine_id,state FROM cloud_machines ORDER BY bot"
+
+
 def _CM() -> Any:
     from . import cloud_machines
 
     return cloud_machines
+
+
+def _machine_destroyed(c: Any, runner_id: str | None):
+    """HQ confirmed this computer's machine is gone: its Pool jobs may start elsewhere (compute_jobs.lost)."""
+    from . import compute_jobs
+
+    if runner_id:
+        compute_jobs.machine_destroyed(c, runner_id)
 
 
 def _got(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -31,6 +51,134 @@ def _got(row: dict[str, Any] | None) -> dict[str, Any]:
     if row is None:
         raise TypeError("'NoneType' object is not subscriptable")
     return row
+
+
+def finish_burst_launch(c: Any, execution: Any, machine: Any, at: Any, *, failed: Any = False):
+    """An overflow launch is over: a success clears the failure count, a failure adds one and backs launches off
+    BURST_FAILURE_WAIT (the third in a row tells the owner). Also a runner's stale image (`cloud_machines.
+    release_reported`), from its heartbeat."""
+    CM = _CM()
+    if machine["burst_launch_at"] is None:
+        return
+    CM.save(c, machine["bot"], burst_launch_at=None)
+    if machine["drain_started_at"] is not None or not CM.compute_pool.autoscale(c):
+        return
+    failures = CM.burst_failures(c)
+    if not failed:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.BURST_FAILURES,))
+        return
+    failures += 1
+    c.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (CM.BURST_FAILURES, str(failures)))
+    CM.burst_backoff(c, at + CM.BURST_FAILURE_WAIT)
+    CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.burst_launch_failed", machine["bot"], {"consecutive": failures})
+    if failures == CM.ENROLL_TRIES and execution is not None and (owner := execution.auth.owner_id(c)):
+        CM.H.attempt(
+            c,
+            CM.H.notice,
+            CM.H.TICO_ACTOR,
+            CM.H.human_actor(owner),
+            "Three consecutive overflow computer launches failed to enroll or confirm a lease. "
+            "Tico tries again every 15 minutes on its own.",
+            refs={"cloud_machine": machine["bot"]},
+        )
+
+
+# ----------------------------------------------------------------------------- the calls to HQ
+LIST = "list"  # what HQ's list is called among the calls in flight (`HqCalls`): no machine key or id is this word
+
+
+class HqCalls:
+    """The looks that may call HQ, each on a thread of its own, so one that HQ is slow to answer (up to WAIT seconds)
+    holds only itself. At most HQ_CALLS are out at once, and never two for one machine: a call is out under its names
+    (a machine's key and id, an old id being deleted, or LIST), and none starts while one of them is out. The list,
+    deletions, creates and starts have at most HQ_SLOW_CALLS of the places, so a renewal or a stop finds one."""
+
+    def __init__(self) -> None:
+        self.turn = threading.Condition()
+        self.out: dict[object, tuple[frozenset[str], bool]] = {}
+        self.ended = 0  # calls that have ended, so a wait for one never misses it
+        self.changing_now: list[str] = []  # what a call out now is changing at HQ (`changing`)
+        self.changed: set[str] = set()  # and what one has changed since the last list was asked for
+
+    def busy(self, names: "set[str]") -> bool:
+        """Whether a call is out under one of `names`."""
+        with self.turn:
+            return any(names & held for held, _ in self.out.values())
+
+    def room(self, keeps: bool = False) -> bool:
+        """Whether a call may start now: one that `keeps` a running machine up or stops it, or any other."""
+        CM = _CM()
+        with self.turn:
+            slow = sum(not kept for _, kept in self.out.values())
+            return len(self.out) < CM.HQ_CALLS and (keeps or slow < CM.HQ_SLOW_CALLS)
+
+    def start(self, names: "set[str]", work: Callable[[], object], *, keeps: bool = False) -> threading.Event | None:
+        """Run `work` on a thread: the event set when it ends, or None, with nothing run, when one of `names` is out or
+        there is no room. A thread that cannot start raises, and leaves its place free."""
+        CM = _CM()
+        done, call = threading.Event(), object()
+
+        def run() -> None:
+            try:
+                work()
+            except Exception:  # each look records its own failure: this one is what it could not
+                CM.log.exception("A cloud machine look failed")
+            finally:
+                self._over(call)
+                done.set()
+
+        with self.turn:
+            if self.busy(names) or not self.room(keeps):
+                return None
+            self.out[call] = (frozenset(names), keeps)
+        try:
+            threading.Thread(target=run, name="cloud-machine-hq", daemon=True).start()
+        except BaseException:
+            self._over(call)
+            raise
+        return done
+
+    def _over(self, call: object) -> None:
+        with self.turn:
+            del self.out[call]
+            self.ended += 1
+            self.turn.notify_all()
+
+    def wait_past(self, ended: int, timeout: float) -> bool:
+        """Wait up to `timeout` for a call to end after `ended` had: whether one did."""
+        with self.turn:
+            return self.turn.wait_for(lambda: self.ended != ended, max(0.0, timeout))
+
+    def settle(self, timeout: float | None = None) -> bool:
+        """Wait until no call is out: whether that came within `timeout`."""
+        with self.turn:
+            return self.turn.wait_for(lambda: not self.out, timeout)
+
+    @contextmanager
+    def changing(self, *names: str | None) -> Generator[None]:
+        """Around a call that changes what HQ has for `names`, from before it is reserved until its answer is saved. A list
+        asked for before that ended may show it either way (`unsure`)."""
+        mine = [name for name in names if name]
+        with self.turn:
+            self.changing_now += mine
+        try:
+            yield
+        finally:
+            with self.turn:
+                for name in mine:
+                    self.changing_now.remove(name)
+                self.changed.update(mine)
+
+    def listing(self) -> None:
+        """HQ's list is asked for now: what changed before this is in it."""
+        with self.turn:
+            self.changed.clear()
+
+    def unsure(self) -> set[str]:
+        """The keys and ids the list last asked for may be out of date about. Read under the write lock, which the saves it
+        would undo also take."""
+        with self.turn:
+            return self.changed | set(self.changing_now)
 
 
 # ----------------------------------------------------------------------------- the manager
@@ -43,6 +191,8 @@ class Manager:
         self.store, self.settings, self.execution, self.vault = store, settings, execution, vault
         self.client = client
         self.lock = CM.threading.Lock()
+        self.calls = HqCalls()
+        self.left_out: set[str] = set()  # machines the last look found no room for: the next looks at them first
         self.support_lock = CM.threading.Lock()
         self.synced = None
         self.relist_until = 0  # an ambiguous create briefly holds other creates while HQ's list is unreadable
@@ -50,6 +200,9 @@ class Manager:
         self.burst_waiting = None
         self.burst_hint = None
         self.inventory: dict[str, Any] = {}
+        self.inventory_at: float | None = None  # when HQ was asked for the list `inventory` holds
+        self.pressure_minute: int | None = None  # the last minute the pool pressure ledger took a reading
+        self.looked: dict[str, float] = {}  # when each of the shared Bases' slower looks was last taken (`base_looks`)
 
     @property
     def off(self):
@@ -75,59 +228,210 @@ class Manager:
 
     def _tick(self):
         CM = _CM()
+        from . import cloud_machines_bases
+
         at = CM.now()
         with self.store.read() as c:
-            if not CM.cloud_company(c, self.settings):
-                return
-            hq = self.hq(c)
-            if hq is None:
-                return
+            hosted = CM.cloud_company(c, self.settings)
+            hq = self.hq(c) if CM.cloud_compute_enabled(c, self.settings) else None
+            pools = bool(c.execute("SELECT 1 FROM compute_pools").fetchone())
+            # A self-hosted server whose link, address or key is gone can borrow nothing, whatever HQ last listed.
+            stale = not hosted and hq is None and bool(CM.sizes(c))
+        if stale:
+            with self.store.transaction() as c:
+                CM.hybrid_cloud.unoffer(c)
+        if hq is None:
+            if not hosted:
+                self.burst_guests(at)
+            if pools:
+                self.local_pools(at)
+            return
         if self.synced is None or at - self.synced >= CM.SYNC:
-            try:
-                self.sync(hq, at)  # also how this server learns HQ makes machines at all
-            except Exception as exc:  # the looks still run; a create waiting on the list says why
-                CM.log.exception("Reading HQ's cloud machine list failed")
-                self.list_refused = type(exc).__name__[:60]
-                self.cleanup_deletions(hq, at)
+            self.call({LIST}, partial(self.read_list, hq, at))  # also how this server learns HQ makes machines at all
         else:
             self.cleanup_deletions(hq, at)
         with self.store.read() as c:
-            if not CM.offered(c, self.settings):
-                return
-            keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
+            offered = CM.offered(c, self.settings)
+        if not offered:
+            if not hosted:
+                self.burst_guests(at)  # a bot out on an overflow computer HQ no longer keeps up goes home
+            if pools:
+                self.local_pools(at)
+            return
+        with self.store.read_transaction() as c:
+            machines = c.execute(MACHINES_SQL).fetchall()
+            keys = [r["bot"] for r in machines]
             unshared = CM.SHARED not in keys and bool(CM.members(c))
-        if unshared:  # a member whose row came another way than adopt
+            # A Pool makes its own slots (cloud_machines_autoscale.pool_scale), so a Base it removed is not missing.
+            missing = unshared or any(k not in keys for k in CM.base_slots(c) if k != CM.SHARED)
+            # Only a Base due to give a bot, one past the company's count, a count due to change or a gentle move due
+            # opens a write: else a look writes nothing. The slower looks run at their own pace (`base_looks`).
+            looks = self.base_looks(at)
+            try:
+                balancing = self.execution is not None and cloud_machines_bases.wanted(c, at, looks)
+            except Exception:  # the machines' own looks still run
+                CM.log.exception("Looking over the shared Bases failed")
+                balancing = False
+        if missing:  # a member whose row came another way than adopt, or a Base the company runs without one
             with self.store.transaction() as c:
                 CM.ensure_shared(c)
-            keys.append(CM.SHARED)
-        for key in keys:
+                CM.ensure_bases(c)
+        if balancing:
             try:
-                self.step(hq, key, at)
-            except Exception as exc:  # one machine's failure never holds the others
-                CM.log.exception("Cloud machine step failed for %s", key)
-                self.failed(key, exc)
+                with self.store.transaction() as c:
+                    cloud_machines_bases.balance(c, self.execution, at, looks)
+            except Exception:  # the machines' own looks still run
+                CM.log.exception("Balancing the shared Bases failed")
+        if missing or balancing:
+            with self.store.read() as c:
+                machines = c.execute(MACHINES_SQL).fetchall()
+        self.look(hq, machines, at)
         self.scale_burst(hq, CM.now())
+        try:
+            self.pressure(CM.now())
+        except Exception:  # the ledger only observes: a failed reading never holds the machines
+            CM.log.exception("Reading the cloud pool's pressure failed")
 
-    def burst_base(self, c: Any):
+    def call(self, names: "set[str]", work: Callable[[], object], *, keeps: bool = False) -> bool:
+        """Start a look that may call HQ (`HqCalls.start`), and give it HQ_PATIENCE before going on: while HQ is quick the
+        looks run one after another, and only a slow one overlaps the next. False when it did not start.
+
+        The call belongs to this run of the store (`Store.fenced`), its caller's when a call starts another: one HQ
+        answers after `finish` stopped waiting opens no connection once the store has closed, and ends there."""
+        epoch = self.store.thread_fence()
+        if epoch is None:
+            epoch = self.store.fence()
+
+        def fenced() -> None:
+            try:
+                with self.store.fenced(epoch):
+                    work()
+            except StoreClosed:
+                pass  # the server went down meanwhile: the next start's look reads HQ again
+
+        done = self.calls.start(names, fenced, keeps=keeps)
+        if done is None:
+            return False
+        done.wait(_CM().HQ_PATIENCE)
+        return True
+
+    def look(self, hq: Any, machines: Any, at: Any):
+        """One look at each of `machines` (MACHINES_SQL's rows). One whose last look is still out is passed over; one there
+        is no room for waits its turn, up to a TICK, and comes first at the next look if none comes."""
         CM = _CM()
-        return c.execute(
-            "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
-            "WHERE m.bot=? AND r.revoked_at IS NULL",
-            (CM.SHARED,),
-        ).fetchone()
+        waiting = [
+            (m["bot"], {m["bot"], *([m["machine_id"]] if m["machine_id"] else [])}, m["state"] in CM.ON)
+            for m in sorted(machines, key=lambda m: m["bot"] not in self.left_out)
+        ]
+        until = time.monotonic() + CM.TICK
+        while waiting:
+            ended, late = self.calls.ended, waiting
+            waiting = [
+                (key, names, keeps)
+                for key, names, keeps in late
+                if not self.calls.busy({key})
+                and not self.call(names, partial(self.step_safely, hq, key, at), keeps=keeps and len(names) > 1)
+            ]
+            if not self.calls.wait_past(ended, until - time.monotonic() if waiting else 0) and waiting:
+                break
+        self.left_out = {key for key, _, _ in waiting}
+
+    def step_safely(self, hq: Any, key: Any, at: Any):
+        CM = _CM()
+        try:
+            self.step(hq, key, max(at, CM.now()))
+        except StoreClosed:
+            raise  # not the machine's failure: `call` ends the look
+        except Exception as exc:  # one machine's failure never holds the others
+            CM.log.exception("Cloud machine step failed for %s", key)
+            self.failed(key, exc)
+
+    def read_list(self, hq: Any, at: Any):
+        CM = _CM()
+        try:
+            self.sync(hq, at)
+        except StoreClosed:
+            raise  # not HQ's failure: `call` ends the look
+        except Exception as exc:  # the looks still run; a create waiting on the list says why
+            CM.log.exception("Reading HQ's cloud machine list failed")
+            self.list_refused = type(exc).__name__[:60]
+            self.cleanup_deletions(hq, at)
+
+    def local_pools(self, at: Any):
+        from . import cloud_machines_bases as bases
+
+        looks = self.base_looks(at)
+        with self.store.read_transaction() as c:
+            due = self.execution is not None and bases.wanted(c, at, looks, cloud=False)
+        if due:
+            with self.store.transaction() as c:
+                bases.balance(c, self.execution, at, looks, cloud=False)
+        self.pressure(at)
+
+    def base_looks(self, at: Any):
+        """The slower looks over the shared Bases due at `at` (cloud_machines_bases.LOOKS), each then taken: a look for
+        a Base to add or a gentle move every UP_LOOK, for one to remove every DOWN_LOOK. Kept in memory, so a look that
+        finds nothing writes nothing; a restart looks again at once."""
+        from . import cloud_machines_autoscale as autoscale
+
+        gaps = {"up": autoscale.UP_LOOK, "down": autoscale.DOWN_LOOK, "gentle": autoscale.UP_LOOK}
+        due = tuple(name for name, gap in gaps.items() if at - self.looked.get(name, float("-inf")) >= gap)
+        self.looked.update(dict.fromkeys(due, at))
+        return due
+
+    def pressure(self, at: Any):
+        """One reading a minute into the pool pressure ledger (cloud_machines_pressure), written only when it moved a
+        bucket: a quiet minute opens no write."""
+        CM = _CM()
+        from . import cloud_machines_pressure as pressure
+
+        minute = int(at // pressure.SAMPLE_S)
+        if self.pressure_minute == minute:
+            return
+        self.pressure_minute = minute
+        waiting = self.burst_waiting
+        with self.store.read_transaction() as c:
+            ids = [r[0] for r in c.execute("SELECT id FROM compute_pools")]
+            waits = CM.compute_pool.saturated_jobs(at)
+            if waiting and at - waiting[1] >= CM.BURST_WAIT:
+                waits.add(waiting[0][0])
+            saturated = {
+                r[0]
+                for job in waits
+                for r in c.execute(
+                    "SELECT b.pool_id FROM jobs j JOIN bot_pools b ON b.bot=j.bot_id "
+                    "WHERE j.id=? AND j.state='queued' AND j.held=0",
+                    (job,),
+                )
+            }
+            if ids:
+                saturated.update(pressure.queued_at_capacity(c, at, self.execution))
+            pending = {}
+            for pid in ids or ["default"]:
+                now = pressure.reading(c, pid in saturated or (not ids and bool(waits)), pid)
+                if pressure.merged(pressure.ledger(c, at, pid), now, at) is not None or pressure.since(c, pid) is None:
+                    pending[pid] = now
+        if pending:
+            with self.store.transaction() as c:
+                for pid, now in pending.items():
+                    pressure.begin(c, at, pid)
+                    pressure.record(c, now, at, pid)
 
     @staticmethod
     def base_slot(c: Any, execution: Any, base: Any, job: Any, at: Any) -> bool:
-        """Whether Base can take queued `job` now or shortly: it is starting, waking or parking, or running with a free
-        place for it. False means a pool computer may take the job's bot. A Base being deleted or out of credit has no
-        slot."""
+        """Whether shared Base computer `base` can take queued `job` now or shortly: it is starting, waking or parking,
+        or running with a free place for it. False means a pool computer may take the job's bot. A Base being deleted,
+        out of credit, or restarted and still starting nothing has no slot."""
         CM = _CM()
-        from .models import Claim
-
-        current = CM.row(c, CM.SHARED)
+        key = CM.base_of(c, base["id"])
+        current = CM.row(c, key) if key else None
         if current is None:
-            return False
-        if current["deleting"] or CM.cloud_access.frozen(c) or current["problem"] == "out_of_credit":
+            if not c.execute(
+                "SELECT 1 FROM compute_pool_members WHERE tier=0 AND runner_id=?", (base["id"],)
+            ).fetchone():
+                return False
+            return Manager.free_slot(c, execution, base, job)
+        if current["deleting"] or CM.cloud_access.frozen(c) or current["problem"] in ("out_of_credit", CM.WEDGED):
             return False
         if (
             CM.start_pending(current, at)
@@ -142,15 +446,17 @@ class Manager:
         if current["state"] in CM.GOING:
             # The Base wake runs independently once the machine finishes parking.
             return current["problem"] not in ("stuck", "no_enroll")
-        people_only = CM.compute_pool.slot_admission(c, execution, base)
+        return current["state"] == "running" and Manager.free_slot(c, execution, base, job)
+
+    @staticmethod
+    def free_slot(c: Any, execution: Any, base: Any, job: Any) -> bool:
+        from .models import Claim
+
+        people_only = _CM().compute_pool.slot_admission(c, execution, base)
         return (
-            current["state"] == "running"
-            and people_only is not None
+            people_only is not None
             and execution._candidate(c, Claim(), base, job["id"], people_only, None, (), base["id"]) is not None
         )
-
-    def burst_base_slot(self, c: Any, base: Any, job: Any, at: Any):
-        return self.base_slot(c, self.execution, base, job, at)
 
     def burst_demand(self, c: Any, workers: Any):
         CM = _CM()
@@ -163,10 +469,12 @@ class Manager:
             or cast(Any, org_turns).admission(c)["at_stop"]
         ):
             return None, None
-        base = self.burst_base(c)
-        if not base:
+        demand = CM.compute_pool.Demand(c)
+        if not demand.homes:
             return None, None
-        slot, offer = CM.compute_pool.preparation_slot(c, self.execution, base["owner_id"])
+        slot, offer = CM.compute_pool.preparation_slot(
+            c, self.execution, self.execution.auth.owner_id(c), demand=demand
+        )
         if slot:
             return offer, slot
         # Base and Burst boot from the same image. Use Burst readiness once a worker has confirmed its lease.
@@ -180,9 +488,11 @@ class Manager:
                     CM.json.loads(runner["capabilities"])
                 ):
                     images.append(runner)
-        for runner in images or [base]:
-            if job := CM.compute_pool.candidate(c, self.execution, runner, demand=True, company_paid=True):
-                return job, None if self.burst_base_slot(c, base, job, CM.now()) else ""
+        for runner in images or demand.homes:
+            if job := CM.compute_pool.candidate(c, self.execution, runner, demand=demand, company_paid=True):
+                return job, ""
+        if demand.prewarm:
+            return demand.prewarm, demand.prewarm["burst"]["runner_id"]
         return None, None
 
     def burst_workers(self, c: Any):
@@ -227,10 +537,9 @@ class Manager:
         if updates or hint and hint != self.burst_hint:
             with self.store.transaction(notify=True) as c:
                 if hint:
-                    base = self.burst_base(c)
                     current_slot, _ = (
-                        CM.compute_pool.preparation_slot(c, self.execution, base["owner_id"], job)
-                        if base and CM.compute_pool.autoscale(c)
+                        CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c), job)
+                        if CM.compute_pool.autoscale(c)
                         else (None, None)
                     )
                     if current_slot != slot:
@@ -258,6 +567,10 @@ class Manager:
             return
         if self.list_refused is not None or self.synced is None or at - self.synced >= CM.SYNC:
             return
+        # Nothing else starts a call from here on: the room found now is there for the launch reserved below.
+        named = {name for w in workers for name in (w["bot"], w["machine_id"]) if name}
+        if self.calls.busy({LIST, *named}) or not self.calls.room():
+            return
         with self.store.transaction(durable=True) as c:
             from . import org_turns
 
@@ -266,13 +579,14 @@ class Manager:
                 not CM.compute_pool.autoscale(c)
                 or CM.cloud_access.locked(c)
                 or CM.cloud_access.frozen(c)
+                or CM.hybrid_cloud.paused(c)
                 or cast(Any, org_turns).admission(c)["at_stop"]
             ):
                 return
             workers = self.burst_workers(c)
             if not self.burst_launchable(c, workers, job, at):
                 return
-            base = self.burst_base(c)
+            demand = CM.compute_pool.Demand(c)
             burst_entry: Any = job["burst"] if job else None
             if not burst_entry:
                 return
@@ -280,32 +594,51 @@ class Manager:
                 "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (burst_entry["runner_id"],)
             ).fetchone()
             live = (
-                CM.compute_pool.candidate(c, self.execution, image, job=job, demand=True, company_paid=True)
-                if image and base
+                CM.compute_pool.candidate(c, self.execution, image, job=job, demand=demand, company_paid=True)
+                if image and demand.homes
                 else None
             )
+            base = CM.compute_pool.job_base(c, live, demand.homes) if live else None
             if (
                 not live
+                or not base
                 or (live["id"], live["attempt_id"], live["burst"]["generation"]) != waiting
-                or self.burst_base_slot(c, base, live, at)
-                or CM.compute_pool.preparation_slot(c, self.execution, base["owner_id"], live)[0]
+                or self.base_slot(c, self.execution, base, live, at)
+                or CM.compute_pool.preparation_slot(
+                    c, self.execution, self.execution.auth.owner_id(c), live, demand=demand
+                )[0]
             ):
+                # Capacity that returned between the read and this transaction breaks the continuous wait.
+                self.burst_waiting = None
                 return
             reserved = self.reserve_burst(c, workers, live, at, self.inventory)
         if reserved:
             current, action, code = reserved
+            names = {name for name in (current["bot"], current["machine_id"]) if name}
+            self.call(names, partial(self.launch, hq, current, action, at, code))
+
+    def launch(self, hq: Any, current: Any, action: Any, at: Any, code: Any):
+        CM = _CM()
+        try:
             self.act(hq, current, action, {}, at, reserved=True, code=code)
+        except StoreClosed:
+            raise  # not the machine's failure: `call` ends the look
+        except Exception as exc:  # the next look asks again; the row says why
+            CM.log.exception("Starting overflow computer %s failed", current["bot"])
+            self.failed(current["bot"], exc)
 
     def burst_guests(self, at: Any):
-        """Each look: sticky guests idle long enough go back to Base (`compute_pool.return_idle`), every guest on a
-        pool computer that is draining, offline, short of a confirmed lease or out of credit is recalled
-        (`compute_pool.recall`), and returns waiting on a turn that has since ended complete."""
+        """Each look: sticky guests idle long enough go back to Base (`compute_pool.return_idle`), so do those of a Pool
+        with overflow off (`compute_pool.recall_off_pools`), every guest on a pool computer that is draining, offline,
+        short of a confirmed lease or out of credit is recalled (`compute_pool.recall`), and returns waiting on a turn
+        that has since ended complete."""
         CM = _CM()
         with self.store.read() as c:
             if not c.execute("SELECT 1 FROM burst_guests LIMIT 1").fetchone():
                 return
         with self.store.transaction(notify=True) as c:
             CM.compute_pool.return_idle(c)
+            CM.compute_pool.recall_off_pools(c)
             CM.compute_pool.send_home_base_only(c, self.settings)
             frozen = CM.cloud_access.frozen(c)
             for runner_id, pending in c.execute(
@@ -430,6 +763,8 @@ class Manager:
                 # backoff, not the key's count, paces launches that keep failing.
                 CM.save(c, current["bot"], enroll_fails=0, problem="", problem_at=None)
         code = None
+        if CM.cpu_over(c, current["bot"] if current else None, CM.cluster.BOAT, CM.BURST_SIZE, at):
+            return None
         if current and current["state"] == "stopped":
             key, action = current["bot"], "start"
             CM.save(c, key, start_asked_at=at, start_asked_size=CM.BURST_SIZE, drain_started_at=None)
@@ -456,6 +791,11 @@ class Manager:
             code = self.reserve_create(c, CM.row(c, key), at)
             if code is None:
                 return None
+        c.execute(
+            """INSERT OR REPLACE INTO cloud_machine_pools(bot,pool_id)
+        SELECT ?,pool_id FROM bot_pools WHERE bot=?""",
+            (key, job["bot_id"]),
+        )
         CM.save(c, key, burst_launch_at=at, wake_key="burst-job:" + job["id"], ttl_s=None)
         CM.burst_backoff(c, at + CM.BURST_WAIT)
         return CM.row(c, key), action, code
@@ -474,6 +814,8 @@ class Manager:
                     and current["problem"] != "error:" + code
                 ):
                     CM.save(c, key, problem="error:" + code, problem_at=CM.H.now())
+        except StoreClosed:
+            raise
         except Exception:  # recording the failure never breaks the loop
             CM.log.exception("Naming a cloud machine's failure failed for %s", key)
 
@@ -483,10 +825,15 @@ class Manager:
         answered puts its bots on cloud machines then."""
         CM = _CM()
         first = self.synced is None
-        self.synced = at
+        self.synced = asked = at
+        self.calls.listing()
         try:
             listed = hq.list()
         except CM.Refused as refused:
+            if self.hybrid_refused(refused, at):  # what this server needs first, said in Settings: not a failure
+                self.list_refused = refused.code
+                self.cleanup_deletions(hq, at)
+                return None
             if refused.code not in (self.list_refused, "not_configured"):
                 # Once per change: with no list the cloud option is hidden and nothing else says why. Cloud machines
                 # being off is not a failure.
@@ -504,21 +851,39 @@ class Manager:
                     c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.SIZES_KEY,))
             self.cleanup_deletions(hq, at)
             return None
-        self.relist_until = 0
+        at = max(at, CM.now())  # HQ may have taken a while
         self.list_refused = None
+        self.hybrid_listed(bool(listed["sizes"]))
         with self.store.transaction() as c:
+            unsure = self.calls.unsure()  # changed while HQ read its list: the next list says
+            if not unsure:
+                self.relist_until = 0
             # What a create waiting on the list said: an hq: problem with no refusal of its own (a refused create or
             # start counts a failure), whatever the code and across restarts.
             c.execute("UPDATE cloud_machines SET problem='',problem_at=NULL WHERE problem LIKE 'hq:%' AND failures=0")
-            learned = bool(listed["sizes"]) and (first or not CM.sizes(c))
-            if listed["sizes"]:
+            # The link can end while HQ answers: its list then offers nothing.
+            listing = bool(listed["sizes"]) and CM.cloud_compute_enabled(c, self.settings)
+            learned = listing and (first or not CM.sizes(c))
+            if listing:
                 c.execute(
                     "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (CM.SIZES_KEY, CM.json.dumps({"sizes": listed["sizes"], "caps": listed["caps"], "at": CM.H.now()})),
+                    (
+                        CM.SIZES_KEY,
+                        CM.json.dumps(
+                            {
+                                "sizes": listed["sizes"],
+                                "caps": listed["caps"],
+                                **({"providers": listed["providers"]} if "providers" in listed else {}),
+                                "at": CM.H.now(),
+                            }
+                        ),
+                    ),
                 )
             mine = CM.rows(c)
             by_id = {machine["id"]: machine for machine in listed["machines"]}
             for intent in c.execute("SELECT * FROM cloud_machine_deletions").fetchall():
+                if not unsure.isdisjoint((intent["bot"], intent["machine_id"])):
+                    continue
                 current = mine.get(intent["bot"])
                 if (
                     current
@@ -552,6 +917,8 @@ class Manager:
                     latest[machine["key"]] = machine
             for key, machine in latest.items():
                 current = mine.get(key)
+                if not unsure.isdisjoint((key, machine["id"])):
+                    continue
                 if CM.deleting(c, machine["id"]):
                     continue  # a superseded id cannot become another row's machine
                 if current and current["problem"] == "replacing" and (current["stop_until"] or 0) > CM.now():
@@ -572,6 +939,8 @@ class Manager:
                     managed = current["burst_managed"]
                     if managed and machine["state"] in CM.DEAD:
                         self.finish_burst_launch(c, current, at, failed=True)
+                    if machine["state"] == "deleted" and current["runner_id"]:
+                        _machine_destroyed(c, current["runner_id"])
                     if CM.burst_key(key) and machine["state"] in CM.DEAD and current["runner_id"]:
                         CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
                         CM.save(c, key, last_error=machine["last_error"])
@@ -625,13 +994,17 @@ class Manager:
                 CM.MACHINE_SQL + " WHERE l.managed=1 AND m.create_asked_at<=?",
                 (at - CM.CREATE_HOLD,),
             ).fetchall():
+                if worker["bot"] in unsure:
+                    continue
                 self.finish_burst_launch(c, worker, at, failed=True)
                 CM.save(c, worker["bot"], create_asked_at=None)
             c.execute(
                 "UPDATE cloud_machines SET create_asked_at=NULL WHERE create_asked_at IS NOT NULL "
-                "AND NOT EXISTS (SELECT 1 FROM burst_launches l WHERE l.bot=cloud_machines.bot AND l.managed=1)"
+                "AND NOT EXISTS (SELECT 1 FROM burst_launches l WHERE l.bot=cloud_machines.bot AND l.managed=1) "
+                "AND bot NOT IN (SELECT value FROM json_each(?))",
+                (CM.json.dumps(sorted(unsure)),),
             )
-            if learned and self.on_offered is not None and CM.offered(c, self.settings):
+            if learned and self.on_offered is not None and CM.hosted_offered(c, self.settings):
                 c.execute("SAVEPOINT cloud_offered")
                 try:
                     self.on_offered(c)
@@ -640,8 +1013,44 @@ class Manager:
                     CM.log.exception("Placing bots on cloud machines failed")
                 c.execute("RELEASE cloud_offered")
         self.cleanup_deletions(hq, at)
-        self.inventory = latest
+        self.inventory, self.inventory_at = latest, asked
         return listed
+
+    def hybrid_refused(self, refused: Any, at: Any) -> bool:
+        """Keep a refusal that is about a self-hosted server's own link, address or credit (hybrid_cloud.REASONS).
+        False for a Tico Cloud company and for every other refusal."""
+        CM = _CM()
+        with self.store.read() as c:
+            if not CM.hybrid_cloud.linked(c, self.settings):
+                return False
+        with self.store.transaction() as c:
+            return CM.hybrid_cloud.linked(c, self.settings) and CM.hybrid_cloud.refused(
+                c, refused.code, refused.status, refused.billing_url, at
+            )
+
+    def hybrid_listed(self, sizes: bool):
+        """HQ read its list to a self-hosted server: what kept it from listing is over, and the first sizes of a link
+        find every Pool opted out (hybrid_cloud.seed). While the company is out of credit, HQ's page about the company
+        is read again (at most once a minute), so a top-up shows before the next machine is asked for."""
+        CM = _CM()
+        hybrid = CM.hybrid_cloud
+        with self.store.read() as c:
+            if not hybrid.linked(c, self.settings):
+                return
+            due = hybrid.reason(c) in hybrid.UNOFFERED or sizes and not hybrid.seeded(c)
+        if due:
+            with self.store.transaction() as c:
+                if hybrid.linked(c, self.settings):
+                    hybrid.clear(c, *hybrid.UNOFFERED)
+                    if sizes:
+                        hybrid.seed(c)
+        with self.store.read() as c:
+            waiting = hybrid.awaiting_credit(c)
+        vault = self.vault or (self.vault_of() if self.vault_of else None)
+        if waiting and vault is not None:
+            from . import company_server
+
+            company_server.status(self.store, vault)
 
     def settle_delete(self, c: Any, intent: Any, machine: Any):
         """Only a report about this exact id can end its intent; a newer machine and its codes stay intact."""
@@ -672,7 +1081,8 @@ class Manager:
         return True
 
     def cleanup_deletions(self, hq: Any, at: Any):
-        """A bounded sweep includes superseded ids and runs without a readable list or offered sizes."""
+        """A bounded sweep includes superseded ids and runs without a readable list or offered sizes. An id with a call
+        still out, or with no room for one, is due again at the next look."""
         CM = _CM()
         with self.store.read() as c:
             pending = c.execute(
@@ -683,12 +1093,19 @@ class Manager:
                 (at, CM.now(), CM.DELETION_BATCH),
             ).fetchall()
         for intent in pending:
-            try:
-                self.reconcile_delete(hq, intent["machine_id"])
-            except Exception:  # one old id cannot prevent recovery or cleanup of the others
-                CM.log.exception("Reconciling cloud machine deletion failed for %s", intent["machine_id"])
-                with self.store.transaction() as c:
-                    CM.deletion_retry(c, intent["machine_id"], CM.Refused("unreachable"))
+            self.call({intent["machine_id"]}, partial(self.reconcile_safely, hq, intent["machine_id"]))
+
+    def reconcile_safely(self, hq: Any, machine_id: Any):
+        CM = _CM()
+        try:
+            with self.calls.changing(machine_id):
+                self.reconcile_delete(hq, machine_id)
+        except StoreClosed:
+            raise  # not the deletion's failure: `call` ends the look
+        except Exception:  # one old id cannot prevent recovery or cleanup of the others
+            CM.log.exception("Reconciling cloud machine deletion failed for %s", machine_id)
+            with self.store.transaction() as c:
+                CM.deletion_retry(c, machine_id, CM.Refused("unreachable"))
 
     def deletion_done(self, c: Any, intent: Any):
         """HQ confirms this exact id is gone; never revoke a newer machine's runner or codes."""
@@ -696,6 +1113,8 @@ class Manager:
         if intent["reason"] == "never_enrolled":
             CM.count_enrollment_failure(c, intent["bot"], intent["machine_id"])
         if intent["runner_id"]:
+            _machine_destroyed(c, intent["runner_id"])
+            c.execute("DELETE FROM compute_pool_members WHERE tier=1 AND runner_id=?", (intent["runner_id"],))
             CM.mark_revoked(c, intent["runner_id"], execution=self.execution if CM.burst_key(intent["bot"]) else None)
         current = CM.row(c, intent["bot"])
         if current and current["machine_id"] == intent["machine_id"] and current["state"] != "deleted":
@@ -703,6 +1122,8 @@ class Manager:
                 self.never_enrolled(current, c)
             else:
                 CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
+        if intent["reason"] == "base_removed" and current and current["machine_id"] == intent["machine_id"]:
+            c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (intent["bot"],))
         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
 
     def reconcile_delete(self, hq: Any, machine_id: Any):
@@ -848,30 +1269,35 @@ class Manager:
         CM.drain_burst(c, worker, at)
 
     def finish_burst_launch(self, c: Any, machine: Any, at: Any, *, failed: Any = False):
+        finish_burst_launch(c, self.execution, machine, at, failed=failed)
+
+    def listed_now(self, key: Any, at: Any) -> Any:
+        """What HQ last listed for `key`, or None while that may be out of date: HQ is being asked again or refused its
+        list, or the last one read is SYNC old. `synced` moves before HQ answers, so it cannot say this."""
         CM = _CM()
-        if machine["burst_launch_at"] is None:
-            return
-        CM.save(c, machine["bot"], burst_launch_at=None)
-        if machine["drain_started_at"] is not None or not CM.compute_pool.autoscale(c):
-            return
-        failures = CM.burst_failures(c)
-        if not failed:
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.BURST_FAILURES,))
-            return
-        failures += 1
-        c.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (CM.BURST_FAILURES, str(failures)))
-        CM.burst_backoff(c, at + CM.BURST_FAILURE_WAIT)
-        CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.burst_launch_failed", machine["bot"], {"consecutive": failures})
-        if failures == CM.ENROLL_TRIES and (owner := self.execution.auth.owner_id(c)):
-            CM.H.attempt(
-                c,
-                CM.H.notice,
-                CM.H.TICO_ACTOR,
-                CM.H.human_actor(owner),
-                "Three consecutive overflow computer launches failed to enroll or confirm a lease. "
-                "Tico tries again every 15 minutes on its own.",
-                refs={"cloud_machine": machine["bot"]},
-            )
+        if self.list_refused is not None or self.inventory_at is None or at - self.inventory_at >= CM.SYNC:
+            return None
+        return None if self.calls.busy({LIST}) else self.inventory.get(key)
+
+    def remove_stopped_burst(self, hq: Any, current: Any, at: Any):
+        """Delete a stopped pool computer nobody can borrow any more (`compute_pool.removable`), so turning overflow off
+        leaves no rented disk behind. Only HQ's current list says it is still stopped there."""
+        CM = _CM()
+        key = current["bot"]
+        if at < max(current["stop_until"] or 0, current["next_try_at"] or 0):
+            return None
+        with self.store.read() as c:
+            if not CM.compute_pool.removable(c, current, self.listed_now(key, at)):
+                return None
+        with self.store.transaction(durable=True) as c:
+            # Overflow turned back on since, or a launch that reserved this disk, keeps it.
+            live = CM.row(c, key)
+            if not live or not CM.compute_pool.removable(c, live, self.listed_now(key, at)):
+                return None
+            CM.save(c, key, stop_until=at + CM.STOP_HOLD)
+            CM.intend_delete(c, live, "burst_cooldown")
+        self.act(hq, live, "delete", {}, at, reserved=True)
+        return "delete"
 
     def step(self, hq: Any, key: Any, at: Any):
         """One machine's look. A bot's own row also binds that bot to its machine, own or shared, once it has one."""
@@ -894,6 +1320,8 @@ class Manager:
                 ready = launching and self.burst_ready(c, current, at)
             if not current["machine_id"]:
                 return None
+            if managed and current["state"] == "stopped":
+                return self.remove_stopped_burst(hq, current, at)
             if overdue or ready or timed_out:
                 with self.store.transaction(durable=True, notify=True) as c:
                     live = CM.row(c, key)
@@ -941,12 +1369,14 @@ class Manager:
                     # would expire in 14 days or resume on an old release. One drained sooner (turned off, out of
                     # credit, unhealthy) is stopped, its disk and anything not yet pushed kept, and is started again
                     # for the next bot it takes.
-                    # A guest whose turn settled but has not gone back yet may still have work only this disk holds.
+                    # A guest whose turn settled but has not gone back yet may still have work only this disk holds, and
+                    # so may a turn held for recovery or a bot still placed there.
                     ran = c.execute("SELECT 1 FROM attempts WHERE runner_id=? LIMIT 1", (live["runner_id"],)).fetchone()
                     action = (
                         "delete"
                         if not CM.burst_work(c, live["runner_id"], include_settled=True)
                         and (not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at)
+                        and not CM.compute_pool.held_there(c, live["runner_id"])
                         else "stop"
                     )
                     CM.save(c, key, stop_until=at + CM.STOP_HOLD)
@@ -977,8 +1407,8 @@ class Manager:
                     if live and live["machine_id"] == current["machine_id"] and live["drain_started_at"] is None:
                         self.drain_expiring_burst(c, live, at)
             return None
-        if key != CM.SHARED:
-            with self.store.read() as c:
+        if not CM.shared_key(key):
+            with self.store.read_transaction() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
                 unbound = CM.unplaced(c, key)
@@ -1017,19 +1447,38 @@ class Manager:
                     CM.save(c, key, enroll_by=CM.enrollment_deadline(c, key, at))
                 current = CM.row(c, key)
         if current and current["problem"] == CM.OFFLINE_RESTARTING:
-            if at - (CM.epoch(current["problem_at"]) or 0) >= CM.OFFLINE_RESTART_DELAY:
+            if (
+                current["state"] in CM.ON
+                and not CM.restart_begun(current)
+                and at >= max(current["stop_until"] or 0, current["next_try_at"] or 0)
+            ):
+                # HQ never answered the stop, and still runs the machine: it was not restarted.
+                with self.store.transaction() as c:
+                    live = CM.row(c, key)
+                    if live and live["problem_at"] == current["problem_at"] and not CM.restart_begun(live):
+                        CM.save(c, key, problem="", problem_at=None)
+                        current = CM.row(c, key)
+            elif at - (CM.epoch(current["problem_at"]) or 0) >= CM.OFFLINE_RESTART_DELAY:
                 current = self.restart_failed(key, current, at)
         current = self.grow(key, current, at)
         if CM.resizing(current) != bool(_got(current)["drain_started_at"]):
             with self.store.transaction() as c:  # when the drain began, for Health (DRAIN_WARN)
                 CM.save(c, key, drain_started_at=at if CM.resizing(current) else None)
                 current = CM.row(c, key)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             found = CM.facts(c, self.settings, current, at)
+            runner_id = _got(current)["runner_id"]
+            noting = CM.hold_due(c, key, runner_id, found, at)
+        if noting:
+            with self.store.transaction() as c:
+                CM.note_hold(c, key, runner_id, found, at)
+                current = CM.row(c, key)
         action, problem = CM.decide(current, found, at, CM.pause_after(current))
         known: dict[str, Any] = current or {}
         woke_for = known.get("wake_key")
-        if problem is not None and problem != _got(current)["problem"] and not action:
+        if problem == CM.WEDGED and not action:
+            self.wedged(key, current, at)
+        elif problem is not None and problem != _got(current)["problem"] and not action:
             with self.store.transaction() as c:
                 CM.save(c, key, problem=problem, problem_at=CM.H.now())
         elif (
@@ -1040,17 +1489,47 @@ class Manager:
         ):
             with self.store.transaction() as c:
                 CM.save(c, key, problem="", problem_at=None)
-        elif problem is None and not action and _got(current)["problem"].startswith("error:"):
+        elif (
+            problem is None
+            and not action
+            and (_got(current)["problem"] == CM.WEDGED or _got(current)["problem"].startswith("error:"))
+        ):
             with self.store.transaction() as c:  # a look that ran clean again
                 CM.save(c, key, problem="", problem_at=None)
         if action:
             self.act(hq, current, action, found, at)
         return action
 
+    def wedged(self, key: Any, current: Any, at: Any):
+        """Machine `key` was restarted and still starts no turn (`restart_spent`): the turns it was given and never started
+        go back, so another computer can take them, new bots go on other Bases (`base_open`), its work may go to an
+        overflow computer (`base_slot`), and Agent Ops gets one task (one open per machine) when this is first seen."""
+        CM = _CM()
+        from .cloud_machine_health import file_card as file_health_card
+
+        with self.store.read() as c:
+            if _got(current)["problem"] == CM.WEDGED and not CM.parked(c, _got(current)["runner_id"]):
+                return
+        with self.store.transaction(notify=True) as c:
+            live = CM.row(c, key)
+            if (
+                not live
+                or live["machine_id"] != current["machine_id"]
+                or live["problem"] not in CM.WEDGED_OVER
+                or not CM.restart_spent(live, found := CM.facts(c, self.settings, live, at), at)
+            ):
+                return  # a turn started, or something else happened, meanwhile
+            CM.give_back(c, self.execution, live["runner_id"])
+            if live["problem"] == CM.WEDGED:
+                return
+            CM.save(c, key, problem=CM.WEDGED, problem_at=CM.stamp(at))
+            CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.wedged", key, {"machine": live["machine_id"]})
+            file_health_card(c, key, CM.restart_reason(live, found, at), at)
+
     def restart_failed(self, key: Any, current: Any, at: Any):
-        """An offline restart its runner has not checked in from OFFLINE_RESTART_DELAY after the stop has failed: the
-        machine stops saying Restarting, and when HQ was asked to start it Agent Ops gets one task (one open per bot). No
-        second restart until its runner checks in (`offline_restart_ready`). Returns the row as it is now."""
+        """A restart its runner has not checked in healthy from OFFLINE_RESTART_DELAY after the stop has failed: the
+        machine stops saying Restarting, and when HQ was asked to start it Agent Ops gets one task (one open per machine).
+        No second restart until a turn has started there (`restart_ready`). Returns the row as it is now."""
         CM = _CM()
         from .cloud_machine_health import file_card as file_health_card
 
@@ -1060,7 +1539,8 @@ class Manager:
                 return live  # it checked in, or something else happened, meanwhile
             CM.save(c, key, problem="", problem_at=None)
             CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.restart_failed", key, {"machine": live["machine_id"]})
-            if live["state"] in CM.ON:
+            # One that is up and still holds its starts did come back: `wedged` says so once it has held its work as long.
+            if live["state"] in CM.ON and not CM.start_held(c, live["runner_id"]):
                 file_health_card(c, key, None, CM.epoch(live["problem_at"]) or at)
             return CM.row(c, key)
 
@@ -1074,13 +1554,19 @@ class Manager:
             return current  # (HQ may still list a machine whose runner reports as starting)
         from . import performance
 
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             disks: dict[str, Any] = cast(Any, performance).latest_disks(c, [current["runner_id"]], at)
             disk = CM.fresh_disk(current, disks.get(current["runner_id"]))
             on = CM.grows(current, None if key == CM.SHARED else CM.row(c, CM.SHARED))
             target, why, full = (
                 CM.grow_plan(
-                    current, disk, CM.sizes(c), CM.listed_caps(c), CM.others_cpu(c, key), at, shared=key == CM.SHARED
+                    current,
+                    disk,
+                    CM.machine_sizes(c, current),
+                    CM.listed_caps(c),
+                    CM.others_cpu(c, key),
+                    at,
+                    shared=CM.shared_key(key),
                 )
                 if on
                 else (None, None, None)
@@ -1127,15 +1613,23 @@ class Manager:
             return CM.row(c, key)
 
     def act(self, hq: Any, current: Any, action: Any, found: Any, at: Any, *, reserved: Any = False, code: Any = None):
+        """Carry `action` out at HQ, never inside a transaction: reserved before, and saved after only over what is still
+        as it was. A renewal changes nothing HQ's list would show differently; anything else is `HqCalls.changing`."""
+        if action == "heartbeat":
+            return self._act(hq, current, action, found, at, reserved=reserved, code=code)
+        with self.calls.changing(current["bot"], current["machine_id"]):
+            return self._act(hq, current, action, found, at, reserved=reserved, code=code)
+
+    def _act(self, hq: Any, current: Any, action: Any, found: Any, at: Any, *, reserved: Any, code: Any):
         CM = _CM()
         key = current["bot"]
+        provider: dict[str, str] = {}  # what a create tells HQ of where to make the machine: nothing for Boat
         burst = CM.burst_key(key)
         managed = bool(burst and current["burst_managed"])
-        # The stop half of an offline restart (`offline_restart_ready`), or the start that follows it.
-        offline_restart = action == "stop" and not managed and CM.offline_restart_ready(current, found, at)
         if not reserved and action in ("stop", "delete"):
-            with self.store.transaction() as c:
-                current = CM.reserve(c, self.settings, key, action, current["machine_id"])
+            # A restart may hand turns back (`reserve`): other computers waiting for work hear of it.
+            with self.store.transaction(notify=action == "stop") as c:
+                current = CM.reserve(c, self.settings, key, action, current["machine_id"], self.execution)
             if current is None:
                 return  # a claim came first, or the facts changed: not now
         if not reserved and action in ("create", "start"):
@@ -1147,14 +1641,35 @@ class Manager:
                 found = CM.facts(c, self.settings, current, at)
                 if CM.decide(current, found, at, CM.pause_after(current))[0] != action:
                     return
+                over = False
                 if action == "start":
-                    CM.save(c, key, start_asked_at=at, start_asked_size=current["size"])
+                    over = CM.cpu_over(c, key, current["provider"] or CM.cluster.BOAT, current["size"], at)
+                    if not over:
+                        CM.save(c, key, start_asked_at=at, start_asked_size=current["size"])
                 else:
+                    # Where and at what size it is made is settled only by `prepare`, so the reservation is undone when
+                    # that breaks a CPU ceiling.
+                    c.execute("SAVEPOINT cloud_create")
                     code = self.reserve_create(c, current, at)
                     if code is None:
+                        c.execute("RELEASE cloud_create")
                         return
+                    prepared, provider = CM.cluster.prepare(c, current)
+                    where = provider.get("provider") or CM.cluster.BOAT
+                    over = CM.cpu_over(c, key, where, prepared["size"], at)
+                    if over:
+                        c.execute("ROLLBACK TO cloud_create")
+                    else:
+                        current = prepared
+                    c.execute("RELEASE cloud_create")
+            if over:
+                # Refused here as HQ would refuse it: the same wait before the next try, and the same words for it.
+                return self.refused(current, action, CM.Refused("cpu_cap", 409), at)
+        # The stop half of a restart, named by why (`reserve`), or the start that follows it.
+        restart = current.get("restart") if action == "stop" else None
         restarting = action == "start" and current["problem"] == CM.OFFLINE_RESTARTING
         restarting_since = current["problem_at"] if restarting else None
+        asked_at = max(at, CM.now())
         resize = current["size"] if action == "start" and current["size"] != current["machine_size"] else None
         options = {}
         intent_field = {"start": "start_asked_at", "create": "create_asked_at"}.get(action)
@@ -1167,9 +1682,23 @@ class Manager:
                     CM.save(c, key, burst_launch_at=None, **{intent_field: None})
                     return
             options = {"managed": True, "request_id": CM.digest(CM.encode([key, action, current[intent_field]]))}
+        # A machine that will enroll at this boot installs this server's release first (HQ passes it on as
+        # TICO_RUNNER_RELEASE): a create, or the start of one whose runner never enrolled. A disk whose runner did
+        # keeps its checkout and updates through runners/desired, the transitional release first when it must.
+        if (action == "create" or action == "start" and not current["runner_id"]) and (release := CM.runner_release()):
+            options["runner_release"] = release
+        hub_url = self.settings.runner_url
+        if action in ("create", "start"):
+            with self.store.read() as c:
+                hybrid = CM.hybrid_cloud.linked(c, self.settings)
+            if hybrid:
+                # HQ makes and starts a self-hosted server's machine only for the address it proved.
+                hub_url = CM.hybrid_cloud.address(self.settings) or ""
+                if action == "start":
+                    options["hub_url"] = hub_url
         try:
             if action == "create":
-                machine = hq.create(key, current["size"], code, self.settings.runner_url, **options)
+                machine = hq.create(key, current["size"], code, hub_url, **provider, **options)
             elif action == "start":
                 machine = hq.start(current["machine_id"], resize, **options)
             elif action == "stop":
@@ -1208,6 +1737,7 @@ class Manager:
                         CM.deletion_retry(c, current["machine_id"])
                     else:
                         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
+                        _machine_destroyed(c, current["runner_id"])
                         live = CM.row(c, key)
                         if (
                             cooldown
@@ -1226,16 +1756,16 @@ class Manager:
                 self.never_enrolled(current)
                 return
             else:
-                sent = max(at, CM.now())
                 ttl = hq.heartbeat(current["machine_id"])
                 if burst and (ttl is None or ttl < 0 or not managed and not ttl):
                     raise CM.Refused("bad_answer")
+                self.hybrid_answered("frozen")
                 with self.store.transaction(notify=managed) as c:
                     live = CM.row(c, key)
                     if live and live["machine_id"] == current["machine_id"]:
                         lease = {}
-                        if not managed or ttl > 0 and sent + ttl > CM.confirmed_until(live):
-                            lease = {"heartbeat_at": sent if managed else at, "ttl_s": ttl}
+                        if not managed or ttl > 0 and asked_at + ttl > CM.confirmed_until(live):
+                            lease = {"heartbeat_at": asked_at, "ttl_s": ttl}
                         CM.save(c, key, **lease, failures=0, next_try_at=None)
                         renewed = {**live, **lease}
                         if managed and live["drain_started_at"] is None and renewed["ttl_s"] is not None:
@@ -1246,8 +1776,11 @@ class Manager:
                                 self.finish_burst_launch(c, renewed, at)
                 return
         except CM.Refused as refused:
-            self.refused(current, action, refused, at, restarting=restarting)
+            self.refused(current, action, refused, max(at, CM.now()), restarting=restarting)
             return
+        at = max(at, CM.now())  # HQ may have taken a while
+        if action in ("create", "start"):
+            self.hybrid_answered("frozen", "hub_url_mismatch")
         if action == "start" and (
             machine.get("pending") == "start"
             and (managed or machine["state"] == "starting")
@@ -1273,7 +1806,7 @@ class Manager:
             woke_for = current["wake_key"] if managed else CM.wake_for(current, found)[0]
             fields.update(active_at=at, wake_key=woke_for, woke_at=at)
             if not managed:
-                fields["heartbeat_at"] = at
+                fields["heartbeat_at"] = asked_at  # HQ's lease may run from when it was asked
             if resize and machine["size"] != resize:
                 # HQ started it at another size: keep that, or every look would drain it to ask again.
                 rollback.update(
@@ -1285,8 +1818,6 @@ class Manager:
         if action == "stop" and not managed and CM.resizing(current):
             # Stopped to resize: its next want is fresh, even one it was woken for before the drain held it.
             fields.update(wake_key=None, drain_started_at=None, grow_note="")
-        if offline_restart:
-            fields.update(wake_key=None)  # the work it was woken for never ran: its wake starts it again
         with self.store.transaction() as c:
             if action == "create":
                 # Enrollment may have arrived while HQ answered. Both recovery paths read it under the write lock.
@@ -1307,8 +1838,8 @@ class Manager:
                     fields.update(self.burst_state(c, live, machine, at, {"start_asked_at": None}))
                 if live["size"] == current["size"]:
                     fields.update(rollback)  # a size a person chose meanwhile is theirs: no rollback over it
-                problem = CM.OFFLINE_RESTARTING if offline_restart or restarting else ""
-                problem_at = CM.stamp(at) if offline_restart else restarting_since
+                problem = CM.OFFLINE_RESTARTING if restart or restarting else ""
+                problem_at = CM.stamp(at) if restart else restarting_since
                 if restarting and live["problem"] != CM.OFFLINE_RESTARTING:
                     # Its computer checked in while HQ answered the start (CM.checked_in): it is up, not restarting.
                     problem, problem_at = live["problem"], live["problem_at"]
@@ -1332,7 +1863,7 @@ class Manager:
                 {
                     "size": machine["size"],
                     "machine": machine["id"],
-                    **({"reason": CM.OFFLINE_REASON} if offline_restart else {}),
+                    **({"reason": restart or CM.RESTARTED_REASON} if restart or restarting else {}),
                 },
             )
 
@@ -1379,7 +1910,7 @@ class Manager:
                 (key,),
             )
         code = CM.mint(
-            c, key, self.execution.auth.owner_id(c) if key == CM.SHARED or current["burst_managed"] else None
+            c, key, self.execution.auth.owner_id(c) if CM.shared_key(key) or current["burst_managed"] else None
         )
         CM.save(c, key, start_asked_at=None, create_asked_at=at)
         return code
@@ -1400,22 +1931,39 @@ class Manager:
         # Part of the replacement it was made for: the next attempt still takes the old computer's place.
         CM.deleted(c, live, CM.H.TICO_ACTOR, details={"reason": "never_enrolled", "tries": fails}, replacing=True)
 
+    def hybrid_answered(self, *codes: str):
+        """HQ kept or made a machine: a self-hosted server's refusal it disproves is over."""
+        CM = _CM()
+        with self.store.read() as c:
+            if CM.hybrid_cloud.reason(c) not in codes:
+                return
+        with self.store.transaction() as c:
+            CM.hybrid_cloud.clear(c, *codes)
+
     def refused(self, current: Any, action: Any, refused: Any, at: Any, *, restarting: Any = False):
         CM = _CM()
+        # A 404 `not_cloud` is about the whole server, not this machine.
+        everywhere = action in ("create", "start", "heartbeat") and self.hybrid_refused(refused, CM.now())
         key = current["bot"]
         burst = CM.burst_key(key)
         managed = current["burst_managed"]
         fields: dict[str, Any] = {}
-        if refused.status == 402:
+        if refused.status == 402 and refused.code != "payment_method_required":
             fields = {"problem": "out_of_credit", "problem_at": CM.H.now(), "next_try_at": at + CM.FROZEN_RETRY}
+        elif action == "heartbeat" and refused.status == 429:
+            # Rate limited, not refused: a missed renewal can stop a machine under live work, so it is asked again
+            # after HQ's Retry-After, HEARTBEAT_RETRY_MAX at most, never on the growing backoff or a HEARTBEAT later.
+            wait = CM.HEARTBEAT_RETRY_MAX if refused.retry_after is None else refused.retry_after
+            fields = {"failures": current["failures"] + 1, "next_try_at": at + min(wait, CM.HEARTBEAT_RETRY_MAX)}
         elif refused.status == 409 and refused.code == "sandbox_stopping":
             fields = {"next_try_at": at + CM.STOPPING_RETRY}
-        elif refused.status == 404 and action != "create":
+        elif refused.status == 404 and action != "create" and not everywhere:
             # Keep the old id so its runner and codes cannot become the next attempt's initial enrollment.
             with self.store.transaction() as c:
                 live = CM.row(c, key)
                 # Only the machine HQ said it does not know: a replacement made meanwhile is left alone.
                 if live and live["machine_id"] == current["machine_id"]:
+                    _machine_destroyed(c, live["runner_id"])
                     if burst and live and live["burst_managed"]:
                         self.finish_burst_launch(c, live, at, failed=True)
                     CM.deleted(c, live, CM.H.TICO_ACTOR, replacing=not CM.burst_key(key), execution=self.execution)
@@ -1441,6 +1989,8 @@ class Manager:
                 self.synced = None
             else:
                 fields["stop_until"] = None  # HQ said it did not: its runner may take work again
+                if current.get("restart"):
+                    fields = {"problem": "", "problem_at": None, **fields}  # nor was it restarted
         if action == "start":
             if 400 <= refused.status < 500 and refused.status != 408:
                 fields["start_asked_at"] = None  # a refusal says the start did not happen
@@ -1499,7 +2049,7 @@ class Manager:
                 CM.burst_backoff(c, max(at + wait, fields.get("next_try_at") or 0))
             if plan and "grow_refused_size" in fields:
                 # A resize the plan cannot run: it starts at the size it has (above), and whoever chose is told.
-                fields["grow_note"] = CM.fallback_note(CM.sizes(c), current["size"], plan)
+                fields["grow_note"] = CM.fallback_note(CM.machine_sizes(c, current), current["size"], plan)
                 CM.save(c, key, **fields)
                 self.tell(c, current, current["machine_size"], plan, at)
             elif plan and self.fall_back(c, current, current["size"], plan, at, action, fields):
@@ -1558,7 +2108,7 @@ class Manager:
         smallest size: the refusal is then an ordinary one."""
         CM = _CM()
         key = current["bot"]
-        target = CM.fallback_size(CM.sizes(c), refused_size)
+        target = CM.fallback_size(CM.machine_sizes(c, current), refused_size)
         if target is None:
             return False
         fields = dict(fields or {})
@@ -1566,7 +2116,7 @@ class Manager:
             size=target,
             grow_refused_size=refused_size,
             grow_blocked_until=None,
-            grow_note=CM.fallback_note(CM.sizes(c), refused_size, code),
+            grow_note=CM.fallback_note(CM.machine_sizes(c, current), refused_size, code),
             failures=0,
             next_try_at=None,
             problem="",
@@ -1613,12 +2163,12 @@ class Manager:
             chooser = CM.H.human_actor(owner) if owner else ""
         if not chooser:
             return
-        name = "The shared cloud machine" if key == CM.SHARED else f"{CM.bot_name(c, key)}'s cloud machine"
+        name = f"The s{CM.base_label(key)[1:]}" if CM.shared_key(key) else f"{CM.bot_name(c, key)}'s cloud machine"
         CM.H.notice(
             c,
             CM.H.TICO_ACTOR,
             chooser,
-            f"{name} couldn't start at {CM.cloud_size_name(refused_size)} ({CM.fallback_words(CM.sizes(c), refused_size, code)}), "
+            f"{name} couldn't start at {CM.cloud_size_name(refused_size)} ({CM.fallback_words(CM.machine_sizes(c, current), refused_size, code)}), "
             f"so it runs at {CM.cloud_size_name(runs_at)}. Its work isn't waiting. To change it, pick another size in "
             "its Computer settings.",
             refs={"cloud_machine": key},
@@ -1634,10 +2184,15 @@ class Manager:
             self.one_pass,
             every=lambda: _CM().TICK,
             wait_first=True,
+            finish=self.finish,
             on_error=lambda exc: _CM().log.error("Cloud machines look failed", exc_info=exc),
         )
 
+    async def finish(self) -> None:
+        """The calls still out end before the server closes its database: each is bounded by HQ's own WAIT."""
+        await asyncio.to_thread(self.calls.settle, _CM().WAIT)
+
     def one_pass(self) -> None:
-        from . import system_routines as SR  # each look is one run of Cloud machines (Settings > Routines)
+        from . import system_routines as SR  # each look is one run of Cloud machines (Automations > Routines)
 
         cast(Any, SR).pass_of(self.store, "cloud_machines", self.tick)

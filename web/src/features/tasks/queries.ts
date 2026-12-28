@@ -1,6 +1,6 @@
-import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type Query, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { ApiError, operation, type OperationInput } from '@/api/client';
+import { ApiError, operation, saved, type OperationInput } from '@/api/client';
 import type { NeedsYouItem, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
   PipelineSettings,
@@ -11,6 +11,7 @@ import type {
   TaskRequesterList,
   Task,
   TaskList,
+  TaskMoved,
   Tag,
   TagDetail,
 } from '@/api/schema';
@@ -22,12 +23,12 @@ import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 
 // Pipelines and tags have no live topic of their own: read again after the person's writes, on reconnect, and when a
-// page opens on a read older than a minute. Task lists are patched by the stream. Flow's reads are read again after the
-// person's writes and on reconnect too, but never just for a page opening: the `needs` topic marks them stale whenever
-// the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
+// page opens stale (15 minutes for rarely-changing tags). Task lists are patched by the stream. Flow's reads are read
+// again after the person's writes and on reconnect too, but never just for a page opening: the `needs` topic marks
+// them stale whenever the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
 quietRoot('pipelines');
 quietRoot('flow', Infinity);
-quietRoot('tags');
+quietRoot('tags', 15 * 60_000);
 
 /* ---------------------------------------------------------------- pipelines */
 
@@ -54,10 +55,19 @@ export interface Pipeline {
   closed: Stage | null;
   /** The reader may edit its stages. */
   mayChange: boolean;
-  /** The preset it was made from ('features', 'engineering'...): the Roadmap reads the Product one. */
+  /** The preset it was made from ('features', 'engineering'...). */
   preset?: string | null;
   /** Its Manager, a person or an agent (only the company's owner and Admins choose it): an actor id. */
   manager?: string | null;
+}
+
+/** The presets a Features pipeline is made from, under either name. */
+const FEATURE_PRESETS = new Set(['product', 'features']);
+
+/** The company's Features pipeline, whose tasks may go public: the first made from a Features preset, else the one
+    with id `product`. */
+export function featuresPipeline(pipelines: readonly Pipeline[]): Pipeline | null {
+  return pipelines.find((p) => p.preset && FEATURE_PRESETS.has(p.preset)) ?? pipelines.find((p) => p.id === 'product') ?? null;
 }
 
 type PipelineRecord = PipelineSettings & {
@@ -98,7 +108,7 @@ export type TaskItem = Pick<
   Task,
   'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'labels' | 'turn' | 'updated_at' | 'version'
 > &
-  Partial<Pick<Task, 'stuck' | 'stage_since' | 'snoozed' | 'created_at' | 'due_at' | 'visibility' | 'blocks' | 'email_send' | 'status_line' | 'reconcile' | 'entity_id'>>;
+  Partial<Pick<Task, 'stuck' | 'stage_since' | 'snoozed' | 'created_at' | 'due_at' | 'visibility' | 'blocks' | 'email_send' | 'status_line' | 'reconcile' | 'entity_id' | 'assignee_id'>>;
 
 /** The cache's shape for a list: the server's page, kept as is so the stream's patches apply (live/patch.ts). */
 export interface TaskPage {
@@ -113,7 +123,7 @@ export interface TaskPage {
   stageAfter?: Record<string, string | null>;
 }
 
-const perStage = (tasks: readonly TaskItem[], into: Record<string, number> = {}) => {
+export const perStage = (tasks: readonly TaskItem[], into: Record<string, number> = {}) => {
   for (const t of tasks) if (t.stage_id) into[t.stage_id] = (into[t.stage_id] ?? 0) + 1;
   return into;
 };
@@ -168,6 +178,10 @@ const STAGE_PAGE = 50;
 /** A task list's query (GET /api/v2/tasks), checked against the spec; the same object is the list's query key. */
 export type TaskListParams = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
 
+/** One read of a task list, without its rows' links: no list draws them, and they are half of a busy board's answer.
+    A task's page has them from its own read. */
+const readList = (query: TaskListParams, signal?: AbortSignal) => operation('GET /api/v2/tasks', { query: { ...query, links: false } }, { signal });
+
 export function listParams(pipeline: string, f: Filters): TaskListParams {
   const p: TaskListParams = { pipeline, status: 'open', per_stage_limit: STAGE_PAGE, counts: 'stage', brief: true };
   if (f.owner) p.owner = f.owner;
@@ -217,7 +231,7 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
   for (let i = 0; i < ids.length; i += BY_IDS) {
     const part = ids.slice(i, i + BY_IDS);
     // brief: only the status line, turn and Stopped are taken from it, and brief keeps all three
-    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length, brief: true } });
+    const page = await readList({ ids: part.join(','), status: 'all', limit: part.length, brief: true });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
   const state = queryClient.getQueryState(key);
@@ -247,11 +261,11 @@ async function readLoaded(params: TaskListParams, signal: AbortSignal): Promise<
   if (params.per_stage_limit) {
     const fullest = Math.max(0, ...Object.values(perStage(held)));
     const per_stage_limit = Math.min(STAGE_MOST, Math.max(params.per_stage_limit, fullest));
-    return operation('GET /api/v2/tasks', { query: { ...params, per_stage_limit } }, { signal });
+    return readList({ ...params, per_stage_limit }, signal);
   }
-  let page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
+  let page: TaskPage = await readList(params, signal);
   while (page.tasks.length < held.length && page.next_after) {
-    const more: TaskPage = await operation('GET /api/v2/tasks', { query: { ...params, after: page.next_after } }, { signal });
+    const more: TaskPage = await readList({ ...params, after: page.next_after }, signal);
     const seen = new Set(page.tasks.map((t) => t.id));
     page = { ...page, tasks: [...page.tasks, ...more.tasks.filter((t) => !seen.has(t.id))], next_after: more.next_after ?? null };
   }
@@ -293,12 +307,12 @@ async function rankedHits(query: TaskListParams, signal: AbortSignal) {
   if (ranks)
     try {
       // `rank` joins the spec with the server's ranking; until then the generated type does not name it
-      return await operation('GET /api/v2/tasks', { query: { ...query, rank: 'search' } as TaskListParams }, { signal });
+      return await readList({ ...query, rank: 'search' } as TaskListParams, signal);
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 422 && (e.code === 'filter' || e.code === 'rank'))) throw e;
       if (e.code === 'filter') ranks = false;
     }
-  return operation('GET /api/v2/tasks', { query }, { signal });
+  return readList(query, signal);
 }
 
 /** Whether the server lists a thread's tasks (`thread`): one from before answers 422 `filter`, and is not asked again in
@@ -314,7 +328,7 @@ export const threadTasksQuery = (thread: string, me: string | undefined) => {
     queryKey: ['tasks', 'thread', params] as const,
     queryFn: async ({ signal }): Promise<TaskPage | null> => {
       try {
-        return await operation('GET /api/v2/tasks', { query: params }, { signal });
+        return await readList(params, signal);
       } catch (e) {
         if (e instanceof ApiError && e.status === 422 && e.code === 'thread') return null;
         throw e;
@@ -355,7 +369,7 @@ export const taskHitsQuery = (words: string, limit: number) => {
       const id = numberIn(params.search);
       const [found, byId] = await Promise.all([
         rankedHits(params, signal),
-        id ? operation('GET /api/v2/tasks', { query: { number: Number(id), limit: 1, brief: true } }, { signal }).catch(() => null) : null,
+        id ? readList({ number: Number(id), limit: 1, brief: true }, signal).catch(() => null) : null,
       ]);
       const exact = byId?.tasks.filter((t) => String(t.number) === id) ?? [];
       return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, params.limit) };
@@ -363,7 +377,7 @@ export const taskHitsQuery = (words: string, limit: number) => {
   });
 };
 
-const loading = new Set<string>();
+const loading = new Map<string, Promise<boolean>>();
 
 /** The next page of a pipeline's open list, added to the same cache entry (so the stream keeps patching it). */
 export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
@@ -374,29 +388,46 @@ export const loadStageMore = (pipeline: string, stage: string, f: Filters) => ap
 /** The next page of any list read with these params. */
 export const loadMoreOf = (params: TaskListParams) => appendTaskPage(params);
 
-async function appendTaskPage(params: TaskListParams, stage?: string): Promise<void> {
+/** Adds the next page (of the whole list, or of one stage) to the list's cache entry. Resolves false when the read
+    failed, true otherwise (also when there was nothing to read); a read of the same page already running is joined. */
+function appendTaskPage(params: TaskListParams, stage?: string): Promise<boolean> {
   const key = keys.tasks.list(params);
   const id = JSON.stringify([key, stage]);
+  const running = loading.get(id);
+  if (running) return running;
   const cache = queryClient.getQueryCache();
   const list = cache.find<TaskPage>({ queryKey: key, exact: true });
   const have = list?.state.data;
-  if (!list || !have || loading.has(id)) return;
+  if (!list || !have) return Promise.resolve(true);
   const started = list.state;
-  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
+  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return Promise.resolve(true);
   const after = stage === undefined ? have.next_after : have.stageAfter?.[stage];
-  if (after === null || (stage === undefined && !after)) return;
+  if (after === null || (stage === undefined && !after)) return Promise.resolve(true);
   const { per_stage_limit: _psl, counts: _c, ...base } = params;
   const query = stage === undefined ? { ...params, after } : { ...base, stage, limit: PAGE, ...(after ? { after } : {}) };
-  loading.add(id);
+  const read = readPage(key, list, have, query, after, stage).finally(() => loading.delete(id));
+  loading.set(id, read);
+  return read;
+}
+
+async function readPage(
+  key: QueryKey,
+  list: Query<TaskPage>,
+  have: TaskPage,
+  query: TaskListParams,
+  after: string | undefined,
+  stage: string | undefined,
+): Promise<boolean> {
+  const cache = queryClient.getQueryCache();
   let reread = false;
   const unsubscribe = cache.subscribe((event) => {
     if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
   });
   try {
-    const page = await operation('GET /api/v2/tasks', { query });
-    if (cache.find({ queryKey: key, exact: true }) !== list) return;
+    const page = await readList(query);
+    if (cache.find({ queryKey: key, exact: true }) !== list) return true;
     const state = list.state;
-    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
+    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return true;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
       if (!cur) return cur;
       // A newer read can restart a list while this page is in flight.
@@ -412,18 +443,20 @@ async function appendTaskPage(params: TaskListParams, stage?: string): Promise<v
         ...(counted && { counted }),
       };
     });
+    return true;
   } catch (error) {
     if (error instanceof Error && faultHides({ isError: true, error, data: have })) {
-      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read.
-      if (cache.find({ queryKey: key, exact: true }) !== list) return;
+      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read. The list's own
+      // fault takes its place, so its end has nothing to try again.
+      if (cache.find({ queryKey: key, exact: true }) !== list) return true;
       if (!reread) refuseCachedRead(list, error);
       else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
-    } else {
-      toast({ text: "Couldn't read more", kind: 'failed' });
+      return true;
     }
+    toast({ text: "Couldn't read more", kind: 'failed' });
+    return false;
   } finally {
     unsubscribe();
-    loading.delete(id);
   }
 }
 
@@ -461,25 +494,28 @@ function stageIn(pipelineId: string | null, to: string): Stage | null {
 
 /**
  * Move a task to a stage: it shows there at once and is taken back if the server refuses (a requirement not met, a
- * newer version). The refusal's words are the error's message.
+ * newer version) or holds it by a company rule (`held`). The refusal's words are the error's message.
  */
-export async function moveTask(id: string, to: string): Promise<TaskItem> {
+export async function moveTask(id: string, to: string): Promise<TaskItem & { held?: string }> {
   const before = findTask(id);
   const stage = before ? stageIn(before.pipeline_id, to) : null;
   const shown = listsHolding(id);
   const now = new Date().toISOString();
-  const { task } = await write<{ task: TaskItem }>({
+  const answer = await write<TaskMoved>({
     key: shown.length ? shown : keys.tasks.detail(id),
     optimistic: (cur: TaskPage | undefined) =>
       stage && cur?.tasks ? patchRow(cur, id, (t) => ({ ...t, stage_id: stage.id, stage_since: now })) : cur,
     send: (idempotencyKey) =>
       operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to: stage?.id ?? to, version: before?.version } }, { idempotencyKey }),
-    settle: (cur: TaskPage | undefined, answer) =>
-      cur?.tasks ? patchRow(cur, id, (t) => (answer.task.status === t.status ? { ...t, ...answer.task } : null)) : cur,
+    settle: (cur: TaskPage | undefined, a) => {
+      if (!cur?.tasks) return cur;
+      if ('held' in a) return patchRow(cur, id, (t) => ({ ...t, ...a.task }));
+      return patchRow(cur, id, (t) => (a.task.status === t.status ? { ...t, ...a.task } : null));
+    },
     revert: (cur: TaskPage | undefined) =>
       before && cur?.tasks ? patchRow(cur, id, (t) => ({ ...t, stage_id: before.stage_id, stage_since: before.stage_since })) : cur,
   });
-  return task;
+  return 'held' in answer ? { ...answer.task, held: answer.held.text } : answer.task;
 }
 
 /* ---------------------------------------------------------------- a swipe: one stage on or back, and its Undo */
@@ -626,14 +662,6 @@ export interface Created {
   notMoved?: unknown;
 }
 
-/** A create's answer with its task, else a company rule held it (`held`, no task) and nothing was filed: thrown, so the
-    pending row goes and the hold's reason is said as the refusal (`held: <reason>`). */
-function filed<T extends { task?: unknown }>(made: T): T {
-  if (made.task) return made;
-  const reason = (made as { held?: { reason?: string } }).held?.reason || 'Held for review';
-  throw Object.assign(new Error(reason), { code: `held: ${reason}` });
-}
-
 /** File a task: a pending row shows in its stage at once in the lists it fits, and becomes the real one when it lands;
     the pipeline's other lists (a tag's) are read again then. `key`: the Idempotency-Key, the same for a resend
     of the same task. */
@@ -663,7 +691,7 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
     idempotencyKey: key,
     optimistic: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: [row, ...cur.tasks] },
     send: async (idempotencyKey) => {
-      const made = filed(
+      const made = saved(
         await operation(
           'POST /api/v2/tasks',
           { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}), ...(input.message ? { message: input.message } : {}) } },
@@ -717,14 +745,14 @@ const listsHoldingAny = (ids: ReadonlySet<string>): QueryKey[] =>
 
 /** What did not change, and why: one line, for a toast. Empty when everything changed. */
 export interface Skipped {
-  n: number;
+  ids: string[];
   why: string;
 }
 
-const skippedOf = (skipped: readonly { reason: string }[]): Skipped => ({ n: skipped.length, why: skipped[0]?.reason ?? '' });
+const skippedOf = (skipped: readonly { id: string; reason: string }[]): Skipped => ({ ids: skipped.map((s) => s.id), why: skipped[0]?.reason ?? '' });
 
 /** Every key that shows one of `ids`: each changes at once; a skipped task comes back when its list is read again. */
-async function many<T extends { skipped: readonly { reason: string }[] }>(
+async function many<T extends { skipped: readonly { id: string; reason: string }[] }>(
   ids: readonly string[],
   change: (t: TaskItem) => TaskItem | null,
   send: (k: string) => Promise<T>,
@@ -735,20 +763,21 @@ async function many<T extends { skipped: readonly { reason: string }[] }>(
     key: shown.length ? shown : [['tasks', 'list']],
     optimistic: (cur: TaskPage | undefined) =>
       cur?.tasks && { ...cur, tasks: cur.tasks.flatMap((t) => (set.has(t.id) ? [change(t)].filter((x) => x !== null) : [t])) },
-    send,
+    send: async (k) => saved(await send(k)),
   });
   if (out.skipped.length) for (const k of shown) void queryClient.invalidateQueries({ queryKey: k });
   return out;
 }
 
-/** Move tasks to a stage of their pipeline, or to `done`, `closed` or `reopen`, in one write. */
-export async function moveMany(ids: readonly string[], to: string) {
+/** Move tasks to a stage of their pipeline, or to `done`, `closed` or `reopen`, in one write. `undo` takes back the
+    caller's own close: each comes back as it was, and nobody is woken. */
+export async function moveMany(ids: readonly string[], to: string, undo = false) {
   const now = new Date().toISOString();
   const leaves = to === 'done' || to === 'closed';
   const { moved, moved_unseen, skipped } = await many(
     ids,
     (t) => (leaves ? null : to === 'reopen' ? t : { ...t, stage_id: to, stage_since: now }),
-    (idempotencyKey) => operation('POST /api/v2/tasks/move', { body: { ids: [...ids], to } }, { idempotencyKey }),
+    (idempotencyKey) => operation('POST /api/v2/tasks/move', { body: { ids: [...ids], to, ...(undo && { why: 'Undid the close', undo }) } }, { idempotencyKey }),
   );
   return { moved, movedUnseen: moved_unseen, skipped: skippedOf(skipped) };
 }
@@ -799,8 +828,22 @@ export const shelfCountQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
   const params: TaskListParams = { ...shelfParams(pipeline, shelf, f), limit: 1 };
   return queryOptions({
     queryKey: keys.tasks.shelfCount(params),
-    queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage> => readList(params, signal),
     select: (page) => page.counts?.total ?? page.tasks.length,
+  });
+};
+
+/** Same 1-row count read as `shelfCountQuery`, keeping its per-stage counts so closed Snoozed folds show badges
+    without loading the full snoozed shelf until a fold is opened. */
+export const shelfStageCountsQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
+  const params: TaskListParams = { ...shelfParams(pipeline, shelf, f), limit: 1 };
+  return queryOptions({
+    queryKey: keys.tasks.shelfCount(params),
+    queryFn: ({ signal }): Promise<TaskPage> => readList(params, signal),
+    select: (page) => {
+      const stage = page.counts?.stage && Object.keys(page.counts.stage).length ? page.counts.stage : perStage(page.tasks);
+      return { total: page.counts?.total ?? page.tasks.length, stage };
+    },
   });
 };
 
@@ -1176,9 +1219,6 @@ export interface Flow {
   /** Each approval (an OK or a page) that waits on the person, from every row of the list, one per requirement: `items`
       keeps one row per task, the oldest, which may be another ask (the thread cards read this). */
   approvals?: ApprovalItem[];
-  /** Each ask an agent put to the person that still waits, with the pipeline of its task when it is on one: the Agent
-      bar opens for its page's owner on that page (a pipeline's on that pipeline's page). */
-  asks?: { id: string; kind: 'ask'; by: string; pipeline: string | null; href: string | null; task: string | null; wait: string }[];
   /** Every row's id (a task row's task, a request's own), in the server's order. */
   order?: string[];
   /** The server's version of the list as read (needsYouRead): a live `needs` event naming this version changed
@@ -1210,7 +1250,7 @@ export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) 
   const params: TaskListParams = { ...board, stage, sort: 'priority' };
   return queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => readList(params, signal),
   });
 };
 
@@ -1270,7 +1310,8 @@ const flowItemOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait
   blocks: t.blocks,
   entity_id: t.entity_id,
   reason: it.line || t.turn?.line,
-  ...(it.ask && { ask: { kind: it.ask.kind, by: it.ask.asked_by ?? null, shows: it.ask.shows ?? [], line: it.line, requirement: it.ask.requirement_id } }),
+  // an OK the person's Assistant wrote for them (`via`) goes with the Assistant, though the person asked it
+  ...(it.ask && { ask: { kind: it.ask.kind, by: it.ask.via ?? it.ask.asked_by ?? null, shows: it.ask.shows ?? [], line: it.line, requirement: it.ask.requirement_id } }),
   ...(it.about && { about: it.about }),
   // Paid shots to reconcile (backend/paid_renders.py): no ask to show, so the row says so beside the task's title.
   ...(it.requirement_id?.startsWith('paid_render:') && { about: `${it.line} · ${t.title}` }),
@@ -1290,21 +1331,11 @@ export const flowQuery = queryOptions({
     const approvals = new Map<string, ApprovalItem>();
     const requests: FlowRequest[] = [];
     const taskless: FlowTaskless[] = [];
-    const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
     const { items: needs, nextWake, version } = await needsYouRead();
     for (const it of needs) {
-      // whose it is, as the server's needs_actor reads it (backend/views.py): an ask's asker, else, for an OK the stage
-      // asks for, the task's owner, then who asked for the task, whichever is an agent
-      const task = it.task as (typeof it.task & { requester_id?: string | null }) | undefined;
-      const by = it.kind === 'ask' ? [it.ask?.asked_by, task?.owner_id, task?.requester_id].find((a) => !!a?.startsWith('bot:')) : null;
-      // where it waits (its chat, or its task), which the Agent bar links
-      const href = it.href ?? (it.conversation_id ? `/threads/${encodeURIComponent(it.conversation_id)}` : it.task?.id ? `/task/${encodeURIComponent(it.task.id)}` : null);
-      // its task and what it waits on there (as `waits` names it): an answer takes it out of the bar (needsYouWithout)
-      const on = it.task?.id ?? it.task_id ?? null;
       const wait = it.ask?.requirement_id ?? it.requirement_id ?? it.id;
-      if (by?.startsWith('bot:')) asks.push({ id: it.id, kind: 'ask', by, pipeline: it.task?.pipeline_id ?? null, href, task: on, wait });
       // a paused item names its tasks in task_ids (backend/views.py), which the generated type leaves out
       for (const id of new Set([it.task_id, it.task?.id, ...pausedOf(it).task_ids])) {
         if (!id) continue;
@@ -1345,7 +1376,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], order, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 
@@ -1363,7 +1394,7 @@ export const tagQuery = (tag: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/tags/{tag_id}', { path: { tag_id: tag } }, { signal }),
   });
 
-/* ---------------------------------------------------------------- Roadmap: who asked for a task */
+/* ---------------------------------------------------------------- who asked for a task */
 
 // Who asked for a task has no live topic: read again after the person's own writes and on reconnect.
 quietRoot('requesters');
@@ -1377,12 +1408,12 @@ export type RequesterList = TaskRequesterList;
    removes with Remove, so the token is never read here: it is not kept, shown or handed on. */
 type RequesterAdded = Pick<TaskRequesterAdded, 'id'>;
 
-/** The server's most per page (backend/roadmaps.py). */
+/** The server's most per page (backend/task_publication.py). */
 export const REQUESTERS_PAGE = 100;
 
 const requestersKey = (task: string) => ['requesters', task] as const;
 
-/** GET /api/v2/tasks/{tid}/requesters: oldest first, a page at a time, following `next_offset` (backend/roadmaps.py). */
+/** GET /api/v2/tasks/{tid}/requesters: oldest first, a page at a time, following `next_offset` (backend/task_publication.py). */
 export const requestersQuery = (task: string) =>
   infiniteQueryOptions({
     queryKey: requestersKey(task),
@@ -1546,7 +1577,7 @@ export async function createTaggedTask(id: string, key: string, input: NewTask, 
     idempotencyKey,
     optimistic: (d: TagDetail | undefined) => d && { ...d, tasks: [row, ...d.tasks] },
     send: async (sendKey) =>
-      filed(
+      saved(
         await operation(
           'POST /api/v2/tasks',
           {

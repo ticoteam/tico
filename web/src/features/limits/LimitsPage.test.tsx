@@ -1,12 +1,12 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
-import { LimitsPage } from './LimitsPage';
+import { LimitsBody } from './LimitsPage';
 import type { LimitsCatalog } from './queries';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
@@ -182,8 +182,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('LimitsPage', () => {
-  it('renders Right now, Money, Pace, Safety net, and releases a runaway hold via /api/v2/limits/release', async () => {
+describe('LimitsBody (Access & Budgets › Budgets)', () => {
+  it('renders Stopped right now, Spending, Pace, Safety net, and releases a runaway hold via /api/v2/limits/release', async () => {
     let served = catalogFixture();
     const quiet = catalogFixture({ active: [] });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -206,16 +206,44 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{}} />);
+    show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('Ada stopped — 300 runs in the last hour')).toBeTruthy();
     expect(screen.getByText('Ops paused by a Finance budget')).toBeTruthy();
     expect(screen.getByText('AI runs, each agent by default')).toBeTruthy();
     expect(screen.getByText('Automatic task runs')).toBeTruthy();
     expect(screen.getByText(/— Blocked/)).toBeTruthy();
+    for (const name of ['Stopped right now', 'Spending', 'Pace', 'Safety net']) expect(screen.getByRole('region', { name })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Release incident' }));
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/limits/release') && s.method === 'POST')).toBe(true));
-    await waitFor(() => expect(screen.queryByText('Right now')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Stopped right now' })).toBeNull());
+  });
+
+  it('keeps the scope in reach while another scope is read, and never shows the last one’s budgets under it', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    vi.stubGlobal('fetch', async (url: string) => {
+      const team = String(url).includes('scope=team');
+      if (team) await held;
+      return new Response(JSON.stringify(catalogFixture(team ? { active: [], scope: { kind: 'team', id: 'eng', label: 'Engineering' } } : {})), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    function Budgets() {
+      const [search, setSearch] = useState<{ scope?: string }>({});
+      return <LimitsBody search={search} onSearch={setSearch} />;
+    }
+    show(<Budgets />);
+    await screen.findByText('Ada stopped — 300 runs in the last hour');
+    const scope = screen.getByRole('combobox', { name: 'Showing' });
+    fireEvent.click(scope);
+    fireEvent.click(await screen.findByRole('option', { name: 'Team: Engineering' }));
+    await waitFor(() => expect(scope.textContent).toContain('Team: Engineering'));
+    expect(screen.queryByRole('region', { name: 'Spending' })).toBeNull();
+    answer();
+    expect(await screen.findByRole('region', { name: 'Spending' })).toBeTruthy();
+    expect(scope.isConnected).toBe(true);
   });
 
   it('opens the 3-field drawer and warns when typing 0 instead of using the No limit toggle', async () => {
@@ -233,9 +261,9 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{}} />);
+    show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('AI runs, each agent by default')).toBeTruthy();
-    expect(screen.queryByText('Right now')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Stopped right now' })).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Change' })[0]!);
     const input = await screen.findByLabelText('Dollars per month');
@@ -305,7 +333,7 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{ scope: 'bot:ada', period: 'daily' }} />);
+    show(<LimitsBody search={{ scope: 'bot:ada', period: 'daily' }} onSearch={() => {}} />);
     // Deep link ?period=daily automatically opens the drawer on the Day window.
     expect(await screen.findByLabelText('Dollars per day')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -330,7 +358,7 @@ describe('LimitsPage', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 
-    show(<LimitsPage search={{}} />);
+    show(<LimitsBody search={{}} onSearch={() => {}} />);
     expect(await screen.findByText('Automatic task runs')).toBeTruthy();
     // Second Change button is Automatic task runs (first is AI runs default).
     fireEvent.click(screen.getAllByRole('button', { name: 'Change' })[1]!);

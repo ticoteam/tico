@@ -152,6 +152,12 @@ impl Sampler {
                 json!(memory.total.saturating_sub(memory.available)),
             );
         }
+        if let Some(psi) = memory_psi_for(memory_scope == "container") {
+            sample.insert("mem_psi".into(), json!(round1(psi.clamp(0.0, 100.0))));
+        }
+        if let Some(psi) = io_psi() {
+            sample.insert("io_psi".into(), json!(round1(psi)));
+        }
         add_swap(&mut sample, &memory, cfg!(target_os = "linux"));
         let mut disks: Vec<Value> = Vec::new();
         let mut seen = Vec::new();
@@ -505,6 +511,68 @@ fn run(argv: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_memory_psi(text: &str) -> Option<f64> {
+    parse_psi(text, "some ", "avg10=")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_psi(text: &str, kind: &str, window: &str) -> Option<f64> {
+    let line = text.lines().find(|l| l.starts_with(kind))?;
+    let val = line
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix(window))?
+        .parse::<f64>()
+        .ok()?;
+    (val.is_finite() && (0.0..=100.0).contains(&val)).then_some(val)
+}
+
+#[cfg(target_os = "linux")]
+fn memory_psi_for(container: bool) -> Option<f64> {
+    if container {
+        if let Some(psi) = std::fs::read_to_string(format!("{CGROUP}/memory.pressure"))
+            .ok()
+            .and_then(|s| parse_memory_psi(&s))
+        {
+            return Some(psi);
+        }
+    }
+    // A sandbox without systemd shows its host's pressure, or a made-up one, which says nothing of this runner's.
+    if crate::follow::kind() != "docker" && !crate::sandbox::systemd_booted() {
+        return None;
+    }
+    std::fs::read_to_string("/proc/pressure/memory")
+        .ok()
+        .and_then(|s| parse_memory_psi(&s))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn memory_psi_for(_container: bool) -> Option<f64> {
+    None
+}
+
+/// How much of the last five minutes all of this computer's work waited for its disk (PSI `full avg300`), 0..=100.
+/// The host's figure in a container too: its containers share the disk.
+pub(crate) fn io_psi() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    if crate::follow::kind() == "docker" || crate::sandbox::systemd_booted() {
+        let text = std::fs::read_to_string("/proc/pressure/io").ok()?;
+        return parse_psi(&text, "full ", "avg300=");
+    }
+    None
+}
+
+/// Linux memory pressure (`some avg10`, 0..=100) from cgroup v2 or `/proc/pressure/memory`.
+#[cfg(not(test))]
+pub fn memory_psi() -> Option<f64> {
+    let container = crate::follow::kind() == "docker"
+        && cgroup_memory().is_some_and(|(_, limit)| {
+            let host = memory().total;
+            host == 0 || limit < host
+        });
+    memory_psi_for(container)
+}
+
 /// Memory available to this runner, including a Docker memory limit. No process scan or diagnostics post.
 pub fn memory_percent() -> Option<f64> {
     let mut mem = memory();
@@ -520,10 +588,17 @@ pub fn memory_percent() -> Option<f64> {
         .then(|| 100.0 * mem.total.saturating_sub(mem.available) as f64 / mem.total as f64)
 }
 
-/// Linux start waiters share a memory reading for at most a second, independently of diagnostics.
+/// Snapshot of Linux memory utilization and PSI stall percentage for start admission.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemoryReading {
+    pub mem_pct: Option<f64>,
+    pub psi_some10: Option<f64>,
+}
+
+/// Linux start waiters share a memory + PSI reading for at most a second, independently of diagnostics.
 #[cfg(not(test))]
-pub async fn start_memory() -> Option<f64> {
-    static SAMPLE: std::sync::OnceLock<tokio::sync::Mutex<Option<(Instant, Option<f64>)>>> =
+pub async fn start_memory() -> MemoryReading {
+    static SAMPLE: std::sync::OnceLock<tokio::sync::Mutex<Option<(Instant, MemoryReading)>>> =
         std::sync::OnceLock::new();
     let mut kept = SAMPLE.get_or_init(Default::default).lock().await;
     if let Some((at, value)) = *kept {
@@ -531,10 +606,12 @@ pub async fn start_memory() -> Option<f64> {
             return value;
         }
     }
-    let value = tokio::task::spawn_blocking(memory_percent)
-        .await
-        .ok()
-        .flatten();
+    let value = tokio::task::spawn_blocking(|| MemoryReading {
+        mem_pct: memory_percent(),
+        psi_some10: memory_psi(),
+    })
+    .await
+    .unwrap_or_default();
     *kept = Some((Instant::now(), value));
     value
 }
@@ -730,6 +807,19 @@ mod tests {
             (m.total, m.available, m.swap_total, m.swap_used),
             (1024000, 409600, 102400, 40960)
         );
+        let psi = "some avg10=12.34 avg60=5.67 avg300=1.23 total=987654\nfull avg10=4.56 avg60=2.00 avg300=0.50 total=12345\n";
+        assert_eq!(parse_memory_psi(psi), Some(12.34));
+        assert_eq!(parse_psi(psi, "full ", "avg300="), Some(0.5));
+        assert_eq!(
+            parse_memory_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+            Some(0.0)
+        );
+        assert_eq!(
+            parse_memory_psi("full avg10=12.00 avg60=0.00 avg300=0.00 total=0\n"),
+            None
+        );
+        assert_eq!(parse_memory_psi("some avg10=NaN avg60=0.00\n"), None);
+        assert_eq!(parse_memory_psi("some avg10=150.0 avg60=0.00\n"), None);
     }
 
     #[test]

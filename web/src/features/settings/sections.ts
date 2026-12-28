@@ -7,16 +7,19 @@ export const SECTION_IDS = [
   'providers',
   'issue-sync',
   'modules',
-  'contacts',
+  'social',
   'account',
   'security',
   'billing',
-  'history',
-  'health',
+  'status',
   'changelog',
 ] as const;
 
 export type SectionId = (typeof SECTION_IDS)[number];
+
+export const STATUS_VIEWS = ['health', 'monitor', 'history'] as const;
+export type StatusView = (typeof STATUS_VIEWS)[number];
+export const isStatusView = (v: unknown): v is StatusView => STATUS_VIEWS.includes(v as StatusView);
 
 /** null is the thin line between groups. */
 export const NAV: readonly (readonly [SectionId, string] | null)[] = [
@@ -27,14 +30,13 @@ export const NAV: readonly (readonly [SectionId, string] | null)[] = [
   ['providers', 'Providers'],
   ['issue-sync', 'Issue sync'],
   ['modules', 'Modules'],
-  ['contacts', 'Contacts'],
+  ['social', 'Social'],
   null,
   ['account', 'Account'],
   ['security', 'Security'],
   ['billing', 'Billing'],
   null,
-  ['history', 'History'],
-  ['health', 'Health'],
+  ['status', 'Status'],
   ['changelog', 'Changelog'],
 ];
 

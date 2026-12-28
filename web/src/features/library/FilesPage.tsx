@@ -18,6 +18,7 @@ import { Row } from '@/kit/Row';
 import { SectionHead } from '@/kit/SectionHead';
 import { toast } from '@/kit/Toast';
 import { VirtualList } from '@/kit/VirtualList';
+import { dayOffset } from '@/lib';
 import { tagsQuery } from '@/features/tasks/exports';
 import { Document, faultHides, FilterRow, List, ReadFault, Section } from '@/pagekinds';
 import { SourceDialog, SourcePanel } from './SourcePanel';
@@ -60,7 +61,6 @@ export const KINDS = [
   ['other', 'Other'],
 ] as const;
 
-const DAY = 86_400_000;
 const BAD_SOURCE: Partial<Record<DocSource['status'], string>> = {
   failed: 'Failed',
   access_needed: 'Needs access',
@@ -75,10 +75,8 @@ type UnifiedRow =
 type Item = { k: 'head'; name: string; n: number | undefined } | { k: 'row'; row: UnifiedRow };
 
 function bucket(at: string, now: number): 'Today' | 'This week' | 'Earlier' {
-  const t = new Date(at).getTime();
-  if (Number.isNaN(t)) return 'Earlier';
-  const age = now - t;
-  return age < DAY ? 'Today' : age < 7 * DAY ? 'This week' : 'Earlier';
+  const off = dayOffset(new Date(at), new Date(now));
+  return off >= 0 ? 'Today' : off > -7 ? 'This week' : 'Earlier';
 }
 
 const fileHref = (search: FilesSearch, id: string, v?: number) => {
@@ -143,7 +141,7 @@ function FileOrPage({ id, search }: { id: string; search: FilesSearch }) {
   const { data: file } = useSuspenseQuery(fileQuery(id));
   if (file.library_kind === 'page') {
     return (
-      <LibraryPage key={id} id={id} basePath="/library/files" search={search} />
+      <LibraryPage key={id} id={id} search={search} />
     );
   }
   return <FilePage id={id} file={file} search={search} />;
@@ -337,10 +335,10 @@ function FilesList({ search }: { search: FilesSearch }) {
   const kindName = KINDS.find(([k]) => k === kind)?.[1];
   const hasFilters = !!(kind || tag || linked || writer || stale || archived);
   const totalRows = fileRows.length + filteredDocRows.length + sourceRows.length;
-  const primaryPending = isExternalKind ? sources.isPending : isDocKind ? docsEnabled && docs.isPending : files.isPending;
+  const primaryPending = isExternalKind ? sources.isPending : isDocKind ? docsEnabled && docs.isPending : files.isPending || (!totalRows && ((docsEnabled && docs.isPending) || (sourcesEnabled && sources.isPending)));
   const primarySuccess = isExternalKind ? sources.isSuccess : isDocKind ? docs.isSuccess : files.isSuccess;
   const primaryFault = hideFiles || hideDocs || hideSources;
-  const none = !totalRows && !hasFilters && !searching && primarySuccess;
+  const none = !totalRows && !hasFilters && !searching && primarySuccess && !primaryPending;
 
   const list = (change: {
     kind?: string;
@@ -473,7 +471,7 @@ function FilesList({ search }: { search: FilesSearch }) {
         state={searching ? 'ready' : primaryPending ? 'loading' : primaryFault ? 'fault' : totalRows || hasFilters ? 'ready' : 'empty'}
         reads={[...(hideFiles ? [files] : []), ...(hideDocs ? [docs] : []), ...(hideSources ? [sources] : [])]}
         empty={{ title: 'No files yet', action: addMenu }}
-        panel={search.panel && !hideSources ? <SourcePanel id={search.panel} onClose={() => list({ panel: undefined })} /> : undefined}
+        panel={search.panel && !hideSources ? <SourcePanel key={search.panel} id={search.panel} onClose={() => list({ panel: undefined })} /> : undefined}
         sections={
           searching ? (
             <Section name="Found" count={searchPending ? undefined : searchCount}>
@@ -485,7 +483,10 @@ function FilesList({ search }: { search: FilesSearch }) {
                       <span className="lead" title={f.library_kind}>
                         <KindGlyph kind={f.library_kind} />
                       </span>
-                      <span className="row-title">{f.title}</span>
+                      <span className="row-title">
+                        {f.title}
+                        {f.excerpt && <span className="row-excerpt">{f.excerpt}</span>}
+                      </span>
                       <span className="row-tags">
                         {f.tags
                           ?.filter((t) => t.key !== starKey)
@@ -495,7 +496,7 @@ function FilesList({ search }: { search: FilesSearch }) {
                             </span>
                           ))}
                       </span>
-                      <Face actor={f.bot} name={f.bot_name} />
+                      {f.bot || f.bot_name ? <Face actor={f.bot} name={f.bot_name} /> : <span aria-hidden="true" />}
                       {f.updated_at ? <Ago at={f.updated_at} className="row-age" /> : <span />}
                       <span />
                     </Row>
@@ -575,7 +576,9 @@ function FileStar({ file, title, starKey, starred }: { file: string; title: stri
 
 function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; starred: boolean; starKey: string | undefined }) {
   const nonStarTags = (f.tags ?? []).filter((t) => t.key !== starKey);
-  const relLinks = (f.links ?? []).filter((l) => !(f.task_id && l.target === `task:${f.task_id}`)).slice(0, 2);
+  // each once, and never what the row already shows: its task, and its maker by their face
+  const shown = new Set([`task:${f.task_id}`, `bot:${f.bot}`]);
+  const relLinks = (f.links ?? []).filter((l) => !shown.has(l.target) && shown.add(l.target)).slice(0, 2);
   return (
     <div className="star-row">
       <Row className="lrow frow has-star" title={f.title} href={href} target={`file:${f.id}`}>
@@ -585,7 +588,7 @@ function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; sta
         <span className="row-title">{f.title}</span>
         <span className="row-tags">
           {f.task_title && (
-            <span className="tag" title={f.task_title}>
+            <span className="tag is-task" title={f.task_title}>
               <Icon name="tasks" />
               <span>{f.task_title}</span>
             </span>
@@ -602,7 +605,7 @@ function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; sta
             </span>
           ))}
         </span>
-        <Face actor={f.bot} name={f.bot_name} />
+        {f.bot || f.bot_name ? <Face actor={f.bot} name={f.bot_name} /> : <span aria-hidden="true" />}
         <Ago at={f.last_activity_at} className="row-age" />
         <span />
       </Row>
@@ -630,7 +633,7 @@ function DocItemLine({ d, archived, canStar }: { d: DocRow; archived: boolean; c
           )}
           <span className="tag">Doc</span>
         </span>
-        <Face actor={d.updated_by_id || null} name={d.updated_by_name} />
+        {d.updated_by_id || d.updated_by_name ? <Face actor={d.updated_by_id || null} name={d.updated_by_name} /> : <span aria-hidden="true" />}
         <Ago at={d.updated_at} className="row-age" />
         {/* an archived row is no link, so its menu goes in the row */}
         {archived ? (
@@ -668,7 +671,7 @@ function SourceItemLine({ s, selected }: { s: DocSource; selected: boolean }) {
         <span />
       )}
       <span className="row-fig">{s.doc_count.toLocaleString('en-US')} docs</span>
-      <Face actor={s.added_by || null} />
+      {s.added_by ? <Face actor={s.added_by} /> : <span className="row-no-av" aria-hidden="true" />}
       {s.last_checked_at ? <Ago at={s.last_checked_at} className="row-age" /> : <span className="row-age" />}
     </Row>
   );
@@ -836,7 +839,11 @@ function FilePage({ id, file, search }: { id: string; file: BotFile; search: Fil
               <LabelValue label="Made by">
                 <Who actor={file.actor ?? file.bot} className="fact-who" />
               </LabelValue>
-              {file.task_title && <LabelValue label="Task">{file.task_title}</LabelValue>}
+              {file.task_id && file.task_title && (
+                <LabelValue label="Task">
+                  <Link href={`/task/${encodeURIComponent(file.task_id)}`}>{file.task_title}</Link>
+                </LabelValue>
+              )}
               <LabelValue label="Changed">{when(file.last_activity_at)}</LabelValue>
               {file.parent && (
                 <LabelValue label="Made from">

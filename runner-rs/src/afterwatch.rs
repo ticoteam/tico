@@ -90,6 +90,11 @@ pub fn keep(
     save(dir, &w.turns);
 }
 
+/// Whether commands a turn left running are still watched.
+pub fn watching() -> bool {
+    !watched().lock().unwrap().turns.is_empty()
+}
+
 /// One line for a new turn on a session whose earlier turn left commands running, so the model does not start
 /// them again. Claude itself says on resuming that they did not finish, which is wrong.
 pub fn still_running(bot: &str, session: &str) -> Option<String> {
@@ -243,7 +248,9 @@ fn report(turn: &Value, redactor: Option<&Arc<Redactor>>) -> Value {
 async fn tick(runner: &Runner) {
     let dir = runner.state.directory.clone();
     let now = epoch_s();
-    let (done, redactors) = {
+    // Polling runs `lsof` and `ps` on a Mac, and saving writes a file: on the blocking pool, not an async worker.
+    let saving = dir.clone();
+    let (done, redactors) = crate::util::off_worker(move || {
         let mut w = watched().lock().unwrap();
         let before = w.turns.clone();
         let mut done = vec![];
@@ -253,10 +260,11 @@ async fn tick(runner: &Runner) {
             }
         }
         if w.turns != before {
-            save(&dir, &w.turns);
+            save(&saving, &w.turns);
         }
         (done, w.redactors.clone())
-    };
+    })
+    .await;
     for turn in done {
         let aid = text_of(&turn["aid"]);
         let body = report(&turn, redactors.get(&aid));

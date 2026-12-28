@@ -8,7 +8,7 @@ import time
 import httpx
 import pytest
 
-from backend import egress
+from backend import egress, outbound_tls
 from backend import hubdb as H
 from backend import webhook_delivery as D
 from backend import webhooks as W
@@ -210,6 +210,7 @@ def test_the_guard_refuses_private_addresses_proxies_and_follows_no_redirect(mon
     answer = egress.post("https://hooks.acme.example/x", b"{}", {}, transport=transport)
     assert answer.status == 307
     assert seen["trust_env"] is False and seen["follow_redirects"] is False and seen["timeout"] == 30.0
+    assert seen["verify"] is outbound_tls.context(trust_env=False)
     for url in ("https://user@hooks.acme.example/", "http://hooks.acme.example/", "https://hooks.acme.example:bad/"):
         with pytest.raises(egress.Blocked):
             egress.check(url)
@@ -287,14 +288,9 @@ def test_task_changes_are_published_with_their_own_names_and_a_retried_write_sen
     assert (first, second) == (1, 0)
 
 
-def _the_strategy_bot_and_a_bot_without_the_send_switch_are_refused(api, net):
+def _a_bot_without_the_send_switch_is_refused(api, net):
     made = make(api)
-    assert (
-        publish(api, "custom.x", "s", {}, "bot:strategy-owner") == 0
-    )  # the broad path never raises, and sends nothing
     with api.app.state.store.transaction() as c:
-        with pytest.raises(W.Refused, match="Strategy Owner"):
-            W.publish(c, "custom.x", "s", {}, "bot:strategy-owner", only=made["id"])
         with pytest.raises(W.Refused, match="switch is off"):
             W.publish(c, "custom.x", "s", {}, "bot:ops", only=made["id"])
         with pytest.raises(W.Refused, match="does not exist"):
@@ -443,12 +439,18 @@ def test_a_copy_for_rehearsal_sends_nothing_and_says_so(api, net):
     post(api, f"webhooks/{made['id']}/sends/{row['id']}/retry", {}, expected=409)
 
 
-def test_an_event_reaches_at_most_twenty_endpoints_and_health_says_how_many_were_skipped(api, net):
-    for n in range(22):
-        make(api, events=["custom.*"])
-    assert publish(api, "custom.big", "s1", {"n": 1}, "human:ana") == 20
+def test_an_event_reaches_100_endpoints_and_warns_when_more_are_eligible(api, net, caplog):
+    for token, count in (("ana-test", 50), ("ben-test", 50), ("priya-test", 2)):
+        for _ in range(count):
+            make(api, events=["custom.*"], token=token)
+    assert publish(api, "custom.big", "s1", {"n": 1}, "human:ana", revision=1) == 100
+    assert publish(api, "custom.big", "s1", {"n": 1}, "human:ana", revision=1) == 0
+    warning = "Webhook event custom.big:s1:1 (custom.big) skipped 2 endpoints after reaching its cap of 100"
+    assert caplog.messages.count(warning) == 1
     with api.app.state.store.read() as c:
         assert c.execute("SELECT skipped FROM webhook_events").fetchone()[0] == 2
+        plan = " ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + W.SKIPPED_SQL, (H.now(),)))
+        assert "webhook_events_skipped" in plan  # Health never reads the day's events to count these
     summary = [c for c in get(api, "health")["checks"] if c["id"] == "webhooks"]
     assert summary and "skipped" in summary[0]["summary"]
 
@@ -651,7 +653,64 @@ def test_endpoint_addresses_plain_http_and_refused_senders_story(api, net, subte
         _an_address_the_guard_refuses_or_that_is_not_public_by_its_spelling_cannot_be_saved_or_set,
         _a_public_ip_literal_and_a_name_that_only_looks_local_can_be_saved,
         _plain_http_is_for_localhost_and_the_owner_switch_alone,
-        _the_strategy_bot_and_a_bot_without_the_send_switch_are_refused,
+        _a_bot_without_the_send_switch_is_refused,
     ):
         with subtests.test(check.__name__):
             check(api, net)
+
+
+def test_webhook_delivery_prune_batches_across_short_transactions(api, net, monkeypatch):
+    store = api.app.state.store
+    live = make(api)
+    gone = make(api)
+    now = H.now()
+    old = H.shift(now, days=-(D.KEEP_DAYS + 2))
+    with store.transaction() as c:
+        c.execute("UPDATE webhooks SET deleted_at=? WHERE id=?", (old, gone["id"]))
+        for i in range(7):
+            c.execute(
+                "INSERT INTO webhook_events(id, type, subject, payload, actor, created_at) VALUES(?,?,?,?,?,?)",
+                (f"ev-old-{i}", "custom.x", "s", "{}", "human:ana", old),
+            )
+            c.execute(
+                "INSERT INTO webhook_sends(id, event_id, webhook_id, type, body, state, next_attempt_at, created_at) "
+                "VALUES(?,?,?,?,?,'delivered',?,?)",
+                (f"send-old-{i}", f"ev-old-{i}", gone["id"], "custom.x", "{}", old, old),
+            )
+            c.execute(
+                "INSERT INTO webhook_attempts(send_id, webhook_id, n, created_at, timestamp_sent) VALUES(?,?,1,?,1)",
+                (f"send-old-{i}", gone["id"], old),
+            )
+        # Keep one fresh event and send on the live webhook, plus excess attempts on it to verify KEEP_ATTEMPTS cap.
+        c.execute(
+            "INSERT INTO webhook_events(id, type, subject, payload, actor, created_at) VALUES(?,?,?,?,?,?)",
+            ("ev-fresh", "custom.x", "s", "{}", "human:ana", now),
+        )
+        c.execute(
+            "INSERT INTO webhook_sends(id, event_id, webhook_id, type, body, state, next_attempt_at, created_at) "
+            "VALUES(?,?,?,?,?,'delivered',?,?)",
+            ("send-fresh", "ev-fresh", live["id"], "custom.x", "{}", now, now),
+        )
+        for n in range(1, 6):
+            c.execute(
+                "INSERT INTO webhook_attempts(send_id, webhook_id, n, created_at, timestamp_sent) VALUES(?,?,?,?,1)",
+                ("send-fresh", live["id"], n, H.shift(now, seconds=n)),
+            )
+    monkeypatch.setattr(D, "KEEP_ATTEMPTS", 2)
+    real_tx = store.transaction
+    tx_count = 0
+
+    def counting_tx(*a, **kw):
+        nonlocal tx_count
+        tx_count += 1
+        return real_tx(*a, **kw)
+
+    monkeypatch.setattr(store, "transaction", counting_tx)
+    D.prune(store, now, batch=3)
+    assert tx_count >= 9  # multiple short batches across events, sends, orphan/excess attempts, and deleted webhooks
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT id FROM webhook_events")] == ["ev-fresh"]
+        assert [r[0] for r in c.execute("SELECT id FROM webhook_sends")] == ["send-fresh"]
+        assert c.execute("SELECT count(*) FROM webhook_attempts WHERE webhook_id=?", (live["id"],)).fetchone()[0] == 2
+        assert c.execute("SELECT 1 FROM webhooks WHERE id=?", (gone["id"],)).fetchone() is None
+        assert c.execute("SELECT 1 FROM webhooks WHERE id=?", (live["id"],)).fetchone() is not None

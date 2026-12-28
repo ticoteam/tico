@@ -18,40 +18,13 @@ def filed_earlier():
         G.NO_LONGER_PROPOSED.update(saved)
 
 
-def propose(api, kind, payload, goal_id=None, kpi_id=None, token="ana-test", expected=200):
+def propose(api, kind, payload, goal_id=None, token="ana-test", expected=200):
     with filed_earlier():
         out = post(
             api,
             "proposals",
-            {"kind": kind, "goal_id": goal_id, "kpi_id": kpi_id, "payload": payload, "reason": "No check-in yet"},
+            {"kind": kind, "goal_id": goal_id, "payload": payload, "reason": "No check-in yet"},
             token=token,
             expected=expected,
         )
     return out["proposal"] if expected == 200 else out
-
-
-# A member may not read the inbox bot (the base fixture: it is Ana's alone), so nothing of its goals or measures reaches
-# her through a suggestion: not its name, what it counts, its source, its unit, nor the target it has now.
-SECRETS = ("NDAs waiting", "Unsigned NDAs in the mail", "Mailbox count", "Close all NDAs")
-
-
-def inbox_measure(api):
-    hidden = post(api, "goals", {"title": "Close all NDAs by Q4", "owner": "bot:inbox", "top": True})["goal"]
-    kpi = post(
-        api,
-        "kpis",
-        {
-            "name": "NDAs waiting",
-            "unit": "docs",
-            "direction": "down",
-            "cadence": "daily",
-            "definition": "Unsigned NDAs in the mail",
-            "source_note": "Mailbox count",
-            "goal_id": hidden["id"],
-        },
-    )["kpi"]
-    return hidden, kpi
-
-
-def leaks(response):
-    return [s for s in SECRETS if s in str(response)]

@@ -370,7 +370,7 @@ def perform(db, call, max_rows, timeout):
             return rows_of(cursor, max_rows)
         if op == "aggregate":
             pipeline = list(call["pipeline"]) + [{"$limit": max_rows + 1}]  # the cap is applied on the server
-            return rows_of(coll.aggregate(pipeline, maxTimeMS=ms, allowDiskUse=False), max_rows)
+            return rows_of(coll.aggregate(pipeline, maxTimeMS=ms, allowDiskUse=True), max_rows)
         if op == "count":
             return [{"count": coll.count_documents(call.get("filter") or {}, maxTimeMS=ms)}], False
         if op == "distinct":

@@ -7,13 +7,12 @@ template holds is in [Bot templates](starter-bots.md). Agent Ops and the Librari
 
 Start from what your team does, not from what a bot could do.
 
-1. **Say what you are building.** The website and one line. Setup drafts your [strategy](strategy.md) from them in the
-   background; confirm it on the Strategy page when you are ready.
-2. **Start with the built-ins.** Setup makes the Assistant, Agent Ops, the Librarian and the Strategy Owner, and Tico
-   carries on in its chat: what winning looks like, the strategy and the chart.
+1. **Say what you are building.** The website and one line.
+2. **Start with the built-ins.** Setup makes the Assistant, Agent Ops, the Librarian and the General Manager, and Tico
+   carries on in its chat: what winning looks like, the goals and the chart.
 3. **Add a bot for a job you do every week.** **Team → + → New agent**: a name, the role in one line, then its
    instructions on its page ([Creating bots](creating-bots.md)). To sort your personal email and draft replies, connect
-   Google in **Library > Tools > Email** and tell your Assistant **"Sort my email"** (it proposes an inbox automation on a
+   Google in **Library > Apps > More > Email settings** and tell your Assistant **"Sort my email"** (it proposes an inbox automation on a
    Confirm card with instant filter rules and scheduled sweeps; shared inboxes such as `support@` use the **Team inbox**
    template owned by a team bot).
 4. **Connect tools when a bot asks.** Finish setup does not ask which tools you use and no bot is held back for a missing
@@ -47,7 +46,7 @@ If a bot gets it wrong twice, change its instructions, not your message: ask Age
 
 ## Sending and access
 
-Sending is set in Tico: a person who manages the bot picks **On their own**, **Ask first** or **Never** (Settings → Bots →
+Sending is set in Tico: a person who manages the bot picks **On their own**, **Ask first** or **Never** (Settings → Agents →
 <bot> → Email sending, or the company or inbox sending policy). Every send goes through Tico's send queue with an undo
 window. Under Ask first a person OKs each one in Tico, from its preview; under On their own the bot sends within the
 requested

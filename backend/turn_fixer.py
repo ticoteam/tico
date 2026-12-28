@@ -174,7 +174,8 @@ def finding(c, settings, value):
     running = []
     for row in c.execute(
         "SELECT a.id,a.bot_id,a.runner_id,a.started_at,d.heartbeat_at,d.last_event_at FROM attempts a "
-        "LEFT JOIN attempt_diagnostics d ON d.attempt_id=a.id WHERE a.state='running'"
+        "LEFT JOIN attempt_diagnostics d ON d.attempt_id=a.id "
+        "WHERE a.state='running' AND a.state IN ('leased','running')"
     ):
         progress = max(x for x in (row['last_event_at'], row['heartbeat_at'], row['started_at'], '') if x is not None)
         running.append({'turn': row['id'], 'bot': row['bot_id'], 'last_progress': progress or None})
@@ -298,7 +299,7 @@ def tend(c, settings, owner_id='', freed=0, draft=None):
                         f"Company turns incident {incident['id'][:8]}: what the turn fixer could not fix",
                         f"The company has been at or over its warning level since {incident['opened_at']} and the turn "
                         f"fixer freed every start it could prove dead.\n\n{found['text']}\n\nFind and fix what keeps "
-                        "turns busy; Settings > Health shows the finding as it changes.",
+                        "turns busy; Settings > Status > Health shows the finding as it changes.",
                         H.bot_actor(helper),
                         labels=["incident"],
                     )

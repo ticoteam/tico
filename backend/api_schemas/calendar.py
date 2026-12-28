@@ -63,6 +63,7 @@ SCHEMAS.update(
                 "work_ends": "n",
                 "work_days": "n",
                 "can_write": "b",
+                "can_set_hours": "b",
             }
         ),
         "CalendarEvents": obj(

@@ -12,7 +12,7 @@ FLOOR = FIXTURES / "schema_floor.sql"
 
 
 def boot(path, **kw):
-    Store(Settings(db_path=path, registry_dir=FIXTURES / "registry")).initialize(seed_market=False, **kw)
+    Store(Settings(db_path=path, registry_dir=FIXTURES / "registry")).initialize(**kw)
 
 
 def fresh(tmp_path):

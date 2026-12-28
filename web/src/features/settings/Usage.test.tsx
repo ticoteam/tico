@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { run } from '@/actions/run';
@@ -59,7 +59,7 @@ async function pick(box: HTMLElement, name: RegExp) {
 }
 
 const NO_USAGE_CHOICES = { departments: [], dimensions: {}, labels: {} };
-const FIG = { share: 0, runs: 0, input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, output_tokens: 0, est_cost_usd: 0, subscription_equiv_usd: 0, low_estimate_runs: 0, unpriced_runs: 0 };
+const FIG = { share: 0, runs: 0, input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, output_tokens: 0, est_cost_usd: 0, subscription_equiv_usd: 0, low_estimate_runs: 0, unpriced_runs: 0, empty_runs: 0, empty_usd: 0, cold_runs: 0, cold_usd: 0, cold_cache_write_tokens: 0 };
 const NONE = { daily_usd: null, hourly_usd: null, per_30m_usd: null, weekly_usd: null };
 const SPENT = { '30m': 0, hour: 0, day: 0, week: 0, month: 0 };
 const LIM = {
@@ -119,14 +119,15 @@ afterEach(() => vi.unstubAllGlobals());
 describe('Usage', () => {
   it('an agent row opens that agent in the address @s1066 @s1086', async () => {
     serve(() => ({ status: 200, body: { from: '', to: '', totals: FIG, rows: [] } }));
-    const one = { ...FIG, bot: '0190-builder', name: 'Builder', runs: 4, est_cost_usd: 2.5 };
-    queryClient.setQueryData(agentsQuery.queryKey, [{ id: '0190-builder', slug: 'builder', display_name: 'Builder', resolved_model_label: 'Example model' }]);
+    const one = { ...FIG, bot: '0190-builder', name: 'Builder', model: 'Example model', runs: 4, est_cost_usd: 2.5 };
     queryClient.setQueryData(usageQuery('7d', 'bot').queryKey, { from: '2026-11-13', to: '2026-11-19', choices: NO_USAGE_CHOICES, totals: one, rows: [one] });
     queryClient.setQueryData(usageQuery('7d', 'day').queryKey, { from: '2026-11-13', to: '2026-11-19', choices: NO_USAGE_CHOICES, totals: one, rows: [] });
     show(<UsagePage search={{}} />, '/company/usage');
     const row = await screen.findByTitle('Builder');
     expect(row.getAttribute('href')).toBe('/company/usage?open=0190-builder');
+    // The model comes on the row: the whole roster is not read for it.
     expect(within(row).getByText('Example model')).toBeTruthy();
+    expect(read).not.toContain('/api/employees');
     expect(screen.getByRole('heading', { level: 1, name: 'Usage' })).toBeTruthy();
   });
 });
@@ -146,6 +147,32 @@ describe('Usage › an agent, opened', () => {
     expect(await screen.findByRole('img', { name: 'Tokens by kind' })).toBeTruthy();
     expect(screen.getByText('90%').parentElement?.textContent).toBe('90% from cache');
     expect(screen.getByTitle('Plan the launch')).toBeTruthy();
+    // No empty and no cold runs: both counts still read, as zeros.
+    expect(screen.getByText('changed nothing', { exact: false }).textContent).toBe('0 changed nothing');
+    expect(screen.getByText('cold starts', { exact: false }).textContent).toBe('0 cold starts');
+  });
+
+  it('says how many runs changed nothing and how many were cold starts, and what each cost', async () => {
+    serve(() => ok({ from: '', to: '', totals: FIG, rows: [] }));
+    const one = {
+      ...FIG,
+      bot: 'builder',
+      name: 'Builder',
+      runs: 3,
+      est_cost_usd: 5,
+      empty_runs: 1,
+      empty_usd: 2,
+      cold_runs: 1,
+      cold_usd: 1.5,
+      cold_cache_write_tokens: 6_300_000,
+    };
+    queryClient.setQueryData(usageQuery('7d', 'bot').queryKey, { from: '2026-11-13', to: '2026-11-19', choices: NO_USAGE_CHOICES, totals: one, rows: [one] });
+    queryClient.setQueryData(usageQuery('7d', 'day').queryKey, { from: '2026-11-13', to: '2026-11-19', choices: NO_USAGE_CHOICES, totals: one, rows: [] });
+    queryClient.setQueryData(agentUsageQuery('7d', 'builder').queryKey, { totals: one, tasks: [], models: [] });
+    show(<UsagePage search={{ open: 'builder' }} />, '/company/usage?open=builder');
+    expect(await screen.findByRole('img', { name: 'Tokens by kind' })).toBeTruthy();
+    expect(screen.getByText('changed nothing', { exact: false }).textContent).toBe('1 changed nothing · $2.00');
+    expect(screen.getByText('cold start', { exact: false }).textContent).toBe('1 cold start · $1.50 (6.3M tokens re-written)');
   });
 });
 
@@ -155,7 +182,7 @@ describe('Usage › Spend: a filter', () => {
     show(<UsagePage search={{}} />, '/company/usage');
     fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
     expect(screen.queryByRole('combobox', { name: 'Harness' })).toBeNull();
-    await pick(await screen.findByRole('combobox', { name: 'Model' }), /^haiku$/);
+    await pick(await screen.findByRole('combobox', { name: 'Model' }), /^Claude Haiku$/);
     await waitFor(() => expect(read.some((u) => u.includes('model=haiku') && u.includes('group=bot'))).toBe(true));
     expect(read.filter((u) => u.includes('group=bot') && !u.includes('model=')).length).toBe(1);
     expect(await screen.findByRole('button', { name: 'Filter, 1 on', hidden: true })).toBeTruthy();
@@ -164,6 +191,74 @@ describe('Usage › Spend: a filter', () => {
 });
 
 describe('Loading Usage', () => {
+  it('another grouping keeps the page and its controls up while it is read', async () => {
+    let release!: () => void;
+    const model = new Promise<void>((resolve) => { release = resolve; });
+    serve(async (url) => {
+      if (url.includes('group=model')) await model;
+      return ok({ from: '', to: '', totals: { ...FIG, runs: 7 }, rows: [] });
+    });
+    function Page() {
+      const [by, setBy] = useState<'model' | undefined>();
+      return (
+        <>
+          <button onClick={() => setBy('model')}>Regroup</button>
+          <UsagePage search={{ by }} />
+        </>
+      );
+    }
+    show(<Page />, '/company/usage');
+    const range = await screen.findByText('30 days');
+    fireEvent.click(screen.getByRole('button', { name: 'Regroup' }));
+    await waitFor(() => expect(read.some((u) => u.includes('group=model'))).toBe(true));
+    expect(range.isConnected).toBe(true);
+    expect(screen.queryByText('No runs in this range')).toBeNull();
+    release();
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    expect(range.isConnected).toBe(true);
+  });
+
+  it('a range with no runs says so once, with no empty chart over it', async () => {
+    let runs = 0;
+    serve(async () => ok({ from: '', to: '', totals: { ...FIG, runs }, rows: [] }));
+    const chart = () => screen.queryByRole('heading', { name: 'By day' });
+    show(<UsagePage search={{}} />, '/company/usage');
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    expect(chart()).toBeNull();
+    cleanup();
+    runs = 3;
+    show(<UsagePage search={{ range: '30d' }} />, '/company/usage');
+    await waitFor(() => expect(chart()).toBeTruthy());
+  });
+
+  it('another range never says it had no runs before its answer is in, and marks the last one', async () => {
+    let release!: () => void;
+    const month = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    serve(async () => {
+      if (held) await month;
+      return ok({ from: '', to: '', totals: FIG, rows: [] });
+    });
+    function Page() {
+      const [range, setRange] = useState<'today' | '30d'>('today');
+      return (
+        <>
+          <button onClick={() => setRange('30d')}>Longer</button>
+          <UsagePage search={{ range }} />
+        </>
+      );
+    }
+    show(<Page />, '/company/usage');
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    held = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Longer' }));
+    await waitFor(() => expect(document.querySelector('.usage-page.is-reading')).toBeTruthy());
+    expect(screen.queryByText('No runs in this range')).toBeNull();
+    release();
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    expect(document.querySelector('.usage-page.is-reading')).toBeNull();
+  });
+
   it('starts the chart and the selected model grouping together', async () => {
     let releaseDay!: () => void;
     const day = new Promise<void>((resolve) => { releaseDay = resolve; });

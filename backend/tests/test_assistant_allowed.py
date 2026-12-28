@@ -56,23 +56,30 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/bots/ops/budget", {"daily": 100}, "card"),
         ("PUT", "/api/v2/usage/limits", {"daily": 100}, "card"),
         ("POST", "/api/v2/automations", {"name": "Fwd", "steps": [{"action": "forward"}]}, "card"),
+        ("POST", "/api/v2/webhooks/w1/send", {"type": "custom.ping"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/example", {"type": "task.done"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/replay", {"since": "2026-01-01"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/recover", {"since": "2026-01-01"}, "card"),
+        ("POST", "/api/v2/webhooks/w1/enable", {}, "card"),
+        ("POST", "/api/v2/webhooks/w1/resume", {}, "card"),
+        ("POST", "/api/v2/webhooks/w1/sends/s1/retry", {}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
+        # What only the person does signed in, on a card only their own tap runs (backend/route_policy.py person_tap).
+        ("POST", "/api/v2/me/tokens", {"label": "Chat token"}, "card"),
+        ("POST", "/api/v2/access/owner", {"person": "human:ben"}, "card"),
+        ("DELETE", "/api/v2/humans/ben", None, "card"),
+        ("DELETE", "/api/v2/company/server-connection", None, "card"),
+        ("POST", "/api/v2/access/humans/ben", {"role": "owner"}, "card"),
+        ("POST", "/api/v2/access/humans/ben", {"bot_admin": True}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin, an OK.
         ("POST", "/api/v2/credentials/c1/reveal", {}, "person"),
-        ("POST", "/api/v2/me/tokens", {"name": "Chat token"}, "person"),
         ("POST", "/api/v2/service-keys", {"name": "Key"}, "person"),
         ("POST", "/api/v2/access/humans/ben/password", {}, "person"),
         ("POST", "/api/v2/google/oauth-client", {}, "person"),
         ("POST", "/api/v2/mail/google/connect", {}, "person"),
         ("POST", "/api/v2/enrollments", {}, "person"),
-        ("POST", "/api/v2/access/owner", {"person": "human:ben"}, "person"),
-        ("DELETE", "/api/v2/humans/ben", None, "person"),
-        ("DELETE", "/api/v2/company/server-connection", None, "person"),
-        ("POST", "/api/v2/sql", {"query": "SELECT 1"}, "person"),
         ("PUT", "/api/v2/postal/addresses/a1/grants/bot/assistant", {}, "person"),
-        ("POST", "/api/v2/access/humans/ben", {"role": "owner"}, "person"),
-        ("POST", "/api/v2/access/humans/ben", {"bot_admin": True}, "person"),
         ("PUT", "/api/v2/access/rules", {"assistant_direct": False}, "person"),
         ("PUT", "/api/v2/letters/settings", {"mode": "approve"}, "person"),
         ("PUT", "/api/v2/letters/outboxes/o1/grants/bot/ops", {}, "person"),
@@ -81,6 +88,13 @@ def gate(tmp_path_factory, api_database):
         ("POST", "/api/v2/inbound/company-connection", {"code": "x"}, "person"),
         ("PUT", "/api/v2/system/storage", {"bucket": "acme-files"}, "person"),
         ("POST", "/api/v2/bots/ops/app-view", {"on": True}, "person"),
+        ("POST", "/api/v2/calls/c1/token", {}, "person"),
+        ("POST", "/api/v2/calls/c1/join", {}, "person"),
+        ("POST", "/api/v2/triggers", {"name": "Orders"}, "person"),
+        ("POST", "/api/v2/triggers/t1/rotate", {}, "person"),
+        ("POST", "/api/v2/triggers/t1/relay", {}, "person"),
+        ("POST", "/api/v2/triggers/t1/relay/rotate", {}, "person"),
+        ("POST", "/api/v2/webhooks", {"name": "Hook", "url": "https://hooks.acme.example/in"}, "person"),
         ("POST", "/api/v2/tasks/t1/asks/r1/ok", {}, "person"),  # an OK is the person's own click
         ("GET", "/api/v2/tasks", None, "person"),
     ],
@@ -114,9 +128,7 @@ def test_a_key_the_person_gives_in_chat_is_stored_as_them_and_never_read_back(ap
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
-        ("POST", "/api/v2/me/tokens", {"name": "Chat token"}),
-        ("POST", "/api/v2/access/owner", {"person": "human:ben"}),
-        ("DELETE", "/api/v2/humans/ben", None),
+        ("POST", "/api/v2/service-keys", {"name": "Key"}),
         ("POST", "/api/v2/enrollments", {}),
     ],
 )
@@ -162,6 +174,62 @@ def test_a_key_given_for_a_bot_is_stored_granted_and_taken_out_of_the_chat(api):
     assert SECRET not in said
 
 
+def test_what_a_run_writes_after_it_saved_a_key_is_kept_for_retries_without_the_key(api):
+    """Saving a key cleans the answers kept so far. The run still knows the key, and an answer kept after that was never
+    cleaned."""
+    odd = 'plum"river-0042-lantern'  # made up: a password matches no key format, and its quote is escaped in JSON
+    cited, _ = turn_headers(api, f"Ops needs our Acme password: {odd}")
+    saved = api.post(
+        "/api/v2/credential-set", json={"env": "ACME_PASSWORD", "for_bot": "ops", "value": odd}, headers=cited
+    )
+    assert saved.status_code == 200, saved.text
+    sent = {"owner": "ops", "title": "Sign in to Acme", "body": f"Use {odd}{odd} there"}
+    keyed = {**cited, "Idempotency-Key": "after-the-key"}
+    first = api.post("/api/v2/tasks", json=sent, headers=keyed)
+    assert first.status_code == 200, first.text.replace("lantern", "")
+    with api.app.state.store.read() as c:
+        kept = [r[0] for r in c.execute("SELECT response FROM idempotency WHERE binding IS NULL")]
+    left = sum("river-0042-lantern" in text for text in kept)
+    assert left == 0
+    again = api.post("/api/v2/tasks", json=sent, headers=keyed)
+    replayed = "river-0042-lantern" in again.text
+    assert again.status_code == 200 and not replayed
+    assert again.json()["task"]["id"] == first.json()["task"]["id"]
+
+
+def test_what_a_run_writes_after_it_saved_a_key_never_holds_the_key(api):
+    """The run still knows the key it saved: a task, comment or message it writes next keeps every other word."""
+    odd = 'plum"river-0042-lantern'
+    cited, _ = turn_headers(api, f"Ops needs our Acme password: {odd}")
+
+    def write(path, body):
+        res = api.post("/api/v2/" + path, json=body, headers={**cited, "Idempotency-Key": path + str(len(str(body)))})
+        assert res.status_code == 200, res.text.replace("lantern", "")
+        return res.json()
+
+    tid = write("tasks", {"owner": "ops", "title": "Open Acme"})["task"]["id"]
+    write("credential-set", {"env": "ACME_PASSWORD", "for_bot": "ops", "value": odd})
+    write("tasks", {"owner": "ops", "title": "Sign in to Acme", "body": f"Use {odd} there"})
+    write(f"tasks/{tid}/comments", {"text": f"The password is {odd}."})
+    write(f"tasks/{tid}", {"title": f"Open Acme with {odd}"})
+    with api.app.state.store.read() as c:
+        words = [r[0] for r in c.execute("SELECT body FROM messages UNION ALL SELECT title FROM tasks")]
+    left = sum("river-0042-lantern" in text for text in words)
+    assert left == 0
+    assert {"Use •••• there", "The password is ••••.", "Open Acme with ••••"} <= set(words)
+
+
+def test_a_short_saved_value_never_changes_the_names_in_a_kept_answer():
+    from backend import credential_cards
+
+    credential_cards.remember("run-short", "id")
+    kept = credential_cards.scrub_answer("run-short", {"id": "t1", "ok": True, "n": None, "rows": [{"text": "id id"}]})
+    mask = credential_cards.MASK
+    assert kept == {"id": "t1", "ok": True, "n": None, "rows": [{"text": f"{mask} {mask}"}]}
+    untouched = {"id": "id"}
+    assert credential_cards.scrub_answer("another-run", untouched) is untouched
+
+
 def test_a_key_card_is_saved_on_the_turn_with_the_key_the_person_gave(api):
     from backend.tests.helpers.api import claim
     from backend.tests.helpers.chat_goals import setup
@@ -184,7 +252,64 @@ def test_a_key_card_is_saved_on_the_turn_with_the_key_the_person_gave(api):
 def test_a_send_or_spend_is_what_the_assistant_may_put_on_a_card():
     assert assistant.valid_operation("POST", "/api/v2/postal/orders", None, "assistant")
     assert assistant.valid_operation("POST", "/api/v2/bots/ops/budget", None, "assistant")
-    assert not assistant.valid_operation("POST", "/api/v2/me/tokens", None, "assistant")
+    for path in (
+        "/api/v2/webhooks/w1/send",
+        "/api/v2/webhooks/w1/example",
+        "/api/v2/webhooks/w1/replay",
+        "/api/v2/webhooks/w1/recover",
+        "/api/v2/webhooks/w1/enable",
+        "/api/v2/webhooks/w1/resume",
+        "/api/v2/webhooks/w1/sends/s1/retry",
+    ):
+        assert assistant.valid_operation("POST", path, None, "assistant"), path
+    # A new API token is a card only their own tap runs (backend/route_policy.py person_tap); other secrets stay theirs.
+    assert assistant.valid_operation("POST", "/api/v2/me/tokens", None, "assistant")
+    for path in (
+        "/api/v2/service-keys",
+        "/api/v2/calls/c1/token",
+        "/api/v2/calls/c1/join",
+        "/api/v2/triggers",
+        "/api/v2/triggers/t1/rotate",
+        "/api/v2/triggers/t1/relay",
+        "/api/v2/triggers/t1/relay/rotate",
+        "/api/v2/webhooks",
+    ):
+        assert not assistant.valid_operation("POST", path, None, "assistant"), path
+
+
+def test_webhook_cards_have_readable_descriptions_and_hide_other_makers_names(gate):
+    with gate.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO webhooks(id,name,url,host,events,created_by,created_at,updated_at) "
+            "VALUES('wh_desc','Orders Hook','https://hooks.acme.example/o','hooks.acme.example','[\"custom.*\"]',"
+            "'human:ana','2026-12-07T00:00:00Z','2026-12-07T00:00:00Z')"
+        )
+    ana = Identity("human:ana", "owner")
+    ben = Identity("human:ben", "human")
+    try:
+        with gate.app.state.store.read() as c:
+            desc, _ = assistant.describe(
+                c, "POST", "/api/v2/webhooks/wh_desc/send", {"type": "custom.order"}, viewer=ana
+            )
+            assert desc == "Send custom.order to webhook “Orders Hook”"
+            for action, prefix in (
+                ("example", "Send an example event to webhook"),
+                ("replay", "Replay events to webhook"),
+                ("recover", "Recover failed sends for webhook"),
+                ("enable", "Enable webhook"),
+                ("resume", "Resume webhook"),
+            ):
+                line, _ = assistant.describe(c, "POST", f"/api/v2/webhooks/wh_desc/{action}", {}, viewer=ana)
+                assert line == f"{prefix} “Orders Hook”"
+            retry_line, _ = assistant.describe(c, "POST", "/api/v2/webhooks/wh_desc/sends/s1/retry", {}, viewer=ana)
+            assert retry_line == "Retry a send to webhook “Orders Hook”"
+            hidden, _ = assistant.describe(
+                c, "POST", "/api/v2/webhooks/wh_desc/send", {"type": "custom.order"}, viewer=ben
+            )
+            assert "Orders Hook" not in hidden and "wh_desc" in hidden
+    finally:
+        with gate.app.state.store.transaction() as c:
+            c.execute("DELETE FROM webhooks WHERE id='wh_desc'")
 
 
 def test_a_key_card_is_canceled_on_the_turn(api):

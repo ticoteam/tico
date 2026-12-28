@@ -23,7 +23,7 @@ from backend.auth import Auth, Identity
 from backend.config import Settings
 from backend.store import Problem, Store, encode
 from backend import bot_settings as BS
-from backend.tests.helpers.slack_threads import APP, BOT_USER, Clock, FakeJudge, FakeSlack, MARKETING, TEAM
+from backend.tests.helpers.slack_threads import APP, BOT_USER, Clock, FakeJudge, FakeSlack, MARKETING, PRIVATE, TEAM
 
 COMPANY, MEMBERS = "T-company", "T-members"
 WHO = Identity("human:ana", "human", email="ana@acme.example")
@@ -248,7 +248,7 @@ def test_a_channel_links_only_when_its_audience_and_every_member_allow_it(world)
         ("#marketing", MEMBERS, "company thread"),  # a public channel needs a company thread
         ("#secret", COMPANY, "members thread"),  # a private channel needs a members thread
         ("#partners", COMPANY, "Slack Connect"),  # a shared channel is refused
-        ("#lounge", COMPANY, "don't map"),  # a member who is not admitted does not map to a roster person
+        ("#lounge", COMPANY, "guest"),  # a guest cannot be in a linked channel
         ("#ghost", COMPANY, "No channel named"),
     ]:
         link_id = request(world, ref, thread=thread)
@@ -273,9 +273,9 @@ def test_a_link_that_stops_fitting_is_suspended_with_one_needs_you_item_and_a_se
             lambda: world.slack.channels[MARKETING].__setitem__("is_ext_shared", True),
             lambda: world.slack.channels[MARKETING].pop("is_ext_shared"),
         ),
-        "unmapped member": (
-            lambda: world.slack.members[MARKETING].append("U3"),
-            lambda: world.slack.members[MARKETING].remove("U3"),
+        "guest member": (
+            lambda: world.slack.members[MARKETING].append("U5"),
+            lambda: world.slack.members[MARKETING].remove("U5"),
         ),
         "thread narrows": (lambda: set_audience(world, "members"), lambda: set_audience(world, "company")),
     }
@@ -383,6 +383,16 @@ def test_a_tico_message_goes_out_as_the_app_with_the_person_named(world):
     assert one(world, "SELECT state FROM message_deliveries WHERE message_id=?", message_id)["state"] == "delivered"
 
 
+def test_a_tico_message_reads_as_slack_writes_it_and_a_long_one_says_it_was_cut(world):
+    activate_marketing(world)
+    send_as_ana(world, "**Ship it**\n- today & tomorrow")
+    send_as_ana(world, "&" * (G.POST_CHARS + 50))
+    world.bridge.outbound()
+    first, long = [p["text"] for p in world.slack.posts]
+    assert first == "*Ana Rivera* · via Tico\n*Ship it*\n• today &amp; tomorrow"
+    assert long.endswith("&amp;&amp; …") and long.count("&amp;") == G.POST_CHARS
+
+
 def test_a_revision_goes_out_as_an_update_and_a_delete_as_a_delete(world):
     activate_marketing(world)
     message_id = send_as_ana(world, "Ship it")
@@ -445,14 +455,14 @@ def test_an_uncertain_post_is_sent_again_only_when_slack_history_shows_it_never_
 # ----------------------------------------------------------------------------- inbound: duplicates, queue, cache, rules
 def test_messages_that_arrive_while_suspended_are_posted_on_resume_in_order(world):
     link_id = activate_marketing(world, members=("U1",))
-    world.slack.members[MARKETING].append("U3")  # an unmapped member: the link suspends
+    world.slack.members[MARKETING].append("U5")  # a guest: the link suspends
     world.clock.advance(ST.CHECK_SECONDS + 1)
     world.bridge.check_links()
     assert link_row(world, link_id)["state"] == "suspended"
     assert world.bridge.receive(chan_event(ts(1), "first while suspended")) == "queued"
     assert world.bridge.receive(chan_event(ts(2), "second while suspended")) == "queued"
     assert all_rows(world, "SELECT id FROM messages WHERE body LIKE '%while suspended%'") == []
-    world.slack.members[MARKETING].remove("U3")
+    world.slack.members[MARKETING].remove("U5")
     ST.resume_link(world.hub, WHO, link_id)
     assert gate(world, link_id) == "active"
     world.bridge.tick()
@@ -538,6 +548,26 @@ def test_send_anyway_carries_a_held_slack_message_in_as_its_person(world):
         ts(1),
     )
     assert carried["sender_id"] == "human:ana" and carried["body"] == "The favorite color is teal"
+
+
+def test_send_anyway_keeps_an_app_posts_slack_name(world):
+    """A held app post released with Send anyway is named as it would have been live (names.slack_sender)."""
+    from backend import org_rule_check as OR
+
+    activate_marketing(world)
+    rule_world(world)
+    alert = {
+        **chan_event(ts(1), "The favorite color is teal", user="B0ALERTS"),
+        "author": "bot",
+        "author_name": "alerts",
+    }
+    assert world.bridge.receive(alert) == "held"
+    hold = one(world, "SELECT id, nonce FROM org_rule_holds")
+    with world.hub.transaction() as c:
+        OR.send(c, OWNER, hold["id"], hold["nonce"], auth=Auth(world.hub))
+    carried = one(world, "SELECT m.sender_id, m.refs FROM messages m JOIN slack_message_links l ON l.message_id = m.id")
+    slack = json.loads(carried["refs"])["slack"]
+    assert carried["sender_id"] == H.TICO_ACTOR and slack["name"] == "alerts" and slack["app"] == "B0ALERTS"
 
 
 # ----------------------------------------------------------------------------- P1-1: revoked access stops sends
@@ -661,6 +691,15 @@ def test_a_sub_thread_made_before_the_link_gets_the_channel_as_an_outside_member
     activate_marketing(world)
     assert outside_members(world, reply_thread) == [f"slack:{MARKETING}"]
     assert outside_members(world) == [f"slack:{MARKETING}"]
+
+
+def test_a_threads_member_list_names_its_linked_channel(world):
+    """A linked channel is in no roster, so the People list has only this name for it."""
+    activate_marketing(world)
+    with world.hub.read() as c:
+        rows = TH.members(c, TH.viewer(Auth(world.hub), OWNER), COMPANY)["members"]
+    assert [r["name"] for r in rows if r["actor"] == f"slack:{MARKETING}"] == ["#marketing"]
+    assert all("name" not in r for r in rows if not r["actor"].startswith("slack:"))
 
 
 def test_unlinking_takes_the_channel_off_every_sub_thread_in_the_same_pass(world):
@@ -896,6 +935,33 @@ def test_a_member_who_joins_later_is_in_the_restricted_message_check_from_the_ne
     ]
 
 
+def test_a_member_check_writes_only_the_members_that_changed(world):
+    link_id = activate_marketing(world)
+    rows = "SELECT rowid, slack_user_id, person_id FROM slack_link_members ORDER BY slack_user_id"
+    before = all_rows(world, rows)
+    assert [r["person_id"] for r in before] == ["ana", "ben"]
+    world.bridge._snapshot(link_id, {"ana": "U1", "ben": "U2"})
+    assert all_rows(world, rows) == before  # the same people: nothing rewritten
+    world.bridge._snapshot(link_id, {"ana": "U1", "cara": "U2"})  # U2 is another person's now
+    after = all_rows(world, rows)
+    assert after[0] == before[0] and [r["person_id"] for r in after] == ["ana", "cara"]
+
+
+def test_a_member_check_leaves_a_threads_owner_its_owner(world):
+    world.slack.members[PRIVATE] = ["U1", "U2", BOT_USER]
+    with world.hub.transaction() as c:
+        link_id = SC.add(c, world.hub.settings, OWNER, "#secret")["link"]["id"]
+    assert gate(world, link_id) == "active"
+    thread = link_row(world, link_id)["thread_id"]
+    with world.hub.transaction() as c:
+        c.execute("UPDATE thread_members SET role='owner' WHERE thread_id=? AND actor='human:ben'", (thread,))
+    added = "SELECT count(*) AS n FROM events WHERE action='thread.member_added'"
+    before = one(world, added)["n"]
+    world.bridge._snapshot(link_id, {"ana": "U1", "ben": "U2"})
+    role = one(world, "SELECT role FROM thread_members WHERE thread_id=? AND actor='human:ben'", thread)["role"]
+    assert role == "owner" and one(world, added)["n"] == before
+
+
 def test_a_restricted_message_waits_for_a_fresh_member_check_and_is_not_sent_on_a_stale_one(world):
     link_id = activate_marketing(world)
     message_id = send_as_ana(world, "Restricted, with the snapshot out of date")
@@ -912,9 +978,9 @@ def test_a_restricted_message_waits_for_a_fresh_member_check_and_is_not_sent_on_
 
 # ----------------------------------------------------------------------------- read-only links: the channels bots read
 def read_marketing(world, readers=("legal",)):
-    """#marketing on the list with readers, as an owner adds it: a read-only link the gateway then activates."""
+    """#marketing on the list with readers and explicit read_only=True: a read-only link the gateway then activates."""
     with world.hub.transaction() as c:
-        entry = SC.add(c, world.hub.settings, OWNER, "#marketing", readers=list(readers))
+        entry = SC.add(c, world.hub.settings, OWNER, "#marketing", readers=list(readers), read_only=True)
     link_id = entry["link"]["id"]
     assert gate(world, link_id) == "active"
     return link_id
@@ -998,9 +1064,9 @@ def test_the_list_adds_and_takes_off_readers_and_the_last_one_ends_the_read_only
         last = SC.remove(c, world.hub.settings, OWNER, "#marketing", reader="legal")
     assert last["readers"] == [] and last["link"] is None
     assert link_row(world, link_id)["state"] == "unlinked"
-    # Listed again with a reader, the channel gets a new read-only link; a refused one is asked again.
+    # Listed again with read_only=True and a reader, the channel gets a new read-only link; a refused one is asked again.
     with world.hub.transaction() as c:
-        again = SC.add(c, world.hub.settings, OWNER, "#marketing", readers=["legal"])
+        again = SC.add(c, world.hub.settings, OWNER, "#marketing", readers=["legal"], read_only=True)
     assert again["link"]["id"] != link_id and again["link"]["state"] == "requested"
     world.slack.channels[MARKETING]["is_ext_shared"] = True
     assert gate(world, again["link"]["id"]) == "refused"
@@ -1068,9 +1134,9 @@ def test_a_reply_in_a_read_channel_reaches_each_readers_digest(world):
     assert f"- {thread}: 1" in notice and f"- {sub}: 2" in notice
 
 
-def test_a_read_only_link_carries_other_apps_posts_but_never_ticos_own(world):
-    """An alert or deploy feed is carried in by Tico under the app's name; Tico's own app is never echoed back. A
-    two-way link carries no app's post."""
+def test_a_linked_channel_carries_other_apps_posts_but_never_ticos_own(world):
+    """An alert or deploy feed is carried in by Tico under the app's name on both read-only and two-way links;
+    Tico's own app is never echoed back."""
     link_id = read_marketing(world)
     alert = {**chan_event(ts(1), "CPU high on web-1", user="B0ALERTS"), "author": "bot", "author_name": "alerts"}
     assert world.bridge.receive(alert) == "posted"
@@ -1081,7 +1147,9 @@ def test_a_read_only_link_carries_other_apps_posts_but_never_ticos_own(world):
     assert world.bridge.receive(own) == "bot"
     with world.hub.transaction() as c:
         c.execute("UPDATE slack_thread_links SET read_only=0 WHERE id=?", (link_id,))
-    assert world.bridge.receive({**alert, "ts": ts(3), "event_id": "Ev3"}) == "bot"
+    assert world.bridge.receive({**alert, "ts": ts(3), "event_id": "Ev3"}) == "posted"
+    assert world.bridge.receive({**own, "ts": ts(4), "event_id": "Ev4"}) == "bot"
+    assert world.bridge.outbound() == [] and world.slack.posts == [], "carried app posts never echo back to Slack"
 
 
 def test_a_sender_slack_cannot_look_up_yet_waits_and_is_tried_again(world, monkeypatch, caplog):
@@ -1467,7 +1535,7 @@ def test_a_slack_event_with_a_key_is_masked_before_it_is_queued_on_a_suspended_l
 
     link_id = activate_marketing(world, members=("U1",))
     task = task_on(world, link_row(world, link_id)["thread_id"])
-    world.slack.members[MARKETING].append("U3")  # an unmapped member: the link suspends
+    world.slack.members[MARKETING].append("U5")  # a guest: the link suspends
     world.clock.advance(ST.CHECK_SECONDS + 1)
     world.bridge.check_links()
     assert link_row(world, link_id)["state"] == "suspended"
@@ -1476,7 +1544,7 @@ def test_a_slack_event_with_a_key_is_masked_before_it_is_queued_on_a_suspended_l
     assert TASK_KEY not in queued["event"] and K.MARK in json.loads(queued["event"])["text"]
     assert len(key_rows(world, task)) == 1
     assert world.slack.ephemeral == [(MARKETING, "U1", K.told("slack"))]
-    world.slack.members[MARKETING].remove("U3")
+    world.slack.members[MARKETING].remove("U5")
     ST.resume_link(world.hub, WHO, link_id)
     assert gate(world, link_id) == "active"
     world.bridge.tick()
@@ -1581,3 +1649,99 @@ def test_place_keeps_parent_thread_anchor_while_parent_edit_is_not_sent(world):
     with world.hub.read() as c:
         placed = world.bridge.place(c, link, sub_msg)
     assert placed["thread_ts"] == ""
+
+
+def test_connected_channel_defaults_to_two_way_including_threads_and_allows_bots_deactivated_and_non_roster(world):
+    """Connecting a public channel via slack_channels creates a two-way company thread (even with no bot readers),
+    allows Slack bots, deactivated users, and non-roster internal teammates while blocking guests/outside users,
+    and bridges both top-level and Slack thread replies both ways."""
+    world.slack.members[MARKETING] = ["U1", "U2", "U4", "U6", "U7", BOT_USER]
+    with world.hub.transaction() as c:
+        entry = SC.add(c, world.hub.settings, OWNER, "#marketing", readers=["legal"])
+    link_id = entry["link"]["id"]
+    assert entry["link"]["read_only"] is False
+    assert gate(world, link_id) == "active"
+    row = link_row(world, link_id)
+    thread = row["thread_id"]
+    assert row["read_only"] == 0 and row["managed"] == 1 and row["audience"] == "company"
+    assert one(world, "SELECT audience FROM conversations WHERE id=?", thread)["audience"] == "company"
+    assert outside_members(world, thread) == [f"slack:{MARKETING}"]
+
+    # Non-roster internal teammate's message comes in under their Slack name without suspending the link.
+    assert world.bridge.receive(chan_event(ts(1), "Can someone check prod?", user="U4")) == "posted"
+    root_msg = one(world, "SELECT id, sender_id, body FROM messages WHERE body='*newhire*: Can someone check prod?'")
+    assert root_msg["sender_id"] == H.TICO_ACTOR
+
+    # A human replies in Tico inside the sub-thread (Slack thread): it goes straight back to Slack with thread_ts!
+    with world.hub.transaction() as c:
+        TH.post(
+            c,
+            OWNER,
+            thread,
+            "On it now",
+            kind="say",
+            refs={},
+            parent_message_id=root_msg["id"],
+            via="assistant",
+        )
+    # First delivery settles the inbound U4 message (no echo); second posts the Tico reply into Slack's thread.
+    assert [r["state"] for r in world.bridge.outbound()] == ["delivered", "delivered"]
+    assert len(world.slack.posts) == 1
+    assert world.slack.posts[0]["channel"] == MARKETING
+    assert world.slack.posts[0]["thread_ts"] == ts(1)
+    assert "On it now" in world.slack.posts[0]["text"]
+
+    # A Slack thread reply also reaches the bot reader's hourly digest.
+    assert world.bridge.receive(chan_event(ts(2), "Thanks!", user="U2", thread_ts=ts(1))) == "posted"
+    sub = one(world, "SELECT conversation_id FROM messages WHERE body='Thanks!'")["conversation_id"]
+    assert sub != thread and sub in pending_digests(world, "bot:legal")
+
+    # Removing the last bot reader keeps the two-way channel active for humans; removing the channel ends it.
+    with world.hub.transaction() as c:
+        after = SC.remove(c, world.hub.settings, OWNER, "#marketing", reader="legal")
+    assert after["readers"] == [] and link_row(world, link_id)["state"] == "active"
+    with world.hub.transaction() as c:
+        SC.remove(c, world.hub.settings, OWNER, "#marketing")
+    assert link_row(world, link_id)["state"] == "unlinked"
+
+
+def test_private_connected_channel_defaults_to_two_way_members_thread_and_blocks_outside_users(world):
+    """A private channel connected via slack_channels becomes a two-way members thread containing its mapped Slack
+    members, refuses outside-workspace users, and fails closed on restricted messages when non-roster users exist."""
+    world.slack.members[PRIVATE] = ["U1", "U2", "U4", BOT_USER]
+    with world.hub.transaction() as c:
+        entry = SC.add(c, world.hub.settings, OWNER, "#secret")
+    link_id = entry["link"]["id"]
+    assert gate(world, link_id) == "active"
+    row = link_row(world, link_id)
+    thread = row["thread_id"]
+    assert row["audience"] == "members" and row["read_only"] == 0
+    members = {r["actor"] for r in all_rows(world, "SELECT actor FROM thread_members WHERE thread_id=?", thread)}
+    assert {"human:ana", "human:ben", f"slack:{PRIVATE}"} <= members
+
+    # Restricted messages never leak when an unmapped internal teammate is in the channel.
+    with world.hub.transaction() as c:
+        posted = TH.post(c, OWNER, thread, "Secret restricted note", kind="say", refs={}, via="assistant")
+        c.execute("UPDATE messages SET restricted=1 WHERE id=?", (posted["id"],))
+    assert [r["state"] for r in world.bridge.outbound()] == ["moot"]
+    assert world.slack.posts == []
+
+    # Outside-workspace member suspends the link on next check.
+    world.slack.members[PRIVATE].append("U8")
+    world.clock.advance(ST.CHECK_SECONDS + 1)
+    world.bridge.check_links()
+    assert link_row(world, link_id)["state"] == "suspended"
+    assert "outside the workspace" in link_row(world, link_id)["reason"]
+
+
+def test_outside_due_returns_pending_slack_deliveries(world):
+    """threads.outside_due returns pending Slack deliveries using the partial outside-deliveries index."""
+    with world.hub.transaction() as c:
+        entry = SC.add(c, world.hub.settings, OWNER, "#marketing")
+    link_id = entry["link"]["id"]
+    assert gate(world, link_id) == "active"
+    thread = link_row(world, link_id)["thread_id"]
+    with world.hub.transaction() as c:
+        posted = TH.post(c, OWNER, thread, "Queued for Slack", kind="say", refs={}, via="assistant")
+        due = TH.outside_due(c, "slack")
+    assert [d["message_id"] for d in due] == [posted["id"]]

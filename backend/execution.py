@@ -1,5 +1,6 @@
 """Durable delivery, runner enrollment, and transactionally fenced execution attempts."""
 
+import contextvars
 import json
 import secrets
 import sqlite3
@@ -26,6 +27,7 @@ from . import (
     updates_chat,
     gateway_connection,
     inbox_isolation as inbox_isolation,
+    kept_sessions,
     login_holds,
     models_preset,
     providers,
@@ -137,6 +139,7 @@ from .execution_retry_facts import (
     computer_missed as computer_missed,
     wait_unstarted as wait_unstarted,
     quiet_recheck as quiet_recheck,
+    waiting_recheck as waiting_recheck,
     turn_wrote as turn_wrote,
     check_unanswered as check_unanswered,
     told_only as told_only,
@@ -253,6 +256,7 @@ from .execution_claims import (
     held_before_start as held_before_start,
     queued_task_sql as queued_task_sql,
     claim_refusal as claim_refusal,
+    people_only as people_only,
     relationship_readiness as relationship_readiness,
     _claim_refusal as _claim_refusal,
     unfenced_sql as unfenced_sql,
@@ -263,6 +267,7 @@ from .execution_claims import (
     live_tasks as live_tasks,
     live_lanes as live_lanes,
     PRIME_QUEUED as PRIME_QUEUED,
+    prime_samples as prime_samples,
     OPEN_SNOOZE_SQL as OPEN_SNOOZE_SQL,
     task_snoozed as task_snoozed,
     job_message_readable as job_message_readable,
@@ -315,9 +320,6 @@ REFUSED_RUN = "Stopped: this job's task doesn't exist or this bot can't read it.
 PRE_START_TRIES = 10  # lapsed leases before start: a broken computer must not retry forever
 # Count missed starts across hub restarts without making old computer trouble exhaust today's retries.
 PRE_START_WINDOW_HOURS = 24
-# A run that found the Tico AI Gateway unavailable goes back in the queue (at most NO_EFFECT_TRIES - 1 times), and the
-# bot first waits this long, doubled for each try: an outage is not asked again every few seconds.
-GATEWAY_BACKOFF = 60
 NO_EFFECT_WITHIN = 120  # seconds from start; a longer silent run may have used unreported tools
 CHECKPOINT_CHARS = 1500  # a task's checkpoint: the last turn's reply, enough to pick the work back up
 # A deploy drains every bot while it waits for runs to finish (at most 30 minutes) and then
@@ -458,17 +460,26 @@ def bump_bot_session_epoch(c, bot):
 def reset_bot_sessions(c, bot):
     """Keep durable history while fencing local provider sessions for one bot."""
     bump_bot_session_epoch(c, bot)
-    reset = 0
-    for conversation in c.execute("SELECT id,participants FROM conversations").fetchall():
-        if "bot:" + bot not in json.loads(conversation["participants"]):
-            continue
-        c.execute(
-            "INSERT INTO session_epochs VALUES(?,1,?) ON CONFLICT(conversation_id) DO UPDATE SET "
-            "epoch=epoch+1,updated_at=excluded.updated_at",
-            (conversation["id"], H.now()),
-        )
-        reset += 1
-    return reset
+    actor = "bot:" + bot
+    escaped = actor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    ids = [
+        row["id"]
+        for row in c.execute(
+            "SELECT id FROM conversations WHERE participants LIKE ? ESCAPE '\\' "
+            "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(participants) THEN participants END) "
+            "WHERE value=?)",
+            (f'%"{escaped}"%', actor),
+        ).fetchall()
+    ]
+    if not ids:
+        return 0
+    now = H.now()
+    c.executemany(
+        "INSERT INTO session_epochs VALUES(?,1,?) ON CONFLICT(conversation_id) DO UPDATE SET "
+        "epoch=epoch+1,updated_at=excluded.updated_at",
+        [(cid, now) for cid in ids],
+    )
+    return len(ids)
 
 
 # The room messages a claim hands its turn (the runner forwards only what arrived since the session last answered).
@@ -626,7 +637,31 @@ def _reported(c, runner_id, bot):
     return (row["label"] if row else "a computer"), report if isinstance(report, dict) else {}
 
 
-def stranded(c, settings, bot, source_id, target_id):
+def revoked_repository(c, settings, bot):
+    """The source and cloneable repository to verify before moving a bot off a revoked computer."""
+    source = c.execute(
+        "SELECT a.runner_id FROM assignments a JOIN runners r ON r.id=a.runner_id "
+        "WHERE a.bot=? AND r.revoked_at IS NOT NULL",
+        (bot,),
+    ).fetchone()
+    if source and _reported(c, source[0], bot)[1].get("published") is False:
+        if repository := runner_repository(c, settings, bot):
+            return source[0], repository
+    return None
+
+
+def verified_revoked_repository(store, github, auth, who, bot):
+    """Check outside the assignment transaction. The write rechecks both the source and repository."""
+    with store.read() as c:
+        candidate = revoked_repository(c, store.settings, bot)
+        if candidate and not (auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)):
+            return None
+    if candidate and github.repository_history(candidate[1]) is True:
+        return candidate
+    return None
+
+
+def stranded(c, settings, bot, source_id, target_id, verified_repository=None):
     """Why moving `bot` from one computer to another would leave it without its repository, or "".
 
     The destination gets it by cloning from GitHub. That fails when the destination holds no copy and the
@@ -637,8 +672,15 @@ def stranded(c, settings, bot, source_id, target_id):
     if there.get("repository_present") is True:
         return ""
     source, here = _reported(c, source_id, bot)
-    if here.get("published") is not False:
+    if here.get("published") is not False or (
+        verified_repository and verified_repository == revoked_repository(c, settings, bot)
+    ):
         return ""
+    if c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NOT NULL", (source_id,)).fetchone():
+        return (
+            f"Tico could not verify a published copy of this bot's repository on GitHub. {source} has been removed. "
+            "Publish or restore the bot's repository on GitHub, or choose a computer that already has it."
+        )
     target = "a new cloud machine" if target_id is None else _reported(c, target_id, bot)[0]
     repository = bot_repository(c, settings, bot) or "its repository"
     label = (H.bot(c, bot) or {}).get("slug", bot)
@@ -674,15 +716,17 @@ def checkpoint_safe(c, aid, task):
     run, so it holds nothing from these other tasks, and a stale starting point beats none."""
     return not any(
         other and H.task_private(c, other)
-        for other in (H.task(c, tid) for tid in privacy.attempt_tasks(c, aid) if tid != task["id"])
+        for other in (H.task_untagged(c, tid) for tid in privacy.attempt_tasks(c, aid) if tid != task["id"])
     )
 
 
 # A drained bot (a deploy finishing its running turns, or a person's pause) is given no new work: 1. Nor is a bot
-# waiting for its running turns to end to move to its cloud machine's computer (cloud_machines.moving): 2.
+# waiting for its running turns to end to move to its cloud machine's computer (cloud_machines.moving) or to one with
+# the room it asked for (compute_jobs.shift): 2.
 DRAINING_SQL = (
     "CASE WHEN EXISTS(SELECT 1 FROM bot_control ctl WHERE ctl.bot=a.bot AND ctl.draining=1) THEN 1 "
     "WHEN EXISTS(SELECT 1 FROM cloud_machines cmv WHERE cmv.bot=a.bot AND cmv.move_drain IS NOT NULL) THEN 2 "
+    "WHEN EXISTS(SELECT 1 FROM compute_jobs mv WHERE mv.bot=a.bot AND mv.leaving=1 AND mv.state='queued') THEN 2 "
     "ELSE 0 END"
 )
 
@@ -807,8 +851,8 @@ def end_task_work(c, actor, task_id, status):
     canceled as an obsolete notice is (suppress_notice), and every leased or running turn on it is asked to stop as a
     person's Stop asks (request_stop). That turn's answer is then filed, not posted (complete). The turn that makes the
     close is never stopped: its run's token made the request (H.RUN). "Its work" is the task the claim reads for a
-    message (work_task_id), so a notice that is only news about a task is not work on it. Returns (turns stopped,
-    runs canceled)."""
+    message (work_task_id), so a notice that is only news about a task is not work on it. What its finished turns left
+    running on their computer ends too (kept_sessions.tell_closed). Returns (turns stopped, runs canceled)."""
     if not (H._has_table(c, "jobs") and H._has_table(c, "attempts")):
         return 0, 0
     turn = H.RUN.get() or ""
@@ -842,6 +886,7 @@ def end_task_work(c, actor, task_id, status):
             continue
         request_stop(c, actor, turn_row["id"], turn_row["bot_id"], {"task": task_id, "ended": status})
         stopped += 1
+    kept_sessions.tell_closed(c, task_id)
     return stopped, canceled
 
 
@@ -889,6 +934,47 @@ REDIRECT_CARRIERS = (
 )
 
 
+# Active deferred-prompt context for claim() -> start_claimed() so start_claimed keeps its 5-arg signature.
+_CLAIM_PROMPT_CTX: contextvars.ContextVar[dict[str, object] | None] = contextvars.ContextVar(
+    "_claim_prompt_ctx", default=None
+)
+
+
+ASK_LEFT_OUT = (
+    "[Tico left these words out: they link something you cannot open. Ask whoever wrote them to say it without the "
+    "link, or to share what it links.]"
+)
+
+
+def leave_out_unreadable_ask(c, who, answer, reader):
+    """A task whose opening message or standing instructions link something its agent cannot open still starts: those
+    words alone are left out, and the agent is told so. Refused whole, the task's every claim would be refused for good.
+    The rest of the answer is still checked whole (privacy.require_payload)."""
+    from .task_wakes import INSTRUCTIONS_HEAD
+
+    attempt = answer["attempt"]
+
+    def readable(words):
+        try:
+            privacy.require_payload(c, who, {"attempt_id": attempt["id"], "words": words}, reader)
+        except Problem:
+            return False
+        return True
+
+    task, message = attempt.get("task") or {}, attempt.get("message") or {}
+    if (asked := task.get("request")) and not readable(asked):
+        task["request"] = {**asked, "text": ASK_LEFT_OUT}
+    if (told := task.get("instructions")) and not readable(told):
+        task["instructions"] = ASK_LEFT_OUT
+    # A task's first wake carries its instructions itself. Only they go: a claim may have put more after them (what was
+    # queued behind this run, a note on what a stopped run already did), so they are found as they were sent.
+    if INSTRUCTIONS_HEAD in str(message.get("body") or ""):
+        sent = H.message(c, message["id"], include_deleted=True) or {}
+        _, head, told = str(sent.get("body") or "").partition(INSTRUCTIONS_HEAD + "\n")
+        if told and not readable(told):
+            message["body"] = message["body"].replace(head + told, head + ASK_LEFT_OUT, 1)
+
+
 class Execution:
     def __init__(self, store, auth):
         self.store, self.auth = store, auth
@@ -913,13 +999,15 @@ class Execution:
                 "rehearsal", what + " are off in a rehearsal: this server is a copy of real data and runs no bots", 409
             )
 
-    def runner(self, c, who):
+    def require_runner(self, who):
         self.refuse_in_rehearsal()
         if who.role != "runner":
             raise Problem("identity", "A registered runner is required", 403)
+
+    def runner(self, c, who):
+        self.require_runner(who)
         from .read_cache import one
 
-        # Once a snapshot: validate_identity reads the same row (a write's SAVEPOINT in between reads it again).
         return one(c, H.RUNNER_SQL, (who.runner_id,))
 
     # In backend/execution_machines.py since task 4997 (M-2b): the same functions, bound here.
@@ -1113,6 +1201,7 @@ class Execution:
     held_answer = staticmethod(_picking.held_answer)
     claim_runner_status = staticmethod(_picking.claim_runner_status)
     held_starts = _picking.held_starts
+    plan_claim = _picking.plan_claim
     company_waiter = _picking.company_waiter
     empty_claim = _picking.empty_claim
     idle_claim = _picking.idle_claim
@@ -1155,14 +1244,30 @@ class Execution:
         c.execute("RELEASE claim_privacy")
         return answer
 
-    def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None, finance_for=None):
+    def claim(
+        self,
+        c,
+        who,
+        body,
+        selected=None,
+        *,
+        prepared=False,
+        maintained=False,
+        failed=None,
+        finance_for=None,
+        prompt_ctx=None,
+        replan=None,
+    ):
         """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.
         `failed`: the read snapshot's ClaimFaults (see candidate): the jobs and bots that raised there. They are held
         first; the claim then chooses under the lock as usual.
         `finance_for`: a list that gets the reader of the handed-out turn's Finance brief. The brief reads the ledger
         and bank feeds, seconds to minutes on a big company, so the claim route works it out after this write commits
-        (brief.turn_start) and the attempt's `finance` is None here."""
+        (brief.turn_start) and the attempt's `finance` is None here.
+        `replan`: a list the claim route passes while it may still plan again. A `selected` job this write finds no
+        longer eligible is added to it and the claim answers none at once, so the route scans the queue in a fresh read
+        snapshot instead of here, under the write lock, and calls again with the same list."""
         failed = ClaimFaults() if failed is None else failed
         self.hold_failed(c, failed)
         runner = self.runner(c, who)
@@ -1189,12 +1294,17 @@ class Execution:
         # wakes of every kind, while preserving people's messages and explicitly resumed jobs.
         # A Tico notice of a person's own act still owes that person its answer (H._write_message).
         # A self-filed task left parked when its filing turn ended waits for its actual trigger instead.
-        obsolete = c.execute(
-            "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
-            + obsolete_notices_sql(c)
-            + " ORDER BY j.created_at,j.id LIMIT ?",
-            (who.runner_id, H.TICO_ACTOR, now, CLAIM_MAINTENANCE),
-        ).fetchall()
+        # One page a claim, however often it plans again.
+        obsolete = (
+            []
+            if replan
+            else c.execute(
+                "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
+                + obsolete_notices_sql(c)
+                + " ORDER BY j.created_at,j.id LIMIT ?",
+                (who.runner_id, H.TICO_ACTOR, now, CLAIM_MAINTENANCE),
+            ).fetchall()
+        )
         for old in obsolete:
             if not prepared:
                 selected = None
@@ -1212,8 +1322,8 @@ class Execution:
         people_only, held = self.held_starts(c, who.runner_id)
         if held:
             return held
-        if people_only:
-            selected, prepared = None, False  # chosen before the hold, perhaps not a person's
+        if people_only and not prepared:
+            selected = None  # chosen before the hold, perhaps not a person's; a prepared pick is rechecked as one below
         count = sum(start_places.live(c, who.runner_id).values())
         if count >= start_places.claim_limit(runner, body):
             return {"attempt": None}
@@ -1238,7 +1348,16 @@ class Execution:
                 # A pool computer's guests are rechecked like any computer's bots (`machine` leaves out those sent
                 # home); a bot it takes off Base is chosen and checked under this lock (compute_pool.offer).
                 row = (
-                    self.candidate(c, who, body, runner, job_id=selected["id"], failed=failed, machine=machine)
+                    self.candidate(
+                        c,
+                        who,
+                        body,
+                        runner,
+                        job_id=selected["id"],
+                        people_only=people_only,
+                        failed=failed,
+                        machine=machine,
+                    )
                     if selected is not None
                     else None
                 )
@@ -1252,18 +1371,28 @@ class Execution:
                 )
             raised = bool(failed)
             self.hold_failed(c, failed)
+            if row is not None and self.obsolete_notice(c, who, row, now):
+                # The obsolete-notice page above cancels CLAIM_MAINTENANCE at a time, and an obsolete notice is never
+                # handed out: the claim passes over this one and takes the next.
+                passed.append(row["id"])
+                if replan is not None and prepared:
+                    replan.append(row["id"])
+                    return {"attempt": None}
+                row, selected, prepared = None, None, False
+                continue
+            if replan is not None and prepared and selected is not None and row is None:
+                replan.append(selected["id"])
+                return {"attempt": None}
             if row is None and raised:
                 # The job checked here was held just now: the next candidate is taken in this same claim.
                 row = self.candidate(
                     c, who, body, runner, people_only=people_only, failed=failed, skip=passed, machine=machine
                 )
                 self.hold_failed(c, failed)
-            if row is not None and self.obsolete_notice(c, who, row, now):
-                # The obsolete-notice page above cancels CLAIM_MAINTENANCE at a time, and an obsolete notice is never
-                # handed out: the claim passes over this one and takes the next.
-                passed.append(row["id"])
-                row, selected, prepared = None, None, False
-                continue
+                if row is not None and self.obsolete_notice(c, who, row, now):
+                    passed.append(row["id"])
+                    row, selected, prepared = None, None, False
+                    continue
             if row is not None or selected is None:
                 break
             passed.append(selected["id"])
@@ -1281,7 +1410,10 @@ class Execution:
         dropped = 0
         while True:
             c.execute("SAVEPOINT claim_start")
+            token = _CLAIM_PROMPT_CTX.set(prompt_ctx) if prompt_ctx is not None else None
             try:
+                if prompt_ctx is not None:
+                    prompt_ctx.clear()
                 answer = self.start_claimed(c, who, body, runner, row)
             except Exception as exc:
                 scope = shared_scope(exc)
@@ -1310,6 +1442,9 @@ class Execution:
                 if not row:
                     return {"attempt": None}
                 continue
+            finally:
+                if token is not None:
+                    _CLAIM_PROMPT_CTX.reset(token)
             payer_wait = answer.pop("payer_wait", "")
             burst_wait = answer.pop("burst_wait", False)
             finance_refused = answer.pop("finance_refused", False)
@@ -1341,11 +1476,10 @@ class Execution:
                     return answer
                 continue
             if answer.get("attempt"):
-                # The run is handed out: a retry that starts clears its hold, and its bot's check back-off and Health
-                # finding, from what the claim read (no statement when there are none).
+                # The run is handed out: its bot's check back-off and Health finding are cleared from what the claim read
+                # (no statement when there are none). The job's own hold waits for its start (`started`): the prompt is
+                # still to be built and read, and a refusal there counts on from it.
                 bot = row["bot_id"]
-                if hold := failed.open_holds.get((holds.CLAIM_ERROR, "job", row["id"], bot)):
-                    bot_stops.clear_job(c, hold, "Its held run started.", how="probe_passed")
                 if failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)):
                     holds.release(c, holds.CLAIM_ERROR, "bot", bot, actor=H.TICO_ACTOR, how="probe_passed")
                 if finance_for is not None and finance_reader and not (payer_wait or burst_wait or finance_refused):
@@ -1381,7 +1515,7 @@ class Execution:
         with shared_check():
             if turn_budgets.enforce(c, self.store.settings, row, msg):
                 return {"attempt": None}  # the bot is over its run budget: held now, its queue kept
-            if run_failures.refuses(c, row["bot_id"]):
+            if not (H.typed_by_person(msg) and not row["attempt_id"]) and run_failures.refuses(c, row["bot_id"]):
                 return {"attempt": None}  # held for failed runs and its next try is not due, or another took it
         burst = row.get("burst") if isinstance(row, dict) else None
         live_ref = turn_meeting(msg, row["bot_id"])
@@ -1414,7 +1548,8 @@ class Execution:
             if meeting_claim["status"] != "claimed":
                 return {"attempt": None}
         conv = H.conversation(c, msg["conversation_id"])
-        task = H.task(c, work_task_id(msg, conv)) if work_task_id(msg, conv) else None
+        work_tid = work_task_id(msg, conv)
+        task = H.task(c, work_tid) if work_tid else None
         if task and task["owner_id"] == "bot:" + row["bot_id"] and row["bot_id"] != self.store.settings.assistant_bot:
             # A bot's task filed before task rooms moves to its own room now; this turn's message stays put.
             # The Assistant's stay in the person's own room, where its turns act for that person.
@@ -1430,12 +1565,14 @@ class Execution:
         )
         # What really runs this turn: the task's or check's model, or the bot's own after a fallback. A change to
         # the bot's model while the turn is out is told from an effort change by these (ran_another_model).
-        handed = providers.bot_choice(c, self.store.settings, followed)
         record = providers.load(c, self.store.settings)
+        handed = providers.bot_choice(c, self.store.settings, followed, record)
         config = providers.fill(record, followed)
         bot = row["bot_id"]
         paid_tools = agent_subscriptions.picks(c, bot) if bot != relationship_runs.BOT else {}
         source = source_continuation(c, row["id"])
+        # Read beside `source`, in the snapshot that already holds it: this claim's own attempt never continues itself.
+        prior = continuation_run(c, row["id"])
         if paid_tools and (held := continuation_payer(c, runner, bot, source, row["id"])):
             return {"attempt": None, "payer_wait": held.reason}
         payment = (
@@ -1505,6 +1642,10 @@ class Execution:
         token = secrets.token_urlsafe(32)
         until = H.shift(H.now(), seconds=self.store.settings.lease_seconds)
         woke, trigger_source = run_triggers.of_message(msg)
+        # What woke the job and how the release policy let it go: starting the turn changes none of these.
+        job = c.execute(
+            "SELECT wake_class,hold_until,release,released,attempt_id FROM jobs WHERE id=?", (row["id"],)
+        ).fetchone()
         turn = H.turn_start(
             c,
             H.TICO_ACTOR,
@@ -1518,9 +1659,7 @@ class Execution:
             trigger_kind=woke,
             trigger_source=trigger_source,
             purpose=run_triggers.purpose_of(msg, row["bot_id"], woke),
-            rule_id=wake_rule_engine.claimed_rule(
-                msg, c.execute("SELECT wake_class FROM jobs WHERE id=?", (row["id"],)).fetchone()
-            ),
+            rule_id=wake_rule_engine.claimed_rule(msg, job),
             lease={
                 "job_id": row["id"],
                 "runner_id": who.runner_id,
@@ -1557,16 +1696,18 @@ class Execution:
         org_turns.observe(c, self.store.settings, detailed=False)
         # What woke this turn, the bot's profile and how the release policy let it go, for its run record
         # (backend/wake_presets.py). A job released to fork the bot's latest session names it to a runner that can.
-        job = c.execute("SELECT wake_class,hold_until,release,released FROM jobs WHERE id=?", (row["id"],)).fetchone()
         fresh_recovery = compute_pool.fresh_recovery(job)
+        paused = wake_presets.paused(c, job)
         fork = (
             wake_presets.fork_source(c, row["id"], row["bot_id"], runner["id"])
-            if not fresh_recovery and runner_forks(runner)
+            if not fresh_recovery and not paused and runner_forks(runner)
             else None
         )
         fork_thread = fork["thread_id"] if fork and fork_source_current(c, row["bot_id"], config, fork) else None
         fresh_session = fresh_recovery or (
-            runner_starts_fresh(runner) and wake_presets.fresh_session(job, stale_fork=bool(fork and not fork_thread))
+            not paused
+            and runner_starts_fresh(runner)
+            and wake_presets.fresh_session(job, stale_fork=bool(fork and not fork_thread))
         )
         wake = wake_presets.record(c, job, msg, row["bot_id"], forked=bool(fork_thread))
         if burst:
@@ -1617,7 +1758,8 @@ class Execution:
             )
         # The company's models choice: the Gateway while the bot's subscription is not signed in here, and the
         # Gateway as its last fallback, on a computer that can run it (backend/models_preset.py).
-        here = runner_readiness.local_sign_ins(readiness_document(runner["readiness"]))
+        readiness = readiness_document(runner["readiness"])
+        here = runner_readiness.local_sign_ins(readiness)
         if relationship:
             here = relationship_readiness(here)
         here = model_subscriptions.covered(here, [x["runtime"] for x in subscribed])
@@ -1630,7 +1772,7 @@ class Execution:
         # The Gateway when its plans here run out only where this computer falls back to it (its own switch).
         plans_out = False
         # First, so the paid-by and Gateway fallbacks below see only fallbacks this computer's runner can run.
-        config = without_unknown_fallback(config, readiness_document(runner["readiness"]))
+        config = without_unknown_fallback(config, readiness)
         if payment is None and not voice_reply:
             config = models_preset.main_config(record, here, config, tier, plans_out)
             if paid_tools:
@@ -1701,26 +1843,7 @@ class Execution:
         if relationship:
             if context := relationship_runs.wake_context(c, self.auth, bot_who, relationship):
                 msg = {**msg, "body": msg["body"] + "\n\n" + context}
-            history = [msg]
-        else:
-            history = privacy.page(
-                c,
-                bot_who,
-                conv["id"],
-                limit=HISTORY_PAGE * 2,
-                since=epoch["updated_at"] if epoch else None,
-                session=bot_who.actor,
-            )["messages"]
-            history = lane_history(c, row["bot_id"], followed, history, conv, lane)[-HISTORY_PAGE:]
-        if card_slot.of(row):
-            # The bot's own work waiting for its own run (the card's next turn, a comment) is not read in this one.
-            waiting = card_slot.pending(c, row["bot_id"], [m["id"] for m in history])
-            history = [m for m in history if m["id"] not in waiting]
         conversation = thread_payload(c, conv, msg)
-        if conversation and conversation.get("audience_class") == "public":
-            from . import threads
-
-            threads.mark_narrower(c, history)
         principal = (
             conv.get("owner_id")
             if conv.get("scope") == "personal"
@@ -1729,8 +1852,6 @@ class Execution:
             else None
         )
         routine = None
-        attached_worktrees = []
-        github_repository = None
         root = None
         if task:
             # A task has no description: what was asked is its first message (from whoever wrote it), and a routine's
@@ -1771,15 +1892,6 @@ class Execution:
                 except Problem:
                     return False
 
-            from .task_relations import for_prompt
-
-            task = {**task, "relations": for_prompt(c, task["id"], lambda other: bool(other) and readable(other))}
-            from .stage_inputs import repository
-
-            # The one repository the task's work is in, for the turn's `gh` (GH_REPO, runner-rs/src/env.rs).
-            github_repository = repository(c, task["id"], lambda other: readable(H.task(c, other)))
-            from .worktrees import attached, recovery_prompt, worktree_task
-
             if check:
                 task["check"] = {k: check[k] for k in ("runtime", "model", "role")}
             goal = task_goal(c, row["bot_id"], followed, task)
@@ -1788,7 +1900,7 @@ class Execution:
                 task["goal"] = goal
             # The task whose session and worktree this turn continues (H.session_root); the runner keys on it.
             task["session_task_id"] = session_task_id(c, row["bot_id"], followed, task["id"])
-            root = H.task(c, task["session_task_id"]) if task["session_task_id"] != task["id"] else None
+            root = H.task_untagged(c, task["session_task_id"]) if task["session_task_id"] != task["id"] else None
             if root and readable(root):
                 # The checkpoint lives on the root: a fresh session starts from where the root stood.
                 kept = root.get("checkpoint") if not root.get("checkpoint_blocked") else None
@@ -1801,10 +1913,6 @@ class Execution:
                 )
             else:
                 root = None
-            tree_task = worktree_task(c, row["bot_id"], task["id"], root["id"] if root else None)
-            attached_worktrees = attached(c, tree_task, runner["id"], row["bot_id"])
-            if recovery_notes := recovery_prompt(c, task if tree_task == task["id"] else root, row["bot_id"]):
-                task["worktree_recovery"] = recovery_notes
             own_room = conv and conv.get("kind") == "task" and conv.get("task_id") == task["id"]
             from .chat_goals import clear_task_goal, task_goal_row
 
@@ -1823,10 +1931,14 @@ class Execution:
                 native = task_goal_row(c, self.auth, conv, row["bot_id"], task, goal["objective"])
                 if native:
                     task["goal"] = {**goal, "goal_id": native["id"]}
-        recovery = c.execute(
-            "SELECT * FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='resume'",
-            (row['id'], row['attempt_id']),
-        ).fetchone()
+        recovery = (
+            c.execute(
+                "SELECT * FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='resume'",
+                (row['id'], row['attempt_id']),
+            ).fetchone()
+            if row['attempt_id']
+            else None
+        )
         if recovery:
             msg = {
                 **msg,
@@ -1840,7 +1952,10 @@ class Execution:
             msg = self.fold_behind(c, row, aid, msg, task["id"], followed, lane)
         # The model's capacity stopped this job's turn after it acted: the runner continues that same thread, or holds
         # the run for review when it no longer has it (runner-rs/src/execute.rs CONTINUE_LOST).
-        continue_thread = continuation_thread(c, row['id']) if not (source and payment is not None) else ""
+        if source:
+            continue_thread = "" if payment is not None else source["thread_id"]
+        else:
+            continue_thread = prior["thread_id"] if prior else None
         if continue_thread:
             msg = {
                 **msg,
@@ -1850,6 +1965,16 @@ class Execution:
                     if capacity_continuation(c, row['id'])
                     else '\n\nTico: continue the same saved session after the source interruption. Check prior work and finish only what remains.'
                 ),
+            }
+        elif (
+            not voice_call
+            and not (msg.get("refs") or {}).get("command")  # a command reaches the harness word for word
+            and wake_presets.paused_before(c, job["attempt_id"])
+        ):
+            msg = {
+                **msg,
+                'body': msg['body']
+                + '\n\nTico: your last turn on this was paused partway by an update. Check what it already did and finish only what remains.',
             }
         # A bot limited to one task (scoped_sql) carries only that task's work: its waiting notes stay where they are
         # for a run after the scope is released.
@@ -1914,33 +2039,32 @@ class Execution:
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
         # resident voice, is pinned to them first, so the whole claim (mail, Finance, its snapshot) reads as them.
         call_pinned = bool(live_ref and rooms.pin_call_lease(c, aid, row["id"]))
-        attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
-        acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
+        acting = None
+        if row["bot_id"] == self.store.settings.assistant_bot:  # no other bot's turn acts for a person
+            attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
+            acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
         if making_page and acting is None:
             raise Problem("forbidden", "The person can no longer run this page request", 403)
         if making_page:
             # Receipts outlive the lease and must retain the person whose rights admitted this request.
             c.execute("UPDATE attempts SET acting_person=? WHERE id=?", (acting.actor, aid))
         mail_levels = {} if relationship else channel_hooks.mail().levels_for(c, acting or ("bot:" + row["bot_id"]))
+        # The kind of MCP caller the turn's token is (backend/mcp.py caller_kind, as its own requests resolve it:
+        # the person a person's own Assistant turn acts for, else the bot): an agent Tico runs is listed no tools, so
+        # its runner starts no Tico MCP server for the turn (`hub_mcp: false`).
+        from . import mcp as hub_mcp
+
+        hub_mcp_off = hub_mcp.packs_for_caller(hub_mcp.caller_kind(self.auth, acting or bot_who)) == []
         subscriptions = model_subscriptions.hand_out(c, aid, subscribed, who.runner_id)
         parked = c.execute("SELECT onboarding_state FROM bot_config WHERE bot=?", (row["bot_id"],)).fetchone()
         from .chat_goals import current
-        from . import pipeline_notes, task_context
+        from . import pipeline_notes
 
         make_page_task = self.auth.task(c, acting or bot_who, making_page["task"]) if making_page else None
-        if making_page:
-            history = [msg]
-        chat_goal = current(c, conv["id"])
-        if chat_goal and (making_page or relationship or chat_goal["bot"] != row["bot_id"]):
+        chat_goal = None if making_page or relationship else current(c, conv["id"])
+        if chat_goal and chat_goal["bot"] != row["bot_id"]:
             # Another bot's turn in the room (the requester answering) works without the owner's goal.
             chat_goal = None
-        # Runner wire names (backend/runner_wire.py): the stored text beside the decoded values, as runners read them.
-        runner_wire.message(c, msg, who=bot_who, auth=self.auth)
-        mark_same_session(c, row["bot_id"], conv, lane, history)
-        runner_wire.messages(c, history, who=bot_who, auth=self.auth)
-        runner_wire.conversation(c, conv)
-        runner_wire.conversation(c, conversation)  # the claim's copy (thread_payload) was made before
-        wire_task = runner_wire.task(task)
         # A command's turn is only what the person wrote (runner-rs/src/prompt.rs build), and a goal control sends the
         # harness its objective, not the prompt (runner-rs/src/execute.rs start_turn): neither is offered notes.
         said = (msg.get("refs") or {}) if msg else {}
@@ -1955,7 +2079,8 @@ class Execution:
             )
         wire_config = rooms.session_config(conv, row["bot_id"], config)
         session_fence = None
-        moved_history = None
+        moved_key = None
+        moved_checkpoint_at = None
         if not (
             continue_thread
             or relationship
@@ -1974,147 +2099,339 @@ class Execution:
                 and home["runner_id"] != runner["id"]
                 and not (row["bot_id"] == self.store.settings.assistant_bot and conv["scope"] == "personal")
             ):
-                # From the run the checkpoint covers; with no checkpoint, no lower bound (the epoch and page cap bound it).
-                checkpoint_at = (root or {}).get("checkpoint_at")
-                previous = (
-                    c.execute(
-                        "SELECT runner_id,thread_id,message_id,created_at FROM attempts WHERE bot_id=? "
-                        f"AND computer_session_key=? AND {SAVED_SESSION_RUN} AND created_at<=? "
-                        "ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                        (row["bot_id"], key, checkpoint_at),
-                    ).fetchone()
-                    if checkpoint_at
-                    else None
+                moved_key = key
+                moved_checkpoint_at = (root or {}).get("checkpoint_at")
+
+        attempt_body = {
+            "chat_goal": chat_goal,
+            "routine": routine,
+            "id": aid,
+            "deferred": deferred,
+            "recovery": {
+                "resume_session": not fresh_recovery
+                and (
+                    restart_reported(c, row["attempt_id"])
+                    or bool(cut_by_update(c, row["attempt_id"]))
+                    or bool(run_limit_minutes(c, row["attempt_id"]))
+                    or bool(
+                        c.execute(
+                            "SELECT 1 FROM attempts WHERE id=? AND state='expired' AND thread_id IS NOT NULL",
+                            (row["attempt_id"],),
+                        ).fetchone()
+                    )
                 )
-                moved_history = self.moved_history(
-                    c, bot_who, row, msg["id"], conversation, root, followed, lane, previous, deferred_ids
-                )
-        return {
-            "attempt": rooms.scoped_wake(
-                c,
-                self.auth,
-                {
-                    "chat_goal": chat_goal,
-                    "routine": routine,
-                    "id": aid,
-                    "deferred": deferred,
-                    "recovery": {
-                        "resume_session": not fresh_recovery
-                        and (
-                            restart_reported(c, row["attempt_id"])
-                            or bool(cut_by_update(c, row["attempt_id"]))
-                            or bool(run_limit_minutes(c, row["attempt_id"]))
-                            or bool(
-                                c.execute(
-                                    "SELECT 1 FROM attempts WHERE id=? AND state='expired' AND thread_id IS NOT NULL",
-                                    (row["attempt_id"],),
-                                ).fetchone()
-                            )
-                        )
-                    }
-                    if recovery
-                    else None,
-                    "computer_label": runner["label"],
-                    "computer_logins_v1": True,
-                    "local_model_keys_only": True,
-                    # The computer the bot's browser reaches the web through, or None (backend/browser_exit.py).
-                    "browser_exit": browser_exit.for_turn(c, row["bot_id"]),
-                    # A starter bot's chat while it is `needs_setup` is its setup (runner prompt).
-                    "onboarding": (parked["onboarding_state"] if parked else "") or "",
-                    "mailbox_levels": mail_levels,
-                    "notes": notes,
-                    "job_id": row["id"],
-                    "bot": row["bot_id"],
-                    "lane": lane,
-                    "credential_vault": bool(subscriptions)
-                    or c.execute(
-                        "SELECT 1 FROM credential_grants WHERE subject=? AND revoked_at IS NULL LIMIT 1",
-                        ("bot:" + row["bot_id"],),
-                    ).fetchone()
-                    is not None,
-                    # The claim receipt records only the providers' ids and kinds.
-                    **({"subscriptions": subscriptions} if subscriptions else {}),
-                    **(
-                        {"attempt_credential_required": True}
-                        if payment is not None and payment.delivery == "claim"
-                        else {}
-                    ),
-                    # A run on a Tico model reaches the Gateway through its runner, which alone is handed the key
-                    # (runner-gateway-credentials; runner-rs/src/gateway_relay.rs).
-                    "gateway": gateway_connection.wanted(config),
-                    "generation": generation,
-                    **({"burst_repository": burst["repository"]} if burst else {}),
-                    "lease_until": until,
-                    **({"start_reservation_seconds": start_places.START_SECONDS} if body.start_places else {}),
-                    # The claim granted the turn its start place (start_places.admit): its runner keeps it without asking
-                    # start-place again a moment later. Omitted when not granted; an older runner ignores it.
-                    **({"start_reserved": True} if admitted.get("reserved") else {}),
-                    "lease_seconds": self.store.settings.lease_seconds,
-                    "token": token,
-                    # The thread's root and audience class key the turn's session (clients/sessions.py).
-                    # A message in a sub-thread names the message it hangs off: the runner sends it back
-                    # with the completion, and the reply lands in that sub-thread (Execution._say_reply).
-                    "message": ({**msg, "parent_message_id": (conv or {}).get("parent_message_id")} if msg else msg),
-                    "conversation": conversation,
-                    # The Assistant in a person's own room serves one person out of a company-wide checkout: the runner keeps
-                    # nothing such a turn writes in it (runner-rs/src/sessions.rs PersonalCopy).
-                    **(
-                        {"personal": True}
-                        if rooms.personal_run(c, self.store.settings.assistant_bot, row["bot_id"], conv, task)
-                        or call_pinned  # a private call's voice session or turn job, pinned to its person above
-                        else {}
-                    ),
-                    "task": wire_task,
-                    **({"github_repository": github_repository} if github_repository else {}),
-                    **({"continue_thread": continue_thread} if continue_thread and not relationship else {}),
-                    # A job the release policy let go to continue the bot's latest session (runner-rs forks it).
-                    **({"fork_thread": fork_thread} if fork_thread else {}),
-                    # A job the release policy let go to run in a session of its own (session `fresh`).
-                    **({"fresh_session": True} if fresh_session else {}),
-                    **({"source_continuation": source} if source and not relationship and payment is None else {}),
-                    # The task's set-up worktrees on this computer, added to its session (runner-rs/src/sessions.rs).
-                    "worktrees": attached_worktrees,
-                    "history": history,
-                    **({"moved_history": moved_history} if moved_history is not None else {}),
-                    "principal": principal,
-                    # What the person's chat bot has learned, read now: a deleted entry is gone from this turn
-                    # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
-                    # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
-                    "learned": {}
-                    if relationship
-                    else learned.for_turn(
-                        c, self.store.settings, conv, row["bot_id"], auth=self.auth, reader=acting or bot_who
-                    ),
-                    # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
-                    # it in after this write commits (Execution.claim `finance_for`).
-                    "finance": None,
-                    "task_context": task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task),
-                    # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,
-                    # runner-rs/src/prompt.rs): in the turn's message, never the instructions, so the cached prefix stays.
-                    **({"pipeline_notes": learned_here} if learned_here else {}),
-                    **({"make_page": {"task": runner_wire.task(make_page_task)}} if making_page else {}),
-                    # place "updates": the recent updates that person may read and open, read now as them
-                    # (backend/updates_chat.py). None for every other turn.
-                    "updates": updates_chat.for_turn(c, self.auth, self.store.settings, conv, row["bot_id"], msg, aid),
-                    # The owner's earlier Strategy Owner chat is a session of its own (backend/rooms.py).
-                    # A bot with no limit of its own gets the default spelled out, so a runner from before the default
-                    # changed (it fell back to 60 minutes) runs a day too.
-                    "config": {
-                        **wire_config,
-                        "max_run_minutes": wire_config.get("max_run_minutes") or RD.MAX_RUN_MINUTES,
-                    },
-                    **({"session_fence": session_fence} if session_fence is not None else {}),
-                    # Bumped by a session clear or reset (views.py clear_session, app.py reset_bot_sessions):
-                    # a runner that sees it change starts a fresh provider thread (runner-rs/src/execute.rs).
-                    "session_epoch": session_epoch["epoch"] if session_epoch else 0,
-                    # Moved by any clear or reset of this bot: the runner starts the bot's shared thread anew.
-                    "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
-                },
+            }
+            if recovery
+            else None,
+            "computer_label": runner["label"],
+            "computer_logins_v1": True,
+            "local_model_keys_only": True,
+            # A starter bot's chat while it is `needs_setup` is its setup (runner prompt).
+            "onboarding": (parked["onboarding_state"] if parked else "") or "",
+            "mailbox_levels": mail_levels,
+            "notes": notes,
+            "job_id": row["id"],
+            "bot": row["bot_id"],
+            "lane": lane,
+            "credential_vault": bool(subscriptions)
+            or c.execute(
+                "SELECT 1 FROM credential_grants WHERE subject=? AND revoked_at IS NULL LIMIT 1",
+                ("bot:" + row["bot_id"],),
+            ).fetchone()
+            is not None,
+            # The claim receipt records only the providers' ids and kinds.
+            **({"subscriptions": subscriptions} if subscriptions else {}),
+            **({"attempt_credential_required": True} if payment is not None and payment.delivery == "claim" else {}),
+            # A run on a Tico model reaches the Gateway through its runner, which alone is handed the key
+            # (runner-gateway-credentials; runner-rs/src/gateway_relay.rs).
+            "gateway": gateway_connection.wanted(config),
+            "generation": generation,
+            **({"burst_repository": burst["repository"]} if burst else {}),
+            "lease_until": until,
+            **({"start_reservation_seconds": start_places.START_SECONDS} if body.start_places else {}),
+            # The claim granted the turn its start place (start_places.admit): its runner keeps it without asking
+            # start-place again a moment later. Omitted when not granted; an older runner ignores it.
+            **({"start_reserved": True} if admitted.get("reserved") else {}),
+            "lease_seconds": self.store.settings.lease_seconds,
+            "token": token,
+            # The thread's root and audience class key the turn's session (clients/sessions.py).
+            # A message in a sub-thread names the message it hangs off: the runner sends it back
+            # with the completion, and the reply lands in that sub-thread (Execution._say_reply).
+            "message": ({**msg, "parent_message_id": (conv or {}).get("parent_message_id")} if msg else msg),
+            "conversation": conversation,
+            # The Assistant in a person's own room serves one person out of a company-wide checkout: the runner keeps
+            # nothing such a turn writes in it (runner-rs/src/sessions.rs PersonalCopy).
+            **(
+                {"personal": True}
+                if rooms.personal_run(c, self.store.settings.assistant_bot, row["bot_id"], conv, task)
+                or call_pinned  # a private call's voice session or turn job, pinned to its person above
+                else {}
             ),
+            # Omitted for every turn whose caller is listed tools (the Rules Owner, the Assistant in a person's
+            # own chat): its runner starts the server, as an older runner does for every turn.
+            **({"hub_mcp": False} if hub_mcp_off else {}),
+            "task": task,
+            **({"continue_thread": continue_thread} if continue_thread and not relationship else {}),
+            # A job the release policy let go to continue the bot's latest session (runner-rs forks it).
+            **({"fork_thread": fork_thread} if fork_thread else {}),
+            # A job the release policy let go to run in a session of its own (session `fresh`).
+            **({"fresh_session": True} if fresh_session else {}),
+            **({"source_continuation": source} if source and not relationship and payment is None else {}),
+            "principal": principal,
+            # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
+            # it in after this write commits (Execution.claim `finance_for`).
+            "finance": None,
+            # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,
+            # runner-rs/src/prompt.rs): in the turn's message, never the instructions, so the cached prefix stays.
+            **({"pipeline_notes": learned_here} if learned_here else {}),
+            **({"make_page": {"task": make_page_task}} if making_page else {}),
+            # A bot with no limit of its own gets the default spelled out, so a runner from before the default
+            # changed (it fell back to 60 minutes) runs a day too.
+            "config": {
+                **wire_config,
+                "max_run_minutes": wire_config.get("max_run_minutes") or RD.MAX_RUN_MINUTES,
+            },
+            **({"session_fence": session_fence} if session_fence is not None else {}),
+            # Bumped by a session clear or reset (views.py clear_session, app.py reset_bot_sessions):
+            # a runner that sees it change starts a fresh provider thread (runner-rs/src/execute.rs).
+            "session_epoch": session_epoch["epoch"] if session_epoch else 0,
+            # Moved by any clear or reset of this bot: the runner starts the bot's shared thread anew.
+            "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
+        }
+        pctx = {
+            "aid": aid,
+            "row": dict(row),
+            "runner_id": runner["id"],
+            "bot_who": bot_who,
+            "acting": acting,
+            "conv": conv,
+            "conversation": conversation,
+            "msg": msg,
+            "task": task,
+            "root": root,
+            "followed": followed,
+            "lane": lane,
+            "epoch_at": epoch["updated_at"] if epoch else None,
+            "relationship": bool(relationship),
+            "making_page": bool(making_page),
+            "make_page_task": make_page_task,
+            "card_slot": bool(card_slot.of(row)),
+            "moved_key": moved_key,
+            "moved_checkpoint_at": moved_checkpoint_at,
+            "deferred_ids": set(deferred_ids),
+        }
+        prompt_ctx = _CLAIM_PROMPT_CTX.get()
+        if prompt_ctx is not None:
+            prompt_ctx.update(pctx)
+            attempt_body["_deferred"] = {
+                "conv_id": conv["id"],
+                "runner_id": runner["id"],
+                "epoch_at": pctx["epoch_at"],
+                "relationship": pctx["relationship"],
+                "making_page": pctx["making_page"],
+                "card_slot": pctx["card_slot"],
+                "moved_key": moved_key,
+                "moved_checkpoint_at": moved_checkpoint_at,
+                "deferred_ids": sorted(deferred_ids),
+                "root_id": (root or {}).get("id"),
+            }
+            return {
+                "attempt": attempt_body,
+                "finance_reader": None if relationship else (acting or bot_who).actor,
+            }
+        answer = {"attempt": attempt_body}
+        self._assemble_prompt(c, answer, pctx)
+        return {
+            "attempt": answer["attempt"],
             # Whose Finance brief the turn gets: the person in their own Assistant turn, else the bot; none for a
             # relationship run. `claim` pops it, so it never reaches the wire or the saved answer.
             "finance_reader": None if relationship else (acting or bot_who).actor,
         }
+
+    def _assemble_prompt(self, c, answer, pctx, *, replaying=False):
+        """Assemble the read-only prompt fields of a claimed attempt (history, relations, worktrees, moved_history,
+        runner wire names, learned, task_context, updates, browser_exit, scoped_wake). Safe to run either inside a
+        pooled read_transaction() outside WriterGate or inline for direct start_claimed() callers."""
+        from . import task_context, threads
+        from .stage_inputs import repository
+        from .task_relations import for_prompt
+        from .worktrees import attached, recovery_prompt, worktree_task
+
+        attempt = answer["attempt"]
+        aid = pctx["aid"]
+        row = pctx["row"]
+        bot_id = row["bot_id"]
+        bot_who = pctx["bot_who"]
+        acting = pctx["acting"]
+        conv = pctx["conv"]
+        conversation = pctx["conversation"]
+        msg = pctx["msg"]
+        task = pctx["task"]
+        root = pctx["root"]
+        followed = pctx["followed"]
+        lane = pctx["lane"]
+        relationship = pctx["relationship"]
+        making_page = pctx["making_page"]
+        make_page_task = pctx["make_page_task"]
+
+        if relationship or making_page:
+            history = [msg]
+        else:
+            history = privacy.page(
+                c,
+                bot_who,
+                conv["id"],
+                limit=HISTORY_PAGE * 2,
+                since=pctx["epoch_at"],
+                session=bot_who.actor,
+            )["messages"]
+            history = lane_history(c, bot_id, followed, history, conv, lane)[-HISTORY_PAGE:]
+        if pctx["card_slot"]:
+            # The bot's own work waiting for its own run (the card's next turn, a comment) is not read in this one.
+            waiting = card_slot.pending(c, bot_id, [m["id"] for m in history])
+            history = [m for m in history if m["id"] not in waiting]
+        if conversation and conversation.get("audience_class") == "public":
+            threads.mark_narrower(c, history)
+
+        attached_worktrees = []
+        github_repository = None
+        if task:
+
+            def readable(other):
+                try:
+                    self.auth.task_row(c, bot_who, other)
+                    return True
+                except Problem:
+                    return False
+
+            task = {**task, "relations": for_prompt(c, task["id"], lambda other: bool(other) and readable(other))}
+            # The one repository the task's work is in, for the turn's `gh` (GH_REPO, runner-rs/src/env.rs).
+            github_repository = repository(c, task["id"], lambda other: readable(H.task(c, other)))
+            tree_task = worktree_task(c, bot_id, task["id"], root["id"] if root else None)
+            attached_worktrees = attached(c, tree_task, pctx["runner_id"], bot_id)
+            if recovery_notes := recovery_prompt(c, task if tree_task == task["id"] else root, bot_id):
+                task["worktree_recovery"] = recovery_notes
+
+        # Runner wire names (backend/runner_wire.py): the stored text beside the decoded values, as runners read them.
+        # On replay, store.mutate's scoped_wake may already have stripped unreadable reconcile entries from msg["refs"],
+        # so serialize its in-memory refs (as_read=True) rather than reloading the raw unscoped messages.refs column.
+        runner_wire.message(c, msg, as_read=replaying, who=bot_who, auth=self.auth)
+        mark_same_session(c, bot_id, conv, lane, history)
+        if not (relationship or making_page):
+            runner_wire.messages(c, history, who=bot_who, auth=self.auth)
+        runner_wire.conversation(c, conv)
+        runner_wire.conversation(c, conversation)  # the claim's copy (thread_payload) was made before
+        wire_task = runner_wire.task(task)
+
+        moved_history = None
+        if pctx["moved_key"] is not None:
+            checkpoint_at = pctx["moved_checkpoint_at"]
+            previous = (
+                c.execute(
+                    "SELECT runner_id,thread_id,message_id,created_at FROM attempts WHERE bot_id=? "
+                    f"AND computer_session_key=? AND {SAVED_SESSION_RUN} AND created_at<=? "
+                    "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                    (bot_id, pctx["moved_key"], checkpoint_at),
+                ).fetchone()
+                if checkpoint_at
+                else None
+            )
+            moved_history = self.moved_history(
+                c, bot_who, row, msg["id"], conversation, root, followed, lane, previous, pctx["deferred_ids"]
+            )
+
+        attempt.pop("_deferred", None)
+        attempt["browser_exit"] = browser_exit.for_turn(c, bot_id)
+        attempt["message"] = {**msg, "parent_message_id": (conv or {}).get("parent_message_id")} if msg else msg
+        attempt["conversation"] = conversation
+        attempt["task"] = wire_task
+        if github_repository:
+            attempt["github_repository"] = github_repository
+        attempt["worktrees"] = attached_worktrees
+        attempt["history"] = history
+        if moved_history is not None:
+            attempt["moved_history"] = moved_history
+        attempt["learned"] = (
+            {}
+            if relationship
+            else learned.for_turn(c, self.store.settings, conv, bot_id, auth=self.auth, reader=acting or bot_who)
+        )
+        attempt["task_context"] = task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task)
+        if making_page:
+            attempt["make_page"] = {"task": runner_wire.task(make_page_task)}
+        attempt["updates"] = updates_chat.for_turn(c, self.auth, self.store.settings, conv, bot_id, msg, aid)
+        answer["attempt"] = rooms.scoped_wake(c, self.auth, attempt)
+
+    def _pctx_from_saved(self, c, who, attempt):
+        """Rebuild prompt assembly context from a replayed compact idempotency receipt."""
+        meta = attempt.get("_deferred") or {}
+        aid = attempt["id"]
+        bot_id = attempt["bot"]
+        row = dict(c.execute("SELECT * FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone())
+        bot_who = Identity("bot:" + bot_id, "bot", attempt_id=aid)
+        attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
+        acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
+        if acting is None and attempt_row and attempt_row["acting_person"]:
+            acting = self.auth.runner_receipt_principal(c, who, aid)
+        elif acting is None and str(attempt.get("principal") or "").startswith("human:"):
+            acting = self.auth.chat_person(c, attempt["principal"], bot_id, aid, meta["runner_id"])
+        from .shared_bots import follow
+
+        conv = H.conversation(c, meta["conv_id"])
+        followed = follow(c, bot_id, json.loads(BS.one(c, bot_id)[0]))
+        root = H.task(c, meta["root_id"]) if meta.get("root_id") else None
+        make_page_task = (attempt.get("make_page") or {}).get("task") if meta.get("making_page") else None
+        raw_msg = attempt.get("message")
+        msg = {k: v for k, v in raw_msg.items() if k != "parent_message_id"} if isinstance(raw_msg, dict) else None
+        return {
+            "aid": aid,
+            "row": row,
+            "runner_id": meta["runner_id"],
+            "bot_who": bot_who,
+            "acting": acting,
+            "conv": conv,
+            "conversation": dict(attempt["conversation"]) if isinstance(attempt.get("conversation"), dict) else None,
+            "msg": msg,
+            "task": dict(attempt["task"]) if isinstance(attempt.get("task"), dict) else None,
+            "root": root,
+            "followed": followed,
+            "lane": attempt["lane"],
+            "epoch_at": meta.get("epoch_at"),
+            "relationship": bool(meta.get("relationship")),
+            "making_page": bool(meta.get("making_page")),
+            "make_page_task": make_page_task,
+            "card_slot": bool(meta.get("card_slot")),
+            "moved_key": meta.get("moved_key"),
+            "moved_checkpoint_at": meta.get("moved_checkpoint_at"),
+            "deferred_ids": set(meta.get("deferred_ids") or ()),
+        }
+
+    def finalize_claim_prompt(self, c, who, answer, prompt_ctx=None):
+        """Run deferred read-only prompt assembly and privacy checks outside WriterGate.
+        Returns (answer, None) on success or (answer, Problem) on privacy refusal."""
+        self.auth.sync_access(c)
+        replaying = prompt_ctx is None
+        pctx = prompt_ctx if not replaying else self._pctx_from_saved(c, who, answer["attempt"])
+        self._assemble_prompt(c, answer, pctx, replaying=replaying)
+        check_who = who
+        reader = None
+        if replaying:
+            check_who = self.auth.runner_receipt_principal(c, who, pctx["aid"])
+            reader = privacy.attempt_reader(c, check_who, pctx["aid"])
+        try:
+            try:
+                privacy.require_payload(c, check_who, answer, reader)
+            except Problem:
+                privacy.drop_unreadable_history(c, check_who, answer, reader)
+                leave_out_unreadable_ask(c, check_who, answer, reader)
+                privacy.require_payload(c, check_who, answer, reader)
+        except Problem as refused:
+            return answer, refused
+        if replaying:
+            from .files import readable_page_refs
+
+            answer = readable_page_refs(c, self.auth, check_who, answer)
+        return answer, None
 
     def moved_history(self, c, who, job, current_id, conversation, root, config, lane, previous, deferred_ids):
         """A new computer recovers what arrived after the last prompt snapshot in each readable room."""
@@ -2158,16 +2475,30 @@ class Execution:
         return runner_wire.messages(c, history, who=who, auth=self.auth)
 
     @staticmethod
+    def _attempt_read_principal(c, bot_id, msg, aid):
+        principal = privacy.make_page_actor(c, "bot:" + bot_id, msg)
+        refs = H._json((msg or {}).get("refs"), {}) or {}
+        if (
+            principal == H.assistant_actor(c)
+            and isinstance(refs, dict)
+            and (msg or {}).get("sender_id") == H.TICO_ACTOR
+            and refs.get("wake") == "assistant_follow_up"
+        ):
+            return H.run_principal(principal, aid)
+        return principal
+
+    @staticmethod
     def refuse_unreadable(c, row, msg, aid):
         """The access check every call on a run makes (attempt), made once here as the run is handed out. A run its bot
         may not read (its task does not exist, or the bot cannot read it) would be refused at its first call, lapse,
         and go back to the queue to be refused again, ahead of everything queued behind it (#240: 167 refusals of one
         job). It fails now instead, once, with a reason in the bot's run history that names no task, and its job is
         never taken again: the claim takes the next job. The check itself is the same and no wider."""
-        principal = privacy.make_page_actor(c, "bot:" + row["bot_id"], msg)
+        principal = Execution._attempt_read_principal(c, row["bot_id"], msg, aid)
+        refs = H._json((msg or {}).get("refs"), {}) or {}
         # A run of the shared Assistant whose person may no longer sign in reads nothing (rooms.run_scope): no claim. A
         # Make page request is refused before it is handed out, by its own check (the person who asked, chat_person).
-        page = isinstance((H._json((msg or {}).get("refs"), {}) or {}).get("make_page"), dict)
+        page = isinstance(refs.get("make_page"), dict) if isinstance(refs, dict) else False
         gone = not page and "bot:" + row["bot_id"] == H.assistant_actor(c) and rooms.run_scope(c, aid)[0] == "gone"
         if not gone and privacy.attempt_readable(c, principal, aid):
             return False
@@ -2203,22 +2534,34 @@ class Execution:
             bot, exc = failed.new_bots.pop(0)
             bot_stops.check_failed(c, bot, exc, failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)))
 
-    def attempt(self, c, who, aid, active=True, final=False, arrived=None, voice_control=False):
+    _ATTEMPT_SQL = (
+        "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation,"
+        "j.message_id AS job_message_id,j.slot AS job_slot,b.state AS bot_state "
+        "FROM attempts a JOIN assignments x ON x.bot=a.bot_id LEFT JOIN jobs j ON j.id=a.job_id "
+        "LEFT JOIN bots b ON b.id=a.bot_id WHERE a.id=?"
+    )
+
+    @staticmethod
+    def _attempt_row(c, aid, *, reading=False):
+        if reading:
+            from . import read_cache
+
+            return read_cache.one(c, Execution._ATTEMPT_SQL, (aid,))
+        return c.execute(Execution._ATTEMPT_SQL, (aid,)).fetchone()
+
+    def attempt(
+        self, c, who, aid, active=True, final=False, arrived=None, voice_control=False, reading=False, prefetched=None
+    ):
         """`final` is a runner handing in the result of a turn it has finished. That result
         exists nowhere else, so a lapsed lease must not be grounds for refusing it: ownership
         still decides, the clock does not. `arrived` is when a renewal reached the server: a
-        lease that was live then lapsed only while the renewal waited for the lock."""
-        self.runner(c, who)
-        self.record_contact(H.now())
-
-        def read():
-            return c.execute(
-                "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation "
-                "FROM attempts a JOIN assignments x ON x.bot=a.bot_id WHERE a.id=?",
-                (aid,),
-            ).fetchone()
-
-        row = read()
+        lease that was live then lapsed only while the renewal waited for the lock. `reading` is a caller on a read
+        connection: a quarantine's Stop, or a lapsed lease's return, is on the row it gets and is not recorded. The
+        next call that writes records it."""
+        if prefetched is None:
+            self.require_runner(who)
+            self.record_contact(H.now())
+        row = self._attempt_row(c, aid, reading=reading) if prefetched is None else prefetched
         if not row or row["runner_id"] != who.runner_id:
             raise Problem("forbidden", "This execution attempt is not yours", 403)
         if voice_control and row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
@@ -2233,9 +2576,9 @@ class Execution:
             # its result is settled or filed below like any late one rather than refused with the lease. A turn that
             # never started has no result worth that: the sweep requeues or fails it as before.
             self.expire(c, attempt_ids=[aid], completing=True)
-            row = read()
-        origin = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0])
-        principal = privacy.make_page_actor(c, "bot:" + row["bot_id"], origin)
+            row = self._attempt_row(c, aid, reading=reading)
+        origin = H.message(c, row["job_message_id"])
+        principal = self._attempt_read_principal(c, row["bot_id"], origin, aid)
         if not privacy.attempt_readable(c, principal, aid):
             raise Problem("stale_lease", "Task access expired; stop this attempt", 409)
         if (
@@ -2243,19 +2586,30 @@ class Execution:
             and row["lease_until"] > H.now()
             and row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
-            and (H.bot(c, row["bot_id"])["state"] == "quarantined" or task_quarantine.for_attempt(c, row))
+            and (
+                self._bot_state(c, row) == "quarantined"
+                and not task_quarantine.human_turn(c, row["id"], H.quarantine_hold(c, row["bot_id"]))
+                or task_quarantine.for_attempt(c, row)
+            )
         ):
             # A quarantine stops this turn the way a person's Stop does, rather than refusing its runner as if the
             # computer were lost (Dev 573): the renewal answers stop, and the turn ends with the quarantine's reason.
-            row = quarantine_stops.stop(c, row)
-        current = self.current_owner(c, who, row)
-        if active and current and row["state"] == "expired":
-            row = self.restore(c, row) or row
+            # Laid over the row: the Stop, like the return below, reads the attempt again without its job and bot, and
+            # changes neither the job's message and slot nor the bot's state.
+            row = (
+                {**row, "stop_requested_at": row["stop_requested_at"] or H.TICO_ACTOR}
+                if reading
+                else {**row, **quarantine_stops.stop(c, row)}
+            )
+        current = active and self.current_owner(c, who, row)  # read only for a call that needs the lease
+        if current and row["state"] == "expired":
+            row = {**row, **(self.restore(c, row, reading) or {})}
         if final and row["state"] == "expired":
             return row
-        place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
-        if active and row["state"] == "leased" and place and place[0] and place[0] <= H.now():
-            raise Problem("stale_lease", "Start reservation expired; this work returns to the queue", 409)
+        if active and row["state"] == "leased":
+            place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
+            if place and place[0] and place[0] <= H.now():
+                raise Problem("stale_lease", "Start reservation expired; this work returns to the queue", 409)
         if active and (
             row["state"] not in ("leased", "running") or row["lease_until"] <= (arrived or H.now()) or not current
         ):
@@ -2263,16 +2617,29 @@ class Execution:
         return row
 
     @staticmethod
+    def _bot_state(c, row):
+        """The bot's state as `attempt` joined it, or read here for a row that came without it."""
+        joined = row["bot_state"] if "bot_state" in row.keys() else None
+        return joined if joined is not None else H.bot(c, row["bot_id"])["state"]
+
+    @staticmethod
     def current_owner(c, who, row):
         """Whether this runner still owns this bot's work: the assignment names it, at the same
         generation, and the bot is active. A transfer to another Mac ends ownership, and with it
         any say over the job. A quarantined bot's runner still speaks for a turn with a Stop on it, so the turn
         ends stopped with its reason rather than lapsing (Dev 573)."""
-        state = H.bot(c, row["bot_id"])["state"]
+        state = Execution._bot_state(c, row)
         return bool(
             row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
-            and (state == "active" or state == "quarantined" and row["stop_requested_at"])
+            and (
+                state == "active"
+                or state == "quarantined"
+                and (
+                    row["stop_requested_at"]
+                    or task_quarantine.human_turn(c, row["id"], H.quarantine_hold(c, row["bot_id"]))
+                )
+            )
         )
 
     def settleable(self, c, who, row):
@@ -2368,11 +2735,35 @@ class Execution:
         cancel_for_attempt(c, row["id"], benched or f"Stopped by {stopper(c, person)}")
 
     def renew(self, c, who, aid, *, if_fresh=False, arrived=None):
+        prefetched = None
         if if_fresh:
-            lease = c.execute("SELECT lease_until FROM attempts WHERE id=?", (aid,)).fetchone()
-            if not lease or lease[0] < H.shift(H.now(), seconds=max(20, self.store.settings.lease_seconds * 2 / 3)):
+            self.require_runner(who)
+            self.record_contact(H.now())
+            lease = self._attempt_row(c, aid, reading=True)
+            # What `attempt` refuses for good is refused here, from the read: nothing brings back a finished turn or
+            # gives it to another runner, so its renewal never waits for the write lock. An expired one may come back.
+            if not lease or lease["runner_id"] != who.runner_id:
+                raise Problem("forbidden", "This execution attempt is not yours", 403)
+            seconds = self.store.settings.lease_seconds
+            if lease["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
+                return {"lease_until": lease["lease_until"], "lease_seconds": seconds, "stop": True}
+            if lease["state"] not in ("leased", "running", "expired"):
+                raise Problem("stale_lease", "Execution ownership expired; stop this attempt", 409)
+            if lease["state"] == "expired" or lease["lease_until"] < H.shift(H.now(), seconds=max(20, seconds * 2 / 3)):
                 return None
-        row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True)
+            prefetched = lease
+        row = self.attempt(
+            c,
+            who,
+            aid,
+            active=not if_fresh,
+            arrived=arrived,
+            voice_control=True,
+            reading=if_fresh,
+            prefetched=prefetched,
+        )
+        if prefetched is not None and row["stop_requested_at"] != prefetched["stop_requested_at"]:
+            return None  # a quarantine's Stop that is not recorded yet: the renewal that writes records it
         now = H.now()
         seconds = self.store.settings.lease_seconds
         if row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
@@ -2414,9 +2805,7 @@ class Execution:
                 {"stop": True}
                 if row["stop_requested_at"]
                 or row["state"] == "leased"
-                and start_refused(c, aid)
-                or start_places.is_waiting(c, aid)
-                and held_before_start(c, row)
+                and (start_refused(c, aid) or start_places.is_waiting(c, aid) and held_before_start(c, row))
                 else {}
             ),
             **({"stop_reason": benched} if benched else {}),
@@ -2441,7 +2830,8 @@ class Execution:
         """A person who manages the bot asks its running turn to stop. The runner interrupts the turn
         when it next renews the lease, and `complete` settles it as stopped rather than held for review.
         A turn whose lease already lapsed can be stopped by its id too: its late answer is then filed, not
-        posted, and its job ends stopped rather than resumed.
+        posted, and its job ends stopped rather than resumed. A turn that ended but left a command running on its
+        computer has that ended (backend/kept_sessions.py).
 
         With `redirect`, the caller's own message still queued in a conversation that turn works in is
         claimed first once it ends, so the next turn starts with it in the same session (Stop and redirect,
@@ -2475,6 +2865,10 @@ class Execution:
                 and c.execute("SELECT 1 FROM events WHERE action='job.held' AND target=?", (attempt_id,)).fetchone()
             ):
                 raise Problem("held", "This run is held for review: resume or dismiss it there", 409)
+        if not rows and not redirect:
+            left = kept_sessions.stop(c, who.actor, bot, attempt_id)
+            if left:
+                return {"attempt_id": left, "stopping": True}
         if not rows:
             raise Problem("not_running", "This bot is not running that turn", 409)
         if len(rows) > 1:
@@ -2535,7 +2929,9 @@ class Execution:
             and payer
             and (reason := model_subscriptions.payer_refusal(c, row["runner_id"], aid, payer["delivery"]))
         ):
-            self.return_payer_claim(c, row["runner_id"], aid)
+            # A dropped exit link is said as itself, and its return starts the run at once (the claim waits on the link).
+            dropped_link = reason if reason != model_subscriptions.PAYER_UNAVAILABLE else None
+            self.return_payer_claim(c, row["runner_id"], aid, why=dropped_link)
             return {
                 "started": False,
                 "refused": {"code": "payer_wait", "detail": reason},
@@ -2552,6 +2948,9 @@ class Execution:
         reserved = (
             start_places.reserve(c, row, self.store.settings, harness_allocated=body.harness_allocated)
             if start_places.managed(c, aid)
+            # An older worker holds no start place, but a paused computer starts none of its turns either.
+            else {"reserved": False, "waiting": start_places.PAUSED}
+            if start_places.paused(c.execute(RUNNER_SQL, (row["runner_id"],)).fetchone())
             else {"reserved": not row["stop_requested_at"]}
         )
         if not reserved["reserved"]:
@@ -2587,6 +2986,8 @@ class Execution:
             "THEN json_remove(release,'$.burst_fresh_session') ELSE release END WHERE id=?",
             (row["job_id"],),
         )
+        if held := c.execute(holds.OPEN_SQL, (holds.CLAIM_ERROR, "job", row["job_id"], row["bot_id"])).fetchone():
+            bot_stops.clear_job(c, held, "Its held run started.", how="probe_passed")
         msg = self.record_thread(c, who, row, body.thread_id)
         H.mark_delivered(c, H.TICO_ACTOR, msg)
         settle_status(
@@ -2607,6 +3008,7 @@ class Execution:
     input_reply = staticmethod(_inputs.input_reply)
     idle_inputs = _inputs.idle_inputs
     inputs = _inputs.inputs
+    release_filed = _inputs.release_filed
     release_undelivered = _inputs.release_undelivered
     acknowledge_input = _inputs.acknowledge_input
     events = _inputs.events
@@ -2706,10 +3108,9 @@ class Execution:
         from . import run_triggers
         from .watchers import defang, live
 
-        job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        origin = H.message(c, job["message_id"]) if job else None
+        origin = H.message(c, _inputs.job_message(c, row))
         room = H.conversation(c, origin["conversation_id"]) if origin else None
-        task = H.task(c, work_task_id(origin, room) or "") if origin else None
+        task = H.task_untagged(c, work_task_id(origin, room) or "") if origin else None
         # As the claim decides (obsolete_notices_sql): a Tico notice on a finished task is cancelled, so no turn comes.
         woke = bool(origin) and (task is None or (live(task) and task["status"] != "done"))
         if woke:
@@ -2724,7 +3125,7 @@ class Execution:
                     raise
                 text = bare
             with H.session_of(bot, H.TICO_ACTOR):  # its session's run notice on a task's thread
-                H.say(
+                message = H.say(
                     c,
                     H.TICO_ACTOR,
                     bot,
@@ -2733,6 +3134,13 @@ class Execution:
                     conversation_id=conversation_id,
                     refs=run_triggers.stamp({**refs, "wake": wake}, trigger, aid),
                 )
+                if task and wake == "background-done" and message:
+                    # Count the completion notice as a queued task wake so Heartbeat will not issue a second wake
+                    # for the same in-flight change. Keep the completion's own trigger and delivery policy.
+                    c.execute(
+                        "UPDATE messages SET wake_key=? WHERE id=?",
+                        (f"{task['id']}:background-done:{aid}", message["id"]),
+                    )
         return {"woke": woke, "task": task["id"] if task else None}
 
     @staticmethod
@@ -2885,15 +3293,8 @@ class Execution:
                 cause="burst_fresh_session",
                 fresh_session=True,
             )
-            # Retire the old continuation requirements while keeping the saved threads as evidence.
-            c.execute(
-                "UPDATE attempts SET result=json_remove(result,'$.source_continue','$.capacity_continue',"
-                "'$.lease_continue','$.quota_continue') WHERE job_id=?",
-                (job_id,),
-            )
-            release = H._json(row["release"], {})
-            release = {**(release if isinstance(release, dict) else {}), "burst_fresh_session": True}
-            c.execute("UPDATE jobs SET release=? WHERE id=?", (encode(release), job_id))
+            compute_pool.retire_session(c, job_id)
+            compute_pool.ask_fresh(c, row)
             return decision
         compute_pool.check_recovery(c, row["attempt_id"])
         c.execute("UPDATE jobs SET state='queued' WHERE id=?", (job_id,))

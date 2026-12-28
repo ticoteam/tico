@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_failed_repository_copies.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

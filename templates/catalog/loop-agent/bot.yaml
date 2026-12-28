@@ -10,5 +10,6 @@ stateless: true
 # No routines and no watchers: Maintenance's Improve step files its tasks (backend/maintenance_steps/improve.py).
 routines: []
 
-# It reads only its task and writes proposals through `tico improve propose`; it has no credential and sends nothing.
+# It reads only its task and writes through `tico improve propose`, `brief` and `decline`; it has no credential and
+# sends nothing.
 tools: []

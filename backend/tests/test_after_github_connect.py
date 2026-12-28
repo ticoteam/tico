@@ -25,7 +25,8 @@ CATALOG = Path(__file__).resolve().parents[2] / "templates" / "catalog"
 
 def _default_team():
     """The default company's bots: each required catalog card (the built-ins, Tools Owner included; a card's slug is its
-    bot's). The company below picks nothing, so these are all of its bots."""
+    bot's), and the Finance Owner, built once Finance is set up, which every install is. The company below picks
+    nothing, so these are all of its bots."""
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     cards = [
         yaml.load((folder / "card.yaml").read_text(), Loader=loader)
@@ -33,7 +34,7 @@ def _default_team():
         if (folder / "card.yaml").is_file()
     ]
     required = {card.get("slug") or card["template"] for card in cards if card.get("required")}
-    return sorted(required)
+    return sorted(required | {"finance-owner"})
 
 
 DEFAULT_TEAM = _default_team()
@@ -181,7 +182,7 @@ def test_a_create_whose_answer_was_lost_is_this_companys_on_the_next_try_never_s
     connect(api)
     gh.lose_next_create_response = True  # GitHub made the repository; its answer never arrived
     assert make(api, passes=1) == [[]]
-    assert progress(api)["problem"], "Tools > GitHub says nothing about the create that failed"
+    assert progress(api)["problem"], "Library > Apps > GitHub says nothing about the create that failed"
     api.clock.forward(maker.LONGEST_WAIT)
     make(api)
     assert progress(api) == {"made": TEAM, "taken": 0, "waiting": 0, "problem": ""}

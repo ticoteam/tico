@@ -9,8 +9,7 @@ running this.
   (clients/cli_spec.py) is one when none of the tools it can run writes (`writes` on the tool) or runs on this computer
   (`local`: it saves files), and it is not a paid lookup (PAID). The commands the hand parser still builds are listed in
   HAND_READ_PATHS, which shrinks as they move to specs. Left out on purpose: reads that mark something (`inbox`,
-  `message list`, `update read`, `changelog list`, and the MARKS commands such as `growth setup`), reads with a writing
-  flag (`rules read --from`), paid lookups
+  `message list`, `update read`, `changelog list`), reads with a writing flag (`rules read --from`), paid lookups
   (`gateway search`, `doc fetch`), checks, spec'd reads not yet decided (UNDECIDED), and every group or alias of a
   group (`status`, `org`, `docs`).
 """
@@ -42,6 +41,9 @@ HAND_READ_PATHS = (
     "automations stats",
     "automations templates",
     "automations versions",
+    "availability bookings",
+    "availability list",
+    "availability slots",
     "board",
     "calendar free",
     "calendar list",
@@ -58,9 +60,6 @@ HAND_READ_PATHS = (
     "goal checkin list",
     "goals",
     "group list",
-    "gtm show",
-    "gtm summary",
-    "history",
     "integrations",
     "listening sources",
     "live stats",
@@ -138,13 +137,14 @@ def spec_paths():
 
 
 # Spec'd commands whose tools neither write nor run on this computer, but spend: from the company's Gateway cap, or
-# (`market ask`, `feedback rule-draft`) a model call on the server's key.
+# (`feedback rule-draft`) a model call on the server's key.
 PAID = (
     "gateway search",
     "gateway fetch",
     "gateway digest",
     "gateway seo keywords",
     "gateway seo serp",
+    "gateway seo ai-answer",
     "gateway seo rankings",
     "gateway seo backlinks",
     "gateway ads meta",
@@ -152,13 +152,27 @@ PAID = (
     "gateway ads google",
     "gateway reviews",
     "gateway places",
+    "gateway people search",
+    "gateway seo traffic",
+    "gateway seo trends",
+    "gateway ads linkedin",
+    "gateway ads tiktok",
+    "gateway people email",
+    "gateway companies lookup",
+    "gateway companies search",
+    "gateway companies jobs",
+    "gateway social reddit",
+    "gateway social x",
+    "gateway social linkedin",
+    "gateway social tiktok",
+    "gateway social instagram",
+    "gateway social youtube",
+    "gateway listings airbnb",
+    "gateway listings zillow",
+    "gateway people trace",
     "gateway email-check",
-    "market ask",
     "feedback rule-draft",
 )
-# Spec'd reads that also mark something: their first call records a team date (`growth setup` records the first open and
-# the step dates, backend/modules/growth/growth_setup.py), so the runner asks before running them.
-MARKS = ("growth setup",)
 # Spec'd reads the runner did not run without asking before they became specs, so the hand list left them out. They stay
 # out so the runner list does not widen; each one needs its own decision. `call token` mints a token, a POST that its
 # tool does not mark as a write; `file approved` reads a checkout file's bytes; the automation reads (and their
@@ -204,7 +218,7 @@ def read_paths():
     reads = set(HAND_READ_PATHS)
     for path, command in spec_paths().items():
         tools = [hubtools.BY_NAME[name] for name in (command.tool, *command.tools)]
-        if path in PAID or path in MARKS or path in UNDECIDED:
+        if path in PAID or path in UNDECIDED:
             continue
         if not any(tool["writes"] or tool["local"] for tool in tools):
             reads.add(path)

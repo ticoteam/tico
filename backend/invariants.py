@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from . import flight, hook_relay, lifespan_workers, run_failures
+from .plain_time import day_time
 from .store import H
 
 log = logging.getLogger(__name__)
@@ -192,16 +193,16 @@ CHECKS = (
     Check(
         "refused_again",
         "Same refusal over and over",
-        f"A rule refused the same bot more than {REFUSALS_PER_DAY} times in a day.",
-        "The bot's runs and the rule named; the bot is likely looping on a move it cannot make.",
+        f"A rule refused the same agent more than {REFUSALS_PER_DAY} times in a day.",
+        "The agent's runs and the rule named; the agent is likely looping on a move it cannot make.",
         "botops",
         refused_again,
     ),
     Check(
         "sign_in_held",
         "Provider sign-in failing",
-        "A bot is held because its runs keep failing to sign in to its model provider.",
-        "The bot's model key or login (Settings > Computers); a fixed key releases the bot on its next try.",
+        "An agent is held because its runs keep failing to sign in to its model provider.",
+        "The agent's model key or login (Settings > Providers); a fixed key releases the agent on its next try.",
         "owner",
         sign_in_held,
     ),
@@ -335,7 +336,7 @@ def health_checks(c):
     def row_for(check, count, examples, since):
         shown = f"{count}{'+' if count >= LIMIT else ''}"
         more = f" and {count - len(examples)} more" if count > len(examples) else ""
-        when = f" Since {since} UTC." if since else ""
+        when = f" Since {since}." if since else ""
         task = check_health.task_of(c, MH.signature("inv:" + check.id))
         fixes = [{"label": "Open the alert", "href": "#/tasks/" + task, "tab": "", "click": ""}] if task else []
         return {
@@ -351,7 +352,7 @@ def health_checks(c):
         check = BY_ID.get(row["check_id"])
         if not check or check.id in LIVE:
             continue
-        since = (row["started_firing_at"] or "")[:16].replace("T", " ")
+        since = day_time(row["started_firing_at"])
         out.append(row_for(check, row["count"], json.loads(row["examples"] or "[]"), since))
     for check_id in LIVE:
         hits = BY_ID[check_id].read(c, None)

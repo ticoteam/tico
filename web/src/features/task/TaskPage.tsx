@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { run, useAction } from '@/actions';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
-import { agentWords, Conversation, MessageBones, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
-import { meQuery, readJustNow, taskMoved, useActorIdentity } from '@/data';
+import { agentWords, ChatBones, Conversation, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
+import { meQuery, readJustNow, taskMoved, useActorIdentity, useNaming } from '@/data';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -18,7 +18,7 @@ import { useFollow } from '@/live/follow';
 import { Document, faultHides, type PageState, ReadFault } from '@/pagekinds';
 import { FilePreview } from '@/features/library/exports';
 import { whoHref } from '@/features/team/routing';
-import { changeWords, closeTask, FROM_LIST, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromList, openOf, type TaskWords } from '@/lib';
+import { changeWords, closeTask, FROM_LIST, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromList, openOf, type TaskWords, unnamedWords } from '@/lib';
 import { answered as answeredNow, answering as answeringNow, onAnswered, onAnswering } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
@@ -33,7 +33,7 @@ import { taskDetailQuery, taskRefQuery, type TaskData } from './queries';
 import { useTaskWords } from './routing';
 import { useTabs, type Tab } from './tabs';
 import { TaskStatus } from './StatusLine';
-import { approvalCard, useApprovalCards } from './ThreadCards';
+import { approvalCard, useApprovals } from './ThreadCards';
 import { PageView, useVersions, VersionBar } from './Versions';
 import { Brief, MatterBrief, MatterDates, MatterDatesOf } from './Waiting';
 import { answersHere, waitsNow } from './waits';
@@ -153,6 +153,8 @@ interface TaskConversationProps {
   decision?: ReactNode;
   canPost?: boolean;
   extra?: ChatMessage[];
+  /** `extra` or `rows` still being read (Conversation's own). */
+  extraPending?: boolean;
   card?: (m: ChatMessage) => ReactNode;
   /** Comments' rows besides its messages (useCommentRows): history lines, what waits on the person, a deep link, and
       whom its box writes to. */
@@ -162,10 +164,11 @@ interface TaskConversationProps {
 /** The task's chat: its comments, each a log entry that reaches only whom it names, with Reply in place on each; or one
     agent's session (`?session=`), the normal chat bar to that agent, its reply being written, its run while it waits.
     A task filed in its owner's main chat: that chat, as it is. */
-function TaskConversation({ t, own, session, foot, decision, canPost, extra, card, rows }: TaskConversationProps) {
+function TaskConversation({ t, own, session, foot, decision, canPost, extra, extraPending, card, rows }: TaskConversationProps) {
   const me = useQuery(meQuery).data?.id;
   const owner = useActorIdentity(t.owner_id);
   const agent = useActorIdentity(session);
+  const naming = useNaming();
   if (!t.conversation_id) return null;
   if (own && session)
     return (
@@ -173,7 +176,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
         key={session}
         id={t.conversation_id}
         variant="task"
-        title={agent?.name ?? agentWords(session)}
+        title={agent?.name ?? (naming ? '' : agentWords(session))}
         actor={session}
         view={{ session }}
         mentionFirst={onTask(t)}
@@ -187,6 +190,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
           </>
         }
         extra={extra}
+        extraPending={extraPending}
         card={card}
       />
     );
@@ -202,6 +206,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
       foot={foot}
       canPost={canPost}
       extra={extra}
+      extraPending={extraPending}
       card={card}
       {...(own && { ...rows, pageReads: true })}
     />
@@ -432,12 +437,15 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
   }, [seek, asks, preview, t, navigate, ask, named, files.data, tabs, stillOpen, footFor]);
   // On a computer the crumb names a page or a file and its version, so its decision under it is one row of buttons. An
   // email's keeps its head: whom it goes to and when it sends are said there, not by the crumb's "Email".
+  const shownFile = current?.doc?.file_id ?? current?.file?.id ?? current?.other;
+  const shownVersion = versions?.shown ?? search.v ?? current?.version ?? current?.file?.current_version ?? current?.file?.versions.at(-1)?.n;
+  const shownPage = shownFile && shownVersion ? { file: shownFile, version: shownVersion } : undefined;
   const foot = !current ? null : current.wait ? (
     <Decision t={current.wait} />
   ) : current.email ? (
     <Decision key={current.email} t={t} email={current.email} />
   ) : footFor ? (
-    <Decision key={footFor} t={t} email={null} requirement={footFor} slim={!cards} />
+    <Decision key={footFor} t={t} email={null} requirement={footFor} slim={!cards} shownPage={shownPage} />
   ) : null;
   const tools = current && (
     <>
@@ -467,27 +475,20 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
     return () => window.removeEventListener('message', hear);
   }, [showing, wide, setFull, closePreview]);
   const sheet = showing && cards && (
-    <Viewer open onClose={closePreview} title={current?.label ?? 'Preview'} actions={tools}>
+    <Viewer inAddress open onClose={closePreview} title={current?.label ?? 'Preview'} className={current ? undefined : 'tv-reading'} actions={tools}>
       <div ref={(el) => void (box.current = el)} className="tv tv-layer tv-preview" data-target={target}>
         <div className="tv-view">{thing}</div>
         {foot && <footer className="tv-preview-foot">{foot}</footer>}
       </div>
     </Viewer>
   );
-  // the version shown, where no version picker says it: a page's one version, the one an ask pinned, a file's current
-  const shownVersion = versions
-    ? versions.list.length < 2
-      ? versions.shown
-      : null
-    : current
-      ? (search.v ?? current.version ?? current.file?.current_version ?? current.file?.versions.at(-1)?.n ?? null)
-      : null;
-  const label = current?.label ?? 'Preview';
+  const crumbVersion = versions && versions.list.length >= 2 ? null : shownVersion;
+  const label = current?.label ?? '';
   const pane = showing && !cards && (
     <section
       ref={(el) => void (box.current = el)}
       className={wide ? 'tv-pane is-full' : 'tv-pane'}
-      {...(wide ? { role: 'dialog', 'aria-modal': true, 'aria-label': label } : { 'aria-label': `${label} preview` })}
+      {...(wide ? { role: 'dialog', 'aria-modal': true, 'aria-label': label || 'Preview' } : { 'aria-label': label ? `${label} preview` : 'Preview' })}
       data-target={target}
       onKeyDown={(e) => {
         // what is in it takes Esc first (a field, a menu); outside the task modal nothing else would take it back
@@ -505,7 +506,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
           {current?.mark === 'ask' && <FlowMark size={8} />}
           <Icon name={current?.email ? 'mail' : current?.doc ? 'file' : 'attach'} />
           <span className="tv-crumb-name">{label}</span>
-          {shownVersion ? <Pill>v{shownVersion}</Pill> : null}
+          {crumbVersion ? <Pill>v{crumbVersion}</Pill> : null}
         </span>
         <span className="grow" />
         {tools}
@@ -526,7 +527,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
   const closeFile = () =>
     void navigate({ to: '.', search: changeWords(({ file: _f, full: _p, fv: _v, fvs: _vs, ...rest }) => rest) as never, replace: true });
   const layer = file && (
-    <Viewer open onClose={closeFile} title={fileName?.title || fileName?.name || 'File'}>
+    <Viewer inAddress open onClose={closeFile} title={fileName?.title || fileName?.name || 'File'}>
       <div className="tv tv-layer">
         <FileView t={t} file={file} full={search.full} back="Details" onClose={closeFile} />
       </div>
@@ -593,15 +594,16 @@ export function TaskChat({ task }: TaskChatProps) {
   const session = own ? open : undefined;
   const who = session ?? t?.owner_id;
   const owner = useActorIdentity(who);
+  const naming = useNaming();
   const [asking, setAsking] = useState(false);
   // What waits on the person sits over the box, on a phone too: Review › for a thing to read, else the decision.
   const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
   // An email's OK hung on this task waits on the person: a card in its chat, pointing to the email.
-  const approvals = useApprovalCards({ task: t });
+  const approvals = useApprovals({ task: t });
   // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says only
   // the second, since the task's own title is already the line over it (TaskHead).
-  if (!t) return <MessageBones />;
-  const name = owner?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Person');
+  if (!t) return <ChatBones />;
+  const name = owner?.name ?? (naming ? '\u00a0' : who ? unnamedWords(who, 'Person') : 'Person');
   const place: Session | null = own === false ? 'main' : null;
   const sub = place && <SessionLine session={place} />;
   return (
@@ -637,9 +639,9 @@ export function TaskChat({ task }: TaskChatProps) {
       {t.conversation_id && room.failed ? (
         <ChatNotRead read={room.room} />
       ) : t.conversation_id && own === undefined ? (
-        <MessageBones />
+        <ChatBones />
       ) : t.conversation_id && own && !session ? (
-        <TaskComments t={t} onAsking={setAsking} canPost={!asking} extra={approvals} />
+        <TaskComments t={t} onAsking={setAsking} canPost={!asking} approvals={approvals} />
       ) : t.conversation_id ? (
         <TaskConversation
           t={t}
@@ -653,7 +655,8 @@ export function TaskChat({ task }: TaskChatProps) {
           }
           decision={decision}
           canPost={!asking}
-          extra={approvals}
+          extra={approvals.cards}
+          extraPending={approvals.pending}
           card={approvalCard}
         />
       ) : (
@@ -669,8 +672,8 @@ export function TaskChat({ task }: TaskChatProps) {
 /** The task's own thread as its Comments: one conversation of every agent's session and the comments, what waits on
     the person drawn where it was asked (R2), and its history as event lines and bundles (R3, R4). The status line stays
     over the box while nothing asks the person. An email OK its Review › row draws is not drawn again as an approval card. */
-function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; extra?: ChatMessage[] }) {
-  const { drawn, ...comments } = useCommentRows(t, t.conversation_id, onAsking);
+function TaskComments({ t, onAsking, canPost, approvals }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; approvals: ReturnType<typeof useApprovals> }) {
+  const { drawn, pending, ...comments } = useCommentRows(t, t.conversation_id, onAsking);
   const changes = useAction('task.requestChanges');
   // Request changes' note restored with its draft (no card's send at hand): the request as it was pinned
   const sendChanges = async (c: AimChanges, note: string) => {
@@ -687,7 +690,7 @@ function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: 
   // its asks are rows of a list that draws only what is in view: the page hears each answer, the row there or not
   return (
     <PageAnswers value>
-      <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={extra && notDrawn(extra, drawn)} card={approvalCard} rows={rows} />
+      <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={notDrawn(approvals.cards, drawn)} extraPending={pending || approvals.pending} card={approvalCard} rows={rows} />
     </PageAnswers>
   );
 }

@@ -123,7 +123,7 @@
  },
  {
   "kind": "message",
-  "text": "The foreground command printed `alpha`. The background command (`sleep 4; echo done`) has not finished yet: its output file is still empty. I'm not going to guess its result. The harness will notify me when it completes, and I'll report its output then.\n\nThe background command finished with exit code 0 and printed `done`.\n\nThe foreground `cat note.txt` printed `alpha`.",
+  "text": "The background command finished with exit code 0 and printed `done`.\n\nThe foreground `cat note.txt` printed `alpha`.",
   "final": true
  },
  {

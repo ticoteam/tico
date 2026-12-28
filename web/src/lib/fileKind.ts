@@ -66,12 +66,17 @@ const BY_NAME: [RegExp, FileKind][] = [
   [/\.docx$/i, 'docx'],
   [/\.xlsx$/i, 'xlsx'],
   [/\.(doc|xls|pptx?|od[tsp]|rtf)$/i, 'office'],
-  [/\.(txt|log|json|ya?ml|xml)$/i, 'text'],
+  [/\.(txt|log|out|stdout|stderr|tap|srt|vtt|json[lc5]?|ndjson|har|ya?ml|toml|ini|conf|cfg|xml|sql|css|[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|php|sh|c|h|cc|cpp)$/i, 'text'],
 ];
+
+/** Packed whatever it holds: `run.json.gz` is guessed as JSON by its inner name. */
+const PACKED = /\.(gz|tgz|bz2|xz|zst)$/i;
 
 /** `libraryKind` is the server's word for a Files entry (`image`, `page`), when there is one. */
 export function fileKind(mime: string | null | undefined, name?: string | null, libraryKind?: string | null): FileKind {
   const m = (mime ?? '').toLowerCase().split(';')[0]?.trim() ?? '';
+  if (PACKED.test(name ?? '')) return 'none';
+  if (m === 'image/vnd.tencent.tap') return 'text'; // what a .tap file, a test run's plain lines, is guessed as
   if (m.startsWith('image/') || libraryKind === 'image') return 'image';
   if (m.startsWith('video/')) return 'video';
   if (m.startsWith('audio/')) return 'audio';

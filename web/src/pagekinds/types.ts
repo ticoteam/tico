@@ -64,6 +64,8 @@ export interface HeadProps {
       it shows while the address says the page was opened from a thread (`via=thread`, lib besideThread). On a phone the
       back arrow does it instead. */
   close?: boolean;
+  /** Keep the full page head inside the sheet even when a desktop SectionStrip above it matches the page title. */
+  keepHead?: boolean;
 }
 
 /** Which body a page shows. The head (and tabs) stay in every state except no access. */
@@ -78,8 +80,6 @@ export interface StateProps {
       didn't load · server restarting"); they are read again by themselves when that could help, and Try again shows
       only when it could not. */
   reads?: readonly FailedRead[];
-  /** Fault: Try again calls this (instead of reading `reads` again). Without `reads`: "<title> did not load". */
-  onRetry?: () => void;
   /** No access: who can share it ("Maya Okafor can share it with you.") and the ways out. */
   noAccess?: { text?: string; actions?: ReactNode };
 }
@@ -101,6 +101,6 @@ export interface Figure {
   /** A `<Sparkline>` from `@/kit/Chart`. */
   spark?: ReactNode;
   target?: string;
-  /** The figure opens its detail (a KPI's panel): the tile is a button. */
+  /** The figure opens its detail: the tile is a button. */
   open?: () => void;
 }

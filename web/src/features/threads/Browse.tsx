@@ -66,6 +66,7 @@ export function Browse({ onClose }: { onClose: () => void }) {
           items={shown}
           getKey={(t) => t.id}
           estimateSize={34}
+          measure
           onReachEnd={() => list.hasNextPage && !list.isFetchingNextPage && void list.fetchNextPage()}
           renderItem={(t) => (
             <div className="row br-row" title={t.title}>

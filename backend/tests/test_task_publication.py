@@ -1,11 +1,11 @@
-"""A task's public text and who may write it (backend/roadmaps.py publication): a bot files none without an approved
+"""A task's public text and who may write it (backend/task_publication.py publication): a bot files none without an approved
 publication, internal text never becomes public text, the public roadmap's pages, settings and visitor routes are
 gone (task #4095), and an outside requester's token still takes their details back."""
 
 import hashlib
 import json
 
-from backend import roadmaps as R
+from backend import task_publication as R
 from backend.tests.helpers.tasks_board import api, get, headers, post  # noqa: F401
 
 

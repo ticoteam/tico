@@ -1,8 +1,9 @@
 """A bot's claim limit names one task (POST /api/v2/bots/{bot}/control scope). Whoever may read the bot learns that a
-limit is on; only a reader of that task learns which task it is, from GET /api/v2/bots and from POST /api/v2/sql."""
+limit is on; only a reader of that task learns which task it is, from GET /api/v2/bots and internal guarded views."""
 
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (api is a fixture)
+from backend.tests.helpers.sql import query as sql_query
 
 
 def private_task(api, requester, title):
@@ -21,9 +22,7 @@ def control(api, token="ana-test", expected=200, **body):
 
 
 def sql(api, statement, token):
-    r = api.post("/api/v2/sql", json={"sql": statement}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return [list(row) for row in r.json()["rows"]]
+    return [list(row) for row in sql_query(api, statement, token)["rows"]]
 
 
 def test_a_bot_reader_who_may_not_read_its_limit_task_learns_only_that_a_limit_is_on(api):

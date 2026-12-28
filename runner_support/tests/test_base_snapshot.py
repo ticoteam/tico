@@ -289,3 +289,10 @@ def test_the_trial_check_compares_token_hashes_never_values(tmp_path):
     assert len(hashes) == 1 and "box-secret" not in hashes[0]
     script = bs.check_script(RELEASE, "ab12", build_token_hashes=hashes)
     assert hashes[0] in script and "box-secret" not in script
+
+
+def test_the_check_script_verifies_sysctl_and_prebaked_cli_tools():
+    script = bs.check_script(RELEASE, "ab12")
+    assert "/etc/sysctl.d/90-tico-cloud.conf" in script
+    for cmd in ("rg", "jq", "gh", "tmux", "sqlite3", "ffmpeg"):
+        assert cmd in script

@@ -93,3 +93,24 @@ def test_branch_without_a_computer_is_a_planned_branch(monkeypatch):
     result = run_line(["bot", "branch", "b"], monkeypatch)
     assert ["POST", "bots/b/copies", {}] in result["http"]
     assert result["tools"] == []  # the branch is made here, as it was, not through the tool's operation id
+
+
+def test_mail_setup_reads_the_bots_active_setup_and_writes_nothing(monkeypatch):
+    result = run_line(["bot", "mail", "outreach", "--setup"], monkeypatch)
+    assert [name for name, _args in result["tools"]] == ["tico_bot_mail_setup"]
+    assert result["http"] == [["GET", "bots/outreach/mail-setups?state=active", None]]
+
+
+def test_mail_setup_is_a_read_a_bot_is_offered():
+    from clients import hubtools
+
+    entry = hubtools.BY_NAME["tico_bot_mail_setup"]
+    assert not entry.get("writes")
+    assert "bot" in hubtools.offered_to(entry)  # the bot reads its own setup (spec criterion 12)
+    assert "bot" not in hubtools.offered_to(hubtools.BY_NAME["tico_bot_mail"])  # setting it stays a person's
+
+
+def test_mail_setup_does_not_take_a_setting_beside_it(monkeypatch):
+    result = run_line(["bot", "mail", "outreach", "--setup", "--no-send"], monkeypatch)
+    assert result["exit"] != 0 and "not allowed with" in result["stderr"]
+    assert result["tools"] == [] and result["http"] == []

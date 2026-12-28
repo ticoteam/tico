@@ -1,4 +1,4 @@
-"""Library › Contacts: the people, organizations and places Acme Lights works with.
+"""Company > Contacts: the people, organizations and places Acme Lights works with.
 
 Places come from the shared places tree, as a hub writes the ones a record refers to (backend/entities/places). Everything
 else goes through the Contacts API as Ana, the way a bot's `tico contacts` calls would: customers, vendors, a law firm

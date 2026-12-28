@@ -48,11 +48,16 @@ SCHEMAS.update(
                 },
                 "width": {"type": "integer", "description": "The computer's display, in pixels"},
                 "height": "i",
+                "display": {
+                    "type": "string",
+                    "description": "The isolated turn display opened, when a specific turn display was requested",
+                },
             },
             required=["session_id", "control", "ws_path", "width", "height"],
         ),
         # POST /api/v2/computers/{rid}/label: the name the computer now has.
         "ComputerRenamed": obj({"label": "s"}),
+        "ComputerTurnLimit": obj({"turns_at_once": {"type": ["integer", "null"]}, "turn_limit": "i"}),
         "BrowserExitUsage": obj(
             {
                 "rows": items(obj({"day": "s", "bot": "s", "host": "s", "bytes": "i", "tunnels": "i"})),

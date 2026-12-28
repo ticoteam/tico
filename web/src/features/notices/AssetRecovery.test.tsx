@@ -11,15 +11,20 @@ import {
   type AnyRouter,
   type RouteComponent,
   type RouterHistory,
+  useRouter,
 } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as z from 'zod/mini';
+import { runIn } from '@/actions/run';
+import { defineAction, type AnyAction, type Via } from '@/actions/types';
 import { queryClient } from '@/data';
 import type * as CallsRouting from '@/features/calls/routing';
 import { callState } from '@/features/calls/routing';
 import type * as SupportRouting from '@/features/support/routing';
 import { loadingReporter } from '@/features/support/routing';
-import { resetBuild, sawBuild } from '@/lib/build';
+import { Toasts } from '@/kit/Toast';
+import { onBuildChange, resetBuild, sawBuild } from '@/lib/build';
 import { AssetRecovery } from './AssetRecovery';
 import { Cover } from './Cover';
 import type * as Queries from './queries';
@@ -53,12 +58,28 @@ const stops: (() => void)[] = [];
 /** Recovery as main.tsx starts it, once for the page. */
 const recover = (router?: AnyRouter) => void stops.push(startRecovery(router));
 
-/** The app's pages, Tasks first, with recovery and its card beside the router, as main.tsx has them. */
+function Fault() {
+  const router = useRouter();
+  return (
+    <p>
+      Page fault <button onClick={() => void router.invalidate({ sync: true })}>Try again</button>
+    </p>
+  );
+}
+
+/** The app's pages under a menu, Tasks first, with recovery and its card beside the router in #root, as main.tsx has
+    them. */
 function app(history: RouterHistory, library: RouteComponent = () => <p>Library</p>) {
-  const root = createRootRoute({ component: () => <Outlet />, errorComponent: () => <p>Page fault</p> });
+  const shell = () => (
+    <>
+      <nav>Menu</nav>
+      <Outlet />
+    </>
+  );
+  const root = createRootRoute({ component: shell, errorComponent: Fault });
   const pages = [
     createRoute({ getParentRoute: () => root, path: '/tasks', component: () => <p>Tasks</p> }),
-    createRoute({ getParentRoute: () => root, path: '/library', component: library }),
+    createRoute({ getParentRoute: () => root, path: '/library', component: library, errorComponent: Fault }),
     createRoute({ getParentRoute: () => root, path: '/call/$id', component: () => <p>Call</p> }),
   ];
   const router = createRouter({ routeTree: root.addChildren(pages), history });
@@ -67,7 +88,9 @@ function app(history: RouterHistory, library: RouteComponent = () => <p>Library<
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
       <AssetRecovery />
+      <Toasts />
     </QueryClientProvider>,
+    { container: document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' })) },
   );
   return router;
 }
@@ -80,6 +103,61 @@ const asBuilt =
       dispatchEvent(Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload: err }));
       throw err;
     });
+
+const SHEET = '/next/assets/library-c3.css';
+const sheets = () => [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
+/** Vite's own (8.4.5), word for word: a file is asked for once, and again after it failed. */
+const PRELOAD_ONCE = `function preloadOnce(seen, href, preload) {
+	if (href in seen) return seen[href];
+	const promise = preload();
+	if (!promise) {
+		seen[href] = void 0;
+		return;
+	}
+	const preloadPromise = promise.then(() => {
+		seen[href] = void 0;
+	}, (err) => {
+		delete seen[href];
+		throw err;
+	});
+	seen[href] = preloadPromise;
+	return preloadPromise;
+}`;
+type PreloadOnce = (seen: Record<string, unknown>, href: string, preload: () => Promise<unknown> | undefined) => Promise<unknown> | undefined;
+/** A page whose code needs a stylesheet, as Vite's build loads it: a link already in the head counts as loaded, and so
+    does a file noted in `seen`; a link it saw fail does not, and a new one takes its place. */
+const needsSheet = () => {
+  const preloadOnce = (0, eval)(`(${PRELOAD_ONCE})`) as PreloadOnce;
+  const seen = {};
+  let failedLink: HTMLLinkElement | undefined;
+  return lazyRouteComponent(
+    asBuilt(async () => {
+      await preloadOnce(seen, SHEET, () => {
+        const last = failedLink;
+        if (!last && sheets().some((l) => l.href.endsWith(SHEET))) return undefined;
+        return new Promise((loaded, failed) => {
+          const l = link('stylesheet', SHEET);
+          l.addEventListener('load', loaded);
+          l.addEventListener('error', () => {
+            failedLink = l;
+            failed(new Error(`Unable to preload CSS for ${SHEET}`));
+          });
+          failedLink = undefined;
+          if (last?.isConnected) last.replaceWith(l);
+          else document.head.append(l);
+        });
+      });
+      return { default: () => <p>Library</p> };
+    }),
+  );
+};
+/** The browser's answer for the stylesheet in the head now, then `ms` pass. */
+const answer = (type: 'load' | 'error', ms = 0) =>
+  act(async () => {
+    sheets()[0]?.dispatchEvent(new Event(type));
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+const pass = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 const fail = () => act(() => void window.dispatchEvent(new Event('vite:preloadError', { cancelable: true })));
 const card = () => screen.findByRole('alertdialog', { name: "Tico couldn't finish loading" });
@@ -96,7 +174,7 @@ afterEach(() => {
   stops.splice(0).forEach((stop) => stop());
   vi.unstubAllGlobals();
   sessionStorage.clear();
-  document.head.querySelectorAll('script').forEach((s) => s.remove());
+  document.head.querySelectorAll('script, link').forEach((s) => s.remove());
   resetBuild();
   queryClient.clear();
 });
@@ -140,7 +218,7 @@ describe('Asset recovery @s1197', () => {
     expect(isAssetFailure(new Event('vite:preloadError'))).toBe(true);
     expect(isAssetFailure(failedLoad(script('/assets/tasks-a1b2.js')))).toBe(true);
     expect(isAssetFailure(failedLoad(link('stylesheet', '/assets/tasks-a1b2.css')))).toBe(true);
-    expect(isAssetFailure(failedLoad(link('modulepreload', '/assets/kit-c3d4.js')))).toBe(true);
+    expect(isAssetFailure(failedLoad(link('modulepreload', '/assets/kit-c3d4.js')))).toBe(false); // its import says so
     expect(isAssetFailure(rejected(new TypeError('Failed to fetch dynamically imported module: /assets/x.js')))).toBe(true);
     expect(isAssetFailure(failedLoad(script('https://beacon.example.com/b.js')))).toBe(false);
     expect(isAssetFailure(failedLoad(link('icon', '/favicon.ico')))).toBe(false);
@@ -251,7 +329,7 @@ describe('Asset recovery @s1197', () => {
     }
   });
 
-  it('keeps a call: no full load and no reload while one is joining or on, the card instead', async () => {
+  it('keeps a call: no full load and no reload while one is joining or on, and the app stays usable', async () => {
     const go = page();
     vi.mocked(callState).mockReturnValue({ phase: 'joining' } as Call);
     entry('/next/assets/index-a1.js');
@@ -262,7 +340,10 @@ describe('Asset recovery @s1197', () => {
     await screen.findByText('Library');
     vi.mocked(callState).mockReturnValue({ phase: 'live' } as Call);
     fail();
-    await card();
+    await waitFor(() => expect(signedIn).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByText('Library')).toBeTruthy();
     expect(go.assign).not.toHaveBeenCalled();
     expect(go.reload).not.toHaveBeenCalled();
   });
@@ -338,5 +419,347 @@ describe('Asset recovery @s1197', () => {
     expect(queryClient.getQueryData(['me'])).toEqual(ME);
     expect(screen.getByTestId('app')).toBeTruthy();
     expect(go.reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('A page whose stylesheet fails', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  const open = async () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-a1.js');
+    const router = app(createMemoryHistory({ initialEntries: ['/tasks'] }), needsSheet());
+    await pass();
+    act(() => void router.navigate({ href: '/library' }));
+    await pass();
+    expect(sheets()).toHaveLength(1);
+    return { go, router };
+  };
+  const failForGood = async () => {
+    for (const ms of [500, 1_500, 4_000, 0]) await answer('error', ms);
+  };
+
+  it('asks for the file again after a short wait, and draws the page once it loads', async () => {
+    const { go } = await open();
+    const first = sheets()[0];
+    await answer('error', 499);
+    expect(sheets()).toEqual([first]);
+    await pass(1);
+    expect(sheets()).toHaveLength(1);
+    expect(sheets()[0]).not.toBe(first);
+    await answer('error', 1_500);
+    await answer('load');
+    expect(screen.getByText('Library')).toBeTruthy();
+    expect(sheets()).toHaveLength(1);
+    expect(signedIn).not.toHaveBeenCalled();
+    expect(go.reload).not.toHaveBeenCalled();
+  });
+
+  it('says so in that page alone once it has failed four times, and Try again asks for it afresh', async () => {
+    const { go } = await open();
+    for (const ms of [500, 1_500, 4_000]) await answer('error', ms);
+    expect(screen.queryByText(/Page fault/)).toBeNull();
+    await answer('error');
+    expect(screen.getByText(/Page fault/)).toBeTruthy();
+    expect(screen.getByText('Menu').closest('[inert]')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(go.reload).not.toHaveBeenCalled();
+    // no dead link stays in the head: Try again adds the only one
+    expect(sheets()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await pass();
+    expect(screen.queryByText('Library')).toBeNull();
+    // it fails again: the same fault, still no reload
+    await failForGood();
+    expect(screen.getByText(/Page fault/)).toBeTruthy();
+    expect(screen.queryByText('Library')).toBeNull();
+    expect(go.reload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await pass();
+    expect(sheets()).toHaveLength(1);
+    await answer('load');
+    expect(screen.getByText('Library')).toBeTruthy();
+  });
+
+  it('asks for it afresh when the page is left and opened again', async () => {
+    const { router } = await open();
+    await failForGood();
+    await act(async () => void router.navigate({ href: '/tasks' }));
+    await pass();
+    expect(screen.getByText('Tasks')).toBeTruthy();
+    act(() => void router.navigate({ href: '/library' }));
+    await pass();
+    expect(screen.queryByText('Library')).toBeNull();
+    expect(sheets()).toHaveLength(1);
+    await answer('load');
+    expect(screen.getByText('Library')).toBeTruthy();
+  });
+
+  it('does not ask again after a release, whose files are new: the page reloads at once', async () => {
+    const { go } = await open();
+    sawBuild('/next/assets/index-b2.js');
+    await answer('error');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a press failed when its action's code did not load, on a call or once reloaded, whatever its caller does", async () => {
+    const go = page();
+    vi.mocked(callState).mockReturnValue({ phase: 'live' } as Call);
+    const router = app(createMemoryHistory({ initialEntries: ['/tasks'] }));
+    await pass();
+    const lost = asBuilt(() => Promise.reject(new TypeError('Failed to fetch dynamically imported module: /assets/x.js')));
+    const open = defineAction({ id: 'files.preview', title: 'Open', kind: 'view', input: z.strictObject({}), run: lost }) as AnyAction;
+    const press = (via: Via) => act(async () => void runIn(new Map([[open.id, open]]), open.id, {}, via, router));
+    await press('tico');
+    await pass(100);
+    expect(screen.queryByText('Could not load this view. Reload or try again.')).toBeNull();
+    await press('click');
+    await pass(100);
+    expect(screen.getByText('Could not load this view. Reload or try again.')).toBeTruthy();
+    expect(go.reload).not.toHaveBeenCalled();
+  });
+
+  it('says a press failed when no part of the page waits on its code', async () => {
+    const go = page();
+    reloadedAlready();
+    app(createMemoryHistory({ initialEntries: ['/tasks'] }));
+    await pass();
+    act(() => void window.dispatchEvent(rejected(new TypeError('Failed to fetch dynamically imported module: /assets/x.js'))));
+    await pass(100);
+    expect(screen.getByText('Could not load this view. Reload or try again.')).toBeTruthy();
+    expect(screen.getByText('Tasks')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(go.reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('Idle tab build convergence', () => {
+  function setVisibility(state: DocumentVisibilityState) {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  function makeRouter() {
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const pages = [
+      createRoute({ getParentRoute: () => root, path: '/tasks', component: () => <p>Tasks</p> }),
+      createRoute({ getParentRoute: () => root, path: '/library', component: () => <p>Library</p> }),
+    ];
+    return createRouter({ routeTree: root.addChildren(pages), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    setVisibility('visible');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+  });
+
+  it('does not reload on return when hidden for less than 60s even if behind', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-b2.js');
+    recover(makeRouter());
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(59_999);
+    setVisibility('visible');
+
+    expect(go.reload).not.toHaveBeenCalled();
+  });
+
+  it('reloads once on return after 60s hidden when already behind', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-b2.js');
+    recover(makeRouter());
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+
+    // Returning again within AGAIN_MS does not reload a second time (reloadOnce guard).
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads once when sawBuild reports a new build 3s after returning visible from >= 60s hidden', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-a1.js');
+    recover(makeRouter());
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(180_000);
+    setVisibility('visible');
+    expect(go.reload).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(3_000);
+    sawBuild('/next/assets/index-b2.js');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload when sawBuild changes after the 15s window or repeats the same build', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-a1.js');
+    const seen = vi.fn();
+    const unsub = onBuildChange(seen);
+    recover(makeRouter());
+
+    // Duplicate same build never notifies onBuildChange.
+    sawBuild('/next/assets/index-a1.js');
+    expect(seen).not.toHaveBeenCalled();
+
+    // Return after 60s, wait > 15s, then receive a new build: outside the convergence window.
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    vi.advanceTimersByTime(15_001);
+    sawBuild('/next/assets/index-b2.js');
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(go.reload).not.toHaveBeenCalled();
+
+    // Repeating the already-seen new build does not notify onBuildChange or reload when blocked earlier.
+    sawBuild('/next/assets/index-b2.js');
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(go.reload).not.toHaveBeenCalled();
+    unsub();
+  });
+
+  it('blocks idle reload for each idle guard while explicit navigation and asset-load recovery still use stay()', async () => {
+    const cases: { name: string; setup: () => () => void }[] = [
+      {
+        name: 'role=dialog',
+        setup: () => {
+          const el = document.createElement('div');
+          el.setAttribute('role', 'dialog');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'role=alertdialog',
+        setup: () => {
+          const el = document.createElement('div');
+          el.setAttribute('role', 'alertdialog');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'dialog[open]',
+        setup: () => {
+          const el = document.createElement('dialog');
+          el.setAttribute('open', '');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused input',
+        setup: () => {
+          const el = document.createElement('input');
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused textarea',
+        setup: () => {
+          const el = document.createElement('textarea');
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused select',
+        setup: () => {
+          const el = document.createElement('select');
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused contenteditable',
+        setup: () => {
+          const el = document.createElement('div');
+          el.setAttribute('contenteditable', 'true');
+          el.tabIndex = 0;
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'data-unsent',
+        setup: () => {
+          const el = document.createElement('button');
+          el.setAttribute('data-unsent', '');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'active call',
+        setup: () => {
+          vi.mocked(callState).mockReturnValue({ phase: 'live' } as Call);
+          return () => vi.mocked(callState).mockReturnValue({ phase: 'idle' } as Call);
+        },
+      },
+    ];
+
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-b2.js');
+    const router = makeRouter();
+    recover(router);
+
+    for (const c of cases) {
+      const cleanup = c.setup();
+      try {
+        setVisibility('hidden');
+        vi.advanceTimersByTime(60_000);
+        setVisibility('visible');
+        expect(go.reload, c.name).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+      }
+    }
+
+    // Explicit post-release navigation and asset-load recovery still use untouched stay():
+    // a dialog or focused input does NOT block them.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const input = document.createElement('input');
+    dialog.append(input);
+    document.body.append(dialog);
+    input.focus();
+    try {
+      await router.load();
+      void router.navigate({ href: '/library' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(go.assign).toHaveBeenCalledWith('/library');
+
+      // Reset leavingUntil by advancing past the 5s leave window, then trigger an asset load failure.
+      vi.advanceTimersByTime(5_001);
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(go.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      dialog.remove();
+    }
   });
 });

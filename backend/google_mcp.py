@@ -53,6 +53,7 @@ CALENDAR_MCP = "https://calendarmcp.googleapis.com/mcp/v1"
 
 TIMEOUT = 30.0
 MAX_BYTES = 8 * 1024 * 1024
+GMAIL_OPEN_HTTP_MAX_BYTES = 20 * 1024 * 1024
 _FALLBACK_TTL = 600  # 10 minutes
 
 log = logging.getLogger("tico.google_mcp")
@@ -187,6 +188,7 @@ class _Failure:
 
 # ---------------------------------------------------------------- fallback cache
 
+_FALLBACK_MAX = 512
 _lock = threading.Lock()
 _fallbacks: dict[tuple[str, str], float] = {}
 
@@ -202,8 +204,16 @@ def clear_cache() -> None:
 
 
 def _record_fallback(service: str, identity: str) -> None:
+    now = _monotonic()
+    key = (service, identity)
     with _lock:
-        _fallbacks[(service, identity)] = _monotonic() + _FALLBACK_TTL
+        expired = [k for k, exp in _fallbacks.items() if exp <= now]
+        for k in expired:
+            del _fallbacks[k]
+        _fallbacks.pop(key, None)
+        _fallbacks[key] = now + _FALLBACK_TTL
+        while len(_fallbacks) > _FALLBACK_MAX:
+            _fallbacks.pop(next(iter(_fallbacks)))
 
 
 def _cached_fallback(service: str, identity: str) -> bool:
@@ -507,7 +517,12 @@ def _tool_call(
     started = time.monotonic()
     transport: Problem | None = None
     try:
-        response = mcp_call(endpoint, token=token, body=body, timeout=timeout)
+        extra = (
+            {"max_bytes": GMAIL_OPEN_HTTP_MAX_BYTES}
+            if service == "gmail" and tool in ("get_message", "get_thread")
+            else {}
+        )
+        response = mcp_call(endpoint, token=token, body=body, timeout=timeout, **extra)
     except _McpHttpError as http_err:
         failure = _http_failure(http_err)
     except Problem as problem:

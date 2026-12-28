@@ -21,8 +21,7 @@ from clients.tico import APIError
     "for those, which an outgoing webhook cannot subscribe to.",
     {
         "group": _s(
-            "Only this group: task, approval, needs_you, bot, release, meeting, strategy, market, inbound, health, "
-            "webhook, tico, custom"
+            "Only this group: task, approval, needs_you, bot, release, meeting, inbound, health, webhook, tico, custom"
         )
     },
 )
@@ -78,8 +77,7 @@ _AUTO_FIELDS = {
         "send_reply (body or text, to, bot; Slack send); forward (to, body, "
         "webhook); label (name or tag); create_task (title, body, owner, due: a "
         "date, a due trigger's day by default); assign (owner, text); note (text "
-        "or note, bot); wake_bot (bot, text); post_update (to: updates, market or "
-        "[updates, market]; text, or none to post what the bot_turn before it "
+        "or note, bot); wake_bot (bot, text); post_update (to: updates; text, or none to post what the bot_turn before it "
         "wrote); notify_person (text, push: true for Web Push; person-owned only); "
         "call_webhook (webhook, type, data); archive, leave_for_you, "
         "unsubscribe: none.",
@@ -95,6 +93,7 @@ _AUTO_FIELDS = {
         "limit": {"type": "integer", "default": 50},
         "cursor": {"type": "integer", "description": "`next` from the page before"},
     },
+    pack='core',
 )
 def automation_list(api, args):
     query = "&".join(f"{k}={args[k]}" for k in ("owner", "limit", "cursor") if args.get(k) not in (None, ""))
@@ -106,6 +105,7 @@ def automation_list(api, args):
     "One automation: its trigger, steps, version, today's counts, next run and `problems` (wake rules naming a missing step or a task event).",
     {"id": _s("auto_...")},
     required=("id",),
+    pack='core',
 )
 def automation_get(api, args):
     return _as_person(api).get(f"automations/{args['id']}")
@@ -172,6 +172,7 @@ def automation_template(api, args):
     {k: v for k, v in _AUTO_FIELDS.items()},
     required=("name", "owner", "trigger"),
     writes=True,
+    pack='core',
 )
 def automation_create(api, args):
     body = {k: args[k] for k in _AUTO_FIELDS if k in args}
@@ -186,6 +187,7 @@ def automation_create(api, args):
     {"id": _s("auto_..."), **_AUTO_FIELDS, "summary": _s("A few words on the change")},
     required=("id",),
     writes=True,
+    pack='core',
 )
 def automation_update(api, args):
     body = {k: args[k] for k in (*_AUTO_FIELDS, "summary") if k in args}

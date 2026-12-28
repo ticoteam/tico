@@ -87,6 +87,7 @@ def test_the_server_reads_the_rehearsal_from_its_environment(monkeypatch, tmp_pa
         "TICO_SLACK_GATEWAY_ENABLED": "1",
         "TICO_SENTRY_DSN": "https://x@o1.ingest.sentry.io/1",
         "TICO_POSTHOG_KEY": "phc_abc",
+        "TICO_POSTHOG_MCP_CAPTURE": "full",
         "TYPESAFE_API_KEY": "fake-key",
         "TICO_TYPESAFE_SECRET_ARN": "fake-arn",
     }.items():
@@ -94,7 +95,7 @@ def test_the_server_reads_the_rehearsal_from_its_environment(monkeypatch, tmp_pa
     settings = Settings.from_env()
     assert settings.rehearsal and settings.environment()["rehearsal"] is True and not settings.typesafe_api_key
     assert not settings.scheduler_enabled and not settings.slack_gateway_enabled
-    assert (settings.sentry_dsn, settings.posthog_key) == ("", "")
+    assert (settings.sentry_dsn, settings.posthog_key, settings.posthog_mcp_capture) == ("", "", "")
     monkeypatch.delenv("TICO_REHEARSAL")
     monkeypatch.delenv("TICO_TYPESAFE_SECRET_ARN")
     settings = Settings.from_env()

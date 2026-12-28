@@ -14,9 +14,10 @@ import { FileCard } from './FileCard';
 import { jumpTo, Outline } from './Outline';
 import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityText } from './VisibilityChip';
 import { Message } from './Message';
+import { dot } from '@/tico/dot';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
-import { markRead, waitsQuery, type Timeline } from './queries';
+import { liveKey, markRead, runActivityQuery, seedRun, waitsQuery, type Timeline } from './queries';
 import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
@@ -149,6 +150,28 @@ afterEach(() => {
 });
 
 describe('Conversation', () => {
+  it.each([422, 413])('sends a pasted transcript in Message Tico with no accompanying text and shows a %s refusal', async (status) => {
+    const detail = 'This attachment could not be accepted';
+    serve(() => ({ status, body: { error: { code: status === 422 ? 'validation' : 'too_large', detail } } }));
+    render(<Conversation id={T} variant="tico" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const box = screen.getByRole('textbox', { name: 'Message Tico' });
+    fireEvent.paste(box, {
+      clipboardData: { files: [], getData: () => 'x'.repeat(32 * 1024) },
+    });
+    expect(screen.getByRole('button', { name: 'Remove pasted-text.txt' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText(`Not sent (${detail}) ·`)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]?.url).toBe('/api/v2/uploads/assistant/messages');
+    const form = sends()[0]?.body as FormData;
+    expect(form.get('text')).toBe('');
+    expect(form.get('files')).toMatchObject({ name: 'pasted-text.txt', type: 'text/plain', size: 32 * 1024 });
+  });
+
   it('shows a sent message at once, with the page it came from, and never twice when the stream echoes it', async () => {
     let answer!: (r: { status: number; body: unknown }) => void;
     serve(() => new Promise((res) => (answer = res)));
@@ -186,7 +209,7 @@ describe('Conversation', () => {
     // the server's bot status names the run: its row
     emit('threads', [{ kind: 'bot_status', thread_id: T, bots: [{ actor: 'bot:qa', name: 'QA', state: 'working', detail: 'Thinking', since: at(3), run_id: 'r1', fix: null, message_id: 'm2' }] }]);
     const row = document.querySelector('.msg.is-live');
-    expect(row?.textContent).toContain('Working…');
+    expect(row?.textContent).toContain('Thinking…');
 
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: 'Checking the' } } }]);
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: ' label service' } } }]);
@@ -230,6 +253,32 @@ describe('Conversation', () => {
     expect(sends()).toHaveLength(2);
     // the server may have written the first before its answer was lost: Retry sends it under the same key, so it lands once
     expect(keyOf.get(sends()[1]!)).toBe(keyOf.get(sends()[0]!));
+  });
+
+  it("keeps a failed send's words for this box until it is sent, for a page loaded again, and a stuck send's once it has had no answer for long", async () => {
+    localStorage.clear();
+    const kept = () => (JSON.parse(localStorage.getItem(`tico-next:unsent.v1:${ME}`) ?? '{}') as Record<string, { text: string }>)[T]?.text;
+    let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
+    serve(() => reply);
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    expect(kept()).toBe('Ship it');
+    // a second one, on its way for long: both
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let answer!: (r: { status: number; body: unknown }) => void;
+    reply = new Promise((res) => (answer = res));
+    type('Then tell Ana');
+    expect(kept()).toBe('Ship it');
+    act(() => void vi.advanceTimersByTime(15_000));
+    expect(kept()).toBe('Ship it\n\nThen tell Ana');
+    vi.useRealTimers();
+    await act(async () => answer({ status: 200, body: msg(3, ME, 'Then tell Ana') }));
+    await waitFor(() => expect(kept()).toBe('Ship it'));
+    reply = { status: 200, body: msg(4, ME, 'Ship it') };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
+    expect(localStorage.getItem(`tico-next:unsent.v1:${ME}`)).toBeNull();
   });
 
   it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
@@ -301,86 +350,6 @@ describe('Conversation', () => {
     expect(keyOf.get(sends()[1]!)).not.toBe(keyOf.get(sends()[0]!));
   });
 
-  it("sends the Agent bar's words to the sender's DM with that agent, found by the server, not the thread id it holds @4857", async () => {
-    serve(() => ({ status: 200, body: msg(3, ME, 'Ship it') }));
-    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    type('Ship it');
-    await waitFor(() => expect(sends()).toHaveLength(1));
-    expect(sends()[0]).toEqual({ url: '/api/v2/threads/dm/messages', body: { text: 'Ship it', to_dm: 'bot:qa', refs: { from_page: { page: 'tasks', label: 'Tasks' } } } });
-  });
-
-  it('switches the Agent bar to the thread the server wrote to when it is not the one shown @4857-S31', async () => {
-    seed([]);
-    serve(() => ({ status: 200, body: { ...msg(3, ME, 'Ship it'), conversation_id: 'dm-new', thread_id: 'dm-new' } }));
-    const onMoved = vi.fn();
-    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" onMoved={onMoved} />, {
-      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-    });
-    type('Ship it');
-    await waitFor(() => expect(onMoved).toHaveBeenCalledWith('dm-new'));
-    expect(screen.queryByText('Ship it')).toBeNull();
-  });
-
-  it("puts a failed bar send's words back in its box, keeps them through the DM switch, and sends them again @4882", async () => {
-    seed([]);
-    let reply: Reply = { status: 409, body: { error: { code: 'dm_changed', detail: 'Your chat with bot:qa changed; send it again', retryable: true } } };
-    serve(() => reply);
-    const onMoved = vi.fn();
-    const bar = (id: string) => <Conversation id={id} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" onMoved={onMoved} />;
-    const view = render(bar(T), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
-    const box = () => screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement;
-    type('Ship it');
-    await waitFor(() => expect(onMoved).toHaveBeenCalledWith(''));
-    // no failed row: the words are back in the box
-    expect(screen.queryByText(/^Not sent/)).toBeNull();
-    await waitFor(() => expect(box().value).toBe('Ship it'));
-    // the bar reads its DM again and shows another thread: the words are still in its box (kept by the agent)
-    queryClient.setQueryData(['thread', 'T2', 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
-    view.rerender(bar('T2'));
-    await waitFor(() => expect(box().value).toBe('Ship it'));
-    // a refusal puts them back too
-    reply = { status: 403, body: { error: { code: 'forbidden', detail: 'You can see bot:qa but not message them' } } };
-    fireEvent.keyDown(box(), { key: 'Enter' });
-    await waitFor(() => expect(sends()).toHaveLength(2));
-    await waitFor(() => expect(box().value).toBe('Ship it'));
-    reply = { status: 200, body: { ...msg(3, ME, 'Ship it'), conversation_id: 'T2', thread_id: 'T2' } };
-    fireEvent.keyDown(box(), { key: 'Enter' });
-    await waitFor(() => expect(sends()).toHaveLength(3));
-    expect(sends()[2]).toMatchObject({ url: '/api/v2/threads/dm/messages', body: { text: 'Ship it', to_dm: 'bot:qa' } });
-    await waitFor(() => expect(box().value).toBe(''));
-  });
-
-  it('never writes a failed bar send over newer words: they stay, through the DM switch, and the toast keeps the unsent words @4882-S16', async () => {
-    seed([]);
-    let answer!: (r: { status: number; body: unknown }) => void;
-    serve(() => new Promise((r) => (answer = r)));
-    const bar = (id: string) => <Conversation id={id} variant="side" title="Ana" actor="bot:qa" from={FROM} toDm="bot:qa" onMoved={() => undefined} />;
-    const view = render(
-      <>
-        {bar(T)}
-        <Toasts />
-      </>,
-      { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> },
-    );
-    const box = () => screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement;
-    type('Ship it');
-    await waitFor(() => expect(answer).toBeTypeOf('function'));
-    fireEvent.change(box(), { target: { value: 'Newer words' } });
-    await act(async () => answer({ status: 409, body: { error: { code: 'dm_changed', detail: 'Your chat changed', retryable: true } } }));
-    expect(box().value).toBe('Newer words');
-    expect(await screen.findByText('Ship it')).toBeTruthy();
-    queryClient.setQueryData(['thread', 'T2', 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
-    view.rerender(
-      <>
-        {bar('T2')}
-        <Toasts />
-      </>,
-    );
-    await waitFor(() => expect(box().value).toBe('Newer words'));
-  });
-
   it('sends a retry with the page it was first written on, not the one shown now @4857-S15', async () => {
     let fail = true;
     serve(() => (fail ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
@@ -439,6 +408,72 @@ describe('Conversation', () => {
     jumpTo(T, 'm5');
     show();
     await waitFor(() => expect(asked.some((u) => u.includes('/timeline') && u.includes('cursor=c1'))).toBe(true));
+  });
+
+  /* A chat of `last` messages, 50 to a page, its newest page loaded; `of` answers GET /messages/<id>. */
+  const longChat = (last: number, of: (id: string) => { status: number; body: unknown }) => {
+    const page = (upTo: number) => {
+      const from = Math.max(1, upTo - 49);
+      return { messages: Array.from({ length: upTo - from + 1 }, (_, i) => msg(from + i, 'bot:qa', `Words ${from + i}`)), next_cursor: from > 1 ? from : null, read_marks: { [T]: last } };
+    };
+    const asked: string[] = [];
+    serve((url) => {
+      asked.push(url);
+      const cursor = /\/timeline.*[?&]cursor=(\d+)/.exec(url);
+      if (cursor) return { status: 200, body: page(Number(cursor[1]) - 1) };
+      const one = /\/api\/v2\/messages\/([^/?]+)$/.exec(url);
+      return one ? of(one[1]!) : { status: 200, body: {} };
+    });
+    queryClient.setQueryData(key, { pages: [page(last)], pageParams: [null] });
+    return { pages: () => asked.filter((u) => u.includes('cursor=')).length };
+  };
+  const linked = (focus: string) =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T} variant="page" title="Ana" focus={focus} />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+
+  it('opens on a linked message however old it is', async () => {
+    longChat(2600, () => ({ status: 200, body: msg(3, 'bot:qa', 'Words 3') }));
+    linked('m3');
+    await waitFor(() => expect(screen.getByText('Words 3').closest('.vl-item')?.classList.contains('is-lit')).toBe(true), { timeout: 15_000 });
+  }, 20_000);
+
+  it.each([
+    ['is gone or not the reader’s', () => ({ status: 404, body: { error: { code: 'not_found', detail: 'Message not found' } } }), 40],
+    ['is in another chat, once past its place', () => ({ status: 200, body: msg(3500, 'bot:qa', 'Elsewhere') }), 40],
+  ])('stops paging back for a linked message that %s', async (_, of, most) => {
+    const chat = longChat(6000, of);
+    linked('elsewhere');
+    expect(await screen.findByText('That message is not in this chat', undefined, { timeout: 15_000 })).toBeTruthy();
+    expect(chat.pages()).toBeLessThanOrEqual(most + 11);
+  }, 20_000);
+
+  it('waits for the last page to be drawn before it says a linked message is not there', async () => {
+    // a busy computer: the list draws what a read brought some frames after the read ends
+    notifyManager.setScheduler((cb) => void setTimeout(cb, 100));
+    try {
+      longChat(71, () => ({ status: 200, body: {} }));
+      linked('m1');
+      await waitFor(() => expect(screen.getByText('Words 1').closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
+      expect(screen.queryByText('That message is not in this chat')).toBeNull();
+    } finally {
+      notifyManager.setScheduler((cb) => cb());
+    }
+  });
+
+  it('stops at an older page that does not load on the way to a linked message, and does not ask for it again by itself', async () => {
+    let reads = 0;
+    serve((url) => (url.includes('cursor=7') ? (reads++, { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } }) : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [msg(7, 'bot:qa', 'Newest')], next_cursor: 7, read_marks: { [T]: 9 } }], pageParams: [null] });
+    linked('m1');
+    expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
+    const asked = reads;
+    await act(() => new Promise<void>((r) => setTimeout(r, 100)));
+    expect(reads).toBe(asked);
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
   });
 
   it('cancels an in-flight Outline jump loop when switching chats so it does not keep paging or toast on the new chat', async () => {
@@ -639,6 +674,17 @@ describe('Message', () => {
     expect(fireEvent.click(link, { metaKey: true })).toBe(true);
     expect(fireEvent.click(link, { button: 1 })).toBe(true);
     expect(ran).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a Library page linked in the words over the page, never in Library', async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Message m={msg(1, 'bot:qa', 'Read [the plan](/library/pages?file=file-0123456789abcdef&v=2) first')} variant="page" me={ME} />
+      </QueryClientProvider>,
+    );
+    const link = await screen.findByRole('link', { name: /the plan/ });
+    expect(fireEvent.click(link)).toBe(false);
+    expect(ran).toHaveBeenCalledExactlyOnceWith('files.preview', { file: 'file-0123456789abcdef', version: 2 }, { via: 'click' });
   });
 });
 
@@ -882,11 +928,61 @@ describe('scrolled up', () => {
     await settle();
     expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeTruthy();
   });
+
+  it('shows Jump to latest once a focused thread sits below the fold, even within one viewport', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed(Array.from({ length: 20 }, (_, i) => msg(i + 1, 'bot:qa', `Line ${i + 1}`)));
+    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} focus="m10" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const log = await screen.findByRole('log', { name: 'Chat with Ana' });
+    await waitFor(() => expect(jump().classList.contains('is-on')).toBe(true));
+    // Still shows at 100px from the end (well under one 300px viewport)
+    log.scrollTo({ top: log.scrollHeight - VIEW - 100 });
+    await settle();
+    expect(jump().classList.contains('is-on')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }));
+    await waitFor(() => expect(log.scrollTop).toBe(log.scrollHeight - VIEW));
+    await settle();
+    expect(jump().classList.contains('is-on')).toBe(false);
+  });
+
+  it('breaks same-sender message grouping at 15 minutes and on missing or reversed timestamps', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    queryClient.setQueryData(key, {
+      pages: [
+        {
+          messages: [
+            { ...msg(1, 'bot:qa', 'First'), created_at: '2026-10-12T10:00:00Z' },
+            { ...msg(2, 'bot:qa', 'Within burst'), created_at: '2026-10-12T10:14:59Z' },
+            { ...msg(3, 'bot:qa', 'Exact cutoff'), created_at: '2026-10-12T10:29:59Z' },
+            { ...msg(4, 'bot:qa', 'Hours later'), created_at: '2026-10-12T14:43:00Z' },
+            { ...msg(5, 'bot:qa', 'Reversed time'), created_at: '2026-10-12T14:40:00Z' },
+            { ...msg(6, 'bot:qa', 'Missing time'), created_at: undefined },
+          ],
+          next_cursor: null,
+          read_marks: { [T]: 10 },
+        },
+      ],
+      pageParams: [null],
+    });
+    show();
+    await settle();
+    expect(document.querySelector('.day.is-new')).toBeNull();
+    const row = (id: string) => document.querySelector(`[data-target="message:${id}"]`)!;
+    expect(row('m1').classList.contains('is-cont')).toBe(false);
+    expect(row('m2').classList.contains('is-cont')).toBe(true);
+    expect(row('m3').classList.contains('is-cont')).toBe(false);
+    expect(row('m4').classList.contains('is-cont')).toBe(false);
+    expect(row('m5').classList.contains('is-cont')).toBe(false);
+    expect(row('m6').classList.contains('is-cont')).toBe(false);
+  });
 });
 
 describe('an agent answering', () => {
   const qa: Actor = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa-owner' };
-  type State = 'up_next' | 'cant_reply' | 'working' | 'replied' | 'no_reply' | 'stopped';
+  type State = 'up_next' | 'cant_reply' | 'working' | 'deferred' | 'replied' | 'no_reply' | 'stopped';
   const wait = (state: State, message: string, more: Record<string, unknown> = {}) => ({
     actor: 'bot:qa', name: 'QA Owner', state, detail: 'Starting', since: at(3), run_id: null, fix: null, message_id: message, ...more,
   });
@@ -900,7 +996,23 @@ describe('an agent answering', () => {
     queryClient.setQueryData(['directory'], { actors: [qa], byId: { [qa.id]: qa } });
   });
 
+  it('checks a matching delivered reply before the folded Tico bar has read the timeline', () => {
+    queryClient.removeQueries({ queryKey: key });
+    vi.mocked(dot.set).mockClear();
+    render(<TicoDot id={T} />, { wrapper });
+    starts();
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking' }));
+    const reply = msg(3, 'bot:qa', 'Finished', { refs: { turn_id: 'r1' } });
+    emit('messages', [{ conversation_id: 'other', message: reply }, { conversation_id: T, message: { ...reply, refs: { turn_id: 'r1', fault: 'failed' } } }]);
+    waiting(wait('replied', 'm2'));
+    expect(dot.set).not.toHaveBeenCalledWith('done');
+    emit('messages', [{ conversation_id: T, message: reply }]);
+    expect(dot.set).toHaveBeenLastCalledWith('done');
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+
   it('keeps the Tico bar on the thread status stream when it opens', () => {
+    vi.mocked(dot.set).mockClear();
     const bar = render(<TicoDot id={T} />, { wrapper });
     expect(followScope).toHaveBeenLastCalledWith({ thread: T });
 
@@ -911,11 +1023,22 @@ describe('an agent answering', () => {
     expect(live()).toContain('Got it');
     starts();
     waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking' }));
+    expect(dot.set).toHaveBeenLastCalledWith('think');
+    const tool = (label: string) => emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'tool', label } }]);
+    tool('Filing a task');
+    expect(dot.set).toHaveBeenLastCalledWith('active');
+    tool('Handing a task over');
+    expect(dot.set).toHaveBeenLastCalledWith('handoff');
     words('I found the task');
     expect(live()).toContain('I found the task');
+    expect(dot.set).toHaveBeenLastCalledWith('write');
 
     waiting(wait('replied', 'm2'));
     expect(live()).toBeNull();
+    expect(dot.set).not.toHaveBeenCalledWith('done');
+    const reply = msg(3, 'bot:qa', 'I found the task', { refs: { turn_id: 'r1' } });
+    emit('messages', [{ id: reply.id, conversation_id: T, message: reply }]);
+    expect(dot.set).toHaveBeenLastCalledWith('done');
   });
 
   it("on a task's comments: the agent an @mention woke got it, then writes its reply under the comment, then the reply takes its place", () => {
@@ -936,7 +1059,7 @@ describe('an agent answering', () => {
     starts();
     waiting(wait('working', ask.id, { run_id: 'r1', detail: 'Thinking' }));
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
-    expect(live()).toContain('Working…');
+    expect(live()).toContain('Thinking…');
     words('The page loads an old stylesheet');
     expect(live()).toContain('The page loads an old stylesheet');
 
@@ -963,7 +1086,7 @@ describe('an agent answering', () => {
     // the agent posts about something else: the server still says it works on m2
     const other = msg(3, 'bot:qa', 'Unrelated: the nightly report is out.');
     emit('messages', [{ id: other.id, conversation_id: T, message: other }]);
-    expect(live()).toContain('Working…');
+    expect(live()).toContain('Thinking…');
 
     waiting(wait('no_reply', 'm2'));
     expect(live()).toBeNull();
@@ -974,6 +1097,46 @@ describe('an agent answering', () => {
     // a minute on the server lists it no more
     waiting();
     expect(screen.queryByText(/without replying/)).toBeNull();
+  });
+
+  it('shows deferred and digest waiting feedback (with local deadline when set) and immediate post-send feedback in a bot DM', async () => {
+    const until = '2026-12-08T22:00:00Z';
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((r) => {
+      releasePost = r;
+    });
+    serve(async (url) => {
+      if (url.endsWith(`/threads/${T}/messages`)) {
+        await postGate;
+        return { status: 200, body: msg(3, ME, 'Check this later') };
+      }
+      if (url.endsWith(`/threads/${T}/bot-status`)) {
+        return {
+          status: 200,
+          body: {
+            bots: [wait('deferred', 'm3', { detail: 'Will see this on its next turn', until })],
+            version: 1,
+          },
+        };
+      }
+      return { status: 200, body: {} };
+    });
+    seed([msg(1, ME, 'Hi')]);
+    show();
+
+    type('Check this later');
+
+    // Immediate feedback while the send is in flight (no blank silence)
+    await waitFor(() => expect(live()).toContain('Got it'));
+    releasePost();
+
+    // Transitions to the server's deferred status (even without an SSE event)
+    await waitFor(() => expect(screen.getByText(`QA Owner will see this on its next turn (by ${fmtWhen(until)})`)).toBeTruthy());
+    expect(live()).toBeNull();
+
+    // Digest variant without a deadline
+    waiting(wait('deferred', 'm3', { detail: 'Will see this in its next digest', until: null }));
+    expect(screen.getByText('QA Owner will see this in its next digest')).toBeTruthy();
   });
 
   it('says the agent stopped when its run fails before a reply, and its next run takes the line away', () => {
@@ -989,7 +1152,7 @@ describe('an agent answering', () => {
     starts('r2');
     waiting(wait('working', 'm2', { run_id: 'r2', detail: 'Thinking' }), wait('stopped', 'm2'));
     expect(screen.queryByText(/Stopped before replying/)).toBeNull();
-    expect(live()).toContain('Working…');
+    expect(live()).toContain('Thinking…');
   });
 
   it('retries a stopped wake once with its stopped run, busy until the status moves on', async () => {
@@ -1066,7 +1229,7 @@ describe('an agent answering', () => {
   it("names a plan at its usage limit with Switch model and Wait, and Wait hides the line (#3967)", () => {
     show();
     const until = '2026-11-26T17:40:00+00:00';
-    const sent = 'It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)';
+    const sent = 'It hit its Antigravity usage limit (resets Nov 26, 17:40 UTC)';
     waiting(wait('cant_reply', 'm2', { detail: sent, code: 'payer_wait', until, fix: { label: 'Switch model', href: '#/bot/qa-owner/model' } }));
     // The server's UTC reset reads in the person's own time.
     const limit = `It hit its Antigravity usage limit (resets ${fmtWhen(until)})`;
@@ -1366,6 +1529,41 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(reads).toBe(asked);
   });
 
+  it.each([
+    ['words', { id: 'm6', seq: 6, author: 'bot:qa', text: 'Loaded words' }],
+    ['nothing to see', { id: 'h1', seq: 6, hidden: true }],
+  ])('a failed read above a page of %s is asked for again only when the person scrolls at the start', async (_, oldest) => {
+    let reads = 0;
+    let broken = true;
+    serve((url) => {
+      if (!url.includes('cursor=5')) return { status: 200, body: {} };
+      reads++;
+      return broken ? { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } } : { status: 200, body: { messages: [msg(1, 'bot:qa', 'Older words')], next_cursor: null } };
+    });
+    queryClient.setQueryData(key, {
+      pages: [
+        { messages: [msg(8, 'bot:qa', 'Newest words')], next_cursor: 7, read_marks: { [T]: 9 } },
+        { messages: [oldest], next_cursor: 5, read_marks: { [T]: 9 } },
+      ],
+      pageParams: [null, 7],
+    });
+    render(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads />
+      </>,
+      { wrapper },
+    );
+    expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
+    const asked = reads;
+    await act(() => new Promise<void>((r) => setTimeout(r, 100)));
+    expect(reads).toBe(asked);
+    broken = false;
+    fireEvent.scroll(screen.getByRole('log'));
+    expect(await screen.findByText('Older words')).toBeTruthy();
+    expect(reads).toBe(asked + 1);
+  });
+
   it('stops paging back to a linked message once the link’s target goes, saying nothing', async () => {
     let answer: (v: { status: number; body: unknown }) => void = () => {};
     serve((url) => (url.includes('cursor=7') ? new Promise((r) => (answer = r)) : { status: 200, body: {} }));
@@ -1516,13 +1714,203 @@ describe('a chat’s reads that were refused say why, with Try again', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
-  it('the Outline, not "No prompts yet", and Try again reads it again', async () => {
-    let asked = 0;
-    vi.stubGlobal('fetch', async () => (asked++, refused()));
+  it('shows an Outline refusal and loads the prompts after Try again', async () => {
+    let outlineReads = 0;
+    let otherReads = 0;
+    let canReadOutline = false;
+    serve((url) => {
+      if (url === '/api/v2/elsewhere') return (otherReads++, { status: 200, body: {} });
+      if (url !== '/api/v2/conversations/c1/outline') return { status: 404, body: { error: { code: 'not_found' } } };
+      outlineReads++;
+      return canReadOutline
+        ? { status: 200, body: { prompts: [{ id: 'm1', text: 'Check the ledger', created_at: at(1) }] } }
+        : { status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } };
+    });
     render(<Outline id="c1" open onOpenChange={() => {}} />, { wrapper });
     expect(await screen.findByRole('heading', { name: "The outline didn't load · no access" })).toBeTruthy();
     expect(screen.queryByText('No prompts yet')).toBeNull();
+    // another part of the app reads through the same fetch while the refusal shows and while Try again runs
+    await fetch('/api/v2/elsewhere');
+    expect(outlineReads).toBe(1);
+
+    canReadOutline = true;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await waitFor(() => expect(asked).toBe(2));
+    const overlapping = fetch('/api/v2/elsewhere');
+    expect(await screen.findByText('Check the ledger')).toBeTruthy();
+    await overlapping;
+    expect(otherReads).toBe(2);
+    expect(outlineReads).toBe(2);
+  });
+});
+
+describe("a live reply's status and controls", () => {
+  const qa: Actor = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa-owner' };
+  const working = (more: Record<string, unknown> = {}) => ({ actor: 'bot:qa', name: 'QA Owner', state: 'working', detail: 'Thinking', since: at(3), run_id: 'r1', fix: null, message_id: 'm2', ...more });
+  const waiting = (...bots: Record<string, unknown>[]) => emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots }]);
+  const live = () => document.querySelector('.msg.is-live')?.textContent ?? null;
+  const run = (output: Record<string, unknown>) => emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', output }]);
+  let gets: string[] = [];
+  beforeEach(() => {
+    gets = [];
+    serve((url) => {
+      if (!posts.some((p) => p.url === url)) gets.push(url);
+      return { status: 200, body: {} };
+    });
+    queryClient.setQueryData(['directory'], { actors: [qa], byId: { [qa.id]: qa } });
+  });
+
+  it('counts the time from the start each second beside what it is doing, without waiting two minutes', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(Date.parse(at(3)) + 4_000);
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running', at: at(3) }]);
+    waiting(working({ detail: 'Reading a task' }));
+    expect(live()).toContain('Reading a task · 4s');
+    act(() => void vi.advanceTimersByTime(68_000));
+    expect(live()).toContain('Reading a task · 1m 12s');
+    run({ kind: 'delta', compact: true });
+    expect(live()).toContain('Thinking… · 1m 12s');
+  });
+
+  it('after the stream starts over, shows what a DM run does from its status, its tool labels after, and no words mid-sentence', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'delta', payload: { text: 'Checking the' } });
+    expect(live()).toContain('Checking the');
+
+    emit('reset', [{ seq: 5000 }]);
+    expect(live()).toContain('Thinking…');
+    run({ kind: 'delta', payload: { text: ' label serv' } });
+    expect(live()).not.toContain('label serv');
+    expect(live()).toContain('Writing a reply');
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    expect(live()).toContain('Filing a task');
+    run({ kind: 'delta', payload: { text: 'Filed it.' } });
+    expect(live()).toContain('Filed it.');
+  });
+
+  it("streams a DM run's words from its start when its status names it before the stream says it started", () => {
+    show();
+    waiting(working());
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    run({ kind: 'delta', payload: { text: 'From the top' } });
+    expect(live()).toContain('From the top');
+  });
+
+  it("opens a run's steps only on a press, and lists them", async () => {
+    serve((url) => {
+      gets.push(url);
+      if (url.includes('/api/v2/runs/r1/steps'))
+        return { status: 200, body: { run_id: 'r1', bot: 'qa', state: 'running', steps: [{ seq: 1, kind: 'tool', compact: true, label: 'Reading a task', created_at: at(3) }, { seq: 2, kind: 'delta', compact: true, created_at: at(4) }], next_after: null } };
+      return { status: 200, body: {} };
+    });
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    expect(gets.some((u) => u.includes('/steps'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    const list = await screen.findByRole('list');
+    expect(list.textContent).toContain('Reading a task');
+    expect(list.textContent).toContain('Thinking');
+    expect(document.querySelector('.live-steps-head')?.textContent).toMatch(/^1 step · last activity \d.* ago$/);
+    expect(gets.find((u) => u.includes('/steps'))).toContain('/api/v2/runs/r1/steps?after=0&limit=200');
+    // one missed read keeps the list on screen
+    act(() => queryClient.getQueryCache().find({ queryKey: runActivityQuery('r1').queryKey })!.setState({ status: 'error', error: new Error('502') }));
+    expect(screen.getByRole('list').textContent).toContain('Reading a task');
+  });
+
+  it("stops a DM's running turn by its run, busy while it stops, and says a refusal", async () => {
+    let answer!: (r: { status: number; body: unknown }) => void;
+    serve((url) => (url.endsWith('/stop') ? new Promise((done) => (answer = done)) : { status: 200, body: {} }));
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(true);
+    await waitFor(() => expect(posts.find((p) => p.url.endsWith('/stop'))).toEqual({ url: '/api/v2/bots/qa/stop', body: { run_id: 'r1' } }));
+    await act(async () => answer({ status: 403, body: { error: { code: 'forbidden', detail: 'Only a person who manages this bot can stop it' } } }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Only a person who manages this bot can stop it');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
+  it('says what a finished turn left running, with a Stop for that run, until its computer has ended it', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    show();
+    const left = (...rows: Record<string, unknown>[]) => emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots: [], left_running: rows }]);
+    const row = { actor: 'bot:qa', name: 'QA Owner', run_id: 'r1', since: at(3), stopping: false };
+    left(row);
+    expect(screen.getByText('Still running in the background')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(posts.find((p) => p.url.endsWith('/stop'))).toEqual({ url: '/api/v2/bots/qa/stop', body: { run_id: 'r1' } }));
+    left({ ...row, run_id: 'r2', stopping: true });
+    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(true);
+    left();
+    expect(screen.queryByText('Still running in the background')).toBeNull();
+  });
+
+  it('keeps showing the work under way when a newer message waits for its next turn, and says so', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working(), { actor: 'bot:qa', name: 'QA Owner', state: 'up_next', detail: 'Busy with other work', since: at(4), run_id: null, fix: null, message_id: 'm4' });
+    expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
+    expect(live()).toContain('Thinking…');
+    expect(live()).toContain('queued for its next turn');
+  });
+  const task = (view?: { session: string }) => {
+    // the session's own read of the thread: the same messages
+    if (view) queryClient.setQueryData(['thread', T, 'timeline', view], queryClient.getQueryData(key));
+    return render(<Conversation id={T} variant="task" title="QA Owner" actor="bot:qa" view={view} />, { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+  };
+
+  it("draws a task session's run from its snapshot though its status named the run first, with no DM Stop", () => {
+    task({ session: 'bot:qa' });
+    waiting(working());
+    // the session's own view seeds the run under way (sessions.tsx SessionRun): its reply so far is what the row shows
+    act(() => seedRun(T, { run: 'r1', bot: 'bot:qa', parts: [], typing: 'Half way through the ledger', doing: 'type', ended: false }));
+    expect(live()).toContain('Half way through the ledger');
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it("shows no DM Stop on a task's comments, whose owner is the agent at work", () => {
+    task();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    expect(live()).toContain('Filing a task');
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('never brings back a run its posted reply replaced while the status still names it', () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    run({ kind: 'tool', compact: true, label: 'Filing a task' });
+    emit('messages', [{ conversation_id: T, message: msg(3, 'bot:qa', 'Filed it.', { refs: { by_run: 'r1' } }) }]);
+    expect(queryClient.getQueryData<{ run: string }[]>(liveKey(T))?.some((r) => r.run === 'r1')).toBe(false);
+  });
+
+  it("keeps an open drawer open when the run's start arrives after its row", () => {
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'leased' }]);
+    waiting(working({ since: undefined }));
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running', at: at(3) }]);
+    expect(screen.getByRole('button', { name: 'Hide steps' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it("stops reading a run's steps once they are refused", async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    serve((url) => {
+      gets.push(url);
+      return url.includes('/steps') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : { status: 200, body: {} };
+    });
+    show();
+    emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);
+    waiting(working());
+    fireEvent.click(screen.getByRole('button', { name: 'Steps' }));
+    expect(await screen.findByText("Its steps can't be read here")).toBeTruthy();
+    await act(async () => void vi.advanceTimersByTime(10_000));
+    expect(gets.filter((u) => u.includes('/steps'))).toHaveLength(1);
   });
 });

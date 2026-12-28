@@ -2,8 +2,8 @@ import type { QueryFunctionContext } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Q from './queries';
 
-/* Every read the Money pages make, checked against what its server route takes (backend/finance_routes.py and
-   backend/modules/growth/growth_core.py): known parameters only, allowed words, limits in range. A request outside these 422s. */
+/* Every read the Money pages make, checked against what its server route takes (backend/finance_routes.py): known
+   parameters only, allowed words, limits in range. A request outside these 422s. */
 type Rule = { params: Record<string, (v: string) => boolean> };
 const upTo = (max: number) => (v: string) => /^\d+$/.test(v) && +v >= 1 && +v <= max;
 const oneOf =
@@ -40,8 +40,6 @@ const RULES: Record<string, Rule> = {
   '/api/v2/finance/contacts': { params: { kind: oneOf('vendor', 'customer', 'both'), limit: upTo(200) } },
   '/api/v2/finance/chart': { params: { for: oneOf('bill', 'invoice', 'journal') } },
   '/api/v2/finance/mercury-users': { params: {} },
-  '/api/v2/growth/read': { params: { scope: any, period: (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v), detail: list('campaigns', 'retention', 'series') } },
-  '/api/v2/growth/segments': { params: {} },
 };
 
 type Opts = { queryKey: readonly unknown[]; queryFn?: unknown };
@@ -79,9 +77,6 @@ const READS: [string, Opts][] = [
   ['sources, as', Q.sourcesQuery(AS)],
   ['cash, as', Q.metricQuery('cash', AS)],
   ['line attribution, as', Q.lineShareQuery('line-1', AS)],
-  ['growth', Q.growthReadQuery('seg-a', '2026-02')],
-  ['growth, all', Q.growthReadQuery(undefined, undefined, false)],
-  ['segments', Q.segmentsQuery],
 ];
 
 async function urlOf(opts: Opts): Promise<URL> {

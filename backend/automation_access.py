@@ -6,6 +6,8 @@ automations.py re-exports every name here, and the code reaches automations' own
 
 from typing import Any, cast
 
+from . import providers
+
 
 # What automations re-exports: the private ones too, which automations itself and its callers use.
 __all__ = [
@@ -18,6 +20,8 @@ __all__ = [
     "_may_end_intake_hold",
     "readable_intake_ids",
     "may_see",
+    "may_see_run_details",
+    "readable_owners",
     "may_reference",
     "_seen_if_builtin",
     "deletable",
@@ -121,7 +125,7 @@ def _managers_down(chart: Any, me: Any, head: Any):
 
 def may_change(c: Any, who: Any, flow: Any, chart: Any = None):
     """The one rule for the UI, the CLI and MCP: the top of the org; the owner; anyone above the owner; the lead of the
-    automation's group (or of a group it is in) and anyone above that lead. A peer is refused. Seeing follows it.
+    automation's group (or of a group it is in) and anyone above that lead. A peer is refused.
     A bot above it changes it only while the bots between manage their reports (_managers_down).
     A `readonly` built-in (one the migration shows for work Tico still runs elsewhere) is changed by nobody."""
     AU = _AU()
@@ -183,8 +187,49 @@ def readable_intake_ids(c: Any, who: Any, *, inboxes: Any = None):
     }
 
 
-def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = ""):
-    """Seeing follows the change rule."""
+def _ops_reader(who: Any) -> bool:
+    AU = _AU()
+    return who.role == "bot" and who.actor in (AU.AGENT_OPS, AU.H.bot_actor(AU.H.HEALTH_MONITOR))
+
+
+def readable_owners(c: Any, who: Any, owners: Any) -> frozenset[str]:
+    """Resolve the teammate Read grants for an automation list in one pass. A bot's Read on a person, bot or group
+    shows what they own; a person's Read on a bot shows that bot's (docs/permissions.md: Read covers its routines)."""
+    if who.role not in ("bot", "human") or _ops_reader(who):
+        return frozenset()
+    from . import rooms, teammate_access
+
+    # A private routine turn can read its originating automation through the bound person in auth.
+    if who.attempt_id and who.actor == _AU().H.assistant_actor(c) and rooms.run_scope(c, who.attempt_id)[0] == "task":
+        return frozenset()
+
+    kinds = ("p:", "b:", "g:") if who.role == "bot" else ("b:",)
+    targets = {owner for owner in owners if _key(owner).startswith(kinds)}
+    if not targets:
+        return frozenset()
+    levels = teammate_access.levels_many(c, who, targets)
+    return frozenset(owner for owner, access in levels.items() if access["read"])
+
+
+def may_see(c: Any, who: Any, flow: Any, chart: Any = None, *, aid: Any = "", readable: Any = None):
+    """People see what they oversee and the automations of the bots they may read. Bots can also see automations
+    owned by teammates they may read."""
+    AU = _AU()
+    if aid.startswith(AU.INTAKE_AUTOMATION):
+        return AU._intake_inbox(c, who, aid) is not None
+    if _ops_reader(who):
+        return True
+    if who.role in ("bot", "human"):
+        owner = flow["owner"]
+        if owner in (readable_owners(c, who, (owner,)) if readable is None else readable):
+            return True
+    return AU.may_change(c, who, {**flow, "readonly": False}, chart)
+
+
+def may_see_run_details(c: Any, who: Any, flow: Any, *, aid: Any, chart: Any = None):
+    """Run inputs and outputs can carry private mail, messages and task data. Keep detailed history
+    under its original access rule, including the inbox grant for intake runs.
+    """
     AU = _AU()
     if aid.startswith(AU.INTAKE_AUTOMATION):
         return AU._intake_inbox(c, who, aid) is not None
@@ -318,7 +363,7 @@ def _checked(
         from .redesign_migration import check_wakes  # pyright: ignore[reportUnknownVariableType] - untyped module
 
         cast(Any, check_wakes)(flow, c if wake_steps else None, saved, aid)
-    AU._checked_run_models(flow, AU._stamps(saved) if saved else frozenset())
+    AU._checked_run_models(flow, AU._stamps(saved) if saved else frozenset(), providers.accepted(c))
     for ref in (flow["owner"], flow.get("group")):
         if ref and not AU._owner_known(c, ref):
             raise AU.Problem("invalid", f"{ref} is not on the team", 422)
@@ -505,7 +550,7 @@ def _stamps(flow: Any):
     return {AU._stamp(step) for step in (*AU._run_model_steps(flow.get("steps")), *AU._run_model_steps(sweep_steps))}
 
 
-def _checked_run_models(flow: Any, kept: Any = frozenset()):
+def _checked_run_models(flow: Any, kept: Any = frozenset(), models: Any = None):
     """Each step's model, effort and harness are checked the way a bot's task model is (task_models.choice_of): a model
     the catalog has and that is not retired, a harness that runs it, an effort it takes. An effort or harness needs a
     model to be picked for. A stamp the saved flow already has (`kept`) is not checked again: its model may have been
@@ -521,7 +566,7 @@ def _checked_run_models(flow: Any, kept: Any = frozenset()):
                 raise AU.Problem("invalid", f"{where} needs a model to pick an effort or harness for it", 422)
             continue  # a window alone: its task keeps the bot's model
         try:
-            AU.task_models.choice_of(step["model"], step.get("effort"), step.get("harness"))
+            AU.task_models.choice_of(step["model"], step.get("effort"), step.get("harness"), models=models)
         except AU.Problem as exc:
             raise AU.Problem("invalid", f"{where}: {exc.detail}", 422) from exc
 
@@ -614,7 +659,7 @@ def owner_mailboxes(c: Any, owner: Any):
 
 
 def _channel_readable(c: Any, owner: Any, name: Any, settings: Any):
-    """A Slack channel on the team's list (Settings > Tools > Slack); a bot owner must also be one of its readers."""
+    """A Slack channel on the team's list (Library > Apps > Slack); a bot owner must also be one of its readers."""
     AU = _AU()
     from . import channel_hooks
 

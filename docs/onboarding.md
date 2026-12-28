@@ -1,29 +1,81 @@
-# Finish setup
+# First-run setup
 
-The first time the owner opens a new environment, Tico sets it up with them in its own chat, the sheet on the left (on a
-phone, Tico's card). Nothing runs before a plan is connected, so Tico's first lines are the app's own, each with its card
+The first time the owner opens a new company, Tico sets it up with them in its own chat: the Assistant's place on a
+computer, Tico's card on a phone (`web/src/features/start/SetupChat.tsx`). Nothing runs before a plan is connected, so Tico's first lines are the app's own, each with its card
 in the chat:
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your plan.** Claude or ChatGPT, signed in on a computer, or **Use an API key**. A plan counts once the
-   server says it is ready; a sign-in that fails offers Try again or its token pasted instead, and the other provider and
-   the key stay offered. Then: "Your plan runs the agents." with the company's Tico Gateway credit when it has some (it
-   covers rule checks; agents never run on it).
-3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip.
-4. **Stay in touch.** Desktop app (its download for this computer; left out inside the desktop app), Phone (open Tico
-   there and add it to the home screen, [push](push.md)), or Not now. Email is in Settings › You: what it sends depends on
-   the install ([the thread digest](thread-helper.md)).
-5. **Live.** The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
-   my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and the
-   company has a plan or key that can run it (never Tico Gateway): checked at the end of the finish, at every start, when
-   a computer enrolls, on a move onto cloud machines and when a plan or key is saved. A reload or a lost answer never
+2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini starts a sign-in to that subscription, or **API
+   key** takes an Anthropic, OpenAI or OpenRouter key. Setup goes on once the server says a plan or key is ready.
+   **Skip** opens Tico right away, without the email and tools steps, and says how to
+   [connect a model later](#connecting-a-model-after-skip).
+   While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
+   still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
+   A sign-in that fails offers Try again or its token pasted instead, and the other provider and the key stay offered.
+   Your own subscription runs your agents' model calls, which leaves your credit for cloud compute and optional Tico
+   services.
+3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip. An install with no Google OAuth app
+   leads with Skip, and an admin may set one up there.
+4. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
+   (Tico, Linear, Jira, Asana), CRM (HubSpot, Pipedrive, Attio, None), Also (Google Calendar, Google Drive, Notion) and
+   an Other name, then Done or Skip ([What tools do you use?](#what-tools-do-you-use)).
+5. **Stay in touch.** One line, no choice to make: Tico will reach you in the desktop app when you're needed (in a
+   computer's browser, linked to the app's download). Notifications are in **Settings > Account**; on a phone, add
+   Tico to the home screen for [push](push.md). What email sends depends on the install ([the thread digest](thread-helper.md)).
+6. **Live.** As soon as every step is done or skipped, the app says "Going live" and finishes by itself. The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
+   my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and has
+   a model of the company's own (never Tico Gateway alone): a plan or API key, an OpenRouter key given to it with a model
+   that runs on it, or its own OpenClaw or Hermes agent paired. That is checked at the end of the finish, at every start, when
+   a computer enrolls, on a move onto cloud machines, and when a plan or key is saved, a key is given to the Assistant,
+   its model or the company's providers change, or its agent is paired. A reload or a lost answer never
    loses it. Tico takes the setup over in its chat, winning first: what winning looks like, the company and its website,
-   the strategy, the chart, each owner's goal under the company's, then their first drafts in Flow, and the owner's
+   the chart, each owner's goal under the company's, then their first drafts in the Inbox, and the owner's
    feedback becomes rules (`templates/catalog/assistant/skills/set-up-the-company/`).
+
+### Connecting a model after Skip
+
+Tico starts setting the company up as soon as one of these is done:
+
+- **A Claude, ChatGPT or Gemini plan, or an Anthropic or OpenAI API key:** connect it in **Settings > Providers**.
+- **OpenRouter:** in **Settings > Providers**, an owner or admin presses **Add**, chooses **OpenRouter key** and pastes
+  it. That turns OpenRouter on and gives the key to Tico, the Assistant; one with no model yet, or on Tico Gateway by
+  default, then runs on its recommended model. In a company that already chose another provider, pick a `pi` model for
+  the Assistant (**Settings > Agents**). **Change** and **Remove** are in the same place.
+  Every other agent that should run on OpenRouter needs the key too: open the OpenRouter app in **Library > Apps** and add
+  the agent to who can use it. Its runs get the key itself, not one behind Tico's proxy, so **Everyone can read** never
+  gives it out. From a terminal, the same is
+  `tico credential add OPENROUTER_API_KEY --env OPENROUTER_API_KEY --from-env OPENROUTER_API_KEY`, then
+  `tico credential grant OPENROUTER_API_KEY --to assistant`.
+- **A local model:** Tico runs none itself; an [OpenClaw](openclaw-agents.md) or [Hermes](hermes-agents.md) agent on your
+  own computer brings it. Set the Assistant's model to OpenClaw's or Hermes's own model in **Settings > Agents**, run the
+  `pair` command from that guide on the computer, and approve its code with
+  `tico agent pair approve <code> --bot assistant`. The Tico address the command needs is in **Settings > Computers**,
+  under **Add computer**.
+
+### From a brief
+
+A company started from the site arrives with a brief: its goal, plan, people, owners (each with a goal, plan, agents
+and a first draft), rules, limits and tools (`backend/setup_brief.py` checks it; unknown keys are refused). The cell
+stages it at `add` (`--brief`, [cell](cell.md#companies)), or the owner gives it once with `POST /api/v2/setup/brief`
+before setup is finished (the same brief again is a no-op; a different one, or any after the finish, is a 409). It
+sets the company name and website when blank and names the tools, so the first run skips **What tools do you use?**
+and opens on connecting the AI (Claude, ChatGPT, Gemini, or an API key). `GET /api/v2/setup` says `brief: {given, applied}`.
+
+It is built once, with no model (`backend/setup_brief_apply.py`), and only after setup is complete. The finish builds it
+right after the built-ins when the General Manager is there; otherwise the hand-off builds it just before it says
+"Set up my company.", which is never held for it. Built: the company goal and plan page, each owner as an active agent
+reporting to the General Manager (to the owner when there is none, or to the named person), its goal under the
+company's, its plan page and its agents, then its first draft held in the approver's Inbox (nothing is sent). A plan
+page or draft with no agent to write it is skipped. A person with an email joins the roster; one without gets the owner
+a task "Invite <name>", and their items fall to the owner. Rules become company rules; limits become rules or the
+company's daily AI budget (a limit naming an owner holds only that owner's agents, one whose owner has none is
+skipped, and a daily AI limit naming an owner is skipped: there is no per-owner AI pool in v1). An item that fails is
+logged and skipped, and a build that fails as a whole is rolled back and left unbuilt (`brief.applied` stays false).
+Tico then confirms what was built instead of building it again, or says the build didn't finish.
 
 The default model is in **Settings > Agents > Defaults**.
 
-Every team gets the assistant, Agent Ops, the Librarian and the Strategy Owner, and none of them can be archived.
+Every team gets the assistant, Agent Ops, the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent, and none of them can be archived.
 **Setup makes the built-ins, not the chart:** they are the bots on day one, and they work at once. Every other teammate
 is added on the [team chart](org-chart.md), a person or a bot made from scratch with its name, role, instructions and
 manager ([Adding a bot later](#adding-a-bot-later)). To get the most from a first team, read the
@@ -33,14 +85,14 @@ Nobody else sees setup: anyone but the owner lands on Tasks. Setup is owed while
 `onboarding_needed`: until the owner finishes. A company an older release's setup file made keeps `live_owed` on its
 setup record until the owner's finish clears it; that finish only says they are live and lays nothing out. While setup
 is owed, nothing asks Tico (Search's Ask Tico opens setup instead). The pages stay usable beside it. Once it is done,
-**Set up** on the Company page asks Tico to set up the rest in its chat. GitHub is connected from Tools › GitHub.
+**Set up** on the Company page asks Tico to set up the rest in its chat. GitHub is connected from Library › Apps › GitHub.
 
 Tico no longer drafts or imports a whole chart: the company file, the team builder and its suggestions, and the starter
 charts are gone. An install upgraded from a release that had them keeps every bot, seat and group it made, and a bot
 whose template the catalog no longer ships keeps working from the card it was built from.
 
 The implementation is `backend/onboarding.py` (the record, creating the built-ins), `web/src/features/start/` (the
-first run in Tico's sheet), `backend/strategy_setup.py` (What are you building), `clients/catalog.py` (turning a
+first run in Tico's sheet), `clients/catalog.py` (turning a
 template into a repository), `runner_support/catalog_job.py` (the bots the computer sets up itself, run by the runner
 as `python -m runner_support catalog`) and `templates/catalog/` (the templates). The quick start in the
 [README](../README.md) is the same flow with the commands in it.
@@ -54,47 +106,68 @@ returns the record.
 
 | Step | What it asks | What it stores |
 |---|---|---|
-| What are you building? | **Website** (optional) and **What you're building**: the team's one line, or a new idea in a few sentences. **Next** with either starts the strategy research (`POST /api/v2/strategy/draft-from`), which drafts the [strategy](strategy.md#setup) in the background, each section marked unconfirmed; nothing is shown or asked about it in setup. An address that is not a public website keeps you on the step with the reason. To retry interrupted research, see [Recover from interrupted strategy research](#recover-from-interrupted-strategy-research). On a fresh install with no team name yet it also asks the company name, and it asks your name only when Tico does not know it | `names.website` and `answers.building` (the website is stored as an `https://` address; anything that is not a public web address is refused with 422; finishing setup files the Librarian's market task from it), and `names.company_name`, `names.owner_name` when asked |
+| What are you building? | **Website** (optional) and **What you're building**: the team's one line, or a new idea in a few sentences. An address that is not a public website keeps you on the step with the reason. On a fresh install with no team name yet it also asks the company name, and it asks your name only when Tico does not know it | `names.website` and `answers.building` (the website is stored as an `https://` address; anything that is not a public web address is refused with 422; finishing setup files the Librarian's market task from it), and `names.company_name`, `names.owner_name` when asked |
 | Connect your AI plan | Start a Claude or ChatGPT sign-in inline, or choose **Use an API key**. **Continue** appears after a provider is ready | The plan or key is saved in **Settings > Providers** |
 
 **Removed from setup, still accepted.** Earlier setups also asked for the first bets (Your bets), names, About the
 team, a team (a starter chart, the team builder or a company file), an external agent and a review, and showed a screen
-after Create. Setup no longer shows them: the strategy draft
-is on the [Strategy](strategy.md) page, **Connect an external agent** is in the sidebar footer, and admins, bot owners,
-GitHub and credentials are where they always were (Settings > People, each bot's page, Tools). Every field those steps saved (`answers.what_we_do`, `customers`, `software_product`,
+after Create. Setup no longer shows them: an external agent connects with a token from **Settings > Account > API
+tokens** ([Connect an external agent](connect-an-agent.md)), and admins, bot owners, GitHub and credentials are where
+they always were (Settings > People, each bot's page, Library › Apps). Every field those steps saved (`answers.what_we_do`, `customers`, `software_product`,
 `team_size`, `selected`, `names.*`) is still accepted by `PUT /api/v2/setup` and read as before. The team steps'
 answers (`departments`, `briefings`, `teams_off`, `first_job`) are accepted and read by nothing.
-
-The computer step's model sign-in commands match the provider choice. Both subscription choices show Claude and
-**ChatGPT through Codex**; **Tico Gateway only** shows no model sign-in commands. With **Your company's plans or API
-keys**, commands appear only for enabled providers. Each tool must support sign-in on that kind of computer.
 
 ### The answers
 
 | Field | Shape |
 |---|---|
-| `building` | What the team is building: the owner's one line, or a new idea in a few sentences, up to 4000 characters. With `names.website` it is what the strategy research reads ([Strategy](strategy.md#setup)) and what the Librarian's market task names |
+| `building` | What the team is building: the owner's one line, or a new idea in a few sentences, up to 4000 characters. With `names.website` it is what the Librarian's market task names |
 | `what_we_do` | Free text, up to 2000 characters |
 | `customers` | `businesses`, `consumers`, `both`, or empty |
 | `software_product` | `yes`, `no`, or empty: whether software is the product |
-| `team_size` | Free text, a choice from the wizard's list. Shown to a human; nothing reads it |
-| `work_arrives`, `repetitive_work`, `pains`, `pains_text`, `tools` | Earlier questions. The wizard no longer asks them: "What hurts, and what you use" is gone, so there are no pain chips, no "in your own words" box and no tool checkboxes. An older record keeps them and a custom client may still send them; Tico accepts them and reads none |
+| `team_size` | Free text, from an older setup's list. Shown to a human; nothing reads it |
+| `work_arrives`, `repetitive_work`, `pains`, `pains_text`, `tools` | Earlier questions no setup asks any more. An older record keeps them and a custom client may still send them; Tico accepts them and reads none |
+
+### What tools do you use?
+
+The first run's tools card (`web/src/features/start/ToolsPick.tsx`, `backend/setup_tools.py`) saves names, never keys.
+**Done** sends `PUT /api/v2/setup/tools` with `named` ([{id, name, row}], at most 12, each name at most 40 characters;
+an Other name's id is made from it) and the setup record keeps them as `tools.named`, with `tools.answered` `done`;
+**Skip** sends `skip` and keeps nothing (`answered` `skipped`). The answer lives on the record, so a reload shows the
+step answered. Tico's own Tasks pick and None keep nothing. A name the key detector reads as a key is refused with 422
+`looks_like_key`, "Names only, no keys", whatever its length, and nothing is saved. Once setup is complete the step
+changes nothing.
+
+Finishing setup makes, once each (a second finish or a reload makes nothing twice):
+
+- **A Connect task** for each named tool not connected yet: "Connect HubSpot", owned and asked by the owner, so it is
+  theirs and not in Needs you. Its first line links to the tool's Tools entry. It is done by itself when an API tool of
+  that tool passes its check (for one product of a vendor with several, that product: a Google Drive tool never
+  connects Google Calendar), or, for Slack, when Slack's app connects. A tool already connected at the finish gets none.
+  A company a setup file made, whose owner has not finished their first run, answers the step and gets these too.
+- **A Tools row** under **Named in setup**, between In use and Unassigned, for the owner only, one a pick and never
+  grouped under its vendor: Not connected, with
+  Connect (Add tool on that service). It leaves once the tool reads Working or Works (limited), or, for Slack, once
+  Slack's app is connected. Jira and Microsoft Teams are not in Tico's service list: Connect opens Add tool, where a
+  person connects one by its MCP address or a key.
+- **One rule** when the Tasks pick is Linear, Jira or Asana: "We track work in Linear. Tico tasks stay the record;
+  agents work in Linear through its connector. Nothing syncs between them." Nothing syncs: there is no sync job.
 
 ### Sort my email
 
 To have Tico sort your email and draft replies without adding a separate bot:
 
-1. **Connect Google** in **Library > Tools > Email** so your personal mailbox row is created automatically.
+1. **Connect Google** in **Library > Apps > Email** (or the first run's Gmail step) so your personal mailbox row is created automatically.
 2. **Tell your Assistant "Sort my email"** (or pick **Founder**, **Sales**, or **Support** under **Automations → New inbox**). Tico fills an inbox automation with zero-LLM deterministic receipt filters, an optional VIP push alert rule, and scheduled sweeps (`08:00`, `11:30`, `14:30`, `17:00` weekdays; `10:00` weekends in your time zone) that triage, draft replies in Gmail, and post a digest to your Assistant chat.
 3. **Review and confirm** the routine on its Confirm card (nothing turns on until you tap Confirm; replies stay Gmail drafts by default).
 4. **Shared team inboxes** (such as `support@` or `hello@`) use the **Team inbox** template owned by the responsible team bot (for example the Support Owner or Inbound Sales Owner).
 
 ### What Create does
 
-**Create my team** (`POST /api/v2/setup/complete`) writes to the server only, in one request (a chart of 25 bots takes a fraction of a
+The finish (`POST /api/v2/setup/complete`, from the first run's last step or `tico_setup_complete`) writes to the server only, in one request (a chart of 25 bots takes a fraction of a
 second). It reaches no computer.
 
-- Agent Ops, the assistant, the Librarian and the Strategy Owner, so they exist before anything is addressed to them, each `planned`
+- The built-ins (the `required` cards: Agent Ops, the assistant, the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent), so they exist before anything is addressed to them, each `planned`
   with the card's summary as its description, `bot-<slug>` as its repository, the card's runtime, model and reasoning effort, the human
   it reports to, and the owner as its owner. A model a deployment does not offer falls back to the product default. They are
   Active on day one.
@@ -108,15 +181,13 @@ second). It reaches no computer.
 - Built-in bots and helpers go in the General group, made when the company has none, each reporting to the General
   Manager; the Assistant reports to its person and is in no group. Any other bot is left in the group it has, or in
   none until someone adds it to one ([the team chart](org-chart.md#groups)).
-- With a website (`names.website`), the Librarian's "Set up the market map" is filed now, once, from the website and `building`,
-  unless the owner already filed it from the Market page ([An empty Market page](#an-empty-market-page)).
 - The template and the reviewed instructions are stored in the bot's server-side config, with the **template version** (the release whose
   templates it came from: `template_version`).
 - A **starter** template (a card with a `first_routine` and an `onboarding` thread) is created whole and parked:
   - `onboarding_state: needs_setup`, exposed on `/api/v2/bots`, `/api/v2/bots/{bot}` and `/api/v2/org`;
   - its routines are seeded off (the template declares `enabled: false`) and go on when its setup starts (**Set up**, a first message from someone who manages it, or go-live), so nobody approves them separately; one a person turned off or changed stays as it is. A seat bot an older release planned has its routines go on when it goes live, and the go-live answer and `GET /api/v2/bots/{bot}` say which are on (`routines`);
   - **no task is filed for Agent Ops**: the computer materializes its repository from its template as soon as the bot is placed on it
-    (`materialize: true` in its config, which only the wizard writes), and the bot is activated as soon as it is placed;
+    (`materialize: true` in its config, which only the finish writes), and the bot is activated as soon as it is placed;
   - the scheduler skips it, and only a human's message is claimed for it (a task message, a Slack route, a bot's request or a routine
     waits), so nothing runs until it is set up;
   - it does not count toward a member's bot limit while parked.
@@ -168,7 +239,7 @@ Every bot goes **Recruiting -> Onboarding -> Active** (`backend/lifecycle.py`).
 - **Onboarding** replaces *Set up*. A starter is created Onboarding: the team chart shows a small amber gear (hover it for
   *Onboarding*) and its page an **Onboarding** pill. **Start onboarding** sends it "Let's set you up." as the person, in their
   own DM with it (the **Chat** tab); any first message from a person does the same. Every bot interviews top-down
-  (runner-rs `SETUP_TURN`): the company (its market, target segments and who it loses to), then its goals, then its own job
+  (runner-rs `SETUP_TURN`): the company (who it serves and who it loses to), then its goals, then its own job
   from its playbook. It reads what Tico knows first and never asks what that says, adds what it learns about the company to
   the shared doc `onboarding/interview.md` so the next bot only asks whether anything changed, and suggests the person open
   the mic and just talk; the Onboarding pill carries the same tip. It learns only: it answers and asks in
@@ -197,25 +268,15 @@ before, and no Active bot changes stage.
 Setup is done once, by the owner. Everything after it is per human, so a teammate who
 joins later gets the same help without the owner doing anything.
 
-```
-setup  ->  tour (once; the owner's is marked seen at Create)  ->  "Ask to add or edit your bots" line
-             replay: account  until a bot of your own exists
-```
-
-### The tour
-
-Six spotlight steps: Updates, Tasks, your bots (the team list), Docs, Strategy, Meetings. **Next** moves
-on, **Skip** or **Esc** closes it, and focus stays inside it. On a phone it opens the navigation drawer
-and shows the same steps. It never opens over setup. The owner's is marked seen when the team is created; anyone else's opens by itself once on their first visit. It can be replayed
-from the account menu with **Take the tour**. That it was seen is kept per human.
+There is no tour, checklist or setup card. The first time a person opens a page, Tico introduces it in its chat: one
+plain message and up to three spotlights on the page's own parts (`web/src/tico/intros.ts`). It plays once per person
+per page, and again from Tico's **Show me how this works** chip.
 
 ### Bots
 
-There is no checklist, no card above any page and no card in the sidebar. While there are no bots of your own (the Create your
-first bot step is not done), one line of muted text sits under the team list: "Ask to add or edit your bots",
-with **Ask** opening the Assistant panel over the page. It shows only to humans who may add bots (the owner and bot administrators,
-`can_build`), and has nothing to close. Asking the Assistant (it hands the request to Agent Ops) is how a bot is added (`playbooks/build-me-a-bot.md`); connecting
-an external agent you already have is the **Connect an external agent** button in the sidebar footer.
+A bot is added by asking the Assistant (it hands the request to Agent Ops, `playbooks/build-me-a-bot.md`) or from
+**Team → + → Add teammate** ([Adding a bot later](#adding-a-bot-later)). An external agent you already run connects
+with a token ([Connect an external agent](connect-an-agent.md)).
 
 ### Setup in Flow
 
@@ -225,9 +286,7 @@ that asks for it:
 
 | Area | Waits while | Asked by |
 |---|---|---|
-| Market | no active market entity, no page past the seed, no open "Set up the market map" task | the Librarian |
-| Strategy | no strategy summary, or no brand (draft or published) | the Strategy page's owner (Strategy Owner) |
-| Goals | no goal | the Goals page's owner (Strategy Owner) |
+| Goals | no goal | the Goals page's owner (General Manager) |
 | Org | no bot besides the built-ins | Agent Ops |
 | Tools | no tool | the Tools page's owner (Tools Owner) |
 | Budget | no company spending limit | Agent Ops |
@@ -237,40 +296,20 @@ the person, it fills the area in from the reply, then asks the next, and it stop
 says not now. A write that may open or close a gap rings the `setup` topic of `GET /api/v2/events`, so an area leaves
 the list as soon as it is filled, by whoever fills it.
 
-### An empty Market page
-
-Market is the Market tab of [Strategy](strategy.md) (`#/strategy/market`; `#/market` redirects there). While the market has
-no entity and no page someone wrote (the seed's pages do not count), the tab is an empty state
-instead of the graph, the index and the ask box. The owner sees the Librarian's four questions, one at a time (what you sell,
-who buys it, who you compete with, what to watch), with **Skip for now** and an **Attach files** link to the Docs import.
-Answers are kept as given, so a skipped setup shows **Continue** at the same question next time
-([librarian.md](librarian.md#first-run-setup)). Everyone else sees "Nothing here yet."
-
-The last question's **Start research** calls `POST /api/v2/librarian/setup/market` with `action: finish`, which files one task,
-"Set up the market map", to the Librarian; `409 librarian` while the Librarian is not running. (`POST
-/api/v2/setup/getting-started/market` `{"text"}` still files the same task from one box of text.) The Librarian's
-`playbooks/market-setup.md` researches the answers and writes the market pages and graph ([librarian.md](librarian.md)). The page
-then shows "The Librarian is researching your market. This usually takes 5–10 minutes." with a link to the task, until the market
-has content (at least two minutes, at most thirty), kept in the browser, polling the market every 30 seconds. Then the normal
-Market page is drawn. The page is `web/src/features/company/MarketPage.tsx`. When setup was given the team's website (`names.website`), finishing setup files "Set up the
-market map" from it and the market page opens on the researching notice; the Librarian reads that website from `tico strategy show`
-when the task has none, and the four questions stay for a team that gave no website.
-
 ### What is stored, and who may do what
 
-The **Add a Claude or ChatGPT subscription** step counts a plan saved in **Providers** or signed in on a
-computer. On Tico Cloud, a saved API key also completes this step.
+The getting-started checklist's **subscription** item counts a plan saved in **Providers** or signed in on a
+computer. On Tico Cloud, a saved API key also completes it.
 
 A human's choices are one row in `preferences` (key `onboarding.progress`, the same per-human store as
-`/api/v2/preferences/{key}`): whether they saw the tour.
+`/api/v2/preferences/{key}`).
 `POST /api/v2/setup/getting-started/state` writes only the caller's own row, and the read shows only
 the caller's own choices. Runners and bots get `403`.
 
 | Endpoint | Who |
 |---|---|
-| `GET /api/v2/setup/getting-started` | Any human (the Agent Ops line and the tour read it) |
+| `GET /api/v2/setup/getting-started` | Any human |
 | `POST /api/v2/setup/getting-started/state` | Any human, for themselves |
-| `POST /api/v2/setup/getting-started/market` | Owner |
 
 The code is `backend/getting_started.py`. Tests: `backend/tests/test_getting_started.py`.
 
@@ -281,17 +320,17 @@ computer does the rest.
 
 ## What the computer does
 
-The runner materializes the bootstrap bots and the starters the wizard created during readiness, once per bot, when the
+The runner materializes the bootstrap bots and the starters the finish created during readiness, once per bot, when the
 repository is missing and this computer is the one the bot is assigned to. That is a few seconds after Create, so a bot's page
 shows *setting up* until its repository exists (about 70 ms a bot; 25 bots take under two seconds). Everything else stays missing
 until Agent Ops has built it.
 
 1. Read the cards from this checkout's `templates/catalog/`.
 2. Take the template from the bot's server-side config, and use it only if its card says
-   `bootstrap: true` or the bot's config says `materialize: true` (only the wizard writes that). A registration made before templates existed carries no template, so a bot
+   `bootstrap: true` or the bot's config says `materialize: true` (only the finish writes that). A registration made before templates existed carries no template, so a bot
    named `assistant` falls back to the assistant template and one named `agent-ops` to the agent-ops template.
 3. Read the names from `GET /api/v2/config` and the answers from `GET /api/v2/setup` with
-   this computer's own credential. Both are read fresh, because the wizard is answered after the
+   this computer's own credential. Both are read fresh, because setup can finish after the
    computer is enrolled.
 4. Copy the template folder to `<workspace>/bot-<slug>`, fill the placeholders, set `name:` in
    `bot.yaml` to the slug, write `knowledge/company.md` from the answers, replace `AGENTS.md`
@@ -316,34 +355,29 @@ An unattended setup task prepares and checks the repository, then reports readin
 path and any missing Tool or Credential to the owner. It leaves activation to the owner in that case.
 An existing repository is checked and updated for the requested work, rather than overwritten.
 
-## The assistant, Agent Ops, the Librarian and the Strategy Owner are built in
+## The built-in bots
 
-Every team gets all four, and none is a choice: their cards are `required: true` in the wizard, so the wizard
-builds them whatever else is ticked, and they become active once a computer is enrolled ([Activating](#activating)).
-The assistant is every human's private [Assistant](assistant.md) (its own page, **Assistant** in the left rail); it also works in the
+Every team gets the assistant, Agent Ops, the Librarian, the General Manager, the Rules Owner, the Tools Owner and
+the Loop Agent, and none is a choice: their cards are `required: true`, so the finish
+builds them whatever else is picked, and they become active once a computer is enrolled ([Activating](#activating)).
+The assistant is every human's private [Assistant](assistant.md) (at `/`, under the Inbox in the left rail); it also works in the
 background: it routes Slack messages to the bot that owns them, takes meetings and tasks nobody was named for, reviews
 Agent Ops' refused writes, and runs its own routines.
 
 None can be archived or deleted by anyone, the owner included, through Settings, the API, `tico` or Agent Ops itself:
 the archive route answers `409 system_bot`. Pausing, renaming and editing their instructions stay allowed. Settings >
-Bots lists them as **Built-in**, with no Archive or Delete control. Like every bot they start open to everyone; their
-**Access** can be narrowed in Settings > Bots ([permissions](permissions.md)), and the owner keeps full access to them
+Agents lists them as **Built-in**, with no Archive or Delete control. Like every bot they start open to everyone; their
+**Access** can be narrowed in Settings > Agents ([permissions](permissions.md)), and the owner keeps full access to them
 whatever it says.
 
 The third, the [Librarian](librarian.md#built-in), answers questions from the team's docs. A team from before it existed gets it on
 update, without a click, once a model is chosen and a computer is enrolled; until then its owner gets **Turn on the Librarian** in Ask the Librarian.
 
-The fourth, the [Strategy Owner](goals-and-kpis.md#the-strategy-bot), keeps the KPIs and sets goals' automatic colours. It is
-built the same way (a required, bootstrap card; a team from before it existed gets it on update once a model is chosen
-and a computer is enrolled). Its routines start paused: the server arms the daily KPI pass once the first KPI exists, and the
-weekly goals review (the Monday note) stays paused until the owner starts it in Routines ([Your Strategy Owner](strategy-bot.md)).
+The Finance Owner is built the same way once Finance is set up (every install sets it up), as a bootstrap card that is
+not required: it can be archived, and an archived one stays archived. The Design, Updates and Automations Owners are
+hired from the catalog like any starter: their routines start off and go on when the bot goes live.
 
-The Design Owner (`design-owner`) owns design: the brand book, the Brand card and the look of what the team makes. It is
-built the same way (a required, bootstrap card; a team from before it existed gets it on update once a model is chosen
-and a computer is enrolled) and sits outside the chart like the others. Its monthly brand audit starts off and goes on, once, when it runs
-`tico bot setup-done` at the end of its setup; one a person turned off stays off.
-
-A team that set the assistant aside before it was built in (v0.2.1 to v0.2.9 let the wizard skip it) keeps it archived
+A team that set the assistant aside before it was built in (v0.2.1 to v0.2.9 let setup skip it) keeps it archived
 on update: nothing restores it automatically. Its owner sees "The Assistant is off" on the Assistant page and at the top of
 Settings > General, and one click on **Turn on** brings the same bot back with its history (or adds it from its
 template if it is missing), places it on Agent Ops' computer and activates it. From then on it cannot be archived again.
@@ -393,9 +427,9 @@ Other ways in:
 
 ## Adding a template
 
-`templates/catalog/` holds the built-in bots' templates: the four built-ins (`assistant`, `agent-ops`,
-`strategy-owner`, `librarian`) and eight helpers (`finance-owner`, `design-owner`, `general-manager`, `rules-owner`,
-`updates-owner`, `automations-owner`, `tools-owner`, `loop-agent`, the stateless agent behind [Improve](improve.md)). It also keeps two retired templates (`support-owner`,
+`templates/catalog/` holds the built-in bots' templates: the seven built-ins (`assistant`, `agent-ops`,
+`librarian`, `general-manager`, `rules-owner`, `tools-owner`, `loop-agent`, the stateless agent behind [Improve](improve.md)), the Finance Owner
+(`finance-owner`, built once Finance is set up), and the hireable helpers (`design-owner`, `updates-owner`, `automations-owner`). It also keeps two retired templates (`support-owner`,
 `release-notes-writer`, `retired: true` on the card) that are offered nowhere: their software still runs for Tico's
 own support and release train, and a bot already built from one keeps its card. A bot whose template an older release
 shipped and this one does not keeps working: its stored template reads as no card, never as an error.
@@ -407,9 +441,9 @@ shipped and this one does not keeps working: its stored template reads as no car
   `reasoning_effort`, `icon`, `kind` (`helper` on a card that serves one human and sits outside the team chart),
   `prerequisites` and, for a starter, `onboarding`, `first_routine`, `approval_required` and `example_output`. The
   retired team builder's fields (`pack`, `lead`, `group`, `tags`, `suggest`, `team_templates`, `pains`,
-  `recommend_when`) are accepted on an older card and read by nothing. After a new `icon`, run
-  `python3 scripts/build-icon-font.py`. A card with a `first_routine` and an `onboarding` list is a **starter**: Create
-  parks it (`needs_setup`), so its `onboarding` playbook must end with `tico bot setup-done`.
+  `recommend_when`) are accepted on an older card and read by nothing. A card with a `first_routine` and an
+  `onboarding` list is a **starter**: Create parks it (`needs_setup`), so its `onboarding` playbook must end with
+  `tico bot setup-done`.
 - Everything else in the folder is the repository the bot starts from: `AGENTS.md`,
   `bot.yaml`, `playbooks/`, `knowledge/`, `memory/`, `.env.example`, `.gitignore`.
 - `{{company_name}}`, `{{app_name}}`, `{{assistant_name}}` and `{{bot_name}}` are filled in every
@@ -422,27 +456,17 @@ shipped and this one does not keeps working: its stored template reads as no car
 
 ## Troubleshooting
 
-### Recover from interrupted strategy research
-
-Setup starts the strategy research in the background and does not wait for it. A run that stopped (a server restart,
-or past 10 minutes) leaves the [strategy draft](strategy.md) as it was, with nothing marked from that run.
-
-To retry it, open **Finish setup** (before the team is created), go **Back** to **What are you building**, check
-**Website** and **What you're building**, and click **Next**. Tico reuses matching research that has not failed, or starts
-again if it failed; a start that received no confirmation is asked again. After setup, the Strategy page drafts from the
-website in the same way. To stop research you no longer want, go **Back**, clear both fields, and click **Next**.
-
 ### Other setup problems
 
-**The wizard does not appear.** It is shown when `GET /api/v2/config` says `onboarding_needed`,
+**The first run does not appear.** It is shown when `GET /api/v2/config` says `onboarding_needed`,
 which is true only for the owner and only while setup has no completion time. Someone who is
 not the owner is sent to Tasks, and a bot administrator can read the record but not write it.
-Everyone else gets `403` on `GET /api/v2/setup`. To see the finished record again, open
-`#/welcome` directly; it opens on its last step.
+Everyone else gets `403` on `GET /api/v2/setup`. A finished record is read with `GET /api/v2/setup` or `tico setup
+show`; an old `#/welcome` link opens the Assistant.
 
 **Bots stay "Missing bot repository or AGENTS.md".** For the assistant or Agent Ops it means no computer
 is enrolled, or the bot sits on a computer that is not running, because a computer only materializes
-its own assignments. Check **Settings → Bots** for the computer column and **Settings → Computers**
+its own assignments. Check **Settings → Agents** for the computer column and **Settings → Computers**
 for the last heartbeat. A starter bot needs the same: the computer it is placed on sets it up, and until that computer
 is online its row says *setting up*. For any other bot it means Agent Ops has not built it yet:
 check that Agent Ops is `active`, that its repository exists, and read its setup task.
@@ -459,8 +483,8 @@ Tico does not have, with the name in the detail. Check the folder exists under
 `templates/catalog/` on the server, that it has a readable `card.yaml` with a `template:` field,
 and that the key is a slug: lowercase letters, digits and single hyphens.
 
-**No cards at all.** A missing or unreadable template folder leaves the wizard running with nothing to
-offer, and the bots screen says so. On a hosted server that means the release did not carry
+**No built-ins at all.** A missing or unreadable template folder leaves the finish with nothing to
+build. On a hosted server that means the release did not carry
 `templates/catalog`, or `TICO_CATALOG_DIR` points somewhere empty.
 
 **A starter does not answer, or a routine never runs.** While it is `needs_setup` it answers only a human's message: a task
@@ -469,8 +493,6 @@ questions. When its setup is done it calls `tico bot setup-done`. If it cannot (
 `bot_limit`), archive a bot you no longer need or ask an admin to raise the limit in Settings > People. An owner or a bot's manager can
 also call `POST /api/v2/bots/{bot}/onboarded` to release a bot whose thread went wrong.
 
-In **AI providers**, choose **Your company's plans or API keys** to show the provider checkboxes.
-With none ticked, **Skip for now** continues without a provider; bots wait until one is added.
 Add company plans or keys in **Settings > Providers** and give them to computers with the CLI. For a computer's
 own sign-in, open the agent's **Computer** tab. For a model API key or token
 named `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or `CURSOR_API_KEY`, a blank **Bot variable name** is

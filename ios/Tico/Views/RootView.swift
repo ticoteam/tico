@@ -5,19 +5,22 @@ import TicoCore
 /// and the native sheets. The company menu, switching and every screen stay in the web page.
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            Color(uiColor: app.chromeColor).ignoresSafeArea()
+            Color(uiColor: app.chromeColor)
+                .ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: app.chromeColor)
             if app.store.companies.isEmpty {
                 AddCompanyView(prefill: nil, welcome: true)
             } else {
                 // The page lifts its own content over the keyboard (web/src/lib/keyboard.ts): a web view SwiftUI also
                 // shrinks would be squeezed twice.
-                CompanyWebContainer(webView: app.pool.activeWebView)
+                CompanyWebContainer(activeId: app.pool.activeId, revision: app.pool.revision, pool: app.pool)
                     .ignoresSafeArea(.keyboard)
                 if let failure = app.pool.activeFailure {
-                    UnreachableView(name: Companies.displayName(app.store.active?.name ?? ""), message: failure) {
+                    UnreachableView(name: Companies.displayName(app.store.active?.name ?? ""), failure: failure) {
                         app.pool.session(app.pool.activeId)?.reload()
                     } switchCompany: {
                         app.sheet = .switcher
@@ -90,6 +93,10 @@ struct RootView: View {
 
     private func sheetDismissed() {
         if case .failed = app.signIn.flow.phase { app.signIn.dismissError() }
+        if let retry = app.pendingSignInRetry {
+            app.pendingSignInRetry = nil
+            app.signIn.start(companyId: retry.companyId, prompt: retry.prompt)
+        }
     }
 
     @ViewBuilder

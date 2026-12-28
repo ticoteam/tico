@@ -473,7 +473,7 @@ def test_local_memory_wait_is_visible_with_diagnostics_off_and_clears_on_start(a
         cid = H.task(c, tid)['conversation_id']
     assert get(api, f'conversations/{cid}/snapshot')['execution']['waiting'] == 'Waiting: ' + reason
     assert get(api, f'tasks/{tid}/run-view')['runs'][0]['waiting'] == 'Waiting: ' + reason
-    for path, key in [('operations', 'machines'), ('computers', 'computers'), ('health', 'computers')]:
+    for path, key in [('operations', 'computers'), ('computers', 'computers'), ('health', 'computers')]:
         computer = next(m for m in get(api, path)[key] if m['id'] == rid)
         assert computer['turn_counts']['waiting'] == 1 and computer['turn_counts']['starting'] == 0
         assert reason in computer['turn_summary']

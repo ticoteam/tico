@@ -1,24 +1,25 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
-import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { MenuItem } from '@/kit/Menu';
-import { Row } from '@/kit/Row';
-import { Select } from '@/kit/Select';
-import { LinksEntry } from '@/features/company/exports';
-import { List, PageMore, Section } from '@/pagekinds';
+import { SkeletonRows } from '@/kit/Skeleton';
+import { toast } from '@/kit/Toast';
+import { CompanyDefaults } from '@/features/permissions/exports';
+import { faultHides, List, ReadFault, Section } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
-import { Find, PartyPick, press, pressOut, RuleRow, useConfirmRemove } from './parts';
+import { Find, PartyPick, press, pressOut, RuleRow, useNamer } from './parts';
 import {
+  constitutionDocQuery,
   constitutionQuery,
   monitorsInventoryInfiniteQuery,
   orgRulesQuery,
+  saveConstitutionDoc,
   stageRulesQuery,
   teamsQuery,
   type MonitorInventoryRow,
@@ -26,21 +27,24 @@ import {
 import { ReadDocument } from './ReadDocument';
 import { RulePanel } from './RulePanel';
 import type { OrgRule } from './types';
-import { agentWords, stageParts } from './words';
+import { agentWords, doWords, stageParts } from './words';
 import './routines.css';
 
 /* Rules: ONE zero-tab flat table of every Rule across the workspace, backed by GET /api/v2/monitors?scope=…
-   Scope filter pills (All, Internal, External, Pipelines, Agents, System), search box, All actions dropdown,
-   + Add rule panel, and a direct link to /limits (zero per-rule limit chips). */
+   Scope pills (All, Company, Outside, Pipelines, Agents, System) and a search box. Every click opens a dialog over the
+   table or changes a filter: a rule's row (`?panel=`, so Back closes it), Add rule, Defaults (`?panel=defaults`) and
+   the constitution; nothing here jumps to another page. Suggested rules wait folded in one line over the table on
+   All; filtering by scope leaves the table alone. */
 
 export interface RulesSearch {
   scope?: Exclude<RuleScope, 'all'>;
+  /** A filter by what a rule does, kept from older addresses: no control sets it now. */
   action?: Exclude<RuleActionFilter, ''>;
   panel?: string;
   /** Optional party filter preserved from legacy bookmarks (`group:<id>`, `bot:<id>`, `human:<id>`). */
   who?: string;
   q?: string;
-  /** Shown when arriving via legacy `?tab=suggested` or toggling suggestions. */
+  /** The suggested rules open over the table: `?suggested=1`, or a legacy `?tab=suggested`. */
   suggested?: true;
   /** Legacy `?tab=` accepted only long enough for the route to redirect `due`/`on-tasks` to Routines. */
   tab?: Exclude<RuleTab, ''>;
@@ -51,54 +55,34 @@ export const hasWords = (text: string, q: string | undefined) => !q || q.toLower
 
 const SCOPE_PILLS: readonly { value: RuleScope; label: string }[] = [
   { value: 'all', label: 'All' },
-  { value: 'internal', label: 'Internal' },
-  { value: 'external', label: 'External' },
+  { value: 'internal', label: 'Company' },
+  { value: 'external', label: 'Outside' },
   { value: 'pipelines', label: 'Pipelines' },
   { value: 'agents', label: 'Agents' },
   { value: 'system', label: 'System' },
 ];
 
-const ACTION_OPTIONS: readonly { value: RuleActionFilter; label: string }[] = [
-  { value: '', label: 'All actions' },
-  { value: 'wake', label: 'Wake' },
-  { value: 'block', label: 'Block' },
-  { value: 'hold', label: 'Hold' },
-  { value: 'move_forward', label: 'Move forward' },
-  { value: 'create_task', label: 'Create task' },
-  { value: 'note', label: 'Note' },
-];
-
-const DO_WORDS: Record<string, string> = {
-  wake: 'Wake',
-  wake_owner: 'Wake owner',
-  tell_manager: 'Wake manager',
-  wake_manager: 'Wake manager',
-  leave_alone: 'Leave alone',
-  block: 'Block',
-  escalate: 'Escalate',
-  hold: 'Hold',
-  ask: 'Leave for you',
-  warn: 'Ask: block or not',
-  note: 'Note',
-  ignore: 'Archive',
-  move_forward: 'Move forward',
-  create_task: 'Create task',
-  file: 'Create task',
-};
-
-const COST_WORDS: Record<string, string> = {
-  free: 'Free',
-  decision_model: 'Decision model',
-};
+/** What a company or outside rule is checked at when nobody narrowed it: said nowhere, since it says nothing. */
+const ORG_DEFAULT_WHEN = 'Before sending or acting';
+const ALWAYS = 'Always runs';
 
 const close = () => void press('rules.closePanel', {});
 
-function doLabel(row: MonitorInventoryRow): string {
-  return DO_WORDS[row.do] ?? DO_WORDS[row.action] ?? row.do;
+/** The dialog a row opens in place: an org rule, the Health rule, a wake rule, or a stage rule. */
+function rulePanelOf(row: MonitorInventoryRow): string {
+  if (row.edit_target.kind === 'org_rule') return `org:${row.edit_target.id}`;
+  if (row.source_kind === 'wake_rule') return `rule:wake:${row.id}`;
+  if (row.scope === 'system' || row.edit_target.kind === 'system') return `rule:system:${row.id}`;
+  return `stage:${row.id}`;
 }
 
-function costLabel(cost: string): string {
-  return COST_WORDS[cost] ?? cost;
+/** A row's two lines: the rule as a sentence, then (muted) what narrows it, never filler and never the same words. */
+function ruleLines(row: MonitorInventoryRow): [string, string] {
+  const org = row.source_kind === 'org_rule';
+  const first = agentWords((org ? row.only_if : row.when) || row.name || row.where);
+  const rawSecond = org ? (row.when === ORG_DEFAULT_WHEN ? '' : row.when) : row.only_if === ALWAYS ? '' : row.only_if;
+  const second = rawSecond ? agentWords(rawSecond) : '';
+  return [first, second && second !== first ? second : ''];
 }
 
 export function RulesPage({ search }: { search: RulesSearch }) {
@@ -106,87 +90,41 @@ export function RulesPage({ search }: { search: RulesSearch }) {
   const action: RuleActionFilter = search.action ?? '';
   const q = search.q ?? '';
   const who = search.who ?? '';
-  const [hideSuggested, setHideSuggested] = useState(false);
+  const nameOf = useNamer();
+  const [reviewing, setReviewing] = useState(false);
   const [reading, setReading] = useState(false);
   const [making, setMaking] = useState(false);
+  const [readingLaw, setReadingLaw] = useState(false);
   const [whoFor, setWhoFor] = useState<OrgRule | null>(null);
-  const remove = useConfirmRemove();
   const navigate = useNavigate();
+  const { data: law, isPending: lawPending } = useQuery(constitutionQuery);
 
   const invQuery = useInfiniteQuery({
     ...monitorsInventoryInfiniteQuery({ scope, action, q, who }),
     placeholderData: keepPreviousData,
   });
   const items = invQuery.data?.pages.flatMap((p) => p.items) ?? [];
-  const counts = invQuery.data?.pages[0]?.counts ?? {
-    all: 0,
-    internal: 0,
-    external: 0,
-    pipelines: 0,
-    agents: 0,
-    system: 0,
-  };
+  // none until the rules are read: 0 would say there are none
+  const counts = invQuery.data?.pages[0]?.counts;
   const orgSugg = useQuery(orgRulesQuery('suggested'));
   const stageSugg = useQuery(stageRulesQuery('suggested'));
   const pendingSuggestions = (orgSugg.data?.length ?? 0) + (stageSugg.data?.items.length ?? 0);
-  const showSuggestions = !hideSuggested && (!!search.suggested || pendingSuggestions > 0);
+  // A filter by scope is a look at the table: suggestions stay out of its way unless the address asks for them.
+  const filtering = scope !== 'all' || !!action;
+  const forced = !!search.suggested;
+  const showSuggestBar = forced || (!filtering && pendingSuggestions > 0);
+  const suggestionsOpen = forced || (reviewing && !filtering);
 
-  const limitsParams = new URLSearchParams();
-  if (scope !== 'all') limitsParams.set('scope', scope);
-  if (action) limitsParams.set('action', action);
-  const limitsHref = limitsParams.size ? `/limits?${limitsParams.toString()}` : '/limits';
-
-  const setList = (next: { scope?: RuleScope; action?: RuleActionFilter; q?: string; suggested?: boolean }) => {
-    if (next.suggested === true) setHideSuggested(false);
+  const setList = (next: { scope?: RuleScope; q?: string; suggested?: boolean }) => {
     void press('rules.list', {
       scope: next.scope ?? scope,
-      action: next.action ?? action,
+      action,
       q: next.q ?? q,
       ...(next.suggested !== undefined ? { suggested: next.suggested } : search.suggested ? { suggested: true } : {}),
     });
   };
 
-  const openRow = (row: MonitorInventoryRow) => {
-    const t = row.edit_target;
-    if (t.kind === 'org_rule') {
-      void navigate({
-        to: RULES as never,
-        search: {
-          ...(search.scope ? { scope: search.scope } : {}),
-          ...(search.action ? { action: search.action } : {}),
-          ...(search.q ? { q: search.q } : {}),
-          ...(search.who ? { who: search.who } : {}),
-          panel: `org:${t.id}`,
-        } as never,
-      });
-      return;
-    }
-    if (t.kind === 'stage') {
-      void navigate({
-        to: `/tasks/${encodeURIComponent(t.pipeline_id)}` as never,
-        search: { panel: `stage:${t.stage_id}` } as never,
-      });
-      return;
-    }
-    if (t.kind === 'agent') {
-      void navigate({
-        to: `/team/${encodeURIComponent(t.bot)}` as never,
-        search: { tab: 'settings' } as never,
-      });
-      return;
-    }
-    if (t.kind === 'wake_rule') {
-      void navigate({ to: '/company/routines' as never });
-      return;
-    }
-    if (t.kind === 'system') {
-      void navigate({ to: '/settings/health' as never });
-      return;
-    }
-    if (t.kind === 'task') {
-      void navigate({ to: `/task/${encodeURIComponent(t.task_id)}` as never });
-      return;
-    }
+  const openPanel = (panel: string) =>
     void navigate({
       to: RULES as never,
       search: {
@@ -194,16 +132,26 @@ export function RulesPage({ search }: { search: RulesSearch }) {
         ...(search.action ? { action: search.action } : {}),
         ...(search.q ? { q: search.q } : {}),
         ...(search.who ? { who: search.who } : {}),
-        panel: `stage:${row.id}`,
+        ...(search.suggested ? { suggested: true } : {}),
+        panel,
       } as never,
     });
+
+  const toggleSuggestions = () => {
+    if (!suggestionsOpen) return setReviewing(true);
+    setReviewing(false);
+    if (forced) setList({ suggested: false });
   };
 
-  const add = (
-    <Button variant="primary" onClick={() => void press('rules.new', { kind: scope === 'all' ? 'internal' : scope })}>
-      Add rule
-    </Button>
-  );
+  // Add rule's quiet ways in: its dialog closes and the other opens over the table.
+  const describe = () => {
+    close();
+    setMaking(true);
+  };
+  const readDocument = () => {
+    close();
+    setReading(true);
+  };
 
   return (
     <List
@@ -212,37 +160,44 @@ export function RulesPage({ search }: { search: RulesSearch }) {
       className="rr"
       actions={
         <>
-          {add}
-          {remove.node}
+          {(law || lawPending) && (
+            <Button variant="quiet" icon="lock" aria-haspopup="dialog" disabled={!law} onClick={() => setReadingLaw(true)}>
+              Constitution
+            </Button>
+          )}
+          <Button icon="sliders" aria-haspopup="dialog" aria-pressed={search.panel === 'defaults'} onClick={() => openPanel('defaults')}>
+            Defaults
+          </Button>
+          <Button variant="primary" aria-haspopup="dialog" onClick={() => void press('rules.new', { kind: scope === 'all' ? 'internal' : scope })}>
+            Add rule
+          </Button>
           {whoFor && <AcceptWho rule={whoFor} onClose={() => setWhoFor(null)} />}
           {reading && <ReadDocument onClose={() => setReading(false)} />}
           {making && <MakeRule onClose={() => setMaking(false)} />}
+          {readingLaw && law && <ConstitutionDialog id={law.id} title={law.title} onClose={() => setReadingLaw(false)} />}
+          {search.panel === 'defaults' && <DefaultsDialog />}
+          {search.panel && search.panel !== 'defaults' && (
+            <RulePanel
+              key={search.panel}
+              panel={search.panel}
+              scope={scope}
+              shell="dialog"
+              rows={items}
+              rowsRead={invQuery}
+              onDescribe={describe}
+              onReadDocument={readDocument}
+              onClose={close}
+            />
+          )}
         </>
-      }
-      more={
-        <PageMore>
-          <MenuItem label="Add due date" icon="calendar" onSelect={() => void press('rules.newDue', {})} />
-          <MenuItem label="Add document" icon="file" onSelect={() => setReading(true)} />
-          <MenuItem label="Make this a rule" icon="edit" onSelect={() => setMaking(true)} />
-          <LinksEntry />
-        </PageMore>
       }
       state="ready"
       sections={
         <>
-          <Constitution />
           <div className="rr-bar" role="region" aria-label="Rule filters">
             <Find label="Search rules" value={q} onFind={(words) => setList({ q: words })} />
-            <Select
-              label="Action"
-              labelHidden
-              options={ACTION_OPTIONS}
-              value={action}
-              onValueChange={(v) => setList({ action: v })}
-            />
             <div className="rr-pills" role="group" aria-label="Scope">
               {SCOPE_PILLS.map((p) => {
-                const count = counts[p.value] ?? 0;
                 const on = scope === p.value;
                 return (
                   <button
@@ -253,94 +208,89 @@ export function RulesPage({ search }: { search: RulesSearch }) {
                     data-target={`scope:${p.value}`}
                     onClick={() => setList({ scope: p.value })}
                   >
-                    <span>{p.label}</span>
-                    <span className="rr-pill-n">{count}</span>
+                    <span className="rr-pill-t" data-t={p.label}>{p.label}</span>
+                    <span className="rr-pill-n">{counts && (counts[p.value] ?? 0)}</span>
                   </button>
                 );
               })}
             </div>
-            <span className="grow" />
-            <Link className="rr-limits" href={limitsHref}>
-              <Icon name="sliders" />
-              <span>Limits</span>
-            </Link>
           </div>
 
           {search.who && (
             <div className="rr-who-bar" role="status">
-              <span>{`Filtered for ${search.who}`}</span>
+              <span>{`Filtered for ${nameOf(search.who)}`}</span>
               <button type="button" className="verb" onClick={() => void press('rules.pickScope', { who: '*' })}>
                 Clear
               </button>
             </div>
           )}
 
-          {showSuggestions && (
-            <SuggestedBanner
-              q={q}
-              forced={!!search.suggested}
-              onAcceptWho={setWhoFor}
-              onDismissBanner={() => {
-                setHideSuggested(true);
-                if (search.suggested) setList({ suggested: false });
-              }}
-            />
+          {showSuggestBar && (
+            <div className="rr-sugg-bar" data-target="section:suggested-bar">
+              <span className="rr-sugg-dot" aria-hidden="true" />
+              <span className="rr-sugg-text">
+                {pendingSuggestions
+                  ? `${pendingSuggestions} suggested ${pendingSuggestions === 1 ? 'rule' : 'rules'} waiting`
+                  : 'No suggested rules waiting'}
+              </span>
+              <Button variant="quiet" aria-expanded={suggestionsOpen} aria-controls="rr-suggested" onClick={toggleSuggestions}>
+                {suggestionsOpen ? 'Hide' : 'Review'}
+              </Button>
+            </div>
           )}
+          {showSuggestBar && suggestionsOpen && <SuggestedBanner q={q} forced={forced} onAcceptWho={setWhoFor} />}
 
           <section className="rr-table-wrap" aria-label="All rules">
-            {items.length === 0 ? (
+            {invQuery.isPending ? (
+              <SkeletonRows label="Loading the rules" />
+            ) : faultHides(invQuery) ? (
+              <ReadFault what="Rules" reads={[invQuery]} />
+            ) : items.length === 0 ? (
               <Empty title={q || action || who || scope !== 'all' ? 'No rule matches' : 'No rules yet'} />
             ) : (
               <div className="rr-table" role="table" aria-label="Rules">
                 <div className="rr-tr is-head" role="row">
-                  <span role="columnheader">Name</span>
-                  <span role="columnheader">Where</span>
-                  <span role="columnheader">When</span>
-                  <span role="columnheader">Only if</span>
-                  <span role="columnheader">Do</span>
-                  <span role="columnheader">Cost</span>
-                  <span role="columnheader">Last</span>
+                  <span role="columnheader">Rule</span>
+                  <span role="columnheader">Applies to</span>
+                  <span role="columnheader">Then</span>
                 </div>
                 {items.map((row) => {
-                  const selected =
-                    (row.edit_target.kind === 'org_rule' && search.panel === `org:${row.edit_target.id}`) ||
-                    (row.source_kind === 'stage_rule' && search.panel === `stage:${row.id}`);
-                  const title = agentWords(row.name || row.only_if || row.where);
+                  const panel = rulePanelOf(row);
+                  const [line, sub] = ruleLines(row);
                   return (
                     <div
                       key={`${row.source_kind}:${row.id}`}
                       role="row"
                       tabIndex={0}
-                      className={['rr-tr', !row.enabled && 'is-off', selected && 'is-selected'].filter(Boolean).join(' ')}
+                      aria-haspopup="dialog"
+                      className={['rr-tr', !row.enabled && 'is-off', search.panel === panel && 'is-selected'].filter(Boolean).join(' ')}
                       data-target={`rule:${row.id}`}
-                      onClick={() => openRow(row)}
+                      onClick={() => openPanel(panel)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          openRow(row);
+                          openPanel(panel);
                         }
                       }}
                     >
-                      <span className="rr-c-name" role="cell" title={title}>
-                        {title}
+                      <span className="rr-c-rule" role="cell">
+                        <span className="rr-c-line">
+                          <span className="rr-c-text" title={line}>
+                            {line}
+                          </span>
+                          {!row.enabled && <span className="rr-off">Off</span>}
+                        </span>
+                        {sub && (
+                          <span className="rr-c-sub" title={sub}>
+                            {sub}
+                          </span>
+                        )}
                       </span>
                       <span className="rr-c-where" role="cell" title={row.where}>
                         {agentWords(row.where)}
                       </span>
-                      <span className="rr-c-when" role="cell" title={row.when}>
-                        {agentWords(row.when)}
-                      </span>
-                      <span className={row.only_if ? 'rr-c-if' : 'rr-c-if is-free'} role="cell" title={row.only_if || 'Always runs'}>
-                        {row.only_if ? agentWords(row.only_if) : 'Always runs'}
-                      </span>
                       <span className="rr-c-do" role="cell">
-                        {doLabel(row)}
-                      </span>
-                      <span className={row.cost === 'free' ? 'rr-c-cost is-free' : 'rr-c-cost'} role="cell">
-                        {costLabel(row.cost)}
-                      </span>
-                      <span className="rr-c-last" role="cell">
-                        {row.last ? <Ago at={row.last} /> : 'Never'}
+                        {doWords(row.do, row.action)}
                       </span>
                     </div>
                   );
@@ -357,23 +307,94 @@ export function RulesPage({ search }: { search: RulesSearch }) {
           </section>
         </>
       }
-      panel={search.panel && <RulePanel key={search.panel} panel={search.panel} scope={scope} onClose={close} />}
+      panel={null}
     />
   );
 }
 
-/** Suggested rules inline banner (no Suggested tab): lets reviewers accept or set aside suggestions in place. */
-function SuggestedBanner({
-  q,
-  forced,
-  onAcceptWho,
-  onDismissBanner,
-}: {
-  q: string;
-  forced: boolean;
-  onAcceptWho: (rule: OrgRule) => void;
-  onDismissBanner?: () => void;
-}) {
+/** Company defaults, over the table: the access every new member and agent starts with. */
+function DefaultsDialog() {
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && close()}
+      title="Company defaults"
+      className="rr modal-wide rr-defaults"
+      actions={
+        <Button onClick={close}>
+          Close
+        </Button>
+      }
+    >
+      <CompanyDefaults />
+    </Dialog>
+  );
+}
+
+/** The human-written constitution at the root of Rules, edited in plain Markdown right in place. */
+function ConstitutionDialog({ id, title, onClose }: { id: string; title: string; onClose: () => void }) {
+  const doc = useQuery(constitutionDocQuery(id));
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const body = draft ?? doc.data?.body ?? '';
+  const dirty = draft !== null && doc.data !== undefined && draft !== doc.data.body;
+
+  const save = async () => {
+    if (!doc.data || !dirty) return;
+    setBusy(true);
+    try {
+      await saveConstitutionDoc(id, body, doc.data.version);
+      setDraft(null);
+      toast({ text: 'Saved', kind: 'done' });
+      onClose();
+    } catch (err) {
+      toast({ text: err instanceof Error && err.message ? err.message : "Couldn't save the constitution", kind: 'failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={title}
+      description="Human-written in plain Markdown. Only people can change it."
+      className="rr modal-wide rr-law"
+      actions={
+        <>
+          <Button onClick={onClose}>
+            {dirty ? 'Cancel' : 'Close'}
+          </Button>
+          {doc.data && (
+            <Button variant="primary" busy={busy} disabled={!dirty} onClick={() => void save()}>
+              Save
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="rr-law-text" aria-busy={doc.isPending || undefined}>
+        {doc.data ? (
+          <Field
+            area
+            label={title}
+            labelHidden
+            value={body}
+            onValueChange={setDraft}
+            placeholder="Write your company's core principles in Markdown…"
+            autoFocus
+          />
+        ) : doc.isError ? (
+          <ReadFault what="The constitution" reads={[doc]} inline />
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+/** The suggested rules, opened from the one-line bar over the table: accept or set aside each in place. */
+function SuggestedBanner({ q, forced, onAcceptWho }: { q: string; forced: boolean; onAcceptWho: (rule: OrgRule) => void }) {
   const orgSugg = useQuery(orgRulesQuery('suggested'));
   const stageSugg = useQuery(stageRulesQuery('suggested'));
   const live = useQuery(stageRulesQuery('active')).data?.items ?? [];
@@ -388,18 +409,8 @@ function SuggestedBanner({
   if (!n && !forced) return null;
   const cols = { who: true, at: true };
   return (
-    <Section
-      name="Suggested"
-      count={n}
-      target="section:suggested"
-      actions={
-        onDismissBanner && (
-          <Button variant="quiet" onClick={onDismissBanner}>
-            Hide
-          </Button>
-        )
-      }
-    >
+    <div id="rr-suggested" className="rr-sugg">
+    <Section name="Suggested" count={n} target="section:suggested">
       {n === 0 ? (
         <p className="rr-none row-sub">No suggestions</p>
       ) : (
@@ -448,20 +459,7 @@ function SuggestedBanner({
         </>
       )}
     </Section>
-  );
-}
-
-/** The constitution at the root of Rules: the locked doc only people change. Nothing until the company has one. */
-function Constitution() {
-  const doc = useQuery(constitutionQuery).data;
-  if (!doc) return null;
-  return (
-    <Row className="rule rr-law" title={doc.title} href={`/library/${encodeURIComponent(doc.id)}`} target="constitution">
-      <span className="rule-how" title="Only people change it">
-        <Icon name="lock" />
-      </span>
-      <span className="row-title">{doc.title}</span>
-    </Row>
+    </div>
   );
 }
 
@@ -495,7 +493,7 @@ function MakeRule({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <Button variant="quiet" onClick={onClose}>
+            <Button onClick={onClose}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -532,7 +530,7 @@ function AcceptWho({ rule, onClose }: { rule: OrgRule; onClose: () => void }) {
       description={agentWords(rule.text)}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!who.length} onClick={() => add()}>
@@ -548,5 +546,3 @@ function AcceptWho({ rule, onClose }: { rule: OrgRule; onClose: () => void }) {
   );
 }
 
-// Keep unused ReactNode import check clean when future slots are added.
-export type RulesSlot = ReactNode;

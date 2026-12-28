@@ -200,13 +200,13 @@ ahead of time so it doesn't try.
 
 - **Shape: preflight/apply**, as the retired ask ingest had and the Task Creation Rule keeps
   (`backend/task_creation_rule.py`). One Decide call outside the write's transaction
-  (`preflight`), plain code deciding inside it (`apply`), a deadline per level (Low 5 s, Medium 10 s, High 15 s) that
+  (`preflight`), plain code deciding inside it (`apply`), a deadline per level (Low 15 s, Medium 10 s, High 15 s) that
   the engine call itself stops at (`J.within`), one `judge.call` row per call, fail open. It
   borrows screening's verdict cache and budget helpers (`backend/screening.py`). Screening's deferred thread can't stop
   an output before delivery, so it isn't the model. No engine call inside `store.transaction()`.
-  - **Bounded:** at most `TICO_RULE_CHECK_CONCURRENCY` checks (default 8) run at once; a write that finds them all
-    busy goes through unchecked at once (reason `busy`), never waiting. After 5 timeouts or errors in a row, checks
-    stop for 60 s (reason `breaker`); the first one after that is a probe. Both are per process.
+  - **Bounded:** at most `TICO_RULE_CHECK_CONCURRENCY` checks (default 24 per pool) run at once. A task write that finds them all
+    busy goes through with a warning at once (reason `busy`). A task check that times out also warns. After 5 timeouts or errors in a row, checks
+    stop for 15 s (reason `breaker`); the first one after that is a probe. Both are per process.
   - No active rule at all: one `SELECT ... LIMIT 1` and nothing else, no roster read and no engine.
 - **One gate helper** judges every bot-authored string a teammate or the public will read. The HTTP routes, the hubdb
   writers and the automation writers all call it. A write is a bot's when the actor is a bot, or when `task_actor` is
@@ -343,7 +343,7 @@ ahead of time so it doesn't try.
   - Model text: "Block holds what Decide catches. When Decide is off or over budget, the output goes through and is
     marked unchecked."
 - **Cost and cache:** one call per output with matching rules. Rule checks spend from Decide's one monthly budget
-  (`monthly_cap_usd` in Automations > Maintenance, else `TICO_DECISIONS_MONTHLY_USD`, $50) and the keeper pays.
+  (`monthly_cap_usd` in Automations > Routines > Maintenance, else `TICO_DECISIONS_MONTHLY_USD`, $50) and the keeper pays.
   Nov 8: the separate rules budget was removed. `tico rules check` has a per-bot daily cap; hitting
   it stops that bot's drafts only. The Rules header shows dollars left, and says so when it's gone.
   Verdicts are cached by a digest of the full check input (operation, author bot, resolved recipients, exact content
@@ -509,7 +509,7 @@ link nothing is stopped: `would` marks an outcome that did not happen.
   ticket and a feedback answer sent by a person's Assistant or Agent Ops are checked too. The check never runs while the
   support send lock is held. A retry before the ticket is kept may be
   judged again (log-only).
-- **Rules › Links** (`/rules/links`, from the Rules page's "⋯"; the owner and Admins in person) lists each link
+- **Rules › Links** (`/rules/links`, by its address: the Rules page links to no other page; the owner and Admins in person) lists each link
   with its 30-day counts, unchecked apart (a tool's from when it was made), then the Not covered paths: tools whose keys go to computers, website tools, and calls a computer makes straight out. A tool is
   listed only to a reader who may see it.
 
@@ -519,7 +519,7 @@ Refusals, appeals and Allow once come next.
 
 laws.sh would be a cloud lookup: give it a company profile (states, industry, vendors) and it returns suggested
 government rules with citations into the same Suggested tab. Tico works fully without it. The domain is registered
-(HotMic AWS) but not live.
+(a customer's AWS) but not live.
 
 ## Phases
 

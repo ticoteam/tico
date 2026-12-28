@@ -3,7 +3,7 @@ of their models: on the web, the held-changes queue (web/src/data/held.ts, forma
 (web/src/live/stream.ts, formal/LiveStream.tla) and the call session (web/src/features/calls/session.ts,
 formal/TicoWebCallLifecycle.tla); in the backend, the claim, steer and completion code (formal/ExecutionSteerAndClaim.tla)
 and the Tico Meet call code (formal/TicoMeetCallAccess.tla); in the runner, the Codex hand-off and update
-follower (runner-rs, `cargo test fv_trace`) of formal/CodexReleaseHost.tla and RunnerUpdateDrain.tla. docs/formal-verification.md says what each spec is for and how to read a failure.
+follower (runner-rs, `cargo test fv_trace`) of formal/CodexReleaseHost.tla and RunnerUpdateDrain.tla. docs/dev/formal-verification.md says what each spec is for and how to read a failure.
 
     python3 scripts/check_formal.py                 every spec, the trace fixtures, and fresh runs of every harness
     python3 scripts/check_formal.py --offline       the same, with an everystate already installed (never npx's download)

@@ -1,7 +1,6 @@
 """Every run stands on its goals (backend/learned.py `ambient`, backend/run_header.py `goal_line`): the goals a bot
 serves and the org rules it follows reach each turn's standing context with no colour, time or count in it, a hidden
-goal is never named, a sub-task serves its parent's goal, and a goal is coloured by its latest check-in while KPIs stay
-Growth's."""
+goal is never named, a sub-task serves its parent's goal, and a goal is coloured by its latest check-in."""
 
 import json
 
@@ -9,11 +8,9 @@ from backend import goals as G
 from backend import hubdb as H
 from backend import learned as L
 from backend import run_header
-from backend import strategy as S
 from backend.auth import Identity
 from backend.tests.helpers.api import assign, get, post, ready, runner
 from backend.tests.helpers.engine import new_task
-from backend.tests.helpers.kpis import goal_with_kpi, log
 
 
 def ambient(api, bot="ops", auth=True):
@@ -30,7 +27,7 @@ def test_every_run_carries_its_own_its_managers_and_the_company_goals_without_co
         # The inbox bot is Ana's alone: ops may not Read it, so its goals stay out, ids and all.
         c.execute("UPDATE bot_config SET reports_to='inbox' WHERE bot='ops'")
     text = ambient(api)
-    assert text.startswith(L.NO_STRATEGY + "\n\nYour goals:\n")
+    assert text.startswith("Your goals:\n")
     assert text.index(f"- Company: Grow revenue 30% (id {company['id']})") < text.index(
         f"- Yours: Answer every lead in a day (id {mine['id']})"
     )
@@ -59,7 +56,7 @@ def test_an_org_chart_that_does_not_parse_leaves_out_only_the_managers_goals(api
     assert f"- Yours: Answer every lead in a day (id {mine['id']})" in ambient(api)
 
 
-def test_rules_are_cut_before_the_goals_or_the_strategy_and_the_whole_stays_under_the_cap(api, monkeypatch):
+def test_rules_are_cut_before_the_goals_and_the_whole_stays_under_the_cap(api, monkeypatch):
     with api.app.state.store.transaction() as c:
         for n in range(7):
             G.create(c, "human:ana", f"Goal {n} for the launch", "bot:ops")
@@ -73,21 +70,10 @@ def test_rules_are_cut_before_the_goals_or_the_strategy_and_the_whole_stays_unde
     assert len(goals_in(text)) == L.AMBIENT_GOALS
     assert "Rules you always follow:\n- Rule 0: " in text
     assert text.count("\n- Rule ") == L.AMBIENT_RULES and text.endswith("(+4 more; tico rules list --mine)")
-    # A long strategy squeezes the rules, never the goals or the strategy.
-    monkeypatch.setattr(S, "summary_text", lambda c: "S" * 3000)
-    text = ambient(api)
-    assert len(text) <= L.AMBIENT_MAX and text.startswith("S" * 3000 + "\n\nYour goals:")
-    assert len(goals_in(text)) == L.AMBIENT_GOALS
-    shown = text.count("\n- Rule ")
-    assert 0 < shown < L.AMBIENT_RULES and text.endswith(f"(+{len(rules) - shown} more; tico rules list --mine)")
-    # One too long for anything else is cut to what the goals leave, never the goals.
-    monkeypatch.setattr(S, "summary_text", lambda c: "S" * 5000)
-    text = ambient(api)
-    assert len(text) <= L.AMBIENT_MAX and text.startswith("S" * 3000) and "…\n\nYour goals:" in text
-    assert len(goals_in(text)) == L.AMBIENT_GOALS and "Rules you always follow" not in text
+    assert len(text) <= L.AMBIENT_MAX
 
 
-def test_a_bot_with_no_strategy_goals_or_rules_is_handed_nothing(api, monkeypatch):
+def test_a_bot_with_no_goals_plans_or_rules_is_handed_nothing(api, monkeypatch):
     monkeypatch.setattr(run_header, "org_rules_ranked", lambda c, slug: [])
     assert ambient(api) == ""
 
@@ -173,24 +159,6 @@ def test_upkeep_an_automation_files_is_a_routine_run(api):
     assert attempt["routine"] == {"id": made["id"], "title": "Tidy the shared inbox"}
 
 
-def test_design_brand_and_support_bots_face_customers(company):
-    with company.read() as c:
-        assert [L.growth_facing(c, slug) for slug in ("design-owner", "brand-lead", "support-desk", "ops")] == [
-            True,
-            True,
-            True,
-            False,
-        ]
-
-
-def test_the_wont_line_every_run_carries_keeps_600_characters(company):
-    words = " ".join(["Never sell to enterprises"] * 40)
-    published = {"summary": "", "bets": [], "sections": {"not": words}, "n": 3, "guide": S.DEFAULT_GUIDE}
-    with company.read() as c:
-        line = next(x for x in S.summary_text(c, published).split("\n\n") if x.startswith("We won't: "))
-    assert 300 < len(line) - len("We won't: ") <= S.NOT_SHOWN
-
-
 def test_a_newer_check_in_recolours_a_goal_a_person_coloured(company):
     with company.transaction() as c:
         goal = G.create(c, "human:ana", "Ship v2", "human:ana")
@@ -206,50 +174,18 @@ def test_a_newer_check_in_recolours_a_goal_a_person_coloured(company):
     assert row["status_note"].startswith("Check-in ") and row["status_note"].endswith(": on track")
 
 
-def test_new_goal_kpi_target_and_why_proposals_are_refused(api):
+def test_a_new_why_proposal_is_refused(api):
     goal = post(api, "goals", {"title": "Ship v2", "owner": "ana"})["goal"]
-    kpi = post(api, "kpis", {"name": "Signups", "owner": "me"})["kpi"]
-    for kind, payload, extra in (
-        ("goal_kpi", {"kpi_id": kpi["id"]}, {}),
-        ("kpi_target", {"kind": "maintain", "min": 1}, {"kpi_id": kpi["id"]}),
-        ("goal_why", {"why": "It is the vision."}, {}),
-    ):
-        body = {"kind": kind, "goal_id": goal["id"], "payload": payload, "reason": "r", **extra}
-        refused = post(api, "proposals", body, expected=422)["error"]
-        assert refused["detail"] == G.NO_LONGER_PROPOSED[kind]
+    body = {"kind": "goal_why", "goal_id": goal["id"], "payload": {"why": "It is the vision."}, "reason": "r"}
+    refused = post(api, "proposals", body, expected=422)["error"]
+    assert refused["detail"] == G.NO_LONGER_PROPOSED["goal_why"]
 
 
-def test_growth_keeps_a_kpis_target_guardrail_and_deadline_on_its_goal_link(api):
-    from backend.modules.growth import growth_brief
-
-    goal, kpi = goal_with_kpi(api)
-    guard = post(
-        api,
-        "kpis",
-        {"name": "Refunds", "cadence": "daily", "goal_id": goal["id"], "kind": "maintain", "max": 3},
-    )["kpi"]
-    log(api, kpi["id"], 10)
-    log(api, guard["id"], 9)
-    assert post(api, "goals/refresh", {})["checked"] >= 1
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] in (None, "gray")  # never coloured by a KPI
-    with api.app.state.store.read() as c:
-        assert growth_brief._link(c, guard["id"])["max"] == 3
-        target, deadline = c.execute(
-            "SELECT target, deadline FROM goal_kpis WHERE kpi_id=? AND goal_id=?", (kpi["id"], goal["id"])
-        ).fetchone()
-    assert (target, deadline[:10]) == (70, "2099-12-31")
-
-
-def test_a_code_bot_may_list_its_goals_and_check_in_and_the_assistant_links_no_kpis():
+def test_a_code_bot_may_list_its_goals_and_check_in():
     from clients import hubtools
-    from clients.commands import _access
 
-    assert {"tico_goal_list", "tico_goal_checkin"} <= _access.DEVELOPER_TOOLS
-    listed = hubtools.listing(kind="bot", profile=_access.DEVELOPER)
+    listed = hubtools.listing(kind="bot")
     assert {"tico_goal_list", "tico_goal_checkin"} <= {t["name"] for t in listed}
-    assert len(json.dumps(listed)) < 100_000
-    for name in ("tico_kpi_link", "tico_kpi_target", "tico_kpi_unlink"):
-        assert "assistant" not in hubtools.offered_to(hubtools.BY_NAME[name])
 
 
 def test_a_bot_filing_a_task_that_serves_no_goal_is_told_its_goal_ids_and_the_whole_command(monkeypatch, capsys):
@@ -354,14 +290,8 @@ def test_a_member_chatting_with_the_assistant_never_reads_a_restricted_managers_
         )
 
 
-def test_standing_context_keeps_the_wont_line_a_goal_from_every_level_and_only_whole_rules(api, monkeypatch):
-    wont = "We won't: " + "w" * 590
-    strategy = "\n\n".join(
-        ["Summary " + "s" * 3100, "Bets:\n" + "\n".join(f"{i}. bet " + "b" * 200 for i in range(5)), wont, "version 7"]
-    )
-    assert len(strategy) > 4700
-    monkeypatch.setattr(S, "summary_text", lambda c: strategy)
-    rules = [f"Rule {n}: " + "r" * 150 for n in range(10)]
+def test_standing_context_keeps_a_goal_from_every_level_and_only_whole_rules(api, monkeypatch):
+    rules = [f"Rule {n}: " + "r" * 400 for n in range(10)]
     monkeypatch.setattr(run_header, "org_rules_ranked", lambda c, slug: rules)
     with api.app.state.store.transaction() as c:
         for n in range(5):
@@ -371,7 +301,6 @@ def test_standing_context_keeps_the_wont_line_a_goal_from_every_level_and_only_w
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
     text = ambient(api)
     assert len(text) <= L.AMBIENT_MAX
-    assert (wont + "\n\nversion 7\n\nYour goals:\n") in text  # the won't-do line whole, the version after it
     lines = text.splitlines()
     for level in ("- Company: Grow revenue 30%", "- Ben's (your manager): Hire two engineers", "- Yours: Own goal 0"):
         assert any(line.startswith(level) for line in lines), level
@@ -405,45 +334,6 @@ def test_a_company_goal_is_coloured_by_the_company_owners_check_in_only(company)
         assert G.goal(c, goal["id"])["status"] == "green"
 
 
-def test_a_kpi_reading_never_rescores_a_linked_goal(api):
-    goal, kpi = goal_with_kpi(api)
-    post(api, f"goals/{goal['id']}/checkins", {"body": "On plan.", "signal": "on_track"})
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "green"
-    with api.app.state.store.transaction() as c:  # the check-in is older than any it still colours by
-        c.execute("UPDATE goal_checkins SET created_at=? WHERE goal_id=?", (H.shift(H.now(), days=-40), goal["id"]))
-    log(api, kpi["id"], 52, period_end=H.now())
-    post(api, f"kpis/{kpi['id']}", {"name": "Activation rate"})
-    post(api, f"kpis/{kpi['id']}/archive", {})
-    row = get(api, f"goals/{goal['id']}")["goal"]
-    assert (row["status"], row["status_source"]) == ("green", "auto")
-
-
-def test_the_assistant_never_links_retargets_or_unlinks_a_kpi_and_growth_still_does(api):
-    from backend.tests.helpers.assistant import asked, assistant_turn
-
-    goal, kpi = goal_with_kpi(api)
-    other = post(api, "kpis", {"name": "Signups", "owner": "me"})["kpi"]
-    _, attempt = assistant_turn(api, "ana-test", "Link signups to my activation goal")
-    token = attempt["token"]
-    for path, body in (
-        (f"goals/{goal['id']}/kpis", {"kpi_id": other["id"]}),
-        (f"goals/{goal['id']}/kpis", {"name": "Churn"}),
-        (f"goals/{goal['id']}/kpis/{kpi['id']}", {"kind": "maintain", "min": 1}),
-        (f"goals/{goal['id']}/kpis/{kpi['id']}/unlink", {}),
-        ("kpis", {"name": "Churn", "goal_id": goal["id"]}),
-    ):
-        refused = asked(api, path, body, token, "turn", expected=403)["error"]
-        assert refused["code"] == "forbidden", path
-    with api.app.state.store.read() as c:
-        linked = [r[0] for r in c.execute("SELECT kpi_id FROM goal_kpis WHERE goal_id=?", (goal["id"],))]
-        assert linked == [kpi["id"]] and not c.execute("SELECT 1 FROM kpis WHERE name='Churn'").fetchone()
-    # Growth's own routes, the owner's: a KPI with no goal, a reading, a read; and a link made by the owner.
-    made = post(api, "kpis", {"name": "Churn", "owner": "me"})["kpi"]
-    log(api, made["id"], 3)
-    assert get(api, f"kpis/{made['id']}")["kpi"]["id"] == made["id"]
-    post(api, f"goals/{goal['id']}/kpis", {"kpi_id": other["id"]})
-
-
 def test_the_goal_save_helper_sends_only_a_turned_down_suggestion():
     from clients.commands import goals as commands
 
@@ -451,7 +341,7 @@ def test_the_goal_save_helper_sends_only_a_turned_down_suggestion():
         def post(self, *a, **k):
             raise AssertionError("sent")
 
-    for path in ("/api/v2/goals/g1/kpis", "/api/v2/goals/g1/kpis/k1", "/api/v2/goals/g1/kpis/k1/unlink"):
+    for path in ("/api/v2/goals/g1", "/api/v2/goals/g1/checkins", "/api/v2/proposals"):
         args = {"method": "POST", "path": path, "body": "{}", "on_behalf_of": "turn"}
         try:
             commands.goal_save(Api(), args)

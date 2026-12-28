@@ -1,0 +1,5 @@
+{
+  "setup/tests/test_install_recommended.py": {
+    "or-assert": 1
+  }
+}

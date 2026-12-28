@@ -10,7 +10,7 @@ Who reads (C1). Every thread has an `audience`, evaluated on its root (a sub-thr
     members       the actors in `thread_members` (a `group:<id>` member names everyone in it, live); hidden
     task          whoever may read the task (auth.task)
     home          whoever holds Read on `owner_id` (a bot, a person or a group; backend/teammate_access.py)
-    personal      `owner_id` and the members; no owner bypass; the Strategy chat stays with the owner seat
+    personal      `owner_id` and the members; no owner bypass; the retired Strategy Owner chat stays with the owner seat
     participants  the actors in `participants`, and the company owner (migrated direct conversations)
     meeting       backend/live_privacy.py, as before (migrated meeting rooms)
 
@@ -83,6 +83,7 @@ SAFE_REF_KEYS = frozenset(
         "warnings",
         "thread",
         "by_run",  # the run that posted it (hubdb._write_message): an id that grants nothing
+        "turn_post",
     }
 )
 MODES = ("steer", "queue", "defer", "digest", "none")
@@ -109,13 +110,13 @@ STATES = ("pending", "delivered", "read", "capped", "held", "failed", "moot")
 NOTIFY = ("live", "mentions", "digest", "muted")
 DELIVERY_PREFIXES = ("slack:",)
 OUTSIDE_PREFIXES = (*DELIVERY_PREFIXES, "ext:")
-LOOP_GUARD_PER_HOUR = int(os.environ.get("TICO_THREAD_LOOP_GUARD") or 6)
+LOOP_GUARD_PER_HOUR = int(os.environ.get("TICO_THREAD_LOOP_GUARD") or 20)
 NOTES_PER_RUN = 50  # the notes one run carries, as H.notes_waiting's default
 NOTES_READ = 500  # waiting notes one claim looks through for those
 NOTE_WAKE = "thread_notes"  # the notice that starts a run in a thread for the notes waiting there
 NOTE_WAKE_THREADS = 20  # threads one claim starts such a run in; the rest at the bot's next run
 MIGRATION_KEY = "threads-migration"
-STRATEGY_ROOM = "ceo"  # rooms.STRATEGY_ROOM, read here without importing rooms
+STRATEGY_ROOM = "ceo"  # the retired Strategy Owner chat's stored key: its old rows stay the owner seat's
 EDITABLE_KINDS = ("say",)
 MAX_TITLE = 200
 MAX_PAGE = 200
@@ -366,7 +367,7 @@ def _room_bot_is(root, actor):
 
 
 def _strategy_refused(v, root):
-    """The owner's Strategy chat belongs to the owner seat (backend/assistant.py move_strategy_room)."""
+    """The retired Strategy Owner chat belongs to the owner seat."""
     return root.get("room_key") == STRATEGY_ROOM and v.role != "owner"
 
 
@@ -481,7 +482,7 @@ def denial(c: Any, v: Any, row: Any):
             return None
         return None if visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
     # participants: Guard S4 — never admit bare `role == "owner"` without `direct_human=True`;
-    # untainted chain reads (including Owner/Admin browser sessions) go through `thread_chain_readable`.
+    # untainted chain reads (including direct Owner/Admin credentials) go through `thread_chain_readable`.
     if root.get("personal_tainted"):
         return None if _participates(v.actor, root) else _MISSING
     return None if _participates(v.actor, root) or visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
@@ -601,7 +602,6 @@ LEGACY_HOMES_SQL = (
 def _legacy_homes(c):
     """{thread id: (root id, owner)} for every thread of a migrated Home that still holds shared-room history: one
     query per snapshot (read_cache), so a page of messages checks each against a dict."""
-    from . import read_cache
 
     def build():
         return {r[0]: (r[1], r[2]) for r in c.execute(LEGACY_HOMES_SQL)}
@@ -615,8 +615,6 @@ def legacy_home(c, conversation_id):
     found = _legacy_homes(c).get(conversation_id)
     if found is None:
         return None
-    from . import read_cache
-
     slugs = read_cache.value(
         c,
         ("threads_legacy_slugs", found[0]),
@@ -953,10 +951,10 @@ def outside_audit_gate(kind, ident, inboxes, inner=lambda name: name):
     """Thread and message audit entries inherit the source inbox of the root, including after deletion."""
     rooms, messages = inner("conversations"), inner("messages")
     return (
-        f"NOT EXISTS (SELECT 1 FROM {rooms} t JOIN {rooms} root ON root.id=coalesce(t.root_id,t.id) "
+        f"({kind} NOT IN ('thread','message') OR NOT EXISTS (SELECT 1 FROM {rooms} t JOIN {rooms} root ON root.id=coalesce(t.root_id,t.id) "
         f"WHERE t.id=CASE {kind} WHEN 'thread' THEN {ident} WHEN 'message' THEN "
         f"(SELECT conversation_id FROM {messages} WHERE id={ident}) END "
-        f"AND root.audience='entity' AND root.connection_id NOT IN {inboxes})"
+        f"AND root.audience='entity' AND root.connection_id NOT IN {inboxes}))"
     )
 
 
@@ -982,20 +980,24 @@ def readable_sql(
     Home and legacy terms no such row can take are rendered false without reading what they need (every teammate's
     access, every bot's shared room), which only ever narrows.
 
-    `per_row` (a person's check, with none of the options above, over alias r or s): the same answer, tested row by row (the row's root
-    and task looked up by id) rather than against every readable root and task, built whole for each statement. For a
-    statement that tests few rows: building those lists reads every conversation and task."""
+    `per_row` (a check with none of the options above, over alias r, s or x): the same answer, tested row by row (the
+    row's root and task looked up by id) rather than against every readable root and task, built whole for each
+    statement. For a statement that tests few rows: building those lists reads every conversation and task."""
     v = viewer(None, v)
     if _gone_run(c, v):
         return "0"
     plain = inner is None and meeting is None and conversation is None and tasks == "SELECT id FROM tasks"
-    per_row = per_row and plain and alias in ("r", "s")  # never rd or rt, which its own subqueries name
+    per_row = per_row and plain and alias in ("r", "s", "x")  # never rd or rt, which its own subqueries name
     t = inner or (lambda name: name)
     x = (alias + ".") if alias else ""
     me = _q(v.actor)
     root_id = f"COALESCE({x}root_id,{x}id)"
     names = _qlist(v.member_names(c))
-    fence = f"({x}task_id IS NULL OR {x}task_id IN ({tasks}))"
+    fence = (
+        f"({x}task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id={x}task_id))"
+        if per_row
+        else f"({x}task_id IS NULL OR {x}task_id IN ({tasks}))"
+    )
     entity = only is None or "entity" in only
     non_entity = "1"
 
@@ -1004,7 +1006,11 @@ def readable_sql(
         return f"({out}) AND {conversation(x + 'id')}" if conversation else out
 
     if entity and (v.is_bot or meeting):
-        non_entity = f"{root_id} NOT IN (SELECT er.id FROM {t('conversations')} er WHERE er.audience='entity')"
+        non_entity = (
+            f"NOT EXISTS (SELECT 1 FROM conversations er WHERE er.id={root_id} AND er.audience='entity')"
+            if per_row
+            else f"{root_id} NOT IN (SELECT er.id FROM {t('conversations')} er WHERE er.audience='entity')"
+        )
         fence += f" AND {non_entity}" if v.is_bot else f" AND ({non_entity} OR {x}deleted_at IS NULL)"
     if v.is_bot:
         internal = v.runner_turn
@@ -1017,39 +1023,52 @@ def readable_sql(
             f"WHERE value LIKE 'human:%')=1)"
         )
         slug = _q(H.actor_id(v.actor))
+        r = "rd" if per_row else "r"
         room_bot = (
             "(SELECT substr(value,5) FROM json_each("
-            "CASE WHEN json_valid(r.participants) AND json_type(r.participants)='array' THEN r.participants END"
+            f"CASE WHEN json_valid({r}.participants) AND json_type({r}.participants)='array' THEN {r}.participants END"
             ") WHERE value LIKE 'bot:%' LIMIT 1)"
         )
         hidden = v.hidden_read(c)
         home_bot = (
-            f"(r.owner_id IS NOT NULL AND r.owner_id NOT IN {_qlist(sorted(hidden))})" if hidden is not None else "0"
+            f"({r}.owner_id IS NOT NULL AND {r}.owner_id NOT IN {_qlist(sorted(hidden))})"
+            if hidden is not None
+            else "0"
         )
-        participant = _participant_sql("r", me)
+        participant = _participant_sql(r, me)
         if internal:
             # An internal bot reads company threads and its own group's team threads; shared rooms and keyed personal
             # rooms stay turn-grant only, and unkeyed personal DMs require explicit thread_members membership.
             standing = (
-                f"(COALESCE(r.audience,'participants') NOT IN ('shared','personal') AND {participant}) "
-                f"OR r.audience='company' "
-                f"OR (r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))})"
+                f"(COALESCE({r}.audience,'participants') NOT IN ('shared','personal') AND {participant}) "
+                f"OR {r}.audience='company' "
+                f"OR ({r}.audience='team' AND {r}.audience_group_id IN {_qlist(v.chain(c))})"
             )
             personal_term = (
-                f"(r.audience='personal' AND COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)})"
+                f"({r}.audience='personal' AND COALESCE({r}.room_key,'')='' AND {_member_sql_term(t, r, names)})"
             )
         else:
-            standing = f"{participant} OR (r.audience='shared' AND r.owner_id={me})"
+            standing = f"{participant} OR ({r}.audience='shared' AND {r}.owner_id={me})"
             personal_term = (
-                f"(r.audience='personal' AND ((COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)}) "
-                f"OR (COALESCE(r.room_key,'')<>'' AND {room_bot}={slug})))"
+                f"({r}.audience='personal' AND ((COALESCE({r}.room_key,'')='' AND {_member_sql_term(t, r, names)}) "
+                f"OR (COALESCE({r}.room_key,'')<>'' AND {room_bot}={slug})))"
             )
+        root_cond = (
+            f"({r}.audience<>'task' OR {r}.task_id IS NOT NULL) AND ("
+            f"{r}.audience='task' OR {standing} OR ({r}.audience='home' AND ({r}.owner_id={me} OR {home_bot})) "
+            f"OR ({r}.audience='members' AND {_member_sql_term(t, r, names)}) "
+            f"OR {personal_term})"
+        )
+        if per_row:
+            root_term = (
+                f"EXISTS (SELECT 1 FROM conversations rd WHERE rd.id={root_id} "
+                f"AND (rd.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks rt WHERE rt.id=rd.task_id)) "
+                f"AND {root_cond})"
+            )
+            return f"(({grant} OR {own_ask} OR {root_term})) AND {fence}"
         terms = (
             f"({grant} OR {own_ask} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
-            f"(r.task_id IS NULL OR r.task_id IN ({tasks})) AND (r.audience<>'task' OR r.task_id IS NOT NULL) AND ("
-            f"r.audience='task' OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
-            f"OR (r.audience='members' AND {_member_sql_term(t, 'r', names)}) "
-            f"OR {personal_term})))"
+            f"(r.task_id IS NULL OR r.task_id IN ({tasks})) AND {root_cond}))"
         )
         return scoped(f"({terms}) AND {fence}")
     owner = v.role == "owner"
@@ -1093,11 +1112,17 @@ def readable_sql(
     bound = f" OR ({non_entity} AND {meeting(x + 'id')})" if meeting else ""
     # A migrated Home's root also opens to its shared room's old readers (legacy_reader_only).
     if shared:
-        bound += (
-            f" OR {x}id IN (SELECT lm.conversation_id FROM {t('messages')} lm JOIN {t('conversations')} lr ON "
-            f"lr.id=lm.conversation_id WHERE lr.audience='home' AND lm.legacy_audience IN "
-            f"{_qlist(['shared:' + s for s in shared])})"
-        )
+        legacy = _qlist(["shared:" + s for s in shared])
+        if per_row:
+            bound += (
+                f" OR ({x}audience='home' AND EXISTS (SELECT 1 FROM messages lm WHERE lm.conversation_id={x}id "
+                f"AND lm.legacy_audience IS NOT NULL AND lm.legacy_audience IN {legacy}))"
+            )
+        else:
+            bound += (
+                f" OR {x}id IN (SELECT lm.conversation_id FROM {t('messages')} lm JOIN {t('conversations')} lr ON "
+                f"lr.id=lm.conversation_id WHERE lr.audience='home' AND lm.legacy_audience IN {legacy})"
+            )
     if per_row:
         return (
             f"(EXISTS (SELECT 1 FROM conversations rd WHERE rd.id={root_id} AND ({root})){bound}) "
@@ -1176,7 +1201,7 @@ def readable_ids(c, v, ids):
             r["id"]
             for r in c.execute(
                 f"SELECT x.id FROM conversations x WHERE x.id IN ({marks}) AND "
-                + readable_sql(c, v, "x", tasks="SELECT id FROM tasks", only=only),
+                + readable_sql(c, v, "x", tasks="SELECT id FROM tasks", only=only, per_row=True),
                 part,
             )
         }
@@ -1243,7 +1268,6 @@ from .thread_reads import (
     revived_roots as revived_roots,
     REVIVED_CHUNK as REVIVED_CHUNK,
     revived_within as revived_within,
-    revival_scope as revival_scope,
     _revived_roots as _revived_roots,
     _revival_checked as _revival_checked,
     prime_checks as prime_checks,
@@ -1266,6 +1290,8 @@ from .thread_edits import (
     _audited as _audited,
     edit_message as edit_message,
     delete_message as delete_message,
+    take_back as take_back,
+    withdraw_mentions as withdraw_mentions,
     apply_revision as apply_revision,
 )
 from .thread_views import (

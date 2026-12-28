@@ -19,6 +19,7 @@ import {
   relateTask,
   renameTask,
   setTaskDue,
+  setTaskNotifyDone,
   setTaskParent,
   snoozeTask,
   tagTask,
@@ -155,6 +156,17 @@ export const snooze = defineAction({
   target: (i) => ({ kind: 'task-stage', id: i.task }),
 });
 
+/** Turn "Notify me when done" on or off for this person on a task. */
+export const notifyDone = defineAction({
+  id: 'task.notifyDone',
+  title: 'Notify me when a task is done',
+  kind: 'change',
+  input: z.strictObject({ task, on: z.boolean() }),
+  run: (_ctx, i) => said(setTaskNotifyDone(i.task, i.on)),
+  did: (i) => (i.on ? "You'll hear when this is done" : 'Done notifications off'),
+  target: (i) => ({ kind: 'task-stage', id: i.task }),
+});
+
 /** related; depends_on: it is blocked by the other; blocks: the other is blocked by it. */
 export const relate = defineAction({
   id: 'task.relate',
@@ -280,7 +292,7 @@ export const undoApproval = defineAction({
   target: (i) => ({ kind: 'task-answer', id: i.task }),
 });
 
-/* What a company rule held, on its review task: the reviewer's own press (Tico never decides it for them). The server
+/* What a company rule held, on its review task or (a run's held reply) on its own: the reviewer's own press (Tico never decides it for them). The server
    says who may: the rule's owner or editors, its reviewer, the company's owner, an Admin; a refusal carries why. */
 const hold = z.string().check(z.minLength(1), z.maxLength(100));
 
@@ -288,11 +300,11 @@ export const keepHold = defineAction({
   id: 'task.keepHold',
   title: 'Keep blocked',
   kind: 'change',
-  input: z.strictObject({ task, hold }),
+  input: z.strictObject({ task: z.optional(task), hold }),
   tico: false,
-  run: (_ctx, i) => said(decideHold(i.task, i.hold, 'keep')),
+  run: (_ctx, i) => said(decideHold(i.task ?? null, i.hold, 'keep')),
   did: () => 'Kept blocked',
-  target: (i) => ({ kind: 'task-answer', id: i.task }),
+  target: (i) => (i.task ? { kind: 'task-answer', id: i.task } : { kind: 'hold', id: i.hold }),
 });
 
 /* Sent once, as it was written, with the hold's one-shot `nonce` (given only to a reviewer who opened it). */
@@ -300,11 +312,11 @@ export const sendHold = defineAction({
   id: 'task.sendHold',
   title: 'Send anyway',
   kind: 'change',
-  input: z.strictObject({ task, hold, nonce: z.string().check(z.minLength(1), z.maxLength(200)) }),
+  input: z.strictObject({ task: z.optional(task), hold, nonce: z.string().check(z.minLength(1), z.maxLength(200)) }),
   tico: false,
-  run: (_ctx, i) => said(decideHold(i.task, i.hold, 'send', i.nonce)),
+  run: (_ctx, i) => said(decideHold(i.task ?? null, i.hold, 'send', i.nonce)),
   did: () => 'Sent anyway',
-  target: (i) => ({ kind: 'task-answer', id: i.task }),
+  target: (i) => (i.task ? { kind: 'task-answer', id: i.task } : { kind: 'hold', id: i.hold }),
 });
 
 /* ---------------------------------------------------------------- what the open page shows */

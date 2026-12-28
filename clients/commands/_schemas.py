@@ -13,13 +13,8 @@ GOAL_STATUSES = ("red", "yellow", "green", "done", "dropped")  # what a person o
 
 PROPOSAL_KINDS = (
     "goal_wording",
-    "goal_kpi",
-    "kpi_definition",
-    "kpi_target",
     "flag",
     "goal_why",
-    "strategy_draft",
-    "brand_draft",
 )
 
 
@@ -29,7 +24,7 @@ def _s(description, **extra):
 
 TASK_ID = {
     "type": "string",
-    "description": "Task id: the full id, or 8+ leading characters (`short_id` in task list)",
+    "description": "Task number (`123`), full id, or its 8+ leading characters (`short_id` in task list)",
 }
 
 

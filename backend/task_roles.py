@@ -7,7 +7,7 @@ read access only on a private task sent from a private meeting. A person may hol
 the owner may hold any of them too. What a role means downstream (which column waits on whom, a dependency
 monitor) is the client's to decide.
 
-`set_roles` writes ordinary role changes (task update and create, the task page, `tico task update --role`,
+`set_roles` writes ordinary role changes (task update and create, the task page,
 the MCP tools). A checked private meeting send grants its audience through `meeting_audience.grant`.
 Whoever may change the task's other fields may change who is on it.
 
@@ -17,13 +17,9 @@ through `_H()`.
 
 import re
 
+from .hubdb_core import hub as _H
+
 ROLE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")  # a role name: a short lower-case slug
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 def role_name(value):

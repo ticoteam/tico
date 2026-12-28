@@ -32,6 +32,13 @@ CLAIM_ITEM_SQL = (
     "AND kind='claim_error' AND holdable_type='job' AND upkeep_task_id IS NOT NULL"
 )
 
+# The open items no held run names any more: every run that named one has ended.
+ENDED_ITEMS_SQL = (
+    "SELECT DISTINCT h.upkeep_task_id FROM holds h JOIN tasks t ON t.id=h.upkeep_task_id AND t.status='open' "
+    "WHERE h.holdable_type='job' AND h.kind='claim_error' AND h.released_at IS NOT NULL AND NOT EXISTS ("
+    "SELECT 1 FROM holds o WHERE o.bot_id=h.bot_id AND o.released_at IS NULL AND o.upkeep_task_id=h.upkeep_task_id)"
+)
+
 
 def name_of(c, bot):
     return (H.bot(c, bot) or {}).get("display_name") or bot
@@ -144,15 +151,22 @@ def hold_job(c, settings, job_id, error):
     if tries == 1:
         task_id = H.message_task_id(H.message(c, job["message_id"]), H.conversation(c, job["conversation_id"]))
         if task_id:
+            # A refusal names what stopped it; only an error left a traceback.
+            refused = error.startswith("privacy: ")
+            cause = (
+                "it would show the agent something it cannot open"
+                if refused
+                else "an error happened while its claim prepared it"
+            )
+            trace = "" if refused else f" The server log has the traceback for job {job_id}."
             try:
                 H.task_comment(
                     c,
                     H.TICO_ACTOR,
                     task_id,
-                    "Tico could not start this run: an error happened while its claim prepared it, so the run is "
+                    f"Tico could not start this run: {cause}, so the run is "
                     "held. Tico retries it on its own after a wait that doubles with each failed try, up to an "
-                    f"hour. To retry it now, release {name_of(c, bot)} (tico bot release {bot}). The server log has "
-                    f"the traceback for job {job_id}.",
+                    f"hour. To retry it now, release {name_of(c, bot)} (tico bot release {bot}).{trace}",
                     wake=False,
                 )
             except H.Refused:
@@ -203,7 +217,8 @@ JOB_CLAIM_SQL = (
 
 
 def clear_claim(c, job_id, note):
-    """`clear_job` for a job dropped by id, before or after it ended, when it held a claim_error: one read when not."""
+    """`clear_job` for a job dropped by id, before or after it ended, when it held a claim_error: one read when not. A
+    run handed out that ends for good before it started comes here too: only its start clears the hold (`started`)."""
     row = c.execute(JOB_CLAIM_SQL, (job_id,)).fetchone()
     if row:
         clear_job(c, row, note)
@@ -229,6 +244,14 @@ def release_claims(c, actor, bot):
     if jobs:
         H.event(c, actor, "job.claim_released", bot, {"jobs": jobs})
     return len(jobs)
+
+
+def close_ended_items(c):
+    """Hourly (backend/scheduler.py): close the Needs-you items of held runs that all ended some other way (their agent
+    was archived, their message deleted, their task closed). A run that starts, or that a claim drops, closes its own
+    at once (`clear_job`)."""
+    for (item,) in c.execute(ENDED_ITEMS_SQL).fetchall():
+        close_item(c, item, "Its held run is no longer needed.")
 
 
 def check_failed(c, bot, exc, was=None):
@@ -279,8 +302,9 @@ def claim_holds(c):
 
 def cant_start(c, row, why, computer, lapses=0):
     """Give Agent Ops the bot's runs that cannot start: one open task per bot, a comment on it naming each further task,
-    and a `cant_start` hold on this run's task, kept until Agent Ops's task closes. Answers Agent Ops's task id, or None when
-    there is no Agent Ops to give it to (the bot is Agent Ops, or the company has none): then the job still fails, and the
+    and a `cant_start` hold on this run's task for up to 24 hours or until Agent Ops closes its task. Answers Agent
+    Ops's task id, or None when there is no Agent Ops to give it to (the bot is Agent Ops, or the company has none):
+    then the job still fails, and the
     task is not held. `lapses` is how many runs in a row its computer took and went silent on (execution.expire), when
     that, not run_diagnostics.SAME hand-backs, is why."""
     maintainer = H.FLEET_MAINTAINER
@@ -323,10 +347,9 @@ def cant_start(c, row, why, computer, lapses=0):
                 c,
                 H.TICO_ACTOR,
                 title,
-                f"{said}.\n\nTico stopped retrying: a wait will not clear this. The task waits on {name}, paused, "
-                f"until you close this one. Fix the cause on {name}'s computer or in its repository (its Runs show "
-                f"each run's reason), then close this task: Tico wakes {name} on its work again, and files here again "
-                "if it still cannot start.\n\n" + H.BOT_REVIEW_ID.format(id=bot),
+                f"{said}.\n\nTico stopped retrying for up to 24 hours. Fix the cause on {name}'s computer or in its "
+                "repository. Its Runs show each run's reason. Closing this task lets automatic work resume sooner.\n\n"
+                + H.BOT_REVIEW_ID.format(id=bot),
                 owner,
                 lint=False,
                 deduplicate=False,
@@ -334,7 +357,7 @@ def cant_start(c, row, why, computer, lapses=0):
             review_id = made["id"]
     except H.Refused:
         return None
-    if task:
+    if task and not holds.get(c, holds.CANT_START, "task", task["id"], bot):
         holds.put(
             c,
             holds.CANT_START,
@@ -345,8 +368,22 @@ def cant_start(c, row, why, computer, lapses=0):
             reason=why,
             details={"job": row["job_id"], "computer": computer},
             upkeep_task_id=review_id,
+            until_at=H.shift(H.now(), hours=24),
         )
     return review_id
+
+
+def release_cant_start_due(c):
+    """End task holds after 24 hours, including holds created before they stored a deadline."""
+    now = H.now()
+    rows = c.execute(
+        "SELECT holdable_id,bot_id FROM holds INDEXED BY holds_open "
+        "WHERE kind='cant_start' AND holdable_type='task' AND released_at IS NULL "
+        "AND (until_at<=? OR (until_at IS NULL AND created_at<=?))",
+        (now, H.shift(now, hours=-24)),
+    ).fetchall()
+    for task, bot in rows:
+        holds.release(c, holds.CANT_START, "task", task, bot_id=bot, actor=H.TICO_ACTOR, how="expired")
 
 
 def _run_task(c, row):

@@ -68,3 +68,28 @@ def test_an_unknown_teammate_is_still_the_same_404_and_makes_nothing(api):
         assert got.status_code == 404, (actor, got.text)
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM conversations WHERE owner_id LIKE '%nobody'").fetchone()[0] == 0
+
+
+def test_existing_dm_reads_without_write_lock_and_missing_dm_takes_it_once(api, monkeypatch):
+    """GET /api/v2/threads/dm checks for an existing DM under a read snapshot and takes the writer only to create one."""
+    taken = []
+    store = api.app.state.store
+    original = store.transaction
+
+    def counted(*args, **kwargs):
+        if sys._getframe(1).f_code.co_name == "dm_thread":
+            taken.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted)
+
+    assert api.get("/api/v2/threads/dm", params={"with": "bot:nobody"}, headers=headers()).status_code == 404
+    assert taken == []
+
+    first = api.get("/api/v2/threads/dm", params={"with": "bot:ops"}, headers=headers())
+    assert first.status_code == 200
+    assert len(taken) == 1
+
+    again = api.get("/api/v2/threads/dm", params={"with": "bot:ops"}, headers=headers())
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
+    assert len(taken) == 1

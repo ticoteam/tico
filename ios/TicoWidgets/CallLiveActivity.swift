@@ -12,7 +12,9 @@ struct CallLiveActivity: Widget {
                 Image(systemName: "phone.fill").foregroundStyle(.green)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tico call").font(.headline)
-                    CallTimer(startedAt: context.state.startedAt, stale: context.isStale).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    CallTimer(startedAt: context.state.startedAt, stale: context.isStale, alignment: .leading)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 CallButtons(muted: context.state.muted)
@@ -49,12 +51,13 @@ struct CallLiveActivity: Widget {
 struct CallTimer: View {
     let startedAt: Date?
     let stale: Bool
+    var alignment: TextAlignment = .trailing
 
     var body: some View {
         if stale {
             Text("Ended")
         } else if let startedAt {
-            Text(startedAt, style: .timer).multilineTextAlignment(.trailing)
+            Text(startedAt, style: .timer).multilineTextAlignment(alignment)
         } else {
             Text("Connecting")
         }

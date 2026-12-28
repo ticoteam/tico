@@ -146,7 +146,9 @@ def test_manager_reads_both_private_parties_in_detail_list_sql_and_loses_access(
             get(api, 'tasks/' + task['id'], token=token, expected=404)
         ids = {t['id'] for t in get(api, 'tasks', token=token)['tasks']}
         assert {owned['id'], requested['id'], unrelated['id']}.isdisjoint(ids)
-        response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token=token)
+        from backend.tests.helpers.sql import query as sql_query
+
+        response = sql_query(api, 'SELECT id,title FROM tasks', token=token)
         assert owned['id'] not in str(response) and requested['id'] not in str(response)
         return
     # Guard S4: non-browser API token (`ben-test`, direct_human=False) never gets org-chain private task read.
@@ -162,7 +164,9 @@ def test_manager_reads_both_private_parties_in_detail_list_sql_and_loses_access(
     get(api, 'tasks/' + unrelated['id'], token='ben-browser', expected=404)
     ids = {t['id'] for t in get(api, 'tasks', token='ben-browser')['tasks']}
     assert {owned['id'], requested['id']} <= ids and unrelated['id'] not in ids
-    response = post(api, 'sql', {'sql': 'SELECT id,title FROM tasks'}, token='ben-browser')
+    from backend.tests.helpers.sql import query as sql_query
+
+    response = sql_query(api, 'SELECT id,title FROM tasks', token='ben-browser')
     assert owned['id'] in str(response) and unrelated['id'] not in str(response)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:priya' WHERE bot='ops'")
@@ -223,16 +227,30 @@ def _nonmanager_unchanged_and_refusal_names_managers(api, manager):
     outsider = bot_token(api, 'cmo')
     private = make(api)
     get(api, 'tasks/' + private['id'], token=outsider, expected=404)
-    task = make(api, private=False)
+    # A private task shared reader-only still refuses edits from a non-manager bot, naming owners and managers.
+    post(api, f'tasks/{private["id"]}/readers', {'add': ['bot:cmo']})
     refusal = post(
-        api, 'tasks/' + task['id'], {'version': task['version'], 'title': 'Renamed'}, token=outsider, expected=403
+        api, 'tasks/' + private['id'], {'version': private['version'], 'title': 'Renamed'}, token=outsider, expected=403
     )
     assert 'managers' in str(refusal) and 'owner' in str(refusal)
+    task = make(api, private=False)
+    # Active workspace bots can edit normal fields on non-private company tasks, while structural fields stay gated.
+    renamed = post(api, 'tasks/' + task['id'], {'version': task['version'], 'title': 'Renamed'}, token=outsider)
+    assert renamed['title'] == 'Renamed'
+    role_refusal = post(
+        api,
+        'tasks/' + task['id'],
+        {'version': renamed['version'], 'roles': {'human': ['human:ana']}},
+        token=outsider,
+        expected=403,
+    )
+    assert 'managers' in str(role_refusal) and 'owner' in str(role_refusal)
     # Any bot that reads a task may comment on it, as a person may (task_reads.comment_rights); a private one it can't read
     # stays closed. The comment is held for the owner's next run: commenting wakes nobody.
     sent = post(api, 'tasks/' + task['id'] + '/comments', {'text': 'Unrelated comment.'}, token=outsider)
     assert sent['woke'] is False
-    post(api, 'tasks/' + private['id'] + '/comments', {'text': 'Unrelated comment.'}, token=outsider, expected=404)
+    hidden = make(api)
+    post(api, 'tasks/' + hidden['id'] + '/comments', {'text': 'Unrelated comment.'}, token=outsider, expected=404)
 
 
 def _manager_cannot_edit_or_delete_another_authors_comment(api, bot_manager):
@@ -335,11 +353,9 @@ def test_a_manager_closes_and_reopens_its_reports_request_and_only_a_person_clos
         with pytest.raises(H.Refused) as refused:
             H.task_close(c, manager, owned, "Not needed now.", _version(c, owned))
         assert refused.value.rule == "task_needs_person"
-        # A person's close cannot be undone by a bot.
         H.task_close(c, ANA, requested, "Ana closed it.")
-        with pytest.raises(H.Refused) as refused:
-            H.task_move(c, manager, requested, H.TASK_REOPEN, "Again.", _version(c, requested))
-        assert refused.value.rule == "task_needs_person"
+        resumed = H.task_move(c, manager, requested, H.TASK_REOPEN, "Again.", _version(c, requested))
+        assert resumed["status"] == "open"
     else:
         assert H.task_close(c, manager, owned, "Not needed now.")["status"] == "closed"
 

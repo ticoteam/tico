@@ -14,7 +14,7 @@ from typing import NamedTuple
 Fix = tuple[str, str, str]
 RUNS: Fix = ("Open Runs", "#/settings", "runs")
 COMPUTERS: Fix = ("Open Computers", "#/settings", "devices")
-BOT_SETTINGS: Fix = ("Open bot settings", "#/settings", "bots")
+BOT_SETTINGS: Fix = ("Open agent settings", "#/settings", "bots")
 BILLING: Fix = ("Open Billing", "#/settings", "billing")
 LIMITS: Fix = ("Open Limits", "#/limits", "")
 USAGE: Fix = ("Raise limit", "#/limits", "")
@@ -40,9 +40,10 @@ def _r(words: str, fix: Fix, turns: str) -> Reason:
 
 
 REASONS: dict[str, Reason] = {
+    "updating": _r("Waiting for {computer} to finish updating", COMPUTERS, "the computer to update"),
     # A Tico Cloud company's access (backend/cloud_access.py): out of credit, or locked behind Pay to continue.
     "out_of_credit": _r("Out of credit: its Tico model turns start once credit is added", BILLING, "credit"),
-    "cloud_locked": _r("Pay to continue: bots run again once the plan is paid", BILLING, "the plan to be paid"),
+    "cloud_locked": _r("Pay to continue: agents run again once the plan is paid", BILLING, "the plan to be paid"),
     "company_limit": _r("Your company is at its limit; Tico is fixing what's stuck.", RUNS, "the company's limit"),
     "task_wait": _r("Its task is snoozed: its work starts when the snooze ends", RUNS, "a snoozed task"),
     # A login whose account the provider wants verified (backend/reconnects.py verify_needed).
@@ -71,10 +72,12 @@ REASONS: dict[str, Reason] = {
         "Quarantined after repeated failures: its owner or Agent Ops must clear it", BOT_SETTINGS, "a quarantine"
     ),
     "company_paused": _r(
-        "All bots on Tico Team are paused: its work starts when someone resumes", BOT_SETTINGS, "the company to resume"
+        "All agents on Tico Team are paused: its work starts when someone resumes",
+        BOT_SETTINGS,
+        "the company to resume",
     ),
     "no_slot": _r("No slot on {computer}: queued behind running turns", RUNS, "a free slot"),
-    "busy": _r("Queued behind this bot's running turn", RUNS, "its running turn"),
+    "busy": _r("Queued behind this agent's running turn", RUNS, "its running turn"),
     "draining": _r(
         "Paused, or held while Tico updates: its work starts when it is resumed", BOT_SETTINGS, "bot paused"
     ),
@@ -83,14 +86,24 @@ REASONS: dict[str, Reason] = {
         COMPUTERS,
         "a move to its own cloud machine",
     ),
+    # Its computer's owner may not host it (execution_machines.can_run): a member's bot on a computer closed since.
+    "computer_closed": _r(
+        "{computer} is closed to this agent: move it to another computer, or let {computer} take members' agents",
+        COMPUTERS,
+        "a computer that takes it",
+    ),
     "restarting": _r("{computer} is restarting: it starts new work once its running turns end", COMPUTERS, "a restart"),
+    # A cloud or pool computer under the disk floor for new turns (start_places.disk_full).
+    "disk_full": _r(
+        "{computer} is almost out of disk space: it starts new work once it has room", COMPUTERS, "disk space"
+    ),
     "maintaining": _r(
-        "{computer} is tidying this bot's task worktrees: its work starts when that finishes",
+        "{computer} is tidying this agent's task worktrees: its work starts when that finishes",
         COMPUTERS,
         "worktree upkeep",
     ),
     "lane_held": _r(
-        "{computer} still runs an earlier turn of this bot whose lease lapsed: the next starts when it ends",
+        "{computer} still runs an earlier turn of this agent whose lease lapsed: the next starts when it ends",
         RUNS,
         "an earlier turn to end",
     ),
@@ -131,7 +144,7 @@ REASONS: dict[str, Reason] = {
         "its Paid by plan",
     ),
     "payer_update": _r("Update {computer} to use its Paid by plan", COMPUTERS, "a runner update"),
-    "readiness_unknown": _r("{computer} has not said whether it can run this bot", COMPUTERS, "computer readiness"),
+    "readiness_unknown": _r("{computer} has not said whether it can run this agent", COMPUTERS, "computer readiness"),
     "not_ready": _r(
         "{computer} can't run it yet: its model, repository or settings there are not ready",
         COMPUTERS,
@@ -147,7 +160,7 @@ REASONS: dict[str, Reason] = {
         "Grant the relationship worker an API key for its model in Credentials", COMPUTERS, "a model API key"
     ),
     "login_upgrade": _r(
-        "Update {computer} to use one login per AI tool; its bots wait without changing accounts",
+        "Update {computer} to use one login per AI tool; its agents wait without changing accounts",
         COMPUTERS,
         "a runner update",
     ),
@@ -174,7 +187,7 @@ REASONS: dict[str, Reason] = {
         "Its saved session is on {home}: this turn can only continue there", COMPUTERS, "session saved on {home}"
     ),
     "worktree_home": _r(
-        "Its checkout is on {home}: it starts there, not on {computer}", COMPUTERS, "checkout is on {home}"
+        "Waiting for its checkout to move from {home} to {computer}", COMPUTERS, "checkout is on {home}"
     ),
     "worktree_conflict": _r(
         "Its checkouts are split across {home}: keep them on one computer", COMPUTERS, "checkouts split across {home}"
@@ -227,6 +240,14 @@ def say(code: str, computer: str = "", home: str = "") -> tuple[str, Fix]:
         unmapped(code)
         return f"Waiting (code: {code})", RUNS
     return reason.words.format_map(_Blank(_given(computer=computer, home=home))), reason.fix
+
+
+def low_disk(computer: str, free_bytes: int, total_bytes: int) -> str:
+    """`disk_full` in Health's words: how much is free and what to do about it."""
+    return (
+        f"{computer or 'Its computer'} is low on disk space ({free_bytes / 1024**3:.1f} GB, "
+        f"{free_bytes * 100 / total_bytes:.0f}% free). Free space or add a computer"
+    )
 
 
 def turns(code: str, home: str = "") -> str:

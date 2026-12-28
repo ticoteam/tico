@@ -325,8 +325,8 @@ def attach(
     """Attach a page to a page requirement of the task's open visit. `requirement` is its id or its name (`name_of`),
     `ref` a `parse_ref` page. Who may: the task's owner, whoever holds it now, or any person. Refuses
     `task_requirement` (no such page requirement on this visit, not a page, no such version, a PR not read yet),
-    `task_changed` (a bot's stale or missing `seen_version`), `task_ended`, and `lint` (a version that is not HTML,
-    `NOT_HTML`: a page for an OK is drawn as HTML; `changed` or `answered` not in their form, or a note or line that
+    `task_changed` (a bot's stale or missing `seen_version`), and `lint` (a version that is not HTML,
+    `NOT_HTML`: a page for an OK is drawn as HTML; `changed` or `answered` over their limits, or a note or line that
     quotes the person's last send back to them: page_rounds). `note`, `changed` and `answered` are what the bot says
     with this version (page_rounds.said), kept on the `page_attached` event. The route checks the caller may open the
     file. Returns the `requirement_pages` row, with `said` when the new version keeps a person's OK (`ok_kept`): what the
@@ -346,13 +346,16 @@ def attach(
     row = E.task(conn, task_id)
     if not row:
         _refuse(conn, by, "not-found", "No such task")
-    if row["status"] != "open":
-        _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
     E.check_version(conn, by, row, seen_version)
     if by not in (row.get("owner_id"), W.holder(conn, row)) and not core.is_human(by):
         _refuse(
             conn, by, "identity", "Only the task's owner, whoever has it now, or a person attaches its page", task_id
         )
+    if row["status"] != "open":
+        from . import task_calls
+
+        task_calls._may_work(conn, by, row)
+        row = E.reopen_for_write(conn, row, by)
     found = requirement_of(conn, row, requirement)
     if found is None:
         _refuse(conn, by, "task_requirement", f'This stage has no page requirement "{requirement}"', task_id)
@@ -372,8 +375,6 @@ def attach(
     saying, wrong = R.said(note, changed, answered)
     if wrong:
         _refuse(conn, by, "lint", wrong, task_id)
-    if R.quoted_back(R.last_sent_back(conn, task_id, found["id"]), R.parts_of(saying)):
-        _refuse(conn, by, "lint", R.QUOTED, task_id)
     document = TR.document_of(found)
     if document:
         replaced = [] if add else _replace_submitted(conn, row, found, document, file_id, by)
@@ -423,17 +424,23 @@ WRITE_DOCUMENT = (
 
 
 def submit_linked(conn: "sqlite3.Connection", file_id: str, version: int | None, by: str) -> dict[tuple[str, str], Row]:
-    """Refresh each task that uses this page as a document. Without a version, its archive status changed."""
+    """Refresh each task that links this page (explicit document roles first, then plain `related` links for unnamed
+    page gates). Without a version, its archive status changed."""
     submitted: dict[tuple[str, str], Row] = {}
-    for target, document in conn.execute(
+    seen_tasks: set[str] = set()
+    rows = conn.execute(
         "SELECT target,role FROM page_links WHERE page_id=? AND target LIKE 'task:%' "
-        "AND role NOT IN ('writer','related') ORDER BY target,role",
+        "AND role <> 'writer' ORDER BY CASE WHEN role = 'related' THEN 1 ELSE 0 END, target, role",
         (file_id,),
-    ).fetchall():
+    ).fetchall()
+    for target, document in rows:
         task_id = str(target)[5:]
         name = str(document)
+        if name == "related" and task_id in seen_tasks:
+            continue
         if made := submit(conn, task_id, name, file_id, version, by):
             submitted[(task_id, name)] = made
+            seen_tasks.add(task_id)
     if version is None:
         # Archive or permanent page deletion (file_library.purge_rows) withdraws open Page access requests immediately.
         from . import access_requests
@@ -442,11 +449,26 @@ def submit_linked(conn: "sqlite3.Connection", file_id: str, version: int | None,
     return submitted
 
 
+def _was_sent_back(conn: "sqlite3.Connection", row: Row, found: Row, was: Row) -> bool:
+    """Whether the page currently pinned on an unnamed page gate was sent back (by Jev or by a person)."""
+    from . import page_verdicts as V
+    from . import task_requirements as TR
+
+    verdict = V.get(conn, str(was["file_id"]), int(was["version"]), str(was["rubric_hash"]))
+    if verdict and verdict.get("verdict") == "not_met":
+        return True
+    answer = TR.newest_answers(conn, row["visit"]["id"]).get(found["id"])
+    return bool(answer and answer.get("answer") == "no")
+
+
 def submit(
     conn: "sqlite3.Connection", task_id: str, document: str, file_id: str, version: int | None, by: str
 ) -> Row | None:
-    """Refresh the open stage's matching approval. A publish supplies its version; a link or archive edit reconciles
-    membership. A publish by a bot that neither owns nor holds the task leaves the submission as it is."""
+    """Refresh the open stage's matching approval (named document first, else the stage's single unnamed page gate).
+    A publish supplies its version; a link or archive edit reconciles membership. On an unnamed gate, a second
+    different page never overwrites an active or approved submission unless that submission was sent back. A publish
+    by a bot that neither owns nor holds the task leaves the submission as it is."""
+    from . import hubdb
     from . import hubdb_core
     from . import task_engine as E
     from . import task_requirements as TR
@@ -456,10 +478,11 @@ def submit(
     row = E.task(conn, task_id)
     if not row or row["status"] != "open" or not row.get("visit"):
         return None
-    found = next(
-        (r for r in TR.for_visit(conn, row["visit"]) if TR.document_of(r) == document),
-        None,
-    )
+    reqs = TR.for_visit(conn, row["visit"])
+    found = next((r for r in reqs if document != "related" and TR.document_of(r) == document), None)
+    if found is None:
+        unnamed = [r for r in reqs if r["kind"] == "page" and r.get("stage_id") and not TR.document_of(r)]
+        found = unnamed[0] if len(unnamed) == 1 else None
     if found is None:
         return None
     if version is not None and by not in (row.get("owner_id"), W.holder(conn, row)) and not core.is_human(by):
@@ -468,9 +491,27 @@ def submit(
     heads: dict[str, str | None] = context.get("heads") or {}
     if not all(heads.values()):
         # a PR not read yet: leave the write in place until the page can be submitted, but a page that left is gone
-        _retire_departed(conn, row, found, document)
+        if TR.document_of(found):
+            _retire_departed(conn, row, found, document)
         return None
-    return _submit_pages(conn, row, found, document, file_id, version, by)
+    if TR.document_of(found):
+        return _submit_pages(conn, row, found, document, file_id, version, by)
+    was = current(conn, row["visit"]["id"], found["id"])
+    if version is None:
+        live = live_documents(conn, row["id"], document)
+        if file_id not in live:
+            if was and str(was["file_id"]) == file_id:
+                conn.execute("UPDATE requirement_pages SET replaced_at=? WHERE id=?", (hubdb.now(), was["id"]))
+                E.changed(conn, row["id"], by)
+            return None
+        pin_version = live[file_id]
+    else:
+        pin_version = version
+    if was and str(was["file_id"]) != file_id and not _was_sent_back(conn, row, found, was):
+        return None
+    if not _version_is_html(conn, file_id, pin_version):
+        return None
+    return _pin(conn, row, found, file_id, pin_version, by, {})
 
 
 def _retire_departed(conn: "sqlite3.Connection", row: Row, found: Row, document: str) -> dict[str, int]:

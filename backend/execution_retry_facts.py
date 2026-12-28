@@ -63,6 +63,7 @@ __all__ = [
     "computer_missed",
     "wait_unstarted",
     "quiet_recheck",
+    "waiting_recheck",
     "turn_wrote",
     "check_unanswered",
     "told_only",
@@ -737,9 +738,10 @@ def retry_facts(c: Any, job: Any, started: Any, finished: Any, memo: Any = None)
     consumed = len(used)
     reported = E.reports_tools(c, job['attempt_id'], declared)
     # A message folded into another job's run counts that run as one of its own starts.
-    # Credit refusals before work are never evidence that the same work stopped twice.
+    # Credit refusals before work are never evidence that the same work stopped twice, nor is a turn an update paused.
     starts = c.execute(
         f"SELECT count(*) FROM attempts a WHERE a.started_at IS NOT NULL AND NOT ({CREDIT_REFUSAL_SQL}) "
+        "AND NOT (a.state='interrupted' AND json_valid(a.result) AND coalesce(json_extract(a.result,'$.yielded'),0)) "
         "AND (a.job_id=? OR a.id IN "
         "(SELECT attempt_id FROM attempt_inputs WHERE message_id=?))",
         (job['id'], job['message_id']),
@@ -1069,34 +1071,61 @@ def quiet_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
     answer: a task finished during the turn (its answer is the last word in its room), a wake on the always-wake
     list (an approval decided, an answer, a steer, Tico's notice of a person's own act: wake_rules.ALWAYS_WAKE), or a
     person's message, or a notice of their act, folded into the turn (Execution.inputs)."""
-    E = _E()
     finished = min([t for t in (task.get("done_at"), task.get("closed_at")) if t] or [""])
+    return (
+        task["status"] in ("done", "closed")
+        and bool(finished)
+        and _no_change_unprompted(c, aid, body, msg, finished_before=finished)
+    )
+
+
+def waiting_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any, text: Any, conv: Any, actor: Any):
+    """Whether turn `aid`, woken by Tico on an open `task`, changed nothing Tico counts (as `quiet_recheck` reads it)
+    and its `text` @mentions only people the task already asks (person_asks.open_asked): "@ana hasn't answered yet"
+    is no news, and her ask is in her Inbox already. A mention of anyone else is a new question and goes. Tico's own
+    task wake counts as unprompted unless a person's act is behind it or it hands the task over (refs.news
+    "assignment"). Never when a person is owed the answer (`_no_change_unprompted`). A reply naming no one is
+    `told_only`'s."""
+    if task["status"] != "open" or "@" not in str(text or ""):
+        return False
+    from . import person_asks, threads
+
+    asked = person_asks.open_asked(c, str(task["id"]))
+    if not asked or not _no_change_unprompted(c, aid, body, msg, task_turn=True):
+        return False
+    thread = cast(Any, threads).thread_row(c, conv["id"])
+    named = {a for a, _ in cast(Any, threads).mentions(c, thread, text, author=actor)} if thread else set()
+    return bool(named) and named <= asked
+
+
+def _no_change_unprompted(c: Any, aid: Any, body: Any, msg: Any, finished_before: str = "", task_turn: bool = False):
+    """Whether turn `aid` wrote nothing (no hub write with its token, no push reported with it), started after
+    `finished_before` when given, and nobody is owed its answer: not woken by an always-wake (wake_rules.ALWAYS_WAKE;
+    with `task_turn`, Tico's own task wake is let by when no person caused it and it is not the hand-over) and no
+    person's message, or notice of their act, folded into it (Execution.inputs)."""
+    E = _E()
     row = c.execute(
         "SELECT coalesce(writes,0),started_at FROM attempts WHERE id=? AND (job_id IS NULL OR trigger IS NOT NULL)",
         (aid,),
     ).fetchone()
-    if not (
-        task["status"] in ("done", "closed")
-        and bool(finished)
-        and bool(row)
-        and bool(row[1])
-        and finished < row[1]
-        and not row[0]
-        and not body.pushes
-    ):
+    if not (row and row[1] and not row[0] and not body.pushes and finished_before < row[1]):
         return False
     from . import wake_rules
 
     refs = msg.get("refs") or cast("dict[Any, Any]", {})
-    if cast(Any, wake_rules).always_wakes(
+    cause = str(refs.get(cast(Any, wake_rules).CAUSED_BY) or "")
+    key = cast(Any, wake_rules).always_wakes(
         c,
         msg["sender_id"],
         msg["recipient_id"],
         msg["kind"],
         refs,
         msg["body"],
-        cause=str(refs.get(cast(Any, wake_rules).CAUSED_BY) or ""),
+        cause=cause,
         in_reply_to=msg.get("in_reply_to"),
+    )
+    if key and not (
+        task_turn and key == "task_turn" and not cause.startswith("human:") and refs.get("news") != "assignment"
     ):
         return False
     return (
@@ -1110,26 +1139,17 @@ def quiet_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
     )
 
 
-def turn_wrote(c: Any, aid: Any, conversation_id: Any, actor: Any, reached: Any = False, done_note: Any = True):
-    """Whether the bot wrote in this room during the turn (a comment): its end-of-turn text is not posted too.
-    `reached`: only a post that reached someone counts (it was delivered: written `to` an agent, a Reply, a mention); a
-    plain comment on a task reaches nobody, so it answers nobody either. `done_note=False`: the bot's done
-    note (task_calls.done_note, keyed `<task>:<visit>:done:<bot>`) does not count."""
-    started = c.execute("SELECT coalesce(started_at, created_at) FROM attempts WHERE id=?", (aid,)).fetchone()
-    if not started or not started[0]:
-        return False
-    delivered = (
-        " AND EXISTS (SELECT 1 FROM message_deliveries d WHERE d.message_id=m.id AND d.recipient<>m.sender_id)"
-        if reached
-        else ""
-    )
-    note = "" if done_note else " AND substr(coalesce(m.wake_key,''), -length(?)) IS NOT ?"
+def turn_wrote(c: Any, aid: Any, conversation_id: Any, actor: Any, done_note: Any = True):
+    """Whether this attempt explicitly posted in the check's room, optionally excluding its done note."""
+    note = "" if done_note else " AND substr(coalesce(wake_key,''), -length(?)) IS NOT ?"
     note_key = () if done_note else (":done:" + actor,) * 2
     return (
         c.execute(
-            "SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.sender_id=? AND m.created_at>=? "
-            "AND m.deleted_at IS NULL" + delivered + note + " LIMIT 1",
-            (conversation_id, actor, started[0], *note_key),
+            "SELECT 1 FROM messages WHERE conversation_id=? AND sender_id=? AND deleted_at IS NULL "
+            "AND hidden_at IS NULL AND kind IN ('say','steer','ask') "
+            "AND created_at >= (SELECT created_at FROM attempts WHERE id=?) "
+            "AND json_extract(refs,'$.by_run')=? AND json_extract(refs,'$.turn_post')=1" + note + " LIMIT 1",
+            (conversation_id, actor, aid, aid, *note_key),
         ).fetchone()
         is not None
     )
@@ -1149,6 +1169,21 @@ def check_unanswered(c: Any, aid: Any, actor: Any, task_id: Any, check: Any, bod
     if not started or ended < str(started[0] or ""):
         return None
     if E.turn_wrote(c, aid, task["conversation_id"], actor, done_note=False):
+        return None
+    # A done note can carry the findings itself. A bare pointer to an undelivered reply still needs the notice.
+    done_key = ":done:" + actor
+    done = c.execute(
+        "SELECT body FROM messages WHERE conversation_id=? AND sender_id=? AND deleted_at IS NULL "
+        "AND json_extract(refs,'$.by_run')=? AND json_extract(refs,'$.turn_post')=1 "
+        "AND hidden_at IS NULL AND substr(coalesce(wake_key,''), -length(?))=? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (task["conversation_id"], actor, aid, done_key, done_key),
+    ).fetchone()
+    if done and not re.fullmatch(
+        r"(?:the )?(?:review )?(?:findings|results) (?:are|were) (?:in|on) (?:the |my )?(?:review )?(?:reply|run)[.!]?",
+        str(done[0]).strip(),
+        re.IGNORECASE,
+    ):
         return None
     model = f"{check['runtime']}:{check['model']}"
     said = (

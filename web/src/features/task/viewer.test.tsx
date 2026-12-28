@@ -12,6 +12,7 @@ import { fakePdf } from '@/test/fakePdf';
 import { wordQuery, type TaskData } from './queries';
 import { tabLabel } from './model';
 import { TaskPage } from './TaskPage';
+import { asksRange, ranged } from '@/test/ranged';
 import { plainTaskUrl } from '@/test/taskReads';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -75,6 +76,7 @@ beforeEach(() => {
     calls.push(`${init?.method ?? 'GET'} ${url}`);
     const r = reply(url) ?? base(url);
     const type = r.type ?? 'application/json';
+    if (asksRange(init) && !type.includes('json')) return ranged(r.body as string);
     return new Response(type.includes('json') ? JSON.stringify(r.body) : (r.body as string | Uint8Array<ArrayBuffer>), { status: r.status ?? 200, headers: { 'Content-Type': type } });
   });
 });
@@ -170,7 +172,7 @@ describe('a task’s tabs: pages and plain files', () => {
   });
 
   it('names a tab without its extension but keeps a version number whole', () => {
-    expect(tabLabel('TIDY Response - Nov 18 2026.pdf')).toBe('TIDY Response - Nov 18 2026');
+    expect(tabLabel('Acme Response - Nov 18 2026.pdf')).toBe('Acme Response - Nov 18 2026');
     expect(tabLabel('deadlines.md')).toBe('deadlines');
     expect(tabLabel('Plan v1.2')).toBe('Plan v1.2');
     expect(tabLabel('.env')).toBe('.env');
@@ -301,6 +303,13 @@ describe('a Word file that did not read', () => {
     expect([(err as ApiError).status, (err as ApiError).code]).toEqual([0, 'network']);
   });
 
+  it.each([502, 504])('after a %i is read once more by itself, and only once', async (status) => {
+    const fetched = vi.fn(async () => new Response('Bad gateway', { status }));
+    vi.stubGlobal('fetch', fetched);
+    await expect(queryClient.fetchQuery(wordQuery(`/api/v2/files/gateway-${status}`))).rejects.toMatchObject({ status });
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
   it('of a stopped company is stopped, not read again by itself', async () => {
     vi.stubGlobal('fetch', async () => new Response('This Tico company is stopped. Start it from Tico HQ.', { status: 503 }));
     const err = await read('/api/v2/files/w6').catch((e: unknown) => e);
@@ -319,12 +328,18 @@ describe('the file viewer, by type', () => {
 
   it('plays a video with its controls', async () => {
     at({ mime: 'video/mp4' });
-    expect((await screen.findByLabelText('Thing')).hasAttribute('controls')).toBe(true);
+    const video = await screen.findByLabelText('Thing');
+    expect(video.hasAttribute('controls')).toBe(true);
+    expect(video.hasAttribute('playsinline')).toBe(true);
+    expect(video.getAttribute('preload')).toBe('metadata');
+    expect(video.getAttribute('src')).toBe('/api/v2/files/f1?v=1#t=0.001');
   });
 
   it('shows a video’s still until it plays', async () => {
     at({ mime: 'video/mp4', poster: '/api/v2/files/f1/poster?v=1' });
-    expect((await screen.findByLabelText('Thing')).getAttribute('poster')).toBe('/api/v2/files/f1/poster?v=1');
+    const video = await screen.findByLabelText('Thing');
+    expect(video.getAttribute('poster')).toBe('/api/v2/files/f1/poster?v=1');
+    expect(video.getAttribute('src')).toBe('/api/v2/files/f1?v=1');
   });
 
   it('a video file at its current version takes its still from its poster; an older version, or none, has no still', () => {
@@ -339,7 +354,7 @@ describe('the file viewer, by type', () => {
   });
 
   it('reads plain text and a CSV table', async () => {
-    reply = (url) => (url.endsWith('/versions/1') ? { body: 'a,b\n1,2', type: 'text/csv' } : null);
+    reply = (url) => (url.endsWith('/files/f1?v=1') ? { body: 'a,b\n1,2', type: 'text/csv' } : null);
     at({ id: 'f1', version: 1, mime: 'text/csv' });
     expect(await screen.findByRole('columnheader', { name: 'a' })).toBeTruthy();
     reply = () => null;
@@ -361,7 +376,7 @@ describe('the file viewer, by type', () => {
   });
 
   it('offers anything else for download only', async () => {
-    at({ mime: 'application/zip', name: 'logs.zip', size: 900 });
+    at({ mime: 'application/gzip', name: 'logs.gz', size: 900 });
     expect(await screen.findByRole('link', { name: 'Download' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open' })).toBeNull();
   });

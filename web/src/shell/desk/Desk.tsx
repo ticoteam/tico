@@ -1,15 +1,17 @@
-import { useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useEffectEvent, useLayoutEffect, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { hasOpenModal, OPEN_MODAL_SELECTOR } from '@/lib/keyboard';
 import type { Arrangement } from '@/shell/layout';
 import type { PhoneSplit } from '@/shell/phone';
-import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/Sheet';
+import { OpenSheetsContext, SheetContext, StripSlotContext, type SheetControls } from '@/shell/Sheet';
 import { TitleTrail } from '@/shell/TitleBar';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, type DeskControls } from './context';
-import { isCompany, isInbox, railPage, teammateOf } from './model';
+import { useDrawnPath } from './drawn';
+import { isInbox, railPage, sectionOf, sectionPageOf, teammateOf } from './model';
 import { noteTeammate } from './Team';
 import './desk.css';
 
@@ -24,10 +26,10 @@ import './desk.css';
 export interface DeskParts {
   /** the rail's upper half: the Inbox and the Assistant with its threads (tico TicoDock) */
   dock: ReactNode;
-  /** the rail's lower half: Tasks, Company, the Team section and Help, with its counts (DeskRail) */
+  /** the rail's lower half: Tasks, the sections, the Team section and Help, with its counts (DeskRail) */
   rail: ReactNode;
-  /** Company's strip of pages over each of them (CompanyStrip, with its counts) */
-  company: ReactNode;
+  /** the open section's strip of pages over each of them (SectionStrip, with its counts) */
+  strip: ReactNode;
   /** the org chart (TeamColumn, with what the root reads for it): behind a teammate opened from the Team page */
   team: ReactNode;
 }
@@ -58,7 +60,8 @@ export type Center = 'tico' | 'teammate';
 const at = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
 const to = (path: string) => path as LinkProps['to'];
 // a layer (`.ly`) is a page's own place, as the teammate's view is: only something over it holds the keys
-const blocked = () => !!document.querySelector('.vw, [role="dialog"]:not(.ly), [role="alertdialog"], [data-state="open"][role="menu"]');
+const DESK_BLOCKED = `${OPEN_MODAL_SELECTOR}, [data-state="open"][role="menu"]`;
+const blocked = () => hasOpenModal(null, DESK_BLOCKED);
 
 export function Desk(p: DeskProps) {
   const navigate = useNavigate();
@@ -93,6 +96,15 @@ export function Desk(p: DeskProps) {
   const leaveMate = () => void navigate({ href: away });
   // behind a teammate's view: Team when it was opened from there, else the Assistant
   const behindTeam = center === 'teammate' && railPage(at(away.split('?')[0] ?? '')) === 'team';
+  // Team is drawn anew behind it: its list stands where the page's was left
+  const teamAt = useRef(0);
+  const teamPage = useCallback((el: HTMLElement | null) => {
+    if (el) teamAt.current = 0;
+  }, []);
+  const teamBehind = useCallback((el: HTMLElement | null) => {
+    const list = el?.querySelector('.desk-org');
+    if (list) list.scrollTop = teamAt.current;
+  }, []);
   const assistant = center === 'tico' ? top === '' && !thread : !behindTeam;
   const toAssistant = () => void navigate({ to: '/' });
   // a page opened from a chat closes back to that chat
@@ -142,7 +154,32 @@ export function Desk(p: DeskProps) {
     tucked: [],
   });
   const mate = center === 'teammate';
-  const company = isCompany(path);
+  // the view takes the focus as it opens (what opened it goes inert under it), unless something in it has it already,
+  // and gives it back as it closes: to that same link, or the one like it if the list was drawn again
+  const modal = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!mate || modal.current?.contains(document.activeElement)) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modal.current?.focus({ preventScroll: true });
+  }, [mate]);
+  useEffect(() => {
+    if (!mate) return;
+    return () => {
+      const el = opener.current;
+      if (!el || (document.activeElement && document.activeElement !== document.body)) return;
+      opener.current = null;
+      const link = el.getAttribute('href');
+      const back = el.isConnected ? el : link && document.querySelector<HTMLElement>(`.desk-row a[href="${CSS.escape(link)}"]`);
+      if (back && !back.closest('[inert]')) back.focus({ preventScroll: true });
+    };
+  }, [mate]);
+  // the strip and the stage's own box go with the page drawn: the old page keeps its place until the new one is there
+  const drawn = useDrawnPath();
+  const section = sectionOf(drawn)?.id;
+  const openLabel = sectionPageOf(drawn)?.label;
+  const [stripHost, setStripHost] = useState<HTMLElement | null>(null);
+  const stripSlot = useMemo(() => ({ host: stripHost, openLabel, setHost: setStripHost }), [stripHost, openLabel]);
 
   return (
     <CardsContext value={false}>
@@ -155,6 +192,10 @@ export function Desk(p: DeskProps) {
             </header>
             <div className="desk-row">
               <nav className="desk-rail" aria-label="Main" inert={mate || undefined}>
+                <Link to="/fleet" className={top === 'fleet' ? 'desk-mode is-on' : 'desk-mode'} data-target="nav:fleet">
+                  <Icon name="fleet" />
+                  <span className="desk-mode-l">Home</span>
+                </Link>
                 {p.parts.dock}
                 {p.parts.rail}
               </nav>
@@ -164,20 +205,29 @@ export function Desk(p: DeskProps) {
               </div>
               {mate ? (
                 behindTeam ? (
-                  <div className="desk-ws" inert>
+                  <div className="desk-ws" inert ref={teamBehind}>
                     <SheetContext value={sheet('page')}>{p.parts.team}</SheetContext>
                   </div>
                 ) : null
               ) : assistant ? null : (
-                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : company ? 'company' : top}>
+                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : section ? `section:${section}` : railPage(drawn)}>
                   {thread ? (
                     <SheetContext value={sheet('chat', () => p.onCloseChat?.())}>{thread}</SheetContext>
                   ) : (
                     <>
-                      <div className="desk-wspage" data-target="sheet:page">
+                      <div
+                        ref={top === 'team' ? teamPage : undefined}
+                        className="desk-wspage"
+                        data-target="sheet:page"
+                        onScrollCapture={(e) => {
+                          if (top === 'team' && e.target instanceof Element && e.target.matches('.desk-org')) teamAt.current = e.target.scrollTop;
+                        }}
+                      >
                         <SheetContext value={sheet('page', via && p.chatKey ? toChat : undefined)}>
-                          {company && p.parts.company}
-                          {p.page}
+                          <StripSlotContext value={stripSlot}>
+                            {section && p.parts.strip}
+                            {p.page}
+                          </StripSlotContext>
                         </SheetContext>
                       </div>
                       {p.arr === 'call' && p.side ? <div className="desk-side">{p.side}</div> : null}
@@ -193,7 +243,7 @@ export function Desk(p: DeskProps) {
               {mate ? (
                 <>
                   <div className="desk-scrim" aria-hidden="true" onClick={leaveMate} />
-                  <div className="ly desk-modal" role="dialog" aria-modal="true" aria-label="Teammate" data-split={p.split ? '' : undefined}>
+                  <div ref={modal} tabIndex={-1} className="ly desk-modal" role="dialog" aria-modal="true" aria-label="Teammate" data-split={p.split ? '' : undefined}>
                     {p.split && (
                       <header className="desk-modal-head">
                         <div className="desk-modal-who">

@@ -1,5 +1,5 @@
 """Model keys given to computers, as tests seed them: computers that report which key they sign in with, and keys
-kept for computers before they became subscriptions, as every database since holds them: a Settings > Models
+kept for computers before they became subscriptions, as every database since holds them: a Settings > Providers
 subscription that points at the key's vault row, given to the computers that ran on it."""
 
 import json

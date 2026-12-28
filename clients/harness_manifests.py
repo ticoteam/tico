@@ -45,6 +45,7 @@ FIELDS = {
     "resume_command": (str, ""),
     "model_list": (str, ""),
     "model_list_args": (list, []),
+    "model_report": (str, ""),
     "readiness": (bool, True),
     "repo_permission_lint": (bool, False),
     "repo_commands": (bool, False),
@@ -55,6 +56,7 @@ CHOICES = {
     "weekly_usage": ("", "refresh", "turns", "manual"),
     "account": ("", "status-json", "app-server"),
     "model_list": ("", "host", "command"),
+    "model_report": ("", "initialize"),
 }
 CHECKS = ("none", "command", "json", "bot-key")
 TRANSPORTS = ("http", "sse")
@@ -100,7 +102,7 @@ def _row(harness, runtime, data, where, auth=None, login=None):
         "paste_code": bool((login or {}).get("paste_code")),
         # Sign out and Switch account from the app (backend/model_login.py): the CLI's own logout command.
         "sign_out": bool(relay and (login or {}).get("logout")),
-        # Connect in Settings > Models: a command that signs a plan in for a company subscription.
+        # Connect in Settings > Providers: a command that signs a plan in for a company subscription.
         "subscription_connect": bool(relay and (login or {}).get("connect")),
         # Platforms where the login is in the system keychain, so Switch account cannot sign in on the side.
         "switch_unavailable_on": list((login or {}).get("keychain") or [])

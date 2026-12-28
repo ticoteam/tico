@@ -5,7 +5,6 @@ runner-rs/src/hosts/mod.rs)."""
 import pytest
 
 from backend import execution, turns, update_feeds
-from backend.hubdb_text import lint_plain
 
 
 @pytest.mark.parametrize('program', ['tico', 'hub'])
@@ -23,19 +22,6 @@ def test_an_outside_action_reads_the_same_under_either_name(program, summary, la
     summary = summary.format(p=program)
     assert [name for name, pattern in execution.OUTSIDE_ACTIONS if pattern.search(summary)] == [label]
     assert label in execution.OUTSIDE_LABELS
-
-
-@pytest.mark.parametrize('program', ['tico', 'hub'])
-@pytest.mark.parametrize(
-    'text', ['Run {p} task done 12 when it is in.', 'I will {p} message send ops.', 'Say yes and I {p} whoami.']
-)
-def test_the_ask_lint_refuses_a_command_line_under_either_name(program, text):
-    problems = lint_plain(text.format(p=program))
-    assert any(p.startswith('has a tool or field name: "' + program) for p in problems), problems
-
-
-def test_the_ask_lint_still_lets_the_product_name_through():
-    assert lint_plain('Tico tasks are on the Tasks page. Approve the new price?') == []
 
 
 def test_a_release_that_changes_the_cli_is_flagged_for_bots_under_either_name():

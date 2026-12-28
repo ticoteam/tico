@@ -137,9 +137,11 @@ for _row in PROVIDERS:
 # One row per model. `recommended` marks what a provider's bots get when nobody chose;
 # `deprecated` rows stay so bots already on them render, but nothing new may pick them. Rows
 # with no `provider` belong to external agents that bring their own model: they are never a
-# default, and any company may create a bot on one.
+# default, and any company may create a bot on one. For Codex and Antigravity the harness's own list decides what is
+# offered and at which efforts (`offered`, `accepted`, backend/harness_models.py); their rows here add labels, prices and context
+# windows, and stand as they are until a harness has reported.
 # `codex_min_version`: the oldest Codex that runs a Codex model, Codex's own `minimal_client_version` for it
-# (codex-rs/models-manager/models.json at rust-v0.172.0; T3 Code's model manifest gives the same values). An older Codex
+# (codex-rs/models-manager/models.json at rust-v0.172.0, gpt-6.3-astra read at main 2026-12-18; T3 Code's model manifest gives the same values). An older Codex
 # leaves the model out of its own list, so the picker marks it on such a computer (web/src/features/team/model.ts).
 MODEL_CATALOG = tuple(
     attach_harnesses(row)
@@ -175,6 +177,16 @@ MODEL_CATALOG = tuple(
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "medium",
             "deprecated": True,
+        },
+        {
+            "id": "gpt-6.3-astra",
+            "context_tokens": 1_050_000,
+            "label": "gpt 6.3 astra",
+            "runtime": "codex",
+            "codex_min_version": "0.177.0",
+            "provider": "openai",
+            "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
+            "default_effort": "medium",
         },
         {
             "id": "gpt-6.2-astra",
@@ -242,12 +254,30 @@ MODEL_CATALOG = tuple(
             "default_effort": "high",
         },
         {
+            "id": "gemini-helium",
+            "context_tokens": 1_048_576,
+            "label": "gemini helium",
+            "runtime": "antigravity",
+            "provider": "google",
+            "efforts": ("low", "medium", "high", "xhigh"),
+            "default_effort": "high",
+        },
+        {
             "id": "gemini-4-hydrogen",
             "context_tokens": 1_048_576,
             "label": "gemini 4 hydrogen",
             "runtime": "antigravity",
             "provider": "google",
             "efforts": ("low", "medium", "high", "xhigh"),
+            "default_effort": "high",
+        },
+        {
+            "id": "claude-opus-5-6",
+            "context_tokens": 1_000_000,
+            "label": "opus 5.6",
+            "runtime": "claude",
+            "provider": "anthropic",
+            "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "high",
         },
         {
@@ -267,6 +297,15 @@ MODEL_CATALOG = tuple(
             "runtime": "claude",
             "provider": "anthropic",
             "deprecated": True,
+            "efforts": ("low", "medium", "high", "xhigh", "max"),
+            "default_effort": "high",
+        },
+        {
+            "id": "claude-sonnet-5-6",
+            "context_tokens": 1_000_000,
+            "label": "sonnet 5.6",
+            "runtime": "claude",
+            "provider": "anthropic",
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "high",
         },
@@ -549,6 +588,23 @@ class _ById(dict):
 
 MODEL_BY_ID = _ById((row["id"], row) for row in MODEL_CATALOG)
 
+
+def offered(c):
+    """The model table as the pickers list it for this company (backend/harness_models.py): what its harnesses report,
+    rows nothing reports marked retired. MODEL_BY_ID stays the fixed table, for labels and prices."""
+    from . import harness_models
+
+    return harness_models.offered(c)
+
+
+def accepted(c):
+    """The model table every save and run checks a model and effort against (backend/harness_models.py): the fixed
+    table, the efforts its harnesses report added, and the models they report that it has no row for."""
+    from . import harness_models
+
+    return harness_models.accepted(c)
+
+
 # Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models_tasks.py CompactAt),
 # and the default for a bot, task or run with none saved. The default follows the model's family (Opus and Sonnet 300k,
 # Haiku 150k, any other 250k) and never passes the model's own window. Every call re-reads the whole context, so a 1M
@@ -615,7 +671,8 @@ def with_compact_default(config):
 # names a model by another id than these gets no estimate.
 # Sources, read 2026-09-29 (Anthropic re-read 2026-10-17):
 #   Anthropic  platform.claude.com/docs/en/about-claude/pricing (cache hit = "cache hits and refreshes";
-#              0.025x input on Fable 5.2 and 5.1, 0.05x on Opus 5.5 and Sonnet 5.5, 0.1x on the rest)
+#              0.025x input on Fable 5.2 and 5.1, 0.05x on Opus 5.6/5.5 and Sonnet 5.6/5.5, 0.1x on the rest)
+#              claude-opus-5-6 ($4 / $0.20 / $20) and claude-sonnet-5-6 ($2 / $0.10 / $10) read 2026-12-21
 #              claude-fable-5-2 read 2026-11-17 (pricing page: $8 in, $0.20 cache hit, $40 out per 1M)
 #              claude-haiku-5-5 read 2026-10-17: the rate for prompts up to 100,000 tokens (LONG_PROMPT below).
 #   OpenAI     developers.openai.com/api/docs/pricing (standard, short context)
@@ -625,14 +682,19 @@ def with_compact_default(config):
 #              272000 of $2.00 in / $0.10 cached / $7.50 out per 1M. A citation only: it changes no rate here.
 #              gpt-6.2-sol ($2 / $0.10 / $10) and gpt-6.2-astra ($8 / $0.40 / $40) read 2026-11-17 from their
 #              model pages (short context; long-context rates, as for gpt-6.1-sol and gpt-6-astra, are not modelled)
+#              gpt-6.3-astra ($8 / $0.40 / $40) read 2026-12-18 (short context; the >272K rate is not modelled)
 #   Google     ai.google.dev/gemini-api/docs/pricing (paid standard): gemini-4-neon $3 / $0.15 / $15, gemini-4-hydrogen
-#              $1.50 / $0.075 / $7.50; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
+#              $1.50 / $0.075 / $7.50; gemini-helium (2026-12-18) the same as Hydrogen; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
 #   xAI        docs.x.ai/developers/models (prompts under 200k)
 #   pi models  OpenRouter's public model list, openrouter.ai/api/v1/models (what the pi runtime is billed)
 #              minimax-m3.1-flash (2026-11-19, ticoteam/tico-services#377): $0.15 in / $0.015 cached /
 #              $0.60 out, the list price the Gateway's meeting row marks up
 #              mercury-3 (2026-10-29): $0.20 in / $0.70 out, cache reads at 10% of input. Withdrawn from OpenRouter
 #              (2026-11) and no longer offered: kept so a run on it that completes after the upgrade is still priced
+#              gemini-3.5-flash-lite ($0.30 / $0.03 / $2.50) read 2026-12-21
+#   Own-key Decide (backend/decide_own.py): gpt-4o, gpt-4o-mini, gpt-4.1-mini, gpt-5-mini and gpt-5-nano from
+#              OpenRouter's public list of OpenAI's rates, read 2026-12-21. Never offered: priced so a team that sets
+#              one as its decision model is not counted at the dearest price.
 PRICES_AS_OF = "2026-09-29"
 
 
@@ -664,13 +726,16 @@ PRICES = _Priced(
         "claude-fable-5-2": (8.0, 0.20, 40.0),
         "claude-fable-5-1": (10.0, 0.25, 50.0),
         "claude-fable-5": (10.0, 1.0, 50.0),
+        "claude-opus-5-6": (4.0, 0.20, 20.0),
         "claude-opus-5-5": (4.0, 0.20, 20.0),
         "claude-opus-5": (5.0, 0.50, 25.0),
         "claude-opus-4-8": (5.0, 0.50, 25.0),
+        "claude-sonnet-5-6": (2.0, 0.10, 10.0),
         "claude-sonnet-5-5": (2.0, 0.10, 10.0),
         "claude-sonnet-5": (2.0, 0.20, 10.0),
         "claude-haiku-5-5": (0.10, 0.01, 0.50),
         "claude-haiku-4-5": (1.0, 0.10, 5.0),
+        "gpt-6.3-astra": (8.0, 0.40, 40.0),
         "gpt-6.2-astra": (8.0, 0.40, 40.0),
         "gpt-6-astra": (10.0, 1.0, 50.0),
         "gpt-6-sol": (2.0, 0.20, 10.0),
@@ -685,8 +750,15 @@ PRICES = _Priced(
         "gpt-5.6-sol": (4.0, 0.40, 20.0),
         "gpt-5.6-terra": (2.0, 0.20, 12.0),
         "gpt-5.6-luna": (0.20, 0.02, 1.20),
+        "gpt-4o": (2.5, 1.25, 10.0),
+        "gpt-4o-mini": (0.15, 0.075, 0.60),
+        "gpt-4.1-mini": (0.40, 0.10, 1.60),
+        "gpt-5-mini": (0.25, 0.03, 2.0),
+        "gpt-5-nano": (0.05, 0.01, 0.40),
         "gemini-4-neon": (3.0, 0.15, 15.0),
+        "gemini-helium": (1.5, 0.075, 7.5),
         "gemini-4-hydrogen": (1.5, 0.075, 7.5),
+        "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
         "gemini-3.8-flash": (0.75, 0.075, 3.75),  # retired with the Gemini CLI: priced for runs already on it
         "grok-4.6": (2.0, 0.50, 6.0),  # retired with Grok Build: priced for runs already on it
         "deepseek-v4.1-flash": (0.30, 0.006, 1.20),
@@ -722,8 +794,8 @@ LONG_PROMPT = _Priced(
     gateway_tiers.long_prompt_for,
 )
 # The models whose long-prompt tier is billed per request in a metered call (backend/judge.py `metered`): each call is
-# one request, and its prompt pays the tier when over the limit. Decisions are Jev's alone, so no judge call is on
-# these; a person's update draft on the company's own model can be. Claude Haiku 5.5 is not listed: its calls are
+# one request, and its prompt pays the tier when over the limit: a person's update draft on the company's own model, or
+# a decision on a team's own key. Claude Haiku 5.5 is not listed: its calls are
 # priced request by request from the runner's counts.
 PER_REQUEST_LONG_TIER = frozenset({"gpt-6.1-terra"})
 
@@ -805,7 +877,7 @@ class NoProvider(ProviderError):
         super().__init__(
             "no_provider",
             f"{what} has no runtime or model and the company has no default. Choose "
-            "which AI providers you use and a default model in Settings > Computers "
+            "which AI providers you use and a default model in Settings > Providers "
             "(or run `tico-computer env create ... --providers ...` / set TICO_ENABLED_PROVIDERS).",
             409,
         )
@@ -894,13 +966,15 @@ def normalize_enabled(value):
     return enabled
 
 
-def complete_choice(enabled, runtime="", model="", kept=""):
+def complete_choice(enabled, runtime="", model="", kept="", models=None):
     """Validate an owner's choice and fill what they left out.
 
     A model implies its runtime; a runtime alone means that provider's recommended model; nothing
     at all means the first enabled provider's recommended model. Returns (runtime, model). `kept` is the
-    model already saved: it may stay after it retires, so a save about something else never forces a move.
+    model already saved: it may stay after it retires, so a save about something else never forces a move. `models` is
+    the company's model table (`accepted`), the fixed one when not given.
     """
+    models = MODEL_BY_ID if models is None else models
     enabled = normalize_enabled(enabled)
     runtime, model = str(runtime or "").strip(), str(model or "").strip()
     # A Tico id from before Gateway lineup 3 (an older peer or a saved form) is saved as the id it is now.
@@ -910,7 +984,10 @@ def complete_choice(enabled, runtime="", model="", kept=""):
             raise ProviderError("provider", "Enable at least one AI provider before choosing a default model", 422)
         return "", ""
     if model:
-        row = MODEL_BY_ID.get(model)
+        row = models.get(model)
+        if row is None and model == kept and runtime in PROVIDER_BY_RUNTIME:
+            # The saved default on a model only a harness listed, which nothing lists now: it stays, as a retired one does.
+            row = {"id": model, "label": model, "runtime": runtime, "provider": runtime_provider(runtime)}
         # A held row stays refused for a fresh pick only: the saved default may stay, so a save about something else
         # never fails on it (the same exemption a retired row gets below).
         if not row or not row["provider"] or (row.get("held") and model != kept):
@@ -936,7 +1013,7 @@ def complete_choice(enabled, runtime="", model="", kept=""):
     else:
         row = recommended(enabled[0])
         return row["runtime"], row["id"]
-    if not runtime_enabled(runtime, enabled, MODEL_BY_ID.get(model)):
+    if not runtime_enabled(runtime, enabled, models.get(model)):
         raise ProviderError(
             "provider",
             f"The default {runtime} runtime needs its provider ({runtime_provider(runtime)}) to be enabled",
@@ -1048,13 +1125,13 @@ def with_gateway(record, connected):
     return {**record, "enabled": enabled, "meeting_model": meeting}
 
 
-def meeting_choice(record, model):
+def meeting_choice(record, model, models=None):
     """A live-meeting model as a request names it: '' for the bot's own model, else a current model one of the enabled
-    providers can run. Raises ProviderError."""
+    providers can run. `models`: as complete_choice. Raises ProviderError."""
     model = str(model or "").strip()
     if not model:
         return ""
-    row = MODEL_BY_ID.get(model)
+    row = (MODEL_BY_ID if models is None else models).get(model)
     if (
         not row
         or not row["provider"]
@@ -1116,7 +1193,10 @@ def save(c, actor, body, now, settings=None):
         raise ProviderError("conflict", "The provider choice changed since you opened it; reload and try again", 409)
     gateway = [name for name in before["enabled"] if PROVIDER_BY_ID[name].get("gateway")]
     enabled = with_gateway({"enabled": normalize_enabled(body.get("enabled"))}, bool(gateway))["enabled"]
-    runtime, model = complete_choice(enabled, body.get("runtime"), body.get("model"), kept=before["model"])
+    models = accepted(c)
+    runtime, model = complete_choice(
+        enabled, body.get("runtime"), body.get("model"), kept=before["model"], models=models
+    )
     auto, checks = body.get("auto_fallback"), body.get("check_models")
     preset = before["preset"] if body.get("preset") is None else models_preset.normalize(body.get("preset"))
     if body.get("preset") not in (None, "") and not preset:
@@ -1127,7 +1207,9 @@ def save(c, actor, body, now, settings=None):
     saved = read_cache.metadata(c, KEY)
     kept = _record(saved[0])["meeting_model"] if saved else None
     meeting = (
-        kept if body.get("meeting_model") is None else meeting_choice({"enabled": enabled}, body.get("meeting_model"))
+        kept
+        if body.get("meeting_model") in (None, kept)
+        else meeting_choice({"enabled": enabled}, body.get("meeting_model"), models)
     )
     after = {
         "enabled": enabled,
@@ -1142,7 +1224,7 @@ def save(c, actor, body, now, settings=None):
             before["check_models"]
             if checks is None
             else normalize_check_models(
-                checks, {"enabled": enabled, "runtime": runtime, "model": model}, before["check_models"]
+                checks, {"enabled": enabled, "runtime": runtime, "model": model}, before["check_models"], models
             )
         ),
         "preset": preset,
@@ -1163,8 +1245,9 @@ def save(c, actor, body, now, settings=None):
     return before, after
 
 
-def view(record):
-    """What a client renders: every provider with whether it is on, and the current default."""
+def view(record, models=None):
+    """What a client renders: every provider with whether it is on, and the current default. `models`: as
+    complete_choice."""
     return {
         "configured": configured(record),
         "enabled": record["enabled"],
@@ -1175,7 +1258,7 @@ def view(record):
         "updated_by": record["updated_by"],
         "auto_fallback": record["auto_fallback"],
         "check_models": record["check_models"],
-        "check_order": check_order(record),
+        "check_order": check_order(record, models),
         "preset": record.get("preset", ""),
         "presets": list(models_preset.PRESETS),
         "meeting_model": record["meeting_model"],
@@ -1231,12 +1314,13 @@ def default_fallbacks(record):
 
 
 # ----------------------------------------------------------------------------- check model
-def _check_row(choice, record):
+def _check_row(choice, record, models=None):
     """One check-model entry, `runtime`, `runtime:model` or a model id, as {runtime, model, provider}. A runtime
     alone runs the company default when that is on the same runtime, else its provider's recommended model, so it
-    follows the catalog rather than pinning the model current when it was saved."""
+    follows the catalog rather than pinning the model current when it was saved. `models`: as complete_choice."""
+    models = MODEL_BY_ID if models is None else models
     text = str(choice or "").strip()
-    runtime, model = text.split(":", 1) if ":" in text else ("", text) if text in MODEL_BY_ID else (text, "")
+    runtime, model = text.split(":", 1) if ":" in text else ("", text) if text in models else (text, "")
     runtime, model = runtime.strip(), model.strip()
     if not runtime and not model or ":" in text and not (runtime and model):
         raise ProviderError("check_model", f"Check model {text!r}: name a runtime such as codex, or runtime:model", 422)
@@ -1245,10 +1329,10 @@ def _check_row(choice, record):
         and not model
         and record["runtime"] == runtime
         and record["model"]
-        and not (MODEL_BY_ID.get(record["model"]) or {}).get("deprecated")
+        and not (models.get(record["model"]) or {}).get("deprecated")
     ):
         model = record["model"]
-    named = MODEL_BY_ID.get(model) or {}
+    named = models.get(model) or {}
     if (runtime in PROVIDER_BY_RUNTIME or named.get("provider")) and not runtime_enabled(
         runtime or named["runtime"], record["enabled"], named or None
     ):
@@ -1258,15 +1342,15 @@ def _check_row(choice, record):
             422,
         )
     try:
-        runtime, model = complete_choice(record["enabled"], runtime, model)
+        runtime, model = complete_choice(record["enabled"], runtime, model, models=models)
     except ProviderError as error:
         raise ProviderError("check_model", f"Check model {text!r}: {error.detail}", 422) from None
     if not runtime:
         raise ProviderError("check_model", "Enable at least one AI provider before choosing a check model", 422)
-    return {"runtime": runtime, "model": model, "provider": MODEL_BY_ID[model]["provider"]}
+    return {"runtime": runtime, "model": model, "provider": models[model]["provider"]}
 
 
-def normalize_check_models(value, record, saved=()):
+def normalize_check_models(value, record, saved=(), models=None):
     """The owner's check-model order as typed, from a list or a comma-separated string. A new entry must be one the
     enabled providers can run; one already saved is kept as it is, so turning a provider off or a model retiring
     never makes an unrelated save fail (check_order skips it until it works again)."""
@@ -1277,28 +1361,29 @@ def normalize_check_models(value, record, saved=()):
         if not text or text in entries:
             continue
         if text not in saved:
-            _check_row(text, record)
+            _check_row(text, record, models)
         entries.append(text)
     return entries
 
 
-def check_order(record):
+def check_order(record, models=None):
     """The models a review or check subtask may run on, best first: the owner's check-model order, then one model
     per other enabled provider in the owner's order (the company default for its own provider). An entry whose
     provider is off or whose model is retired is skipped. Under a models choice that never spends the Gateway
     (`subscriptions`, `own-keys`), the Tico AI Gateway is not added for being on: it stays on for the Gateway services
     (decide, search, meetings), not for reviews. Only a Tico model the owner lists in the order runs a check there."""
+    models = MODEL_BY_ID if models is None else models
     rows = []
     for entry in record["check_models"]:
         try:
-            rows.append(_check_row(entry, record))
+            rows.append(_check_row(entry, record, models))
         except ProviderError:
             continue
     no_gateway = never_gateway(record)
     for name in record["enabled"]:
         if no_gateway and (PROVIDER_BY_ID.get(name) or {}).get("gateway"):
             continue
-        default = MODEL_BY_ID.get(record["model"])
+        default = models.get(record["model"])
         row = (
             default if default and default["provider"] == name and not default.get("deprecated") else recommended(name)
         )
@@ -1306,20 +1391,20 @@ def check_order(record):
             rows.append({"runtime": row["runtime"], "model": row["id"], "provider": row["provider"]})
     order, seen = [], set()
     for row in rows:
-        if row["model"] not in seen and not MODEL_BY_ID[row["model"]].get("deprecated"):
+        if row["model"] not in seen and not models[row["model"]].get("deprecated"):
             seen.add(row["model"])
             order.append({**row, "maker": maker(row["model"]) or row["provider"]})
     return order
 
 
-def skipped_check_models(record):
+def skipped_check_models(record, models=None):
     """The owner's check-model entries check_order leaves out, each with why ("gpt 6.1 sol is retired; ..."): a
     provider turned off or a model retired. They stay saved and come back when they work again; until then a check
     says in its history which it skipped, so a retired choice is never passed over silently."""
     skipped = []
     for entry in record["check_models"]:
         try:
-            _check_row(entry, record)
+            _check_row(entry, record, models)
         except ProviderError as error:
             skipped.append((entry, error.detail))
     return skipped
@@ -1331,14 +1416,14 @@ def never_gateway(record):
     return bool(models_preset.of(record)) and not models_preset.spends_gateway(record)
 
 
-def gateway_check_refused(record, model):
+def gateway_check_refused(record, model, models=None):
     """Whether a review or check may not run on `model`: a Gateway model under a choice that never spends the
     Gateway, unless the owner lists it in the check-model order."""
     if not gateway_model(model) or not never_gateway(record):
         return False
     for entry in record["check_models"]:
         try:
-            if _check_row(entry, record)["model"] == model:
+            if _check_row(entry, record, models)["model"] == model:
                 return False
         except ProviderError:
             continue
@@ -1355,12 +1440,12 @@ def author_provider(author):
     return runtime_provider(author)
 
 
-def check_choice(record, author, available=None):
+def check_choice(record, author, available=None, models=None):
     """The check model for work written on `author` (a provider, model or runtime): the first in check_order on a
     runtime in `available` (the signed-in runtimes) when that is given, from another provider when one qualifies. A
     second opinion from another provider is preferred; with none, the author's own provider still checks the work."""
     own = author_provider(author)
-    rows = [row for row in check_order(record) if available is None or row["runtime"] in available]
+    rows = [row for row in check_order(record, models) if available is None or row["runtime"] in available]
     for row in [r for r in rows if r["maker"] != own] + [r for r in rows if r["maker"] == own]:
         return row
     raise ProviderError(
@@ -1456,14 +1541,24 @@ def default_runtime(record):
 def runtimes_run_on(c, settings):
     """{runner id: runtimes} the bots on each computer run on, including task models and fallbacks: what that computer
     installs for them (runner-rs/src/commands.rs harness_runtimes), so the owner cannot turn one off there."""
+    from . import read_cache, roster_clock
     from .shared_bots import follow
     from .task_models import of as task_model_of
 
     record, found = load(c, settings), {}
-    for row in c.execute(
-        f"SELECT a.runner_id, a.bot, {BS.CONFIG} AS config FROM assignments a "
-        f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
-    ):
+    configs = roster_clock.configs(c)
+    if configs is None:
+        rows = c.execute(
+            f"SELECT a.runner_id, a.bot, {BS.CONFIG} AS config FROM assignments a "
+            f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
+        )
+    else:
+        # A bot with no bot_config row reads as an empty declaration, as the LEFT JOIN answers.
+        rows = (
+            {"runner_id": row["runner_id"], "bot": row["bot"], "config": configs.get(row["bot"], "{}")}
+            for row in read_cache.rows(c, "SELECT a.runner_id, a.bot FROM assignments a")
+        )
+    for row in rows:
         try:
             config = follow(c, row["bot"], json.loads(row["config"] or "{}"))
         except ValueError:
@@ -1483,17 +1578,17 @@ def runtimes_run_on(c, settings):
 def runtimes_needed(c, settings):
     """{runner id: runtimes} each computer must have: the company's, plus those of the active bots
     assigned to it. What a computer has beyond this is not a problem, so a missing one is not red."""
+    from .health import active_configs
+
     record = load(c, settings)
     wanted = wanted_runtimes(record)
     need = {}
-    for row in c.execute(
-        f"SELECT a.runner_id, {BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
-        f"AND b.state='active' LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
-    ):
+    # Health's sign-in and Gateway checks read the same rows, so one snapshot reads them once for all three.
+    for row in active_configs(c):
         try:
             config = json.loads(row["config"] or "{}")
         except ValueError:
             config = {}
-        runtime = bot_choice(c, settings, config)[0]
+        runtime = bot_choice(c, settings, config, record=record)[0]
         need.setdefault(row["runner_id"], set()).update({runtime} if runtime else ())
     return wanted, need

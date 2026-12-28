@@ -423,7 +423,11 @@ class FakeGitHub:
     def hand_off(self, run, version="v0.6.426"):
         """Run scripts/ci/tell_release_owner.sh as ci.yml's main-red job does, and return what it posted."""
         port = self.server.server_port
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_", "TICO_RELEASE_OWNER"))}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("GITHUB_", "GH_", "TICO_RELEASE_OWNER", "OPS_ISSUES_"))
+        }
         env.update(
             TICO_RELEASE_OWNER_HOOK=f"http://127.0.0.1:{port}/hook",
             TICO_RELEASE_OWNER_HOOK_SECRET=SECRET,

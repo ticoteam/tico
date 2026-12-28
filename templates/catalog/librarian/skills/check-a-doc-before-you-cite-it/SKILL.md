@@ -6,7 +6,7 @@ metadata:
 ---
 # Check a doc before you cite it
 
-When to use: before a fact from an internal doc or a linked page goes into an answer, a map entry, the FAQ or a market page, when the fact is a price, a policy, a limit, a date, a process step or a named owner. A definition that does not change needs no check.
+When to use: before a fact from an internal doc or a linked page goes into an answer, a map entry or the FAQ, when the fact is a price, a policy, a limit, a date, a process step or a named owner. A definition that does not change needs no check.
 
 Steps:
 1. Read the whole doc this run (`tico doc read <id or path>`). Note its `version`, its `updated_at` date and `updated_by_name`. A fact you saw only in a search excerpt is not checked yet.

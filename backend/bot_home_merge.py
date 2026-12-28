@@ -35,29 +35,15 @@ def home_for_chat(c, person, bot_ref, *, create=True):
     """The Home a person's chat with this bot goes into once the bot's chats have moved (rooms.personal_room, the chat and
     work rooms, a bot's message with no room named). Only a covered bot is one whose rooms the move took (it has home_merges
     rows): a bot the move never reached, and a fresh install's, keep their chats as they are, for one lookup. None where the
-    move leaves the chat as it is: the Assistant and the Strategy Owner, a bot synced from an outside app, a person whose
+    move leaves the chat as it is: the Assistant, a bot synced from an outside app, a person whose
     viewer is refused the Home, and a bot with no Home when `create` is False. A person with no viewer (no record in the
     registry) gets the Home, as the move took their chat there."""
     from . import threads
 
-    bot = _covered_bot(c, str(bot_ref or "").strip().removeprefix("bot:"))
-    if bot is None or {bot["id"], bot["slug"]} & _excluded_bots() or _synced(c, bot):
-        return None
-    owner = "bot:" + bot["id"]
-    from . import read_cache
-
-    found = read_cache.rows(
-        c,
-        "SELECT id FROM conversations WHERE audience='home' AND owner_id=? AND closed_at IS NULL "
-        "AND archived_at IS NULL LIMIT 1",
-        (owner,),
-    )
-    home_id = found[0][0] if found else None
+    owner = _home_owner(c, bot_ref)
+    home_id = _open_home(c, owner, create=create) if owner else None
     if home_id is None:
-        home = threads.home(c, owner, create=create)  # a bot's shared room, or a new Home when `create`
-        if home is None:
-            return None
-        home_id = home["id"]
+        return None
     # An owner with no viewer (a human with no record in the registry) gets the Home too: the move took their old chat there,
     # so a new chat goes there as well and is never split. Only a viewer that is refused the Home keeps the chat where it
     # was. Any other actor with no viewer keeps the old answer, None.
@@ -71,11 +57,35 @@ def home_for_chat(c, person, bot_ref, *, create=True):
 
 def chat_home_missing(c, person, bot_ref):
     """Whether a person's chat with this bot moved and has no Home to go into now: the bot's Home is archived, so the
-    next chat makes it again (`home_for_chat` with create). False for a bot the move never reached (one lookup)."""
-    return (
-        _covered_bot(c, str(bot_ref or "").strip().removeprefix("bot:")) is not None
-        and home_for_chat(c, person, bot_ref, create=False) is None
+    next chat makes it again (`home_for_chat` with create). False for a bot the move never reached (one lookup), one
+    whose chats stay where they are, and one whose open Home `person` may not read: create would make none of them a
+    Home, so nobody takes the write lock to ask."""
+    owner = _home_owner(c, bot_ref)
+    return owner is not None and _open_home(c, owner, create=False) is None
+
+
+def _home_owner(c, bot_ref):
+    """The actor whose Home a chat with this bot goes into, or None where the move leaves the chat as it is."""
+    bot = _covered_bot(c, str(bot_ref or "").strip().removeprefix("bot:"))
+    if bot is None or {bot["id"], bot["slug"]} & _excluded_bots() or _synced(c, bot):
+        return None
+    return "bot:" + bot["id"]
+
+
+def _open_home(c, owner, *, create):
+    """The id of this bot's open Home, else its shared room's, else a new Home's when `create`, else None."""
+    from . import read_cache, threads
+
+    found = read_cache.rows(
+        c,
+        "SELECT id FROM conversations WHERE audience='home' AND owner_id=? AND closed_at IS NULL "
+        "AND archived_at IS NULL LIMIT 1",
+        (owner,),
     )
+    if found:
+        return found[0][0]
+    home = threads.home(c, owner, create=create)
+    return home["id"] if home else None
 
 
 def named_home(store, conversation_id):
@@ -192,24 +202,26 @@ def _moved(c, conversation_id):
 
 
 def _excluded_bots(assistant=None):
-    """The Assistant (no Home: its rooms are each person's own Assistant), and the Strategy Owner (no person chats with it)."""
-    from .strategy_bot import SLUG
-
+    """The Assistant (no Home: its rooms are each person's own Assistant)."""
     name = assistant or os.environ.get("TICO_ASSISTANT_BOT", "").strip() or "assistant"
-    return {name, SLUG}
+    return {name}
 
 
 def _synced(c, bot):
     """A bot synced from an outside app (Grok Bot, Dots, Muse): its sync reads and writes the person's own room."""
-    from . import bot_settings as BS, read_cache
+    from . import bot_settings as BS, read_cache, roster_clock
 
-    found = read_cache.rows(
-        c,
-        f"SELECT {BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot IN (?,?) LIMIT 1",
-        (bot["id"], bot["slug"]),
-    )
-    row = found[0] if found else None
-    config = H._json(row["config"], {}) if row else {}
+    shared = roster_clock.configs(c)
+    if shared is not None:
+        raw = shared.get(bot["id"]) or shared.get(bot["slug"])
+    else:  # a connection that shares nothing, or a writer no reader shared the map with, reads its one row
+        found = read_cache.rows(
+            c,
+            f"SELECT {BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot IN (?,?) LIMIT 1",
+            (bot["id"], bot["slug"]),
+        )
+        raw = found[0]["config"] if found else None
+    config = H._json(raw, {}) if raw else {}
     if not isinstance(config, dict):
         return False
     from .harnesses import EXTERNAL_HARNESSES, resolve_harness

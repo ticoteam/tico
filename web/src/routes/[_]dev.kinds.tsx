@@ -1,9 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { Sheet } from '@/shell';
 
 // Dev only: every page kind. A production build drops the import, so the gallery never ships.
-const Gallery = import.meta.env.DEV ? lazy(() => import('@/pagekinds/Gallery').then((m) => ({ default: m.Gallery }))) : () => null;
+const Gallery = import.meta.env.DEV ? lazyRetry(() => import('@/pagekinds/Gallery').then((m) => ({ default: m.Gallery }))) : () => null;
 
 export const Route = createFileRoute('/_dev/kinds')({
   component: () => (

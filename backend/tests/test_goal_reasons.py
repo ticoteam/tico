@@ -5,8 +5,7 @@ never reads that reason."""
 
 from backend import goals as G
 from backend.tests.helpers.api import get, post  # noqa: F401
-from backend.tests.helpers.goal_cards import inbox_measure, leaks, propose
-from backend.tests.helpers.kpis import goal_with_kpi
+from backend.tests.helpers.goal_cards import propose
 
 REASON = "no billing yet, don't track revenue"
 
@@ -16,14 +15,18 @@ def rejected(api, token="ana-test", **query):
     return {p["id"]: p for p in get(api, "proposals?status=rejected" + (f"&{q}" if q else ""), token)["proposals"]}
 
 
+def raise_activation(api):
+    return post(api, "goals", {"title": "Raise activation", "owner": "ana"})["goal"]
+
+
 def stored(api, proposal_id):
     with api.app.state.store.read() as c:
         return c.execute("SELECT status, decision_note FROM goal_proposals WHERE id=?", (proposal_id,)).fetchone()
 
 
 def test_no_leave_it_rejects_at_once_and_its_decider_adds_the_reason_afterwards(api):
-    goal, _ = goal_with_kpi(api)
-    p = propose(api, "goal_kpi", {"kpi": {"name": "Monthly Services revenue"}}, goal["id"])
+    goal = raise_activation(api)
+    p = propose(api, "goal_wording", {"title": "Raise monthly Services revenue"}, goal["id"])
     done = post(api, f"proposals/{p['id']}/decide", {"decision": "reject"})["proposal"]
     assert (done["status"], done["decision_note"], done["may_reason"]) == ("rejected", "", True)
     # One line: spaces and line breaks fold into single spaces.
@@ -34,17 +37,17 @@ def test_no_leave_it_rejects_at_once_and_its_decider_adds_the_reason_afterwards(
 
 
 def test_a_second_reason_anyone_else_a_waiting_or_confirmed_one_and_an_empty_one_are_refused(api):
-    goal, _ = goal_with_kpi(api)
-    waiting = propose(api, "goal_kpi", {"kpi": {"name": "Weekly demos"}}, goal["id"])
+    goal = raise_activation(api)
+    waiting = propose(api, "goal_wording", {"title": "Hold weekly demos"}, goal["id"])
     refused = post(api, f"proposals/{waiting['id']}/note", {"note": REASON}, expected=422)
     assert "turned down" in str(refused) and tuple(stored(api, waiting["id"])) == ("pending", "")
 
-    yes = propose(api, "goal_kpi", {"kpi": {"name": "Trials started"}}, goal["id"])
+    yes = propose(api, "flag", {"issue": "vague"}, goal["id"])
     post(api, f"proposals/{yes['id']}/decide", {"decision": "confirm"})
     post(api, f"proposals/{yes['id']}/note", {"note": REASON}, expected=422)
     assert tuple(stored(api, yes["id"])) == ("confirmed", "")
 
-    no = propose(api, "goal_kpi", {"kpi": {"name": "Monthly Services revenue"}}, goal["id"])
+    no = propose(api, "goal_wording", {"title": "Raise monthly Services revenue"}, goal["id"])
     post(api, f"proposals/{no['id']}/decide", {"decision": "reject"})
     for empty in ("", "   ", "\n\t"):
         post(api, f"proposals/{no['id']}/note", {"note": empty}, expected=422)
@@ -70,61 +73,12 @@ def test_a_second_reason_anyone_else_a_waiting_or_confirmed_one_and_an_empty_one
     post(api, "proposals/no-such/note", {"note": REASON}, expected=404)
 
 
-def test_a_reader_who_may_not_read_the_measures_bot_reads_no_reason_and_gets_no_box(api):
-    # Cara may not read the inbox bot (test_goal_cards). A suggestion to reuse its measure on her goal still shows to
-    # her, as "a measure you cannot see"; the reason Ana gave for turning it down does not.
-    hidden, secret = inbox_measure(api)
-    hers = post(api, "goals", {"title": "Keep customers", "owner": "cara"}, token="cara-test")["goal"]
-    reuse = propose(api, "goal_kpi", {"kpi_id": secret["id"], "target": {"kind": "maintain", "max": 3}}, hers["id"])
-    post(api, f"proposals/{reuse['id']}/decide", {"decision": "reject", "note": "Inbox only, not churn"})
-    definition = propose(api, "kpi_definition", {"definition": "Within 3 days"}, kpi_id=secret["id"])
-    post(api, f"proposals/{definition['id']}/decide", {"decision": "reject"})
-    post(api, f"proposals/{definition['id']}/note", {"note": "Inbox only, three days is too long"})
-    assert rejected(api)[reuse["id"]]["decision_note"] == "Inbox only, not churn"  # Ana reads both
-    assert rejected(api)[definition["id"]]["decision_note"] == "Inbox only, three days is too long"
-
-    for path in (
-        "proposals?status=rejected",
-        "proposals?status=all",
-        f"proposals?status=rejected&goal_id={hers['id']}",
-        f"goals/{hers['id']}",
-        "goals/tree",
-        "goals",
-    ):
-        seen = get(api, path, "cara-test")
-        assert "Inbox only" not in str(seen) and leaks(seen) == [], path
-    mine = rejected(api, "cara-test")
-    assert mine[reuse["id"]]["decision_note"] == "" and definition["id"] not in mine
-    # Her goal's history still says a suggestion was turned down, without its words.
-    [line] = [
-        e
-        for e in get(api, f"goals/{hers['id']}", "cara-test")["goal"]["events"]
-        if e["field"] == "proposal" and e["new"] == "rejected"
-    ]
-    assert line["note"] == ""
-    assert any(e.get("note") == "Inbox only, not churn" for e in get(api, f"goals/{hers['id']}")["goal"]["events"])
-
-    # She may turn such a suggestion down herself, but gets no box: its reason is not hers to read or add.
-    again = propose(api, "goal_kpi", {"kpi_id": secret["id"]}, hers["id"])
-    done = post(api, f"proposals/{again['id']}/decide", {"decision": "reject"}, token="cara-test")["proposal"]
-    assert done["may_reason"] is False
-    refused = post(api, f"proposals/{again['id']}/note", {"note": "No"}, token="cara-test", expected=403)
-    assert "may not read" in str(refused) and tuple(stored(api, again["id"])) == ("rejected", "")
-    # A measure a new suggestion would give to the inbox bot is the same.
-    named = propose(api, "goal_kpi", {"kpi": {"name": "Replies sent"}, "owner": "inbox"}, hers["id"])
-    post(api, f"proposals/{named['id']}/decide", {"decision": "reject", "note": "Inbox again"})
-    assert rejected(api, "cara-test")[named["id"]]["decision_note"] == ""
-    assert "Inbox again" not in str(get(api, f"goals/{hers['id']}", "cara-test"))
-    # A note typed with a yes is kept from her the same way. Confirming this one is refused now (it would show her the
-    # inbox bot's measure), so it stands for a yes given before she lost the inbox bot, history line included.
-    yes = propose(api, "goal_kpi", {"kpi": {"name": "Replies read"}, "owner": "inbox"}, hers["id"])
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE goal_proposals SET status='confirmed', decision_note='Inbox wants it', decided_by='human:ana' "
-            "WHERE id=?",
-            (yes["id"],),
-        )
-        G._event(c, hers["id"], "human:ana", "proposal", "goal_kpi", "confirmed", "Inbox wants it")
-    for path in ("proposals?status=confirmed", "proposals?status=all", f"goals/{hers['id']}"):
-        assert "Inbox wants it" not in str(get(api, path, "cara-test")), path
-    assert "Inbox wants it" in str(get(api, "proposals?status=confirmed"))
+def test_a_reader_who_may_not_read_the_goals_bot_reads_no_reason(api):
+    # Cara may not read the inbox bot (the base fixture: it is Ana's alone), so the reason Ana gave for turning down a
+    # suggestion on its goal never reaches her.
+    hidden = post(api, "goals", {"title": "Close all NDAs by Q4", "owner": "bot:inbox", "top": True})["goal"]
+    p = propose(api, "goal_wording", {"title": "Close all NDAs this month"}, hidden["id"])
+    post(api, f"proposals/{p['id']}/decide", {"decision": "reject", "note": "Inbox only, not now"})
+    assert rejected(api)[p["id"]]["decision_note"] == "Inbox only, not now"
+    for path in ("proposals?status=rejected", "proposals?status=all", "goals/tree", "goals"):
+        assert "Inbox only" not in str(get(api, path, "cara-test")), path

@@ -1,8 +1,59 @@
-# Cloud machines
+# Tico machines
 
-On Tico Cloud a bot can run on a cloud machine: a boat sandbox that Tico HQ starts, stops and deletes for the
+A **Tico machine** is a Boat sandbox that Tico HQ starts, stops and deletes for the
 server (`backend/cloud_machines.py` decides when; HQ talks to boat). This page is for whoever builds the machine
 image: how the base snapshot is made and refreshed, and how a new machine becomes a runner.
+
+## Pools and scaling
+
+In **Settings → Computers**, [create a Pool](computers.md#pools) for each group of machines that can
+share work. A Pool can combine your own enrolled computers with Tico machines. The default Pool holds
+the existing shared fleet. Dedicated Tico machines and temporary overflow machines stay out of the picker.
+
+Open a Pool’s **Settings** to set how many Tico machines it uses. **Off** leaves the Pool to your machines: nothing more
+is made or started for it, whatever changed lately, and each Tico machine it has is emptied and deleted, a sleeping one
+too. One that holds the only copy of something (a turn still running, a checkout not saved to GitHub, an agent no other
+computer can take) stays until that is safe, and its row in the Pool says what it waits for. While the default Pool is
+off or set to 0 machines, no agent can be put on the shared machine and no sign-in starts it.
+**Fixed** sets a count from 0 to 8. **Automatic** sets a minimum from 0 to 8. A minimum of zero lets all
+Tico machines scale down while your machines remain in the Pool. For example,
+`tico pool set production --tico-machines auto --min 0` sets that policy for Production alone.
+**Always on** keeps provisioned machines awake when idle. **Burst overflow** controls temporary capacity
+separately. The default Pool shows active overflow machines and their visiting agents.
+
+## Your own server with Cloud Burst
+
+A server you host yourself never needs Tico Cloud. Link it to a Tico Cloud company in **Settings → General** to add
+cloud machines to your own. Linking starts nothing: agents stay on your computers, and every Pool keeps
+**Tico machines** and **Burst overflow** off, until an admin turns one on. An agent can still be given a Tico machine of
+its own.
+**Automatic** with a minimum of 0 suits most Pools.
+
+Cloud machines need three things: a public `https://` address for the server (`TICO_PUBLIC_URL`), a payment method on
+the Tico Cloud company, and credit above $0. **Settings → Computers** says which one is missing. When credit runs out,
+cloud machines pause and your own computers keep working.
+
+To turn overflow on, an admin switches on **Burst overflow** for a Pool in **Settings → Computers**; nothing else is
+needed. From a script, `tico settings burst-rehome on` and then `tico settings burst-autoscale on` turn on the two company
+settings behind it.
+
+### Using your computers with cloud capacity
+
+For a new Pool assignment, Tico looks for compatible online machines with disk space and room to start work.
+It prefers your computers when they have room. A Tico machine that is running and **Always on** counts as one of
+them: it runs, and costs the same, as long as any agent lives there. While one has at least twice the turn time of
+another with room, an idle agent moves over, at most one every six hours from each. If your computers are busy, a
+Tico machine that is already running can take the assignment. When all online choices are busy, Tico queues on one of
+them before waking a sleeping machine. With no suitable online machine, it can wake a configured Tico machine.
+
+For agents that already have a home, [overflow](#overflow-computers) checks each home separately. Work that
+can run at home can prepare on an idle worker, but it cannot trigger a launch or hide a busy home’s queue.
+If capacity returns before the launch, the wait resets. A disconnected computer follows a different rule.
+After ten minutes offline, a published agent with eligible queued work can move to another machine in its
+Pool. On recovery, Tico moves eligible idle agents back from paid machines that can pause at most once per
+receiving computer every 30 minutes, subject to disk space and capacity.
+
+## Machine status
 
 Machine status follows live runner contact: a runner seen within the normal online window shows **Running** when
 HQ's last machine record still says **Starting**. **Stopping**, **Stopped**, **Deleted** and **Failed** stay as recorded,
@@ -10,6 +61,8 @@ even while a runner still checks in. Enrollment and subsequent heartbeats finish
 pending `starting` transition, so the next heartbeat repairs an old record too. A heartbeat does not cancel a stop
 already reserved by the scheduler.
 
+When HQ rate-limits a heartbeat (429), the scheduler asks again after its `Retry-After`, 15 seconds at most, rather
+than at the next minute's heartbeat: a missed renewal can stop a machine under live work.
 When HQ refuses a heartbeat because the machine is no longer running, the scheduler refreshes its machine list
 on the next look. If HQ lists the machine as stopped, work can resume the same machine and disk. An HQ report
 that the machine failed or was deleted allows a replacement.
@@ -29,11 +82,13 @@ it again too.
 
 ## Shared or own
 
-A bot in cloud mode is either on the company's **shared** cloud machine (Base) or on its **own**. Every new bot starts
-on the shared one, Builders and the Video Owner included: Tico makes Base Large and Always on, and when it is busy, heavy
+A bot in cloud mode is either on the company's shared **Tico machine** (Base) or on its **own**. Every new bot starts
+on the shared one, Builders and the Video Owner included: Tico makes Base Large with **Always on** off (so it pauses after
+30 minutes idle instead of spending credit while idle; owners and admins can turn **Always on** on anytime with
+`tico cloud set --always-on` or the `tico_cloud_set` MCP tool), and when it is busy, heavy
 turns spill onto the company's Large overflow computers (see [Overflow computers](#overflow-computers)) instead of each
 bot keeping a machine of its own. That default is read once, when the bot first gets a cloud machine row; after that a
-person switches it in the bot editor ("Shared cloud machine" / "Own cloud machine" under Computer), and a bot already
+person can change placement under **Computer**, and a bot already
 set to its own machine keeps it. A bot on **Your Computer** (a laptop or a server of your own) is never moved by any of
 this.
 
@@ -59,6 +114,88 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
+- **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
+  on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. In a Pool, a machine the
+  Pool counts is made whether or not a bot could move to it yet, and queued work moves there once it is up. A new Base starts
+  with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base. In a named Pool,
+  changing them (`PATCH /api/v2/pools/{pool}`) changes every machine that Pool rents, and no other. A removed Base's
+  number stays free while the others make up the count, so the numbers may skip one.
+  - **How many.** By default Tico chooses (`auto`, with a floor of 1 Base). Owners and admins may fix the count
+    (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
+    (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
+    now). The count and floor also accept zero (`tico cloud set --bases 0` or `tico pool set default --tico-machines auto --min 0`).
+    A zero count preserves the shared settings. It does not automatically migrate bots to your computers.
+    `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
+    HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
+    least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
+    job, work, quiet, consolidated, off or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
+  - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
+    Each Pool shows working and assigned agents, machine status and free disk where reported.
+    The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
+    disk warnings, overflow and the last scaling change. Self-hosted companies can use Pools without this data;
+    `hybrid` there says whether the server is linked to Tico Cloud and what its cloud machines wait for (`reason`, `billing_url`).
+  - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
+    company is open: when no Base has room to take another bot and one has been under 15% or 10 GB free for 6 hours
+    (disk) or under 8% or 8 GB free for 2 hours (disk_critical). A missing disk reading keeps that time but never adds
+    a Base itself. It also adds one when turns waited on a Base 60% of the last 3 hours, with overflow on or off
+    (load, from the pool pressure ledger, `cloud-pool-pressure`). A Pool on Automatic also adds one when a compute job
+    has waited 15 minutes for room that no computer has and a new machine would (job; one that needs Docker counts on
+    the sizes HQ says run it), or when a bot has work that could start and no computer of the Pool can take it (work);
+    the 6 hours then count only from the last machine added for either. Before that, a paused machine with the room is
+    woken for a job. One idle bot from the fullest or busiest Base moves to a new Base at once, when one can.
+  - **Auto removes a Base** above the floor 24 hours after any change, when each of the last 3
+    days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk with
+    what its bots bring (their sessions, not its images and caches), and their turn places, without the one each keeps
+    for people, would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no bot
+    lives there. A Pool gives up an empty Base first, then a sleeping one, then the one with the fewest bots, then the
+    highest; Base 1 only goes last, since sign-ins run there. Without Pools the highest Base goes. It is emptied as
+    below. A Base still being emptied when an add is due is kept, with its remaining bots.
+  - **Auto consolidates a sleeping Base** (`consolidated`) in a Pool, on the same 24 hours and one at a time, but without
+    waiting for quiet days: a stopped Base above the floor with no turn, queued work or compute job, that is empty or
+    under 15% or 10 GB free, when at least the floor's number of Bases is running and those with room can take every
+    bot on it. The fullest goes first. One with a pinned bot or a checkout that was never published stays.
+    Work queued for a paused bot does not hold it, and an archived bot still set to run there is let go, not moved.
+    Before it is deleted it wakes to save the task checkouts left on its disk, an archived bot's too.
+  - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
+    computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
+    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. In a Pool that is the exact machine
+    that failed, and one its minimum or fixed count asks for stays and is tried again. A create whose answer was lost
+    keeps its place until HQ's list says whether the machine exists.
+  - **CPU ceilings.** Every create and start, of a Base, a bot's own machine or an overflow machine, first adds up the
+    CPUs in use: machines that run, start, stop without HQ having said they stopped, are asked for, or are replaced but not yet gone,
+    each at its own provider's size. One that would pass the company's ceiling (`caps.max_cpu` on HQ's list) or its
+    provider's (`max_cpu` beside that provider's sizes) is not asked for: it waits as if HQ had refused it (`cpu_cap`).
+  - **Placement.** A pool skips computers reporting less than 15% or 10 GiB free, even if every computer
+    is low. A compatible sleeping machine with space can wake. If none qualify, placement waits.
+    Among otherwise equal choices, computers within 10 GiB of the most free space compete on least turn
+    time this past week, then fewest bots.
+  - **New turns.** Claims on cloud and pool computers, including bots already assigned there, stop only
+    under a hard floor: less than 5% or 5 GiB free (`HOLD_FREE_PCT`, `HOLD_FREE_GB`), well under the 15% or
+    10 GiB placement and grow line, so a full Large machine that cannot grow still runs the work that frees space.
+    Running turns finish. Queued jobs can be claimed once space recovers. The newest recent disk sample since boot
+    takes priority over the readiness report. A missing reading alone does not hold work. Health, the chat and
+    the Turns line name the hold (`disk_full` in `backend/wait_reasons.py`). The old computer also checks for
+    [generated files left after moves](worktrees.md#low-disk).
+  - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
+    move one every five minutes. The next check uses the current disk reading and the last successful move.
+    An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
+    Bots idle for 15 minutes go first, then the one whose sessions take the most space. No bot leaves the computer
+    where a queued turn must go on in its saved session. If that computer was removed, the turn starts fresh, or
+    waits for a person when its run had already done some work.
+    Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
+    bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
+    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
+    gently stays 7 days (one moved off a silent or full computer goes home as soon as that computer is well); nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
+    Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
+    paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
+    task worktree.
+  - **Fewer Bases** empties the highest ones the same way, one such bot a look, except that a bot with idle task
+    worktrees goes too: the Base's computer saves each one to GitHub and removes it, and the bot's new Base sets it up
+    again. Then it deletes each emptied Base's machine, never before those saves, and, once HQ confirms, its row. A
+    save the computer refused waits for its retry, and the machine may pause until then. A Base still being emptied
+    3 hours after the count went down, or whose computer has used up its quick retries of a save, shows "Waiting to
+    finish moving bots or saving worktrees" and the pool needs attention.
+    Overflow works per Base: a bot spills over when its own Base is busy and comes back to that Base.
 - **Wake now.** A stopped machine is woken once for a bot's newest queued work; if that wake runs nothing, it is not
   woken for the same work again, and the bot's chat and Health's Turns line say so ("its cloud machine was woken at
   21:40 UTC and ran nothing"). Those who manage the bot get **Wake now** in the chat, which is
@@ -86,6 +223,12 @@ this.
   and the new machine has no copy. If no cloud machine exists yet, the refusal comes before one is made, so nothing is billed.
   The message says what to do: create the bot's repository on GitHub, and the computer then publishes its history.
   The bot editor puts the machine back and shows the message in a toast.
+- Move active bots before removing their computer. For urgent revocation of a lost or compromised computer,
+  the revoke API accepts an explicit `confirm_assigned: true`. If a revoked computer's last report said the
+  bot's repository was unpublished, assigning the bot elsewhere verifies that GitHub has a non-empty copy
+  or uses a copy already on the destination. A task checkout on a still-registered computer is saved there
+  before the new computer restores it. If the save fails, correct the error in the task's worktree and the
+  old computer retries the handoff automatically.
 - A move waits, with no error, while a run is still going on the bot's old computer. The change is saved, and the bot moves
   once that run ends.
 - Bots on one machine share its disk and `sudo`: they are one trust group, like bots sharing a computer today. Put a
@@ -109,7 +252,9 @@ under it when picked. `GET /api/v2/cloud-machines` gives every size `recommended
 setting it (Settings, `tico cloud set`, `tico settings set`, the API) works and the answer carries the same `note`.
 When a machine needs more room, give its busiest bots their own Large machine (the bot's Settings, Computer: Own cloud
 machine, Size: Large) rather than a bigger one. A shared machine's Performance page says which bots: the one or two
-that ran in every overload in the window ("Give A its own Large machine."). A disk cannot shrink, so a size with less disk than the machine has now is refused (422 `too_small`) and is off
+that ran in every overload in the window ("Give A its own Large machine."). In a Pool it says to run their heavy
+commands on the Pool instead ([`tico compute run`](computers.md#run-a-command-on-a-pool)), which costs nothing more.
+A disk cannot shrink, so a size with less disk than the machine has now is refused (422 `too_small`) and is off
 in Settings; replace the machine to start smaller. HQ resizes a machine only when it starts it, so a size chosen while
 the machine runs (by a person, or by growing) drains it first: its runner takes no new turn ("restarts at a new size
 once its turns finish"), and once no turn is out and no update is under way it stops, Always on too, and starts again
@@ -128,8 +273,8 @@ It never grows past Large by itself (a person may still pick XLarge, and an XLar
 is listed), nor past the company's CPU cap at HQ. That count includes booting machines and unanswered create or start
 requests. An unanswered start counts at the size requested from HQ. Other machines count at the larger of their
 current and configured sizes. At Large it
-says what to do instead: "Disk 92% full at Large. Give its busiest bots their own Large machine." for the shared
-machine, "… Free space on it." for a bot's own. When it cannot grow (Large, the largest size, over the cap, a size HQ refused, or a disk that did not grow with its size:
+says what to do instead: "Disk 92% full at Large. Add another shared Base or move its busiest bots." for a shared
+Base, "… Free space on it." for a bot's own. When it cannot grow (Large, the largest size, over the cap, a size HQ refused, or a disk that did not grow with its size:
 "disk not resized"), the machine is marked **Disk nearly full** with the reason, on Health, until the disk has room
 again (`cloud_machine.grow_blocked`). A size HQ refuses at the start goes back to the size the machine runs at. HQ's
 CPU cap, or HQ starting it at another size, is tried again after an hour; any other refusal waits until a person
@@ -225,15 +370,19 @@ Explicit **Replace machine** (or replacing the shared machine) clears the marker
 1. The server mints a one-time enrollment code for the machine (15 minutes, single use; only its digest is kept, in
    `enrollments` and `cloud_machine_codes`, with the machine's key: the bot, or `_shared`) and asks HQ for a machine.
 2. HQ runs the equivalent of `boat new --from <HQ_BOAT_BASE_SNAPSHOT>` (default `tico-runner-base`) with two
-   per-sandbox variables: `TICO_ENROLL_TOKEN` (that code) and `TICO_HUB_URL` (the server).
-3. At boot, `tico-cloud-machine.service` (`python -m runner_support.cloud_machine boot`) finds the two variables, enrolls the
-   moves the checkout to the server's release (the `release` its public `/healthz` names, through
+   per-sandbox variables: `TICO_ENROLL_TOKEN` (that code) and `TICO_HUB_URL` (the server). The create (and the start
+   of a machine whose runner never enrolled) also sends `runner_release`, the server's own `X.Y.Z` release, which HQ
+   passes on as `TICO_RUNNER_RELEASE`; a development or candidate server sends none.
+3. At boot, `tico-cloud-machine.service` (`python -m runner_support.cloud_machine boot`) finds the two variables and
+   moves the checkout to the server's release (`TICO_RUNNER_RELEASE` when it is newer than the release the image was
+   saved on, else the `release` the server's public `/healthz` names, through
    `python -m runner_support.release_update` with no runner yet: forward only, nothing restarted), so nothing below
    the server's release enrolls. Then it enrolls the runner once with `tico-runner enroll` and runs
    `scripts/tico-computer install`, which starts the runner and its helper jobs as systemd user units. A disk still
    restoring from the snapshot can show checkout files as changed for a few minutes, so a refused update is tried
    again every 30 seconds, 12 times (six minutes, inside the code's 15). A refusal that outlasts that, or any other
-   failure, is left to the runner, which follows the server by itself.
+   failure (a fetch that cannot reach GitHub, a timeout), is logged and the machine enrolls on its image's release;
+   the runner follows the server by itself from there.
 4. The server sees a cloud code. For a bot's own machine it names the computer "&lt;bot&gt; (cloud)", closes it to
    every other bot (`accepts_member_bots=0`, and placement never offers one bot's machine to another) and assigns
    the bot to it. For the shared machine it names it "Shared cloud machine", opens it to member bots and assigns
@@ -282,6 +431,11 @@ an older base does not enroll below the server's minimum runner version. That st
 that has it; a base built earlier still starts its runner on its own release, which then updates on its first
 heartbeat (docs/updates.md). Refreshing the base per release only saves that first update.
 
+A cloud machine whose runner reports a release below the oldest this server works with (`runner_versions.floor`) is
+marked `stale_image`: Health says "New cloud machines start an old runner; HQ has been told". Its runner still
+updates itself, and its first report at or past the floor clears the mark. An overflow computer that comes up stale
+counts as a failed launch, so launches back off 15 minutes instead of starting another stale one.
+
 A stopped machine whose runner is behind the server's release is started once to update. That wake waits a fixed
 0-10 minutes per runner and release after the server first ran the release (`update_due`: a hash of the runner id and
 release, from `releases.history`), so a release on a shared host does not start every company's machines at once
@@ -300,6 +454,16 @@ the user's manager, bound to the runner's unit) with a memory and CPU ceiling: a
 over 90% of RAM, no swap, and 75% of the cores. A turn that goes past its memory is killed with everything it started,
 and fails with "This turn used more than N GB of memory and was stopped" (category `turn_memory_limit`); the runner
 and the other turns go on, and the kernel picks a turn before the runner when the machine as a whole runs short.
+Those scopes, and the ones of Pool jobs, are in `tico-work.slice`, which holds all of them together to 90% of RAM less
+what `tico-docker.slice` has. A machine that cannot make that slice keeps the turns' own scopes without it.
+`tico-docker.slice` holds Docker's containers together to 28% of RAM, without swap, so `tico-work.slice` has 62% on a
+machine with Docker: more than the 60% one turn may use, so one runaway turn ends at its own limit and not at the one it
+shares. The base step, each boot and each runner start set it up where Docker is installed (`cloud_machine
+docker-slice`): the slice, then `cgroup-parent` in `/etc/docker/daemon.json`, whose other settings stay. Docker reads
+that only when it starts, so it is restarted, but never while a container runs: then the containers have no limit until
+Docker's next start, turns and jobs keep the memory, and each runner start tries again. A `daemon.json` that is not a
+JSON object is left alone, with a warning in the runner's log. A machine without the slice still takes `--docker` jobs,
+one at a time: the job's command is in `tico-work.slice`, but its containers have no memory limit.
 `TICO_TURN_MEMORY_MAX` (`12G`, `70%`) and `TICO_TURN_CPU_QUOTA` (`400%`, `0` for none) in the runner's environment
 change the ceiling, and `TICO_TURN_LIMITS=0` turns it off. When the scope cannot be made, the runner logs
 `turn_limits_unavailable` once and turns run without limits, as they do on every other computer
@@ -317,9 +481,16 @@ The base step (below) installs these, so every machine made from the snapshot ha
   `scripts/tico-computer screen off` takes the display down.
   A bot whose browser should come from a home connection sets **Browse through** to a computer that shares its internet
   ([Share internet with bots](computers.md#share-internet-with-bots)).
-- **Fonts** (`fonts-liberation`, `fonts-noto-color-emoji`).
+- **Fonts** (`fonts-liberation`, `fonts-noto-core`, `fonts-noto-color-emoji`, `fonts-dejavu-core`).
 - **Node.js 22 or newer** and npm, from NodeSource's apt repository (a newer Node already on the image is kept). The
   runner installs each harness its bots use (Claude Code, Codex, Pi) with npm, as below.
+- **Common CLI and build tools**: `ripgrep` (`rg`), `fd-find` (`fd`), `jq`, `gh` (from GitHub CLI's apt repository),
+  `git-lfs`, `tmux`, `build-essential`, `pkg-config`, `unzip`, `zip`, `sqlite3`, `ffmpeg`, `imagemagick`, `dnsutils`,
+  and `file`.
+- **Kernel tuning** (`/etc/sysctl.d/90-tico-cloud.conf`): raises `fs.inotify.max_user_watches` (524,288),
+  `fs.inotify.max_user_instances` (1,024), and `vm.max_map_count` (1,048,576) for parallel agents and dev servers, and
+  disables Ubuntu's AppArmor unprivileged user-namespace restriction so browser and Electron sandboxes run without
+  `--no-sandbox`.
 
 `base` installs no harness, but a machine can still start with one on `PATH`, as old as the snapshot. Tico owns this
 disk and nobody else updates such a copy, so the runner treats it as missing when a bot here wants that harness: it
@@ -333,9 +504,8 @@ wants stays as it is, and reports `source: path`.
 Every runner start on a machine checks for new releases at once, so a machine that wakes does not wait out a saved
 24 hours; a check that fails is asked again after 30 minutes.
 
-Nothing else is in the base. A bot that needs ffmpeg, a toolchain or anything else installs it itself with `sudo`; it
-stays on the machine's disk across stops and resumes. On the shared machine, tools a bot installs are there for every
-bot on it.
+Anything else a bot needs (for example a specific language toolchain) it installs itself with `sudo`; it stays on the
+machine's disk across stops and resumes. On the shared machine, tools a bot installs are there for every bot on it.
 
 Re-running the step is safe. A failed install stops `base` with the step's output, and no marker is written.
 
@@ -364,9 +534,9 @@ at most 54 characters. The script:
    installed, not enrolled. `base` also removes boat's box-scoped `export ASCII_TOKEN=` line from `~/.bashrc`. The
    script writes a random stamp of this run to `/etc/tico/base-snapshot.stamp`.
 3. Checks the sandbox: the marker names the release, the stamp is this run's, the checkout is on its tag, the
-   runner's Python is there, no `runner.json` (not enrolled), `tico-cloud-machine.service` enabled, lingering on, no
-   `/.dockerenv`, and no `ASCII_TOKEN` or `TICO_ENROLL_TOKEN` line on the disk. Any failure stops it before anything
-   is saved.
+   runner's Python, `/etc/sysctl.d/90-tico-cloud.conf`, and pre-baked CLI tools are there, no `runner.json` (not
+   enrolled), `tico-cloud-machine.service` enabled, lingering on, no `/.dockerenv`, and no `ASCII_TOKEN` or
+   `TICO_ENROLL_TOKEN` line on the disk. Any failure stops it before anything is saved.
 4. Looks at the name again, saves the snapshot under it, and makes a second sandbox from the saved snapshot, again
    with no secrets and no enroll code, so its boot service does nothing. It runs the same check there, stamp
    included: what HQ will boot is the image this run built. boat gives that sandbox a box token of its own, so there
@@ -414,16 +584,60 @@ HQ makes, check:
 - HQ creates the machines without the account's stored secrets (the API's equivalent of `--no-env`); otherwise every
   bot machine gets them.
 
+## Other providers
+
+Boat makes every cloud machine unless an owner or admin chooses otherwise. `GET /api/v2/cloud-machines` answers
+`cluster` (null where cloud machines are not offered): the default provider, each provider's `enabled` (here),
+`available` (HQ offers it), runtime, sizes and machine count, and the routing. `POST /api/v2/cloud-machines/cluster` changes it
+(`default_provider`, `providers.{id}.{enabled,runtime,size}`, `routing.docker_or_heavy_provider`), as do `tico cloud set
+--enable-provider agent37 --default-provider agent37` and `--disable-provider`. `tico cloud show` prints it.
+
+- **Providers.** `boat` (a VM, always enabled: overflow runs there), `agent37` (a sandbox per bot, gVisor or a VM) and
+  `aws` (a VM). One HQ does not offer is refused with 409 `provider_unavailable`.
+- **Which one.** With Agent37 the default, each bot nobody placed gets its own sandbox. The shared Bases, Engineering
+  bots and the Video Owner need a VM, so they go to the routing's `docker_or_heavy_provider` (`boat` or `aws`). A bot's
+  own choice (`provider` and `runtime` on `POST /api/v2/bots/{bot}/cloud-machine`, `auto` for the default) comes first.
+- **Machines that exist never move.** A change decides where the next machine is made. A bot whose own machine is live
+  is refused another provider (409 `machine_exists`): put it on the shared machine and delete its own first.
+- A row with no `provider` is Boat's, and HQ is then asked with no provider at all, as before there was a choice.
+
+### A sandbox without systemd
+
+Where nothing runs `tico-cloud-machine.service`, the sandbox's entry command is
+`python -m runner_support.cloud_machine sandbox`, as the bots' user (never root). It reads the same `TICO_ENROLL_TOKEN`,
+`TICO_HUB_URL` and `TICO_RUNNER_RELEASE`, catches up and enrolls like a first boot, then keeps the runner running: it
+starts it again after an update (exit 75) or a crash, and passes a SIGTERM on. The image needs the checkout, the
+runner's venv and the marker `/etc/tico/cloud-machine.json`; `base` itself still expects systemd.
+
+- `TICO_IDLE_EXIT_SECS`: after this many seconds with no turn, queued work, watcher, sign-in or background command, the
+  runner and the entry command both exit 0, so the provider can stop the sandbox. Unset or 0, they never do. Any
+  failed request to the server starts the time over.
+- `TICO_SANDBOX_RUNTIME=gvisor`: Chrome and Chromium start with `--no-sandbox`, since gVisor has no user namespaces for
+  their own sandbox and is the isolation boundary itself. A turn also gets it in `CHROMIUM_FLAGS`, and
+  `PLAYWRIGHT_MCP_SANDBOX=false`.
+- Without systemd there are no per-turn scopes and no memory-pressure (PSI) reading; the runner logs nothing about
+  either. The sandbox's own size is the limit.
+
 ## Overflow computers
 
-A company owner or admin turns overflow on with `tico settings burst-rehome on` and `tico settings burst-autoscale on`
-(both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
-company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
+Overflow needs two company settings, both off at first: `burst-rehome` and `burst-autoscale`. How a company owner or admin
+turns them on depends on the server:
 
-- **When a bot moves.** Only when Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
+- **A self-hosted server linked to its company:** switch on **Burst overflow** for a Pool in **Settings → Computers**. Both
+  company settings go on with it, and off again with the last Pool that has it.
+- **A company Tico hosts:** the Pool's switch does not change them. Run `tico settings burst-rehome on`, then
+  `tico settings burst-autoscale on`.
+
+Either way, turning **Burst overflow** off for one Pool stops lending its bots at once and sends the ones already out home
+when their turns end. Turning it on again lends them again.
+
+Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
+
+- **When a bot moves.** Only when its Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
   its turn, live, memory or CPU limits). A free Base is never drained. Pinned bots, task turns, call and voice turns,
-  bots with a live or unresolved turn or any task worktree, a routed personal plan, or a checkout GitHub lacks stay on
-  Base.
+  bots with a live or unresolved turn, a routed personal plan, or a checkout GitHub lacks stay on Base. A bot with task
+  worktrees spills its other turns; the worktrees stay on Base, which keeps backing them up, and its task turns send
+  it home to them.
 - **Packing.** One overflow computer takes several bots, up to its own turn, live, memory, CPU and build limits and
   while it reports at least 15 GB of free disk. The busiest computer with room is filled first, so the last ones empty
   out.
@@ -449,7 +663,13 @@ company like Base. A bot's cloud placement still names the shared machine; only 
   stopped disk waits to expire or resume on an old release. One drained sooner (overflow turned off, out of credit,
   unhealthy, its lease running low) is stopped instead: its runner pushes a finished turn's checkout after reporting
   the turn, so its disk is kept and it is started again for the next bot that needs room.
+- **Deleting a stopped one.** With overflow off, for the company, for the Pool that borrowed it or for every Pool, a
+  stopped computer is deleted once all of these hold: no bot is out on it or placed on it, no run on it waits for
+  recovery, no launch is under way, HQ's latest list has it stopped with nothing pending, and its work is on GitHub. That last one is certain when every turn there was a bot's
+  first (it publishes before it ends), or when the computer then stayed up an hour without a stop. Otherwise its disk is
+  kept.
 
-`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped.
+`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped, then
+deleted as above.
 `tico settings burst-rehome off` also sends every bot home once its turns end. To pin a bot, include `"pinned": true` when setting its assignment through
 `POST /api/v2/bots/{bot}/assignment`. Send `"pinned": false` to clear the pin.

@@ -643,6 +643,92 @@
    "title": "Completion",
    "type": "object"
   },
+  "ComputeReadiness": {
+   "additionalProperties": false,
+   "description": "What the computer proved about the Pool jobs it runs (runner-rs/src/job_probes.rs).",
+   "properties": {
+    "closing": {
+     "default": false,
+     "title": "Closing",
+     "type": "boolean"
+    },
+    "docker": {
+     "default": false,
+     "title": "Docker",
+     "type": "boolean"
+    },
+    "docker_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Docker Bytes"
+    },
+    "plain": {
+     "title": "Plain",
+     "type": "boolean"
+    },
+    "residue": {
+     "default": 0,
+     "maximum": 100000,
+     "minimum": 0,
+     "title": "Residue",
+     "type": "integer"
+    },
+    "why": {
+     "default": "",
+     "maxLength": 200,
+     "title": "Why",
+     "type": "string"
+    },
+    "work_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Work Bytes"
+    }
+   },
+   "required": [
+    "plain"
+   ],
+   "title": "ComputeReadiness",
+   "type": "object"
+  },
+  "ComputeRunning": {
+   "additionalProperties": false,
+   "properties": {
+    "assigned_at": {
+     "maxLength": 40,
+     "title": "Assigned At",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "assigned_at"
+   ],
+   "title": "ComputeRunning",
+   "type": "object"
+  },
   "ContainerExecReadiness": {
    "additionalProperties": false,
    "description": "A throwaway container start on the computer (runner-rs/src/readiness_extra.rs).",
@@ -677,6 +763,40 @@
    "title": "ContainerExecReadiness",
    "type": "object"
   },
+  "DiskCleanupBlocker": {
+   "additionalProperties": false,
+   "description": "What the clean-up left of one kind for one cause, never a path (runner-rs/src/disk_clean.rs `block`).",
+   "properties": {
+    "bytes": {
+     "minimum": 0,
+     "title": "Bytes",
+     "type": "integer"
+    },
+    "cause": {
+     "maxLength": 40,
+     "title": "Cause",
+     "type": "string"
+    },
+    "count": {
+     "minimum": 0,
+     "title": "Count",
+     "type": "integer"
+    },
+    "kind": {
+     "maxLength": 40,
+     "title": "Kind",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "cause",
+    "count",
+    "bytes"
+   ],
+   "title": "DiskCleanupBlocker",
+   "type": "object"
+  },
   "DiskCleanupClass": {
    "additionalProperties": false,
    "properties": {
@@ -694,6 +814,19 @@
      "maxLength": 40,
      "title": "Kind",
      "type": "string"
+    },
+    "reclaimed_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reclaimed Bytes"
     }
    },
    "required": [
@@ -712,6 +845,14 @@
      "maxLength": 40,
      "title": "At",
      "type": "string"
+    },
+    "blocked": {
+     "items": {
+      "$ref": "#/$defs/DiskCleanupBlocker"
+     },
+     "maxItems": 10,
+     "title": "Blocked",
+     "type": "array"
     },
     "classes": {
      "items": {
@@ -745,6 +886,14 @@
      "default": false,
      "title": "Still Low",
      "type": "boolean"
+    },
+    "volumes": {
+     "items": {
+      "$ref": "#/$defs/DiskCleanupVolume"
+     },
+     "maxItems": 4,
+     "title": "Volumes",
+     "type": "array"
     }
    },
    "required": [
@@ -755,6 +904,33 @@
     "freed_bytes"
    ],
    "title": "DiskCleanupReadiness",
+   "type": "object"
+  },
+  "DiskCleanupVolume": {
+   "additionalProperties": false,
+   "properties": {
+    "free_after_bytes": {
+     "minimum": 0,
+     "title": "Free After Bytes",
+     "type": "integer"
+    },
+    "free_before_bytes": {
+     "minimum": 0,
+     "title": "Free Before Bytes",
+     "type": "integer"
+    },
+    "name": {
+     "maxLength": 20,
+     "title": "Name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "free_before_bytes",
+    "free_after_bytes"
+   ],
+   "title": "DiskCleanupVolume",
    "type": "object"
   },
   "DiskReadiness": {
@@ -1020,6 +1196,8 @@
        "attempt_credentials_v1",
        "burst_preparation_v1",
        "burst_lease_v1",
+       "compute_jobs_v1",
+       "compute_jobs_v2",
        "plan_usage_v1",
        "browser_exit_v1",
        "model_exit_v1",
@@ -1039,11 +1217,13 @@
        "push_hints_v1",
        "relay_hints_v1",
        "antigravity_plan_v1",
-       "antigravity_acp_v1"
+       "antigravity_acp_v1",
+       "inbox_rewrites_v1",
+       "inbox_rewrites_v2"
       ],
       "type": "string"
      },
-     "maxItems": 40,
+     "maxItems": 48,
      "title": "Capabilities",
      "type": "array"
     },
@@ -1078,6 +1258,22 @@
      "default": null,
      "title": "Commit"
     },
+    "compute_running": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/ComputeRunning"
+       },
+       "maxItems": 64,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Compute Running"
+    },
     "device_id": {
      "anyOf": [
       {
@@ -1106,6 +1302,24 @@
      ],
      "default": null,
      "title": "Entry"
+    },
+    "kept_sessions": {
+     "anyOf": [
+      {
+       "items": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 256,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Kept Sessions"
     },
     "kind": {
      "anyOf": [
@@ -1241,6 +1455,64 @@
     "platform"
    ],
    "title": "Heartbeat",
+   "type": "object"
+  },
+  "ListedModel": {
+   "additionalProperties": false,
+   "description": "One model a harness lists (Codex's model/list with hidden ones left out, `agy models`, or Claude Code's\n`initialize` answer), with the efforts it takes and the name it shows (backend/harness_models.py).",
+   "properties": {
+    "default_effort": {
+     "anyOf": [
+      {
+       "maxLength": 20,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Default Effort"
+    },
+    "display_name": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Display Name"
+    },
+    "efforts": {
+     "items": {
+      "maxLength": 20,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 12,
+     "title": "Efforts",
+     "type": "array"
+    },
+    "legacy": {
+     "default": false,
+     "title": "Legacy",
+     "type": "boolean"
+    },
+    "slug": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Slug",
+     "type": "string"
+    }
+   },
+   "required": [
+    "slug"
+   ],
+   "title": "ListedModel",
    "type": "object"
   },
   "LoadSnapshot": {
@@ -1540,7 +1812,8 @@
       "provider_error",
       "transport_error",
       "permission_error",
-      "validation_error"
+      "validation_error",
+      "turn_memory_limit"
      ],
      "title": "Kind",
      "type": "string"
@@ -2329,6 +2602,22 @@
      ],
      "default": null
     },
+    "listed_models": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/ListedModel"
+       },
+       "maxItems": 100,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Listed Models"
+    },
     "model_weekly": {
      "anyOf": [
       {
@@ -2416,6 +2705,29 @@
    "title": "RuntimeReadiness",
    "type": "object"
   },
+  "ScreenDisplay": {
+   "additionalProperties": false,
+   "description": "One active turn's isolated virtual display on a computer (runner-rs/src/screen.rs).",
+   "properties": {
+    "bot": {
+     "maxLength": 128,
+     "minLength": 1,
+     "title": "Bot",
+     "type": "string"
+    },
+    "display": {
+     "pattern": "^:[0-9]{1,5}$",
+     "title": "Display",
+     "type": "string"
+    }
+   },
+   "required": [
+    "display",
+    "bot"
+   ],
+   "title": "ScreenDisplay",
+   "type": "object"
+  },
   "ScreenReadiness": {
    "additionalProperties": false,
    "description": "The computer's screen, when its owner turned it on there (backend/screen.py): its size, or why it cannot run.",
@@ -2423,6 +2735,14 @@
     "available": {
      "title": "Available",
      "type": "boolean"
+    },
+    "displays": {
+     "items": {
+      "$ref": "#/$defs/ScreenDisplay"
+     },
+     "maxItems": 64,
+     "title": "Displays",
+     "type": "array"
     },
     "height": {
      "anyOf": [
@@ -2711,6 +3031,17 @@
      "anyOf": [
       {
        "$ref": "#/$defs/ContainerExecReadiness"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "compute": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ComputeReadiness"
       },
       {
        "type": "null"

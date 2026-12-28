@@ -3,26 +3,28 @@
 
 `normalize()` takes a raw Gmail message dict (the API's `format=full` shape) to the shape every bot reads: from, to, cc,
 date in America/Los_Angeles, thread, labels, subject, snippet, a plain-text body (from text/plain, or HTML stripped),
-attachments listed but not downloaded, and whether the message carries an unsubscribe link.
+attachments listed, and whether the message carries an unsubscribe link.
 
 `attachment_refs()` names the downloadable parts of one message (a1, a2, ...) and `attachment_bytes()` decodes one,
-bounded before and after decoding.
+with an optional size budget for callers composing outbound mail.
 """
 
 import base64
 import binascii
 import html
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone, tzinfo
 from email.utils import getaddresses, parsedate_to_datetime
+from itertools import pairwise
 from typing import Any
 
 from backend.html_convert import to_text
 from . import DEFAULT_TZ, INTERNAL_DOMAIN, MAX_BODY, TRUNCATED, Failure, zone
 
 Json = dict[str, Any]
+BodyLoader = Callable[[str], Json | None]
 
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 ATTACHMENT_REF_RE = re.compile(r"a[1-9][0-9]{0,5}\Z")
 
 UNSUB_HREF_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
@@ -37,7 +39,9 @@ UNSUB_WORDS = (
     "list-unsubscribe",
 )
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"']+", re.I)
-UNSUB_LINE_RE = re.compile(r"(?im)^\s*unsubscribe\s*:\s*(\S+)")
+# Where a capitalized word starts right after another word or its punctuation: "Benefits Advisor.Want to chat?"
+GLUED_RE = re.compile(r"(?<=[a-z\d.,:;!?)])(?=[A-Z][a-z])")
+UNSUB_LINE_RE = re.compile(r"(?im)^[^\S\n]*unsubscribe\s*:\s*(\S+)")
 
 
 def b64(data: object) -> bytes:
@@ -53,7 +57,9 @@ def b64(data: object) -> bytes:
 
 def decode(part_body: Json | None, charset: str = "utf-8") -> str:
     raw = b64((part_body or {}).get("data"))
-    for enc in (charset, "utf-8", "latin-1"):
+    # Many senders label UTF-8 as Latin-1, which reads any bytes without an error ("it’s" becomes "itâ..s"), while real
+    # Latin-1 is hardly ever valid UTF-8. So UTF-8 first, except for 7-bit text, where only the header tells (ISO-2022-JP).
+    for enc in (charset, "utf-8", "latin-1") if raw.isascii() else ("utf-8", charset, "latin-1"):
         try:
             return raw.decode(enc)
         except (UnicodeDecodeError, LookupError):
@@ -158,14 +164,13 @@ def attachment_refs(payload: Json | None) -> list[Json]:
     return found
 
 
-def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTACHMENT_BYTES) -> bytes:
-    """Strictly decode a Gmail base64url payload, bounded before and after decoding. Failure when it is too big, has no
-    data or is not valid base64url."""
+def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int | None = None) -> bytes:
+    """Strictly decode a Gmail base64url payload, checking its size when the caller provides a limit."""
     try:
         declared = max(0, int(declared_size or 0))
     except (TypeError, ValueError):
         declared = 0
-    if declared > limit:
+    if limit is not None and declared > limit:
         raise Failure(
             f"attachment is {declared} bytes; the download limit is {limit} bytes.",
             "Retrieve unusually large files directly in Gmail.",
@@ -182,8 +187,7 @@ def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTA
             "Gmail returned invalid attachment encoding.",
             "Try the download again; if it repeats, open the message in Gmail.",
         ) from e
-    max_encoded = ((limit + 2) // 3) * 4 + 4
-    if len(raw) > max_encoded:
+    if limit is not None and len(raw) > ((limit + 2) // 3) * 4 + 4:
         raise Failure(
             f"attachment exceeds the {limit}-byte download limit.", "Retrieve unusually large files directly in Gmail."
         )
@@ -195,17 +199,19 @@ def attachment_bytes(encoded: Any, declared_size: Any = 0, limit: int = MAX_ATTA
             "Gmail returned invalid attachment encoding.",
             "Try the download again; if it repeats, open the message in Gmail.",
         ) from e
-    if len(decoded) > limit:
+    if limit is not None and len(decoded) > limit:
         raise Failure(
             f"attachment exceeds the {limit}-byte download limit.", "Retrieve unusually large files directly in Gmail."
         )
     return decoded
 
 
-def bodies_and_attachments(payload: Json | None) -> tuple[list[str], list[str], list[Json]]:
+def bodies_and_attachments(
+    payload: Json | None, load_body: BodyLoader | None = None
+) -> tuple[list[str | None], list[str | None], list[Json]]:
     """(plain text parts, html parts, attachments) from one payload tree."""
-    plain: list[str] = []
-    rich: list[str] = []
+    plain: list[Json] = []
+    rich: list[Json] = []
     atts: list[Json] = []
     for p in walk(payload):
         mime = str(p.get("mimeType") or "").lower()
@@ -220,13 +226,25 @@ def bodies_and_attachments(payload: Json | None) -> tuple[list[str], list[str], 
                 }
             )
             continue
-        if mime == "text/plain":
-            plain.append(decode(body, charset_of(p)))
-        elif mime == "text/html":
-            rich.append(decode(body, charset_of(p)))
+        if mime in ("text/plain", "text/html"):
+            disposition = str(headers_of(p).get("content-disposition", "")).partition(";")[0].strip().lower()
+            if disposition != "attachment":
+                (plain if mime == "text/plain" else rich).append(p)
         elif mime == "text/calendar":
             atts.append({"name": "invite.ics", "type": "text/calendar", "size": int(body.get("size") or 0)})
-    return plain, rich, atts
+    text = [_body_part(p, load_body) for p in plain]
+    html_loader = None if any(t and t.strip() for t in text) else load_body
+    return text, [_body_part(p, html_loader) for p in rich], atts
+
+
+def _body_part(part: Json, load_body: BodyLoader | None) -> str | None:
+    body: Json = part.get("body") or {}
+    charset = charset_of(part)
+    ref = body.get("attachmentId")
+    if load_body is None or body.get("data") or not ref:
+        return decode(body, charset)
+    fetched = load_body(str(ref))
+    return decode(fetched, charset) if fetched is not None else None
 
 
 def truncate(text: str) -> tuple[str, bool]:
@@ -280,11 +298,34 @@ def when_of(msg: Json, hdrs: dict[str, Any], tz: tzinfo) -> datetime | None:
         return None
 
 
-def _joined(plain: list[str], rich: list[str]) -> tuple[str, str]:
-    text = "\n\n".join(t for t in plain if t.strip()).strip()
-    html_text = "\n\n".join(t for t in rich if t.strip())
+def _unglued(text: str, page: str) -> str:
+    """`text` with a new line wherever it runs two lines or cells of its HTML (`page`) together, as some senders' plain
+    parts do. Only line breaks are added, and only where the HTML has one between the same words."""
+    if not GLUED_RE.search(URL_RE.sub("", text)):  # nearly all mail: its HTML is not read
+        return text
+    below: dict[str, set[str]] = {}
+    for line, following in pairwise(x for x in to_text(page, cell_separator="\n")[0].split("\n") if x):
+        below.setdefault(line[-12:], set()).add(following[:12])
+    out: list[str] = []
+    start = 0
+    for found in GLUED_RE.finditer(text):
+        at = found.start()
+        end = text[max(start, at - 12) : at].rpartition("\n")[2]
+        if any(text.startswith(following, at) for following in below.get(end, ())):
+            out.append(text[start:at])
+            start = at
+    return "\n".join([*out, text[start:]])
+
+
+def _joined(plain: list[str | None], rich: list[str | None]) -> tuple[str, str]:
+    text = "\n\n".join(t for t in plain if t and t.strip()).strip()
+    html_text = "\n\n".join(t for t in rich if t and t.strip())
     if not text and html_text:
-        text = strip_html(html_text)
+        text = to_text(html_text, links=("https://", "http://", "mailto:"), cell_separator=" | ")[0]
+    elif html_text:
+        text = _unglued(text, html_text)
+    if not text and (None in plain or None in rich):
+        text = "[Email body unavailable. Open the message in Gmail.]"
     return text, html_text
 
 
@@ -294,13 +335,20 @@ def body_text(payload: Json | None) -> tuple[str, str]:
     return _joined(plain, rich)
 
 
-def normalize(msg: Json, label_names: dict[str, str] | None = None, tz_name: str = DEFAULT_TZ) -> Json:
-    """Raw Gmail message dict -> the shape every command prints and every rule reads."""
+def normalize(
+    msg: Json,
+    label_names: dict[str, str] | None = None,
+    tz_name: str = DEFAULT_TZ,
+    *,
+    load_body: BodyLoader | None = None,
+) -> Json:
+    """Raw Gmail message dict -> the shape every command prints and every rule reads. A live read can supply
+    `load_body` for text parts Gmail returns by reference. It returns None when a part is permanently unavailable."""
     tz = zone(tz_name)
     payload: Json = msg.get("payload") or {}
     raw_headers: list[Json] = payload.get("headers") or []
     hdrs = headers_of(payload)
-    plain, rich, atts = bodies_and_attachments(payload)
+    plain, rich, atts = bodies_and_attachments(payload, load_body)
     text, html_text = _joined(plain, rich)
     body, cut = truncate(text)
     has_unsub, unsub_url = find_unsubscribe(hdrs.get("list-unsubscribe"), text, html_text)

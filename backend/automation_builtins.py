@@ -1,5 +1,5 @@
 # pyright: strict
-"""The built-in automations: the market briefing, Listening, the catalog's built-ins and the read-only mirrors of Tico's own system jobs, kept in step on every automations tick (`sync_system_mirrors`).
+"""The built-in automations: Listening, the catalog's built-ins and the read-only mirrors of Tico's own system jobs, kept in step on every automations tick (`sync_system_mirrors`).
 
 automations.py re-exports every name here, and the code reaches automations' own helpers and imports through `_AU()` at call time, so a test that patches `automations.<name>` still reaches it.
 """
@@ -12,20 +12,13 @@ from typing import Any, cast
 __all__ = [
     "BUILTINS",
     "LIBRARIAN",
-    "BRIEFING_KEY",
-    "BRIEFING_PROMPT",
     "LISTENING_NAME",
     "LISTENING_MADE",
-    "LISTENING_PROMPT",
-    "briefing_flow",
-    "is_briefing_routine",
-    "_market_builtins",
     "listening_flow",
     "ensure_listening",
-    "_posts_market",
-    "_stands_down",
     "top_person",
     "_catalog",
+    "builtins_needed",
     "ensure_builtins",
     "MIRROR_VIA",
     "MIRRORS_SQL",
@@ -34,6 +27,7 @@ __all__ = [
     "_mirror_failed",
     "_monotonic",
     "_health_mirror",
+    "system_mirrors_needed",
     "sync_system_mirrors",
 ]
 
@@ -48,88 +42,24 @@ def _AU() -> Any:
 # on, never by POST. Each is {key, name, owner, trigger, steps}. The first is `What wakes bots`, owned by the top of the
 # org: the wake rules rules.py keeps in code, shown read-only (`readonly`: the engine never runs it, and pausing it
 # leaves those rules working). The system jobs move here with their migration; until then the old jobs run as they do.
-# With a Librarian on the team, `Market briefing` (daily at 07:00 team time: the Librarian's turn writes it and
-# `post_update` posts it to Market and Updates). The top of the org pauses it; nobody deletes it. It stands down while
-# the team's own Librarian automation does the same work (`_stands_down`), and starts paused while a Librarian
-# briefing routine still runs. `Market listening` is not a built-in: it
-# is made once (`ensure_listening`) and is its owner's to change or delete.
+# `Listening` is not a built-in: it is made once (`ensure_listening`) and is its owner's to change or delete.
 BUILTINS = ()
 
 
 LIBRARIAN = "librarian"
 
 
-BRIEFING_KEY = "market_briefing"
-
-
-BRIEFING_PROMPT = (
-    "Write today's market briefing from the graph: what changed since yesterday, what listening heard and "
-    "which bets it touches. Start with a one-line title; then one bullet per point."
-)
-
-
-LISTENING_NAME = "Market listening"
+LISTENING_NAME = "Listening"
 
 
 LISTENING_MADE = "listening.ready_made"  # registry_metadata: the ready-made listening was made once; never again
 
 
-LISTENING_PROMPT = (
-    "What listening kept for Market:\n\n{{listening.text}}"
-    "\n\nFor each item that changes what we know about the market, file it as evidence and change the graph "
-    "through the market routes, citing its address. If none changes anything, say so and stop."
-)
-
-
-def briefing_flow(cron: Any = "0 7 * * *", tz: Any = None, prompt: Any = BRIEFING_PROMPT):
-    """`Market briefing`: the Librarian's turn writes it; the run posts what it wrote to Market and Updates."""
+def listening_flow(owner: Any):
+    """The ready-made `Listening`: no sources yet, ten items a day, and one step: what was kept posted to Updates as
+    its owner (the Librarian, else the top of the org)."""
     AU = _AU()
-    from .redesign_migration import _zone  # pyright: ignore[reportPrivateUsage]
-
-    return {
-        "name": "Market briefing",
-        "owner": "bot:" + AU.LIBRARIAN,
-        "trigger": {"type": "schedule", "cron": cron, "tz": tz or cast(Any, _zone)()},
-        "steps": [
-            {"id": "brief", "type": "bot_turn", "bot": "bot:" + AU.LIBRARIAN, "prompt": prompt},
-            {"id": "post", "type": "action", "do": "post_update", "args": {"to": ["market", "updates"]}},
-        ],
-    }
-
-
-def is_briefing_routine(row: Any):
-    """A Librarian routine that writes the market briefing on a schedule: the built-in does that now, so a new one
-    becomes it (routines.create) and, while an old one is live, the built-in starts paused."""
-    AU = _AU()
-    words = f"{row['title'] or ''} {row['routine_key'] or ''}".lower()
-    return row["bot"] == AU.LIBRARIAN and not row["event_name"] and "briefing" in words
-
-
-def _market_builtins(c: Any, settings: Any = None) -> Any:
-    """The Librarian's built-in."""
-    AU = _AU()
-    found = AU.H.bot(c, AU.LIBRARIAN)
-    if not found or found.get("state") == "archived":
-        return cast("list[Any]", [])
-    live = any(
-        AU.is_briefing_routine(r)
-        for r in c.execute(
-            "SELECT bot, title, routine_key, event_name FROM schedules WHERE bot=? AND deleted_at IS NULL",
-            (AU.LIBRARIAN,),
-        )
-    )
-    return [{**AU.briefing_flow(), "key": AU.BRIEFING_KEY, "enabled": not live}]
-
-
-def listening_flow(owner: Any, librarian: Any):
-    """The ready-made `Market listening`: no sources yet, ten items a day, and one step: the Librarian's turn on what
-    was kept, or with no Librarian a post to Updates."""
-    AU = _AU()
-    step = (
-        {"id": "update", "type": "bot_turn", "bot": "bot:" + AU.LIBRARIAN, "prompt": AU.LISTENING_PROMPT}
-        if librarian
-        else {"id": "post", "type": "action", "do": "post_update", "args": {"text": "{{listening.text}}"}}
-    )
+    step = {"id": "post", "type": "action", "do": "post_update", "args": {"text": "{{listening.text}}"}}
     return {
         "name": AU.LISTENING_NAME,
         "owner": owner,
@@ -171,41 +101,11 @@ def ensure_listening(c: Any):
         c,
         AU.H.TICO_ACTOR,
         aid,
-        AU.F.check(AU.listening_flow("bot:" + AU.LIBRARIAN if librarian else "person:" + top, librarian)),
+        AU.F.check(AU.listening_flow("bot:" + AU.LIBRARIAN if librarian else "person:" + top)),
         None,
     )
     c.execute("INSERT INTO registry_metadata VALUES(?,?)", (AU.LISTENING_MADE, json.dumps({"automation": aid})))
     return aid
-
-
-def _posts_market(steps: Any):
-    """Whether a step (nested paths included) posts to Market."""
-    AU = _AU()
-    for step in steps or cast("list[Any]", []):
-        to = (step.get("args") or cast("dict[Any, Any]", {})).get("to") if step.get("do") == "post_update" else None
-        if to == "market" or (isinstance(to, list) and "market" in to):
-            return True
-        if any(
-            AU._posts_market(p.get("steps")) for p in step.get("paths") or cast("list[Any]", [])
-        ) or AU._posts_market((step.get("otherwise") or cast("dict[Any, Any]", {})).get("steps")):
-            return True
-    return False
-
-
-def _stands_down(c: Any, aid: Any, trigger: Any):
-    """The market briefing does not run while the team's own Librarian automation posts to Market: one briefing a
-    day."""
-    AU = _AU()
-    if aid != "auto_builtin_" + AU.BRIEFING_KEY:
-        return False
-    return any(
-        AU._posts_market(AU.flow_of(r)["steps"])
-        for r in c.execute(
-            "SELECT flow FROM automations WHERE builtin=0 AND enabled=1 AND deleted_at IS NULL AND owner_id=? "
-            "AND trigger_type=?",
-            ("bot:" + AU.LIBRARIAN, trigger["type"]),
-        )
-    )
 
 
 def top_person(c: Any):
@@ -232,7 +132,24 @@ def _catalog(c: Any, settings: Any = None) -> Any:
         if top
         else cast("list[Any]", [])
     )
-    return [*wakes, *AU.BUILTINS, *AU._market_builtins(c, settings)]
+    return [*wakes, *AU.BUILTINS]
+
+
+def builtins_needed(c: Any, catalog: Any = None, settings: Any = None) -> bool:
+    """Whether `ensure_builtins` has any built-in or ready-made listening left to create."""
+    AU = _AU()
+    for spec in AU._catalog(c, settings) if catalog is None else catalog:
+        aid = "auto_builtin_" + spec["key"]
+        if not c.execute("SELECT 1 FROM automations WHERE id=?", (aid,)).fetchone():
+            return True
+    if (
+        catalog is None
+        and not c.execute("SELECT 1 FROM registry_metadata WHERE key=?", (AU.LISTENING_MADE,)).fetchone()
+    ):
+        found = AU.H.bot(c, AU.LIBRARIAN)
+        if (bool(found) and found.get("state") != "archived") or AU.top_person(c):
+            return True
+    return False
 
 
 def ensure_builtins(c: Any, catalog: Any = None, settings: Any = None) -> Any:
@@ -291,24 +208,11 @@ def _health_mirror(owner: Any, bot: Any) -> Any:
     )
 
 
-def sync_system_mirrors(c: Any) -> Any:
-    """Keep the read-only mirrors (redesign_migration `_mirror`) in step with what Tico runs, in the caller's write, on
-    every automations tick (its first pass runs at startup):
-    - a system job (system_routines.JOBS) with no mirror gets one, owned by the top of the org, and so does the Health
-      Monitor while its bot is there (restored after it was archived). Only once a person is there to own them;
-    - a mirror of a job no longer in JOBS, a second mirror of one job, and the Health Monitor's once its bot is gone
-      or archived are retired as a delete retires an automation (`remove`): off, soft-deleted, their unfinished runs
-      skipped; their runs stay as history;
-    - a job's mirror whose name or words are not the job's takes the job's; the Health Monitor's takes its bot's
-      on/off.
-    A job that cannot run on this install keeps its mirror: the reads hide it (automation_overview `hidden_jobs`).
-    One read of the mirrors; writes only for what differs, so a second pass changes nothing. Never raises: a mirror
-    that cannot be written is logged once and tried again after MIRROR_RETRY_SECONDS (per process). Returns {made,
-    retired, renamed} automation ids."""
+def _mirror_plan(c: Any) -> Any:
+    """Classify current read-only mirrors against JOBS and Health Monitor (read-only)."""
     AU = _AU()
-    from . import automation_overview as AO, redesign_migration as M, system_routines as SR
+    from . import automation_overview as AO, system_routines as SR
 
-    done = {"made": cast("list[Any]", []), "retired": cast("list[Any]", []), "renamed": cast("list[Any]", [])}
     health = AU.H.bot(c, AU.H.HEALTH_MONITOR)
     health = dict(health) if health and health["state"] != "archived" else None
     jobs, retire, health_mirror = cast("dict[Any, Any]", {}), cast("list[Any]", []), cast(Any, None)
@@ -326,7 +230,68 @@ def sync_system_mirrors(c: Any) -> Any:
                 retire.append(row)
             else:
                 health_mirror = (row, flow)
+    return health, jobs, retire, health_mirror
 
+
+def _mirror_waiting(c: Any, database: list[Any], what: Any) -> bool:
+    """Whether `what` failed under MIRROR_RETRY_SECONDS ago in this process: it is not tried, nor warned, again."""
+    AU = _AU()
+    if not database:
+        found = c.execute("PRAGMA database_list").fetchone()
+        database.append(str(found[2]) if found else "")
+    at = AU._mirror_failed.get((database[0], what))
+    return at is not None and AU._monotonic() - at < AU.MIRROR_RETRY_SECONDS
+
+
+def system_mirrors_needed(c: Any) -> bool:
+    """Whether `sync_system_mirrors` would retire, update, or create any mirror right now (read-only)."""
+    from . import redesign_migration as M, system_routines as SR
+
+    health, jobs, retire, health_mirror = _mirror_plan(c)
+    database: list[Any] = []
+    if any(not _mirror_waiting(c, database, "retire:" + row["id"]) for row in retire):
+        return True
+    for key, (row, flow) in jobs.items():
+        job = cast(Any, SR).BY_KEY[key]
+        if (flow.get("name") != job.name[:120] or flow.get("description") != job.what[:500]) and not _mirror_waiting(
+            c, database, "update:" + row["id"]
+        ):
+            return True
+    if health_mirror:
+        row, flow = health_mirror
+        on = health.get("state") == "active"
+        if bool(flow.get("enabled")) != on and not _mirror_waiting(c, database, "update:" + row["id"]):
+            return True
+    missing = [
+        job
+        for job in cast(Any, SR).JOBS
+        if job.key not in jobs and not _mirror_waiting(c, database, "make:job:" + job.key)
+    ]
+    lost_health = bool(health and not health_mirror and not _mirror_waiting(c, database, "make:health"))
+    if not (missing or lost_health):
+        return False
+    return bool(cast(Any, M)._owner_person(cast(Any, M).system_who(c)))
+
+
+def sync_system_mirrors(c: Any) -> Any:
+    """Keep the read-only mirrors (redesign_migration `_mirror`) in step with what Tico runs, in the caller's write, on
+    every automations tick (its first pass runs at startup):
+    - a system job (system_routines.JOBS) with no mirror gets one, owned by the top of the org, and so does the Health
+      Monitor while its bot is there (restored after it was archived). Only once a person is there to own them;
+    - a mirror of a job no longer in JOBS, a second mirror of one job, and the Health Monitor's once its bot is gone
+      or archived are retired as a delete retires an automation (`remove`): off, soft-deleted, their unfinished runs
+      skipped; their runs stay as history;
+    - a job's mirror whose name or words are not the job's takes the job's; the Health Monitor's takes its bot's
+      on/off.
+    A job that cannot run on this install keeps its mirror: the reads hide it (automation_overview `hidden_jobs`).
+    One read of the mirrors; writes only for what differs, so a second pass changes nothing. Never raises: a mirror
+    that cannot be written is logged once and tried again after MIRROR_RETRY_SECONDS (per process). Returns {made,
+    retired, renamed} automation ids."""
+    AU = _AU()
+    from . import redesign_migration as M, system_routines as SR
+
+    done = {"made": cast("list[Any]", []), "retired": cast("list[Any]", []), "renamed": cast("list[Any]", [])}
+    health, jobs, retire, health_mirror = _mirror_plan(c)
     database: list[Any] = []
 
     def what_of(what: Any) -> Any:
@@ -336,9 +301,7 @@ def sync_system_mirrors(c: Any) -> Any:
         return database[0], what
 
     def waiting(what: Any):
-        """Whether `what` failed under MIRROR_RETRY_SECONDS ago in this process: it is not tried, nor warned, again."""
-        at = AU._mirror_failed.get(what_of(what))
-        return at is not None and AU._monotonic() - at < AU.MIRROR_RETRY_SECONDS
+        return _mirror_waiting(c, database, what)
 
     def step(what: Any, work: Any):
         """`work()` in a savepoint of its own: True when it was written."""
@@ -377,7 +340,7 @@ def sync_system_mirrors(c: Any) -> Any:
             update(row, flow, {**flow, "name": name, "description": words})
     if health_mirror:
         row, flow = health_mirror
-        on = cast(Any, health).get("state") == "active"
+        on = health.get("state") == "active"
         if bool(flow.get("enabled")) != on:
             controls = {**(flow.get("controls") or cast("dict[Any, Any]", {})), "on": on}
             update(row, flow, {**flow, "enabled": on, "controls": controls})

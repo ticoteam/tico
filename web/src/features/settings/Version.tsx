@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { configQuery, isNetworkError, readConfigOnce, type ReleaseOffer } from '@/data';
 import { Button } from '@/kit/Button';
@@ -18,9 +18,9 @@ interface PendingUpdate {
   stopped?: boolean;
 }
 
-export function Version({ update, owner, desktop }: { update: ReleaseOffer; owner: boolean; desktop?: boolean }) {
+export function Version({ update, owner, desktop }: { update: ReleaseOffer; owner: boolean | null; desktop?: boolean }) {
   const client = useQueryClient();
-  const canCheck = owner && !update.managed;
+  const canCheck = owner === true && !update.managed;
   const [starting, setStarting] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [pending, setPending] = useState<PendingUpdate | null>(null);
@@ -78,9 +78,14 @@ export function Version({ update, owner, desktop }: { update: ReleaseOffer; owne
     void client.invalidateQueries({ queryKey: configQuery.queryKey }, { cancelRefetch: false });
   }, [client]);
 
+  // An update that ends while this shows changes the config. One that had ended before it opened does not: the read
+  // above has it.
+  const opened = useRef(false);
   useEffect(() => {
-    if (terminal) void client.invalidateQueries({ queryKey: configQuery.queryKey });
-  }, [client, terminal]);
+    if (!isFetchedAfterMount) return;
+    if (terminal && opened.current) void client.invalidateQueries({ queryKey: configQuery.queryKey });
+    opened.current = true;
+  }, [client, isFetchedAfterMount, terminal]);
 
   useEffect(() => {
     if (!pending || pending.stopped || !canCheck) return;
@@ -196,7 +201,12 @@ export function Version({ update, owner, desktop }: { update: ReleaseOffer; owne
         {available && <span>v{latest} is out</span>}
         {scheduled && <span>Tico will update to v{scheduled} when idle.</span>}
         {update.managed && <span>Tico manages updates for this installation.</span>}
-        {available && !update.managed && !owner && <span>The owner can update Tico.</span>}
+        {/* Keep one row while the role loads. Only a confirmed owner can query status or act. */}
+        {!update.managed && !canCheck && (
+          <span className="set-version-actions fact-dim">
+            {owner === false && (available ? 'The owner can update Tico.' : 'Only the owner can check for updates.')}
+          </span>
+        )}
         {available && manual && <span>Update this installation manually. {status.command && <code>{status.command}</code>}</span>}
         {message && <span role="status">{message}</span>}
         {canCheck && (

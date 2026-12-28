@@ -2,6 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import argparse
 import os
 from urllib.parse import quote
 from clients import s3links
@@ -9,7 +10,7 @@ from clients.cli_spec import NULL, Arg, Command, Group
 
 from clients.commands._registry import tool
 from clients.commands._schemas import STATUSES, TASK_ID, _key, _s, _target
-from clients.commands._shared import ASKED, VERSION, _model_id, _seen
+from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, _model_id, _seen, changed_task
 
 # A task title as every create and file tool asks for it: guidance, not a check (the server requires only a title).
 TITLE = (
@@ -162,6 +163,7 @@ def same_people(readers, shared):
     },
     required=("title",),
     writes=True,
+    pack='core',
 )
 def task_create(api, args):
     body = {
@@ -241,6 +243,7 @@ def task_create(api, args):
     },
     required=("parent", "title"),
     writes=True,
+    pack='core',
 )
 def task_child_create(api, args):
     owner = args.get("owner") or ("me" if args.get("check_model") else None)
@@ -376,9 +379,10 @@ def order_lines(task):
     "you make. For several tasks, tico_task_show_many reads them in one call.",
     {"id": TASK_ID},
     required=("id",),
+    pack='core',
 )
-def task_show(api, args):
-    shown = api.get("tasks/" + args["id"])
+def task_show(api, args, **query):
+    shown = api.get("tasks/" + args["id"], **query)
     if not isinstance(shown, dict):
         return shown
     task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
@@ -406,16 +410,21 @@ def task_show_many(api, args):
     {
         "id": TASK_ID,
         "note": _s("What was done, in a few plain sentences"),
+        "dry_run": {"type": "boolean", "description": "Check the action without marking the task done"},
         "version": VERSION,
-        "on_behalf_of": ASKED,
+        "on_behalf_of": ASKED_ON_TASK,
     },
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_done(api, args):
     body = {"version": _seen(args), **_why(args, "note")}
+    if args.get("dry_run"):
+        body["dry_run"] = True
     links = s3links.apply(api, body, ("note",))
-    return s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/done", body, key=_key(args)), links)
+    result = changed_task(_asked(api, args).post(f"tasks/{args['id']}/done", body, key=_key(args)))
+    return s3links.annotate(result, links)
 
 
 def _from_stage(args, what):
@@ -448,16 +457,20 @@ FROM_STAGE = {"from_pipeline": _s("Its pipeline"), "from_stage": _s("A stage")}
         "to_pipeline": _s("Another pipeline's name or id"),
         **FROM_STAGE,
         "why": WHY,
+        "dry_run": {"type": "boolean", "description": "Check the action without changing the task"},
         "version": VERSION,
-        "on_behalf_of": ASKED,
+        "on_behalf_of": ASKED_ON_TASK,
     },
     writes=True,
+    pack='core',
 )
 def task_move(api, args):
     stage = _from_stage(args, "Moving")
     if not args.get("to") and not args.get("to_pipeline"):
         raise ValueError("Say where it goes: to, or to_pipeline")
     if stage:
+        if args.get("dry_run"):
+            raise ValueError("Check one task at a time in a dry run")
         body = {
             **stage,
             **({"to_pipeline": args["to_pipeline"]} if args.get("to_pipeline") else {}),
@@ -471,8 +484,11 @@ def task_move(api, args):
         "version": _seen(args),
         **_why(args),
     }
+    if args.get("dry_run"):
+        body["dry_run"] = True
     links = s3links.apply(api, body, ("why",))
-    return s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/move", body, key=_key(args)), links)
+    result = changed_task(_asked(api, args).post(f"tasks/{args['id']}/move", body, key=_key(args)))
+    return s3links.annotate(result, links)
 
 
 @tool(
@@ -482,13 +498,16 @@ def task_move(api, args):
     "cannot close another's task a person asked for: it asks that person instead (tico_task_ask). Agent Ops "
     "closes with the rights of the person who asked it; when no one's request lends them, it still closes the "
     "task its run is on with its own.",
-    {"id": TASK_ID, "why": WHY, "version": VERSION, "on_behalf_of": ASKED},
+    {"id": TASK_ID, "why": WHY, "dry_run": {"type": "boolean"}, "version": VERSION, "on_behalf_of": ASKED_ON_TASK},
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_close(api, args):
     body = {"to": "closed", "version": _seen(args), **_why(args)}
     path = f"tasks/{args['id']}/move"
+    if args.get("dry_run"):
+        body["dry_run"] = True
     links = s3links.apply(api, body, ("why",))
     if args.get("on_behalf_of"):
         return s3links.annotate(_asked(api, args).post(path, body, key=_key(args)), links)
@@ -518,7 +537,7 @@ def task_close(api, args):
             "type": "boolean",
             "description": "A person gives it all the same when a stage rule refused this owner (a bot is refused)",
         },
-        "on_behalf_of": ASKED,
+        "on_behalf_of": ASKED_ON_TASK,
     },
     required=("owner",),
     writes=True,
@@ -532,7 +551,7 @@ def task_reassign(api, args):
     body = {"owner": _target(api, args["owner"]), "version": version, **_why(args)}
     if args.get("set_anyway"):
         body["set_anyway"] = True
-    return _asked(api, args).post(f"tasks/{args['id']}/owner", body, key=_key(args))
+    return changed_task(_asked(api, args).post(f"tasks/{args['id']}/owner", body, key=_key(args)))
 
 
 @tool(
@@ -548,11 +567,13 @@ def task_reassign(api, args):
         **FROM_STAGE,
         "until": _s("An ISO-8601 date (the start of that day, Pacific) or date-time with a zone"),
         "why": WHY,
+        "dry_run": {"type": "boolean", "description": "Check the action without changing the task"},
         "version": VERSION,
         "wait_thread_id": _s("The root outside thread ID. The reply must be on that same root thread."),
         "wait_sender": _s("The expected sender's participant ID"),
         "wait_after_seq": {"type": "integer", "minimum": 1, "description": "The outbound message's global sequence"},
         "wait_provider_reply_id": _s("The saved outbound message's provider ID"),
+        "on_behalf_of": ASKED_ON_TASK,
     },
     writes=True,
 )
@@ -564,23 +585,27 @@ def task_snooze(api, args):
         if args.get(name) is not None
     }
     if stage:
+        if args.get("dry_run"):
+            raise ValueError("Check one task at a time in a dry run")
         if wait:
             raise ValueError("A customer wait is for one task")
         body = {**stage, **_why(args, "until"), **_why(args)}
         return api.post("tasks/snooze", body, key=_key(args))
     body = {"version": _seen(args), **_why(args, "until"), **_why(args), **wait}
-    return api.post(f"tasks/{args['id']}/snooze", body, key=_key(args))
+    if args.get("dry_run"):
+        body["dry_run"] = True
+    return changed_task(_asked(api, args).post(f"tasks/{args['id']}/snooze", body, key=_key(args)))
 
 
 @tool(
     "tico_task_unsnooze",
     "A person brings a snoozed task back now; its owner is woken once.",
-    {"id": TASK_ID, "why": _s("Why, in a sentence; optional")},
+    {"id": TASK_ID, "why": _s("Why, in a sentence; optional"), "on_behalf_of": ASKED_ON_TASK},
     required=("id",),
     writes=True,
 )
 def task_unsnooze(api, args):
-    return api.post(f"tasks/{args['id']}/unsnooze", _why(args), key=_key(args))
+    return changed_task(_asked(api, args).post(f"tasks/{args['id']}/unsnooze", _why(args), key=_key(args)))
 
 
 def _own_ask(api, task_id, requirement=None):
@@ -610,7 +635,7 @@ QUESTION_INSTEAD = (
 
 @tool(
     "tico_task_ask",
-    "Ask a person on this task for an OK: `kind` ok with `show`, what they approve or send back, or bound to what you "
+    "Ask a person on this task for an OK: `kind` ok with an optional `show` reference, or bound to what you "
     "will do with `subject` and `content`. A question is not an ask: comment on the task and @mention them "
     "(tico_task_comment). `withdraw` takes an OK back.",
     {
@@ -620,13 +645,13 @@ QUESTION_INSTEAD = (
         "kind": {
             "type": "string",
             "enum": ["ok"],
-            "description": "ok: approve or send back what `show` names",
+            "description": "ok: approve or send back the ask",
         },
         "show": {
             "type": "array",
             "items": _s("page:<id>, file:<id>@<version> or a link"),
             "maxItems": 10,
-            "description": "What an OK approves, shown with it",
+            "description": "Optional references shown with the OK",
         },
         "subject": _s(
             "An OK bound to what you will do, <kind>:<id>, covering exactly `content`; "
@@ -640,6 +665,7 @@ QUESTION_INSTEAD = (
     },
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_ask(api, args):
     if args.get("withdraw"):
@@ -674,7 +700,7 @@ def task_ask(api, args):
         "requirement": _s("The OK's requirement id, as tico_task_ask returned it"),
         "subject": _s("The same subject the OK was asked for"),
         "content": {"description": "Exactly the content the OK was asked for"},
-        "note": _s("What was done, in a sentence", maxLength=300),
+        "note": _s("What was done, in a sentence"),
     },
     required=("requirement", "subject", "content"),
     writes=True,
@@ -700,11 +726,12 @@ def ok_use(api, args):
     },
     required=("id", "requirement", "value"),
     writes=True,
+    pack='core',
 )
 def task_answer(api, args):
     body = {"value": args["value"], "version": _seen(args), **_why(args, "note")}
     path = f"tasks/{args['id']}/asks/{quote(args['requirement'], safe='')}/answer"
-    return _asked(api, args).post(path, body, key=_key(args))
+    return changed_task(_asked(api, args).post(path, body, key=_key(args)))
 
 
 @tool(
@@ -779,7 +806,7 @@ def _first_stage_picks(api, pipeline):
     "Tasks you may see, filtered; each has its full `id`, an 8-character `short_id` that every "
     "task tool accepts, its `version` (send it with a change), its `stage_id` and its `turn` "
     "(whose turn it is, and why). Your own come back in queue order: the first is what to do "
-    "next. `all` also returns every bot you may see (`{tasks, bots}`).",
+    "next. `files` is how many files it has. `all` also returns every bot you may see (`{tasks, bots}`).",
     {
         "owner": _s("Owner: a bot slug, a human id, or `me`"),
         "requester": _s("Requester: a bot slug, a human id, or `me`"),
@@ -838,6 +865,7 @@ def _first_stage_picks(api, pipeline):
             "description": "Refuse an owner or requester that names nobody, instead of listing without that filter",
         },
     },
+    pack='core',
 )
 def task_list(api, args):
     more = {
@@ -881,13 +909,14 @@ def task_list(api, args):
         **more,
     )
     rows = page["tasks"]
+    bot_fields = "id,slug,display_name,state,team,stage,access"
     if paged:  # a page: its next_offset reads on (null on the last page)
         return {
             "tasks": rows,
             "next_offset": page.get("next_offset"),
-            **({"bots": api.get("bots")} if args.get("all") else {}),
+            **({"bots": api.get("bots", fields=bot_fields)} if args.get("all") else {}),
         }
-    return {"tasks": rows, "bots": api.get("bots")} if args.get("all") else rows
+    return {"tasks": rows, "bots": api.get("bots", fields=bot_fields)} if args.get("all") else rows
 
 
 @tool(
@@ -901,7 +930,8 @@ def task_list(api, args):
         "labels": {"type": "array", "items": {"type": "string"}, "description": "Replace the labels"},
         "private": {
             "type": "boolean",
-            "description": "Tighten visibility; only the direct human requester can publish",
+            "description": "True restricts visibility. False shares with the company when the human requester acts "
+            "directly, or when an Owner or Admin who can read a bot-requested task acts directly.",
         },
         "goal_id": _s("The goal this task serves; an empty string takes it off"),
         "entity": _s("The Contacts entity it is for: its id, email or domain; an empty string takes it off"),
@@ -912,6 +942,7 @@ def task_list(api, args):
     },
     required=("id",),
     writes=True,
+    pack='core',
 )
 def task_update(api, args):
     body = {"version": _seen(args)}
@@ -921,7 +952,7 @@ def task_update(api, args):
     if args.get("human") is not None:
         body["human"] = _target(api, args["human"]) if args["human"] else ""
     links = s3links.apply(api, body, ("note",))
-    return s3links.annotate(_asked(api, args).post("tasks/" + args["id"], body, key=_key(args)), links)
+    return s3links.annotate(changed_task(_asked(api, args).post("tasks/" + args["id"], body, key=_key(args))), links)
 
 
 RELATION_KINDS = ("related", "duplicate_of", "follow_up", "depends_on")
@@ -1054,7 +1085,7 @@ def task_relate(api, args):
                 "--until released goes with depends_on: tico task relate <id> depends_on <task> --until released"
             )
         body["until"] = args["until"]
-    return api.post(f"tasks/{args['id']}/relations", body, key=_key(args))
+    return changed_task(api.post(f"tasks/{args['id']}/relations", body, key=_key(args)), "relations")
 
 
 @tool(
@@ -1237,15 +1268,16 @@ FROM_ARG = Arg(
 )
 
 
-def _show(client, fields, **_local):
+def _show(client, fields, **local):
     """`tico task show ID ...`: one task, or several in one read (tico_task_show_many). `--json` is local: it shapes
-    what prints (remotecli), so it is taken here and never sent."""
+    what prints (remotecli), so it is taken here and never sent. The printed lines say nothing of the task's comments
+    or runs, so without --json they are not read (view=detail)."""
     from clients import hubtools
 
     ids = fields["id"] if isinstance(fields["id"], list) else [fields["id"]]
     if len(ids) > 1:
         return hubtools.BY_NAME["tico_task_show_many"]["fn"](client, {"ids": ids})
-    return hubtools.task_show(client, {"id": ids[0]})
+    return hubtools.task_show(client, {"id": ids[0]}, **({} if local.get("json") else {"view": "detail"}))
 
 
 def _label(client, fields):
@@ -1277,7 +1309,7 @@ def _link(client, fields):
 # out with `omit`. `-m` and `--why` (or `--note`) are one flag spelled twice. A write that answers `{"task": ...}` alone
 # prints the task (`_via`). The hand parser keeps the leaves clients/hubcli.py names: their arguments are not the tool's.
 TASK = (
-    Group("task", aliases=("tasks",)),
+    Group("task", "tasks: create, read, answer, move and finish them", aliases=("tasks",)),
     Command("task tree", "show nested subtasks", example="tico task tree T1"),
     Command(
         "task caps",
@@ -1333,6 +1365,14 @@ TASK = (
         run=lambda client, f: _call(client, "tico_task_comment_delete", {"id": f["id"], "comment_id": f["comment_id"]}),
     ),
     Command(
+        "task comment-withdraw",
+        "withdraw the @s of a comment you wrote, once answered elsewhere; it stays, waiting on no one",
+        example="tico task comment-withdraw T1 C1",
+        run=lambda client, f: _call(
+            client, "tico_task_comment_withdraw", {"id": f["id"], "comment_id": f["comment_id"]}
+        ),
+    ),
+    Command(
         "task delete",
         "delete a task made by mistake: its requester or a mover, never a bot",
         example="tico task delete T1",
@@ -1368,14 +1408,14 @@ TASK = (
     ),
     Command(
         "task follow",
-        "follow a task, or set your level",
+        "notify me when a task is done",
         args=(Arg("who", "--who"),),
         omit=("unfollow",),
-        example="tico task follow T1 --level digest",
+        example="tico task follow T1",
     ),
     Command(
         "task unfollow",
-        "stop following a task",
+        "turn off done notifications for a task",
         tool="tico_task_follow",
         fixed=(("unfollow", True),),
         omit=("level",),
@@ -1401,6 +1441,8 @@ TASK = (
         args=(
             Arg("id", nargs="+"),
             Arg("json", "--json", action="store_true", local=True, help="print the whole task as JSON, not text"),
+            # Agents add the --version every change takes. A read has no use for it: taken, hidden, never sent.
+            Arg("version", "--version", local=True, help=argparse.SUPPRESS),
         ),
         tool_for=lambda f: (
             "tico_task_show_many" if isinstance(f.get("id"), list) and len(f["id"]) > 1 else "tico_task_show"
@@ -1437,7 +1479,13 @@ TASK = (
     Command(
         "task snooze",
         "snooze a task until a time, with why; --from \"Pipeline/Stage\" snoozes every open task there",
-        args=(Arg("id", positional=True, nargs="?"), FROM_ARG, Arg("why", "-m"), Arg("why", "--why")),
+        args=(
+            Arg("id", positional=True, nargs="?"),
+            FROM_ARG,
+            Arg("why", "-m"),
+            Arg("why", "--why"),
+            Arg("dry_run", default=None),
+        ),
         omit=("from_pipeline", "from_stage"),
         example="tico task snooze T1 --until 2026-12-01 -m 'waiting on the vendor'",
         run=_from_stage_via("tico_task_snooze", None),
@@ -1470,7 +1518,7 @@ TASK = (
     Command(
         "task done",
         "the work of this stage is finished; never pushes past what is missing",
-        args=(Arg("note", "-m"), Arg("note", "--note")),
+        args=(Arg("note", "-m"), Arg("note", "--note"), Arg("dry_run", default=None)),
         example="tico task done T1 -m 'Shipped the fix'",
         run=_via("tico_task_done"),
     ),
@@ -1491,6 +1539,7 @@ TASK = (
             FROM_ARG,
             Arg("why", "-m"),
             Arg("why", "--why"),
+            Arg("dry_run", default=None),
         ),
         omit=("to_pipeline", "from_pipeline", "from_stage"),
         example="tico task move T1 review -m 'Ready for review'",
@@ -1499,7 +1548,7 @@ TASK = (
     Command(
         "task close",
         "close a task with why; its open sub-tasks close with it",
-        args=(Arg("why", "-m"), Arg("why", "--why")),
+        args=(Arg("why", "-m"), Arg("why", "--why"), Arg("dry_run", default=None)),
         example="tico task close T1 -m 'Duplicate of T2'",
         run=_via("tico_task_close"),
     ),

@@ -3,9 +3,21 @@
   "files": {
     "backend/gateway_tiers.py": [
       {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 11,
+        "endColumn": 17,
+        "lineCount": 1
+      },
+      {
         "rule": "possibly-missing-submodule",
         "startColumn": 11,
         "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 24,
+        "endColumn": 30,
         "lineCount": 1
       },
       {

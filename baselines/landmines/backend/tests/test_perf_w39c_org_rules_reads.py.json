@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w39c_org_rules_reads.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

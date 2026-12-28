@@ -124,6 +124,17 @@ class FakeSlack:
         self.calls.append(("conversations.list",))
         return list(CHANNELS.values())
 
+    def conversations_members(self, channel):
+        self.calls.append(("conversations.members", channel))
+        return ["U1", "U2", BOT_USER]
+
+    def history_page(self, channel, oldest="", cursor="", limit=200):
+        self.calls.append(("conversations.history", channel, oldest))
+        return [], ""
+
+    def post_thread_message(self, channel, thread_ts, text, delivery_id):
+        return self.post_message(channel, thread_ts, text)
+
     def replies(self, channel, thread_ts, oldest="", limit=200):
         self.calls.append(("conversations.replies", channel, thread_ts, oldest))
         return sorted(
@@ -352,8 +363,8 @@ def readers(tmp_path):
     gw = G.Gateway(store, slack, judge_engine=engine, clock=clock)
     gw.verify_app()
     gw.engine = engine
-    gw.tick()  # the first pass checks the read-only links: both go active
-    assert [r["state"] for r in rows(store, "SELECT state FROM slack_thread_links")] == ["active", "active"]
+    gw.tick()  # the first pass checks the connected channels' links: all three go active
+    assert [r["state"] for r in rows(store, "SELECT state FROM slack_thread_links")] == ["active", "active", "active"]
     return gw
 
 

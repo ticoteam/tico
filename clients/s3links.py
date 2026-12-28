@@ -5,7 +5,6 @@ docs/files.md) and hands the mapping to signed-in clients in `GET /api/v2/config
 and MCP tools rewrite a bot's text with it before sending, so a person gets a link rather than a URI nothing opens. Pure stdlib: the server, the runner and the CLI all import it.
 """
 
-import logging
 import re
 from urllib.parse import quote, unquote
 
@@ -21,7 +20,11 @@ TRAILING = ".,;:!?*_~"
 CODE = re.compile(r"(^|\n)(```|~~~)[^\n]*\n.*?(\n\2[^\n]*(?=\n|$)|$)|(`+)(?!`).+?(?<!`)\4(?!`)", re.S)
 HINT = "`tico file import s3://...` makes it a Tico file that shows inline"
 
-log = logging.getLogger("tico.config")
+
+def _log():  # logging loads with the first warning, not with every command line that only parses
+    import logging
+
+    return logging.getLogger("tico.config")
 
 
 def trim(uri):
@@ -49,7 +52,7 @@ def parse(value, private_bucket=""):
         url = urlparts.split(base)
         # The log names the bucket, never the base: a mistyped base may carry credentials.
         if not BUCKET.fullmatch(bucket) or ".." in bucket:
-            log.warning("TICO_S3_VIEW_URLS: ignored the entry for %r: not a plain bucket name", bucket[:70])
+            _log().warning("TICO_S3_VIEW_URLS: ignored the entry for %r: not a plain bucket name", bucket[:70])
         elif (
             url is None
             or url.scheme != "https"
@@ -60,13 +63,15 @@ def parse(value, private_bucket=""):
             or url.fragment
             or any(c.isspace() for c in base)
         ):
-            log.warning("TICO_S3_VIEW_URLS: ignored the entry for %s: the base must be https://host[/prefix]", bucket)
+            _log().warning(
+                "TICO_S3_VIEW_URLS: ignored the entry for %s: the base must be https://host[/prefix]", bucket
+            )
         elif private_bucket and bucket == private_bucket.lower():
-            log.warning(
+            _log().warning(
                 "TICO_S3_VIEW_URLS: ignored the entry for %s: it is TICO_BLOB_BUCKET, Tico's private file store", bucket
             )
         elif bucket in out:
-            log.warning("TICO_S3_VIEW_URLS: ignored the second entry for %s", bucket)
+            _log().warning("TICO_S3_VIEW_URLS: ignored the second entry for %s", bucket)
         else:
             out[bucket] = base
     return out

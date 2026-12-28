@@ -22,7 +22,7 @@ def test_create_edit_conflict_history_and_restore(api):
     assert found()["excerpt"] == "Refund within 14 days."  # each write stores the new parse search reads
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE docs SET search_parse=NULL")  # as a database from before the stored parse
-    api.app.state.store.initialize(seed_market=False)  # the start parses each live doc
+    api.app.state.store.initialize()  # the start parses each live doc
     assert found()["excerpt"] == "Refund within 14 days."
     stale = edit(api, doc, who=BEN, body="mine", expected=409)  # ben still holds version 1
     assert stale["error"]["code"] == "version_conflict" and stale["error"]["version"] == 2

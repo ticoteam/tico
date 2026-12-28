@@ -7,8 +7,8 @@ from the call view (`ring`) and `GET /api/v2/calls/ringing`; anything that rings
 push, registers a hook here.
 
 A hook is `hook(app, call_id, actors, payload)`, called once a call has started, outside any transaction: `actors` are
-the rung people, and `payload` is {"title": the caller's name, "body": "# <thread title>", "url": the thread's path with
-`?call=<id>`, "tag": "call-<id>"}. A hook that fails is reported and the others still run.
+the rung people, and `payload` is {"title": the caller's name, "body": "# <thread title>", "url": "/call/<id>",
+"tag": "call-<id>"}. A hook that fails is reported and the others still run.
 """
 
 import logging

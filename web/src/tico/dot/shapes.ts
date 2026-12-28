@@ -1,8 +1,5 @@
-/* The Dot's shapes (tico/dot-states.js L34-45), unchanged: the three blob radii, the Flow mark's outline written as
-   13 points, the same circle written the same way so one can become the other, and the stand-in voice. */
+/* The call voice draws the same soft corners as the resting Dot. */
 import { clamp, f } from '@/motion';
-
-type P = [number, number];
 
 /** --r-blob, --r-blob-2, --r-blob-3 as eight numbers each (percent). */
 export const BLOB = [
@@ -10,38 +7,6 @@ export const BLOB = [
   [56, 44, 42, 58, 52, 58, 42, 48],
   [47, 53, 60, 40, 44, 40, 60, 56],
 ] as const;
-
-/** The Flow mark's own outline: one start and four curves (parts-kit.js playDot). */
-const FLOW_PTS: P[] = [[16, 5.5], [8, 4], [4.5, 12], [5, 24], [4.5, 36], [8, 44], [16, 42.5], [27, 40], [45, 32], [45, 24], [45, 16], [27, 8], [16, 5.5]];
-const flowAt = (dx: number): P[] => FLOW_PTS.map((q) => [q[0] * 0.7 + dx, q[1] * 0.7 + 7.2]);
-const F_BACK = flowAt(-0.5);
-const F_FRONT = flowAt(10.5);
-
-/** A circle, centre 24,24, radius 19.2, as four arcs from -120deg, so its 13 points line up with the mark's. */
-const ROUND: P[] = (() => {
-  const r = 19.2;
-  const c = 24;
-  const A = [-120, -180, -240, -360, -480].map((a) => (a * Math.PI) / 180);
-  const at = (a: number): P => [c + r * Math.cos(a), c + r * Math.sin(a)];
-  const out: P[] = [at(A[0]!)];
-  for (let i = 0; i < 4; i++) {
-    const a0 = A[i]!;
-    const a1 = A[i + 1]!;
-    const k = (4 / 3) * Math.tan((a1 - a0) / 4) * r;
-    const p0 = at(a0);
-    const p1 = at(a1);
-    out.push([p0[0] - k * Math.sin(a0), p0[1] + k * Math.cos(a0)], [p1[0] + k * Math.sin(a1), p1[1] - k * Math.cos(a1)], p1);
-  }
-  return out;
-})();
-
-const shapeD = (to: P[], e: number): string => {
-  const v = ROUND.map((a, i) => `${f(a[0] + (to[i]![0] - a[0]) * e)} ${f(a[1] + (to[i]![1] - a[1]) * e)}`);
-  return `M${v[0]}C${v.slice(1, 4).join(' ')} ${v.slice(4, 7).join(' ')} ${v.slice(7, 10).join(' ')} ${v.slice(10, 13).join(' ')}Z`;
-};
-
-/** The back and front paths at `e` (0 round, 1 the Flow mark). */
-export const flowPaths = (e: number): [string, string] => [shapeD(F_BACK, e), shapeD(F_FRONT, e)];
 
 /** The eight radius parts while a voice has the floor (DS.js L141-142): mostly the size, a little the shape. */
 export function voiceRadius(s: number, m: number): string {

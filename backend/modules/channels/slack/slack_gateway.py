@@ -42,7 +42,7 @@ so there is no public receiver and no signing secret. What it does, in order, fo
    applied to the stored row: message automations hear it, and bots read it through their Slack
    routes. A reply in a thread a bot already has a conversation in goes through step 3 at once.
    A channel linked to a thread goes to the bridge (`backend/modules/channels/slack/slack_threads.py`); a read-only link
-   (the channels bots read, Settings > Tools > Slack) is stored and routed as well.
+   (the channels bots read, Library > Apps > Slack) is stored and routed as well.
 
 It never runs a bot turn and never loads an employee's secrets; the tokens it holds are the one
 Slack app's, read by `backend.config.slack_credentials`. Kill switch: `TICO_SLACK_GATEWAY_ENABLED`.
@@ -128,6 +128,18 @@ USER_RE = MENTION_RE
 CHAN_RE = re.compile(r"<#([A-Z0-9]+)(?:\|([^>]*))?>")
 LINK_RE = re.compile(r"<((?:https?|mailto):[^|>]+)(?:\|([^>]*))?>")
 BANG_RE = re.compile(r"<!(here|channel|everyone)(?:\|[^>]*)?>")
+# A user group's mention. Slack sends its handle only sometimes, and never says it to an app without `usergroups:read`.
+GROUP_RE = re.compile(r"<!subteam\^[A-Z0-9]+(?:\|@?([^>]*))?>")
+DATE_RE = re.compile(r"<!date\^[^|>]*\|([^>]*)>")  # a date carries the text to show in its place
+# What `slack_text` rewrites, in text already escaped for Slack.
+CODE_RE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)
+OUT_USER_RE = re.compile(r"&lt;@([A-Z0-9]+)(?:\|([^\n]*?))?&gt;")
+OUT_LINK_RE = re.compile(r"&lt;((?:#[A-Z0-9]+|(?:https?://|mailto:)[^\s|]+?)(?:\|[^\n]*?)?)&gt;")
+MD_LINK_RE = re.compile(r"!?\[([^\]\n]+)\]\(((?:https?://|mailto:|/)[^\s()|]+)\)")
+MD_HEADING_RE = re.compile(r"^#{1,6} +(.+?)[ #]*$", re.M)
+MD_BOLD_RE = re.compile(r"\*{2,3}([^\s*](?:[^\n]*?[^\s*])?)\*{2,3}")
+MD_STRIKE_RE = re.compile(r"~~([^\s~](?:[^~\n]*[^\s~])?)~~")
+MD_ITEM_RE = re.compile(r"^([ \t]*)[-*] +", re.M)
 
 
 # ----------------------------------------------------------------------------- the Slack side
@@ -425,6 +437,8 @@ def humanize(text, names=None):
     s = CHAN_RE.sub(lambda m: "#" + (m.group(2) or m.group(1)), s)
     s = LINK_RE.sub(lambda m: f"{m.group(2)} ({m.group(1)})" if m.group(2) else m.group(1), s)
     s = BANG_RE.sub(lambda m: "@" + m.group(1), s)
+    s = GROUP_RE.sub(lambda m: "@" + (m.group(1) or "group"), s)
+    s = DATE_RE.sub(lambda m: m.group(1), s)
     return s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").strip()
 
 
@@ -441,6 +455,50 @@ def slack_escape(text):
     """Text as Slack's parser must see it: `&`, `<` and `>` escaped, so a bot's `<!channel>` is
     shown as text rather than paging the channel and "x < y" survives."""
     return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_text(text, names=None, base=""):
+    """What a teammate or an agent wrote (Markdown, or Slack's own markup) as Slack shows it: bold, headings, links,
+    lists and struck words are Slack's, a person an agent names as `<@U1|Ana>` reads as "@Ana" and pages nobody, and
+    everything else is escaped (`slack_escape`). Code is left as written. `names` maps Slack user ids to people;
+    `base` is this server's address, for a link to one of its own pages."""
+
+    def person(m):
+        return "@" + (m.group(2) or slack_escape((names or {}).get(m.group(1))) or m.group(1)).lstrip("@")
+
+    def link(m):
+        label, url = m.groups()
+        if url.startswith("/"):
+            url = base and base.rstrip("/") + url
+        return f"<{url}|{label}>" if url else label
+
+    out = []
+    for i, part in enumerate(CODE_RE.split(str(text or ""))):
+        part = slack_escape(part)
+        if i % 2:  # code; Slack would show a fence's language as its first line
+            out.append(re.sub(r"\A```[\w+.-]+\n", "```\n", part))
+            continue
+        part = OUT_USER_RE.sub(person, part)
+        part = OUT_LINK_RE.sub(r"<\1>", part)
+        part = MD_LINK_RE.sub(link, part)
+        part = MD_HEADING_RE.sub(lambda m: "*" + m.group(1).replace("*", "") + "*", part)
+        part = MD_BOLD_RE.sub(r"*\1*", part)
+        part = MD_STRIKE_RE.sub(r"~\1~", part)
+        out.append(MD_ITEM_RE.sub(r"\1• ", part))
+    return "".join(out)
+
+
+def slack_names(c, text):
+    """The people a text names by Slack user id, for `slack_text`; no read for one that names nobody."""
+    if "<@" not in str(text or ""):
+        return {}
+    return {str(r[0]): str(r[1]) for r in c.execute("SELECT slack_id,name FROM humans WHERE slack_id<>'' AND name<>''")}
+
+
+def clip(text):
+    """A message that also lives in Tico, cut to what one Slack message carries."""
+    text = str(text or "").strip()
+    return text if len(text) <= POST_CHARS else text[:POST_CHARS].rstrip() + " …"
 
 
 def admitted(acl, email):
@@ -643,8 +701,8 @@ class Gateway:
     # ------------------------------------------------------------------ start-up
     @property
     def judge(self):
-        """Jev (backend/judge.py `primary_engine`): the Tico AI Gateway, then an own TypeSafe key, and no other model;
-        None with neither. One short try each per pass: the gateway's own retry (RETRY_SECONDS, up to
+        """The decision model (backend/judge.py `primary_engine`): Jev on the Tico AI Gateway, then on an own TypeSafe
+        key; with neither, the team's own model, else None. One short try each per pass: the gateway's own retry (RETRY_SECONDS, up to
         ROUTE_GIVE_UP_SECONDS) is the only retry, so an outage costs one HTTP attempt a minute per provider, not three,
         and never blocks the loop long."""
         from backend.judge import live, ordered, primary_engine
@@ -694,7 +752,7 @@ class Gateway:
             )
         if self.judge is None:
             LOG.warning(
-                "No decision model (TypeSafe key or a provider API key): every message routes to %s until one is configured",
+                "No decision model (Tico AI Gateway, a TypeSafe key or TICO_DECIDE_PROVIDER): every message routes to %s until one is configured",
                 self.settings.assistant_bot,
             )
         return {"team_id": team, "app_id": app, "bot_user_id": self.bot_user_id, "missing_scopes": missing}
@@ -1128,17 +1186,24 @@ class Gateway:
         the team's monthly spend cap (backend/judge.py `metered`), which writes down its cost as it returns and
         refuses `spend_cap` before a call that would not fit under the cap, so a big fleet stops there too."""
         questions = self.questions(fleet)
-        from backend.judge import metered, step_models
+        from backend.judge import free_steps, metered, step_models
 
         judge = self.judge
-        asks_as = step_models(getattr(judge, "steps", None) or [judge])
+        steps = getattr(judge, "steps", None) or [judge]
+        asks_as, free = step_models(steps), free_steps(steps)
         answers, self.last_model, self.last_usage, self.last_cost, self.last_provider = {}, "", [], 0.0, ""
         self.last_calls = 0
         for batch in J.split(state, questions):
             self.last_calls += 1
             try:
                 result = metered(
-                    self.store, asks_as, state, batch, JUDGE_LABEL, lambda batch=batch: judge(state, batch, JUDGE_LABEL)
+                    self.store,
+                    asks_as,
+                    state,
+                    batch,
+                    JUDGE_LABEL,
+                    lambda batch=batch: judge(state, batch, JUDGE_LABEL),
+                    free=free,
                 )
             except J.JudgeError as exc:  # unusable answers before the failure were paid for too
                 self.last_cost += getattr(exc, "cost_usd", 0.0)
@@ -1437,13 +1502,14 @@ class Gateway:
                 decision["dropped"].append({"bot": bot, "confidence": one.get("confidence"), "reason": reason[:300]})
                 decision["recipients"] = [r for r in decision["recipients"] if r["bot"] != bot]
                 continue
+            assert out is not None
             delivered.append(
                 {
                     "bot": bot,
                     "conversation_id": out["conversation_id"],
                     "message_id": out["message"]["id"],
                     "opened": out["opened"],
-                    **({"held": held} if (held := H.held_note(c, "bot:" + bot)) else {}),
+                    **({"held": held} if (held := H.held_note(c, "bot:" + bot, out["message"])) else {}),
                 }
             )
         if not delivered and not decision["fallback"] and decision["dropped"]:
@@ -1901,8 +1967,8 @@ class Gateway:
         text = str(post["text"] or "").strip()
         # A mirrored reply is cut here, with its link to Tico. A bot's own post never is: the route refuses one longer
         # than POST_CHARS (backend/modules/channels/slack/slack_bots.py), and an org rule warning added after that check is kept whole.
-        if len(text) > POST_CHARS and "slack_post" not in (message.get("refs") or {}):
-            text = text[:POST_CHARS].rstrip() + " …"
+        if "slack_post" not in (message.get("refs") or {}):
+            text = clip(text)
         # A reply about a task names it and links to it, so the DM makes sense on its own.
         task = H.task(c, about) if about else None
         if task:
@@ -1914,7 +1980,10 @@ class Gateway:
         else:
             footer = f"(sent from {name})"
         return {
-            "text": slack_escape(text) + ("\n" + seen if seen else "") + "\n\n" + footer,
+            "text": slack_text(text, slack_names(c, text), self.settings.public_url)
+            + ("\n" + seen if seen else "")
+            + "\n\n"
+            + footer,
             "username": name,
             "icon_emoji": str(config.get("slack_icon") or "") or None,
             "icon_url": str(config.get("slack_icon_url") or "") or None,
@@ -2247,6 +2316,26 @@ class Gateway:
                 self.wait(bell)
 
 
+def beat(gateway, state, store, team, clock=time.monotonic):
+    """The gateway's heartbeat: writes its Health line on a change of state, and rewrites "connected" every
+    BEAT_SECONDS while it stays up, so Health can tell a stopped service from a quiet one (health._slack). Ends the
+    connection when the saved tokens change."""
+    up = gateway.slack.connected() if hasattr(gateway.slack, "connected") else True
+    now = clock()
+    changed = up != state["connected"]
+    if changed or (up and now - state.get("reported", now) >= slack_app.BEAT_SECONDS):
+        state["connected"], state["reported"] = up, now
+        if up:
+            slack_app.report(store, "connected", team=team)
+            if changed:
+                gateway.bridge.catch_up_soon()  # what the socket missed while it was down
+        else:
+            slack_app.report(store, "disconnected", "The Slack websocket dropped; reconnecting")
+    if state["stamp"] is not None and slack_app.stamp(store) != state["stamp"]:
+        LOG.info("Slack tokens changed; reconnecting")
+        gateway.stop.set()
+
+
 class _Fallback(Exception):
     """Every recipient of a message was dropped: the write is rolled back, and the assistant (or Agent Ops) is checked and asked."""
 
@@ -2381,14 +2470,14 @@ def main(argv=None, make_slack=None):
             _when_free(stopping, "Slack start-up", store.initialize)
             stored = _when_free(
                 stopping, "Slack token load", slack_app.load, store
-            )  # sealed in the vault by Tools > Slack (backend/modules/channels/slack/slack_app.py)
+            )  # sealed in the vault by Library > Apps > Slack (backend/modules/channels/slack/slack_app.py)
             if stored:
                 credentials = stored
         if not credentials["bot_token"] or not credentials["app_token"]:
             if not wait:
-                LOG.error("No Slack tokens: paste them in Tools > Slack or set TICO_SLACK_SECRET_ARN")
+                LOG.error("No Slack tokens: paste them in Library > Apps > Slack or set TICO_SLACK_SECRET_ARN")
                 return 1
-            LOG.info("No Slack tokens yet; paste them in Tools > Slack")
+            LOG.info("No Slack tokens yet; paste them in Library > Apps > Slack")
             if _sleep(stopping, 15):
                 continue
             return 0
@@ -2448,20 +2537,9 @@ def main(argv=None, make_slack=None):
             "stamp": _when_free(stopping, "Slack token stamp", slack_app.stamp, store) if stored else None,
         }
 
-        def heartbeat(gateway=gateway, state=state, store=store, verified=verified):  # this connection's own
-            up = gateway.slack.connected() if hasattr(gateway.slack, "connected") else True
-            if up != state["connected"]:
-                state["connected"] = up
-                if up:
-                    slack_app.report(store, "connected", team=verified["team_id"])
-                    gateway.bridge.catch_up_soon()  # what the socket missed while it was down
-                else:
-                    slack_app.report(store, "disconnected", "The Slack websocket dropped; reconnecting")
-            if state["stamp"] is not None and slack_app.stamp(store) != state["stamp"]:
-                LOG.info("Slack tokens changed; reconnecting")
-                gateway.stop.set()
-
-        gateway.heartbeat = heartbeat
+        gateway.heartbeat = lambda gateway=gateway, state=state, store=store, team=verified["team_id"]: beat(
+            gateway, state, store, team
+        )  # this connection's own
         background.start("slack-stopper", lambda gateway=gateway: (stopping.wait(), gateway.request_stop()))
         try:
             gateway.run()

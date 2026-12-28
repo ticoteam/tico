@@ -22,17 +22,17 @@ holds which level and whether it is an MCP server. Mailboxes, Tico's numbers and
 A check is one authenticated GET to the tool's `check_path` (its known service's when it has none:
 tool_services.check_path_for) with each stored key: 2xx is Working, 403 Works (limited) (the vendor knows the key, the
 path needs a scope it lacks), a 401 whose reply says the key lacks a permission for the path (`_missing_scope`) Works
-(limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed.
-An id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that
-would not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) outrank its
-check: a 2xx makes it Working whatever the check said, and only REJECTED_AFTER 401s in a row, none 2xx since and none
-whose reply says a permission is missing (`said_missing_scope`, stored as `MISSING_SCOPE` on the call), make it
-Key rejected. The scheduler checks every API tool with a check path every CHECK_EVERY on a background thread, its keys
-on the proxy or on computers alike (the server holds every value); "Check now" runs one at once. A check sends
-the key only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing
-about a key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
-remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than hold
-a pasted key.
+(limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed. An
+id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that would
+not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it Working
+even when a check failed, until a check that used to pass keeps failing after the last of them. REJECTED_AFTER
+consecutive plain 401s on a key trigger a live check when available. The streak counts as Key rejected when the check
+confirms it or the key has no check. The scheduler checks every API tool with a check path every CHECK_EVERY on a
+background thread, its keys on the proxy or on computers alike; "Check now" runs one at once. A check sends the key
+only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing about a
+key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
+remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than
+hold a pasted key.
 
 A key's end date (`expires_on`) is typed by a person, or read from the vendor on its check (`vendor_end_date`: GitHub
 and Cloudflare say it on every check that works), and then marked `expires_source` 'vendor': the vendor's date replaces
@@ -56,7 +56,7 @@ can see the tool, changes it (`set_audience`, event `tool.audience_changed`); a 
 list. The proxy follows grants alone, so it keeps working for whoever can use the tool.
 
 A Finance connection (`fin_connections.credential_ref`, backend/modules/finance/finance) that reads one of a tool's keys shows under
-Who can use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
+Who may use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
 it reads a key, deleting that key or its tool (or the vault's credential) is a 409 `key_in_use`; replacing its value
 is fine.
 
@@ -85,8 +85,9 @@ from . import tool_settings
 from . import access_requests
 from . import tool_templates
 from . import default_read
-from . import reconnect_tasks
+from . import reconnect_tasks, setup_tools
 from . import issue_sync
+from . import read_cache
 from . import tool_access as TA
 from .credentials import (
     CredentialWrite,
@@ -97,8 +98,9 @@ from .credentials import (
     owned,
     set_grant_level,
 )
+from .harnesses import bot_key_runtime
 from .models import AccessAudience, Contract
-from .store import H, Problem, encode
+from .store import H, Problem, SWEEP_BATCH, encode
 from .api_contract import api_v2
 from .deps import Injected
 
@@ -112,7 +114,7 @@ RANK = {"read": 1, "read_write": 2}
 LEVEL_NAMES = {"read": "Read", "read_write": "Read and write"}
 DELIVERIES = ("proxy", "computer")
 CHECK_EVERY = timedelta(minutes=30)
-CHECK_TIMEOUT = 10.0  # seconds for one check, connect to last byte
+CHECK_TIMEOUT = 30.0  # seconds for one check, connect to last byte
 # Tests set this to an httpx transport: every check then goes through it, its address still checked and pinned.
 TRANSPORT = None
 CHECKS_SHOWN = 24  # the 24 squares on a tool's Check card
@@ -125,7 +127,7 @@ INDEX_BYTES_MAX = 192 * 1024
 ACTIVITY_MAX = 200
 RESULTS = ("sent", "refused", "failed", "use")
 CALLS_WINDOW = timedelta(hours=24)  # real calls this recent say whether a proxied tool works (`call_health`)
-REJECTED_AFTER = 3  # 401s in a row on real calls, none 2xx since, before a tool reads Key rejected
+REJECTED_AFTER = 3  # plain 401s in a row on a key before a live health re-test
 LIMITED = "Works (limited)"  # a check that got 403: the vendor knows the key, this path needs a scope it lacks
 SCOPE_READ = 2048  # bytes of a 401's reply read to tell a restricted key from a bad one (`said_missing_scope`)
 # What a 401's reply (lowercased) says when the key is known and lacks a permission for the path: ElevenLabs'
@@ -173,14 +175,91 @@ def subject_of(c, subject):
     """`bot:<id>` for a bot named by id or slug, else the subject as given (`human:<id>`)."""
     subject = str(subject or "")
     if subject.startswith("bot:"):
-        return "bot:" + (H.resolve_bot(c, subject) or {}).get("id", H.actor_id(subject))
+        # By id first: a page that read every bot (H.bots) has it already.
+        return "bot:" + (H.bot(c, H.actor_id(subject)) or H.resolve_bot(c, subject) or {}).get(
+            "id", H.actor_id(subject)
+        )
     return subject
 
 
+# The reads a tool's row makes, by name so `prime_tools` and `_prime_health` can answer them for every tool at once.
+TOOLS_SQL = "SELECT * FROM tools ORDER BY lower(name), id"
+TOOL_SQL = "SELECT * FROM tools WHERE id=?"
+KEYS_SQL = "SELECT * FROM credentials WHERE tool_id=? ORDER BY access_level, created_at, id"
+GRANTS_SQL = "SELECT * FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL ORDER BY subject"
+PRIVATE_TOOL_SQL = (
+    "SELECT t.* FROM credentials k JOIN tools t ON t.id=k.tool_id WHERE k.id=? AND t.audience IS NOT NULL"
+)
+
+
+def _tool(c, tool_id):
+    return read_cache.one(c, TOOL_SQL, (tool_id,))
+
+
 def _keys(c, tool_id):
-    return c.execute(
-        "SELECT * FROM credentials WHERE tool_id=? ORDER BY access_level, created_at, id", (tool_id,)
-    ).fetchall()
+    return list(read_cache.rows(c, KEYS_SQL, (tool_id,)))
+
+
+def active_grants(c, credential_id):
+    """{subject: its active grant} on one credential: `effective_grant` for every subject that has one."""
+    return read_cache.value(
+        c,
+        ("active_grants", credential_id),
+        lambda: {row["subject"]: row for row in c.execute(GRANTS_SQL, (credential_id,))},
+        shared=True,
+    )
+
+
+def active_grant(c, credential_id, subject):
+    """`effective_grant`, from the credential's grants when the snapshot holds them all (`prime_tools`)."""
+    values = read_cache.cache(c)
+    held = values.get(("active_grants", credential_id)) if values is not None else None
+    return effective_grant(c, credential_id, subject) if held is None else held.get(subject)
+
+
+def prime_tools(c, tools):
+    """The keys of these tools (API and website) and the active grants on them, read together into the snapshot, so a
+    list that asks who may see and use each tool reads neither per tool, per key nor per subject. Returns the actors
+    those keys name (their holders and grantees). Outside a snapshot nothing is kept, so it reads nothing."""
+    values = read_cache.cache(c)
+    if values is None:
+        return set()
+    by_id = {tool["id"]: tool for tool in tools}
+    read_cache.prime(c, TOOL_SQL, {(tid,): tool for tid, tool in by_id.items()})
+    keys = {tid: [] for tid in by_id}
+    grants = {}
+    actors = set()
+    for part in H.chunks(by_id):
+        marks = ",".join("?" * len(part))
+        for key in c.execute(
+            f"SELECT * FROM credentials WHERE tool_id IN ({marks}) ORDER BY access_level, created_at, id", part
+        ):
+            keys[key["tool_id"]].append(key)
+            grants[key["id"]] = {}
+            if _field(key, "holder"):
+                actors.add(key["holder"])
+    read_cache.prime_rows(c, KEYS_SQL, {(tid,): found for tid, found in keys.items()})
+    read_cache.prime(
+        c,
+        PRIVATE_TOOL_SQL,
+        {
+            (key["id"],): by_id[tid] if by_id[tid]["audience"] is not None else None
+            for tid, found in keys.items()
+            for key in found
+        },
+    )
+    for part in H.chunks(grants):
+        marks = ",".join("?" * len(part))
+        for grant in c.execute(
+            f"SELECT * FROM credential_grants WHERE credential_id IN ({marks}) AND revoked_at IS NULL "
+            "ORDER BY credential_id, subject",
+            part,
+        ):
+            grants[grant["credential_id"]][grant["subject"]] = grant
+            actors.add(grant["subject"])
+    for credential_id, found in grants.items():
+        values.setdefault(("active_grants", credential_id), found)
+    return actors
 
 
 def _held(c, tool_id, subject):
@@ -189,7 +268,7 @@ def _held(c, tool_id, subject):
     out = []
     keys = _keys(c, tool_id)
     for key in keys:
-        grant = effective_grant(c, key["id"], subject)
+        grant = active_grant(c, key["id"], subject)
         if grant is not None:
             level = grant_level(key, grant)
             out.append((key, level))
@@ -201,7 +280,7 @@ def _held(c, tool_id, subject):
 
 def _templated(c, tool_id):
     """Whether the tool has a multi-secret template (backend/tool_templates.py): one key per variable per level."""
-    row = c.execute("SELECT * FROM tools WHERE id=?", (tool_id,)).fetchone()
+    row = _tool(c, tool_id)
     return row is not None and bool(_field(row, "auth_template"))
 
 
@@ -211,7 +290,8 @@ def computer_way(c, row, subject, tool=None):
     - `skip`: held at Read, and a read key of the same tool goes instead (the read key is preferred);
     - `proxy`: held at Read with only a Read and write key: the run gets a proxy token, and the proxy lets only reads
       through (backend/tool_proxy.py);
-    - `unenforced`: as `key`, because nothing can hold it to reads: the tool has no API address the proxy can call.
+    - `unenforced`: as `key`, because nothing can hold it to reads: the tool has no API address the proxy can call, or
+      the bot's own runs sign their model in with the key (OPENROUTER_API_KEY), which takes the key itself.
     A key on no tool, or held at Read and write, is `key` (credentials.held_at_read puts the write-key policy of ads,
     payments and CRM tools, `proxy_policy`, ahead of this). `tool`: its row, when the caller has it."""
     if not row["tool_id"] or row["access_level"] == "read":
@@ -227,7 +307,9 @@ def computer_way(c, row, subject, tool=None):
         for key, _level in held
     ):
         return "skip"
-    tool = tool if tool is not None else c.execute("SELECT * FROM tools WHERE id=?", (row["tool_id"],)).fetchone()
+    if bot_key_runtime(row["env"]):
+        return "unenforced"
+    tool = tool if tool is not None else _tool(c, row["tool_id"])
     from .tool_proxy import address_problem
 
     if tool is not None and not address_problem(tool["base_url"] or "", tool["name"] or tool["id"]):
@@ -282,12 +364,12 @@ def key_for(c, tool_id, subject):
     if not held:
         if _held(c, tool_id, subject):
             raise Problem(
-                "tool_access", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 403
+                "tool_access", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 403
             )
         raise Problem(
             "tool_access",
-            f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Tools > "
-            f"{tool['name']} > Who can use it",
+            f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Library > Apps > "
+            f"{tool['name']} > Who may use it",
             403,
         )
     level = max((level for _key, level in held), key=RANK.get)
@@ -360,48 +442,141 @@ def _checked_today(tool, key):
     return bool(_field(tool, "mcp_url")) or bool(tool["base_url"] and check_path_of(tool))
 
 
-def call_health(c, tool_id, now=None):
-    """What the tool's real calls through the proxy say, over the last CALLS_WINDOW: `working` when one got a 2xx,
-    `rejected` when REJECTED_AFTER calls in a row got a 401 and none got a 2xx since; else None (nothing to say).
-    A 401 whose reply says a permission is missing is the vendor knowing the key, so it is no rejection, and it ends
-    the scan as a 2xx does: an older run of 401s from before the key was right says nothing about it now."""
-    since = H.shift(now or H.now(), seconds=-int(CALLS_WINDOW.total_seconds()))
-    calls = [
-        (r[0], r[1] == MISSING_SCOPE)
-        for r in c.execute(
-            "SELECT status_code, detail FROM tool_calls WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL "
-            "AND created_at>=? ORDER BY created_at DESC, id DESC LIMIT 200",
-            (tool_id, since),
-        )
-    ]
-    run = 0
-    for code, scoped in calls:  # newest first, up to the newest 2xx or scoped 401
-        if 200 <= code < 300 or scoped:
-            break
-        run = run + 1 if code == 401 else 0
-        if run >= REJECTED_AFTER:
+def _plain_401(row):
+    return row["status_code"] == 401 and row["detail"] != MISSING_SCOPE
+
+
+def _calls_since(now=None):
+    return H.shift(now or H.now(), seconds=-int(CALLS_WINDOW.total_seconds()))
+
+
+def should_retest(c, tool_id, key_id):
+    """Only the call that reaches the threshold starts a check, even when more 401s are already on their way."""
+    recent = c.execute(
+        "SELECT status_code, detail FROM tool_calls WHERE tool_id=? AND credential_id=? AND result='sent' "
+        "AND status_code IS NOT NULL AND created_at>=? ORDER BY created_at DESC, id DESC LIMIT ?",
+        (tool_id, key_id, _calls_since(), REJECTED_AFTER + 1),
+    ).fetchall()
+    return (
+        len(recent) >= REJECTED_AFTER
+        and all(_plain_401(row) for row in recent[:REJECTED_AFTER])
+        and not any(_plain_401(row) for row in recent[REJECTED_AFTER:])
+    )
+
+
+CALLS_MAX, CHECKS_MAX = 200, 50
+CALLS_SQL = (
+    "SELECT credential_id, status_code, detail, created_at FROM tool_calls "
+    "WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL AND created_at>=? "
+    f"ORDER BY created_at DESC, id DESC LIMIT {CALLS_MAX}"
+)
+CHECKS_SQL = f"SELECT * FROM tool_checks WHERE tool_id=? ORDER BY checked_at DESC, rowid LIMIT {CHECKS_MAX}"
+
+
+def _since(c, now=None):
+    """`_calls_since`, one instant for every tool of a snapshot."""
+    return _calls_since(now) if now else read_cache.value(c, ("tool_calls_since",), _calls_since)
+
+
+def _prime_health(c, tool_ids):
+    """The last calls and checks of these tools, read together for `state_of`: per tool the same newest rows
+    CALLS_SQL and CHECKS_SQL answer, each picked through its own (tool, time) index."""
+    if read_cache.cache(c) is None or not tool_ids:
+        return
+    since, ids = _since(c), json.dumps(list(tool_ids))
+    calls = {tid: [] for tid in tool_ids}
+    call_cols = ("credential_id", "status_code", "detail", "created_at")
+    for row in c.execute(
+        "SELECT x.credential_id, x.status_code, x.detail, x.created_at, x.tool_id FROM json_each(?) t "
+        "JOIN tool_calls x ON x.rowid IN (SELECT y.rowid FROM tool_calls y WHERE y.tool_id=t.value "
+        "AND y.result='sent' AND y.status_code IS NOT NULL AND y.created_at>=? "
+        f"ORDER BY y.created_at DESC, y.id DESC LIMIT {CALLS_MAX}) ORDER BY x.created_at DESC, x.id DESC",
+        (ids, since),
+    ):
+        calls[row["tool_id"]].append(read_cache.projected(row, call_cols))
+    read_cache.prime_rows(c, CALLS_SQL, {(tid, since): found for tid, found in calls.items()})
+    checks = {tid: [] for tid in tool_ids}
+    for row in c.execute(
+        "SELECT x.* FROM json_each(?) t JOIN tool_checks x ON x.rowid IN (SELECT y.rowid FROM tool_checks y "
+        f"WHERE y.tool_id=t.value ORDER BY y.checked_at DESC, y.rowid LIMIT {CHECKS_MAX}) "
+        "ORDER BY x.checked_at DESC, x.rowid",
+        (ids,),
+    ):
+        checks[row["tool_id"]].append(row)
+    read_cache.prime_rows(c, CHECKS_SQL, {(tid,): found for tid, found in checks.items()})
+
+
+def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
+    """A 401 streak overrides recent success when the check confirms rejection or the key has no check, and so does a
+    check that stopped passing after the last call that worked (`_stopped_since`)."""
+    calls = read_cache.rows(c, CALLS_SQL, (tool_id, _since(c, now)))
+    streaks = {}
+    good = None  # the last call that worked
+    for call in reversed(calls):
+        key = call["credential_id"]
+        if _plain_401(call):
+            streaks.setdefault(key, []).append(call["created_at"])
+        else:
+            streaks.pop(key, None)
+        if 200 <= call["status_code"] < 300:
+            good = call["created_at"]
+    for key, streak in streaks.items():
+        if len(streak) < REJECTED_AFTER:
+            continue
+        if key in unchecked_keys:
             return "rejected"
-    return "working" if any(200 <= code < 300 for code, _ in calls) else None
+        if checks is None:
+            checks = latest_checks(c, tool_id)
+        check = checks.get(key)
+        if check and check["checked_at"] >= streak[REJECTED_AFTER - 1] and check["detail"] == "Key rejected":
+            return "rejected"
+    if good is None:
+        return None
+    keys = latest_checks(c, tool_id) if checks is None else checks
+    return None if any(_stopped_since(c, tool_id, key, good) for key in keys) else "working"
+
+
+def _stopped_since(c, tool_id, key_id, good):
+    """Whether the key's check used to pass and has failed ever since the last call that worked (`good`): the tool
+    stopped, so that call says nothing about now. A check that never passed may need a scope the key's calls do not,
+    and one failure alone may be a blip: there the call stands."""
+    failed = 0
+    for row in read_cache.rows(c, CHECKS_SQL, (tool_id,)):  # newest first
+        if row["credential_id"] != key_id:
+            continue
+        if row["ok"]:
+            return failed > 1
+        if row["checked_at"] < good:
+            return False
+        failed += 1
+    return False
 
 
 def state_of(c, tool, keys=None, now=None):
     """`status` for a tool row from the database: its keys, last checks and real calls."""
     keys = _keys(c, tool["id"]) if keys is None else keys
-    return status(tool, keys, latest_checks(c, tool["id"]), calls=call_health(c, tool["id"], now))
+    checks = latest_checks(c, tool["id"])
+    stored = [key for key in keys if key["ciphertext"] is not None]
+    checkable = {key["id"] for key in stored if _checked_today(tool, key)}
+    unchecked = {key["id"] for key in stored} - checkable
+    calls = call_health(
+        c, tool["id"], now, checks={kid: checks.get(kid) for kid in checkable}, unchecked_keys=unchecked
+    )
+    return status(tool, keys, checks, calls=calls)
 
 
 def latest_checks(c, tool_id):
     """{credential id: its newest check row}."""
     out = {}
-    for row in c.execute("SELECT * FROM tool_checks WHERE tool_id=? ORDER BY checked_at DESC LIMIT 50", (tool_id,)):
+    for row in read_cache.rows(c, CHECKS_SQL, (tool_id,)):
         out.setdefault(row["credential_id"], row)
     return out
 
 
 def status(tool, keys, checks, today=None, calls=None):
     """{tone, text, needs_you} for an API tool. Worst first: no stored key; real calls rejected (`calls`, from
-    `call_health`: REJECTED_AFTER 401s in a row); a refused sign-in; a failed check, unless a real call got a 2xx
-    within CALLS_WINDOW (a check's path may need a scope the key's calls do not); an expired key; then a key expiring
+    `call_health`: a 401 streak confirmed where a check is available); a refused sign-in; a failed check, unless
+    a real call got a 2xx within CALLS_WINDOW (a check's path may need a scope the key's calls do not); an expired key; then a key expiring
     within EXPIRING_DAYS (Needs you, not broken); then Working once a real call worked or every stored key passed its
     last check (Works (limited) when a check got 403), else Not checked. Only the checks that would run today count
     (`_checked_today`): an id stored as a key, or a tool whose check path went, is never Key rejected from an old check.
@@ -445,7 +620,11 @@ def status(tool, keys, checks, today=None, calls=None):
 
 
 def _admin(c, who, admins):
-    return administrator(c, who, admins)
+    """`administrator`, asked once per snapshot: every tool, key and account of a list asks it."""
+    admins = frozenset(admins)
+    return read_cache.value(
+        c, ("tools_admin", who.role, who.actor, admins), lambda: administrator(c, who, admins), shared=True
+    )
 
 
 def tools_reader(c, who):
@@ -470,9 +649,15 @@ def may_read(c, who, tool_id, admins):
     if tools_reader(c, who):
         return True
     keys = [k["id"] for k in _keys(c, tool_id)]
-    if any(effective_grant(c, k, who.actor) for k in keys):
+    if any(active_grant(c, k, who.actor) for k in keys):
         return True
-    return bool(set(keys) & owned(c, who))
+    mine = read_cache.value(
+        c,
+        ("tools_owned", who.role, who.actor, getattr(who, "via", "")),
+        lambda: frozenset(owned(c, who)),
+        shared=True,
+    )
+    return bool(set(keys) & mine)
 
 
 AUDIENCE_LISTS = ("people", "teams", "bots")
@@ -506,7 +691,7 @@ def _can_use(c, tool_id, actor):
     """An effective grant on one of its keys, or (a website tool) an own account `actor` holds or a shared one granted
     to a group `actor` is in or to All bots (backend/website_tools.py `_grant`)."""
     keys = _keys(c, tool_id)
-    if any(_field(k, "holder") == actor or effective_grant(c, k["id"], actor) for k in keys):
+    if any(_field(k, "holder") == actor or active_grant(c, k["id"], actor) for k in keys):
         return True
     logins = [k for k in keys if k["kind"] == "login" and not _field(k, "holder")]
     if not logins:
@@ -526,7 +711,7 @@ def visible(c, who, tool, admins, auth=None):
     (or its id). Everyone (audience NULL) is `may_read`; Only listed is the owner, whoever the audience names, and
     whoever can use it."""
     if isinstance(tool, str):
-        tool = c.execute("SELECT * FROM tools WHERE id=?", (tool,)).fetchone()
+        tool = _tool(c, tool)
         if tool is None:
             return False
     level = audience_of(tool)
@@ -567,7 +752,7 @@ def hidden_keys(c, who, admins, auth=None):
 
 
 def hidden_ids(c, who, admins, auth=None):
-    """The event targets `who` never reads (backend/sql.py `events`, so history and POST /api/v2/sql): each tool they
+    """The event targets `who` never reads (backend/sql.py `events`, backing history): each tool they
     may not see, its keys, and the keys deleted from it (`tool.key_deleted` on the tool names them)."""
     tools = [t["id"] for t in private_tools(c) if not visible(c, who, t, admins, auth)]
     if not tools:
@@ -587,10 +772,7 @@ def hidden_ids(c, who, admins, auth=None):
 def key_hidden(c, who, credential_id, admins, auth=None):
     """Whether this credential is a key of a tool `who` may not see: the vault then answers as if it did not exist."""
     try:
-        tool = c.execute(
-            "SELECT t.* FROM credentials k JOIN tools t ON t.id=k.tool_id WHERE k.id=? AND t.audience IS NOT NULL",
-            (str(credential_id or ""),),
-        ).fetchone()
+        tool = read_cache.one(c, PRIVATE_TOOL_SQL, (str(credential_id or ""),))
     except sqlite3.OperationalError as exc:
         if "no such" not in str(exc):
             raise
@@ -617,6 +799,12 @@ def _person(subject, name):
     return {"kind": kind, "id": H.actor_id(subject), "name": name, "initials": _initials(name)}
 
 
+# A caller's newest call to a tool, one index seek each however long the history is. A call counts for its `bot`, or for
+# its `actor` when it names none; SQLite uses either partial index only when the query repeats its condition on `bot`.
+BOT_LAST_CALL_SQL = "SELECT max(created_at) FROM tool_calls WHERE bot=? AND tool_id=? AND bot<>''"
+ACTOR_LAST_CALL_SQL = "SELECT max(created_at) FROM tool_calls WHERE actor=? AND tool_id=? AND bot=''"
+
+
 def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     """Who can use the tool: one row per subject with an effective grant, its level and (`usage`) last use. Anyone but
     an administrator (or the Tools page's owner bot, `tools_reader`) sees only their own row and the grants they made.
@@ -627,11 +815,9 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     keys = {k["id"]: k for k in _keys(c, tool_id)}
     found = {}
     for key_id, key in keys.items():
-        for grant in c.execute(
-            "SELECT * FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL", (key_id,)
-        ):
-            subject = grant["subject"]
-            if not subject.startswith(("bot:", "human:")) or effective_grant(c, key_id, subject) is None:
+        # An active grant is an effective one: revoking is the only way a grant ends (`effective_grant`).
+        for subject, grant in active_grants(c, key_id).items():
+            if not subject.startswith(("bot:", "human:")):
                 continue
             if not (admin or subject == who.actor or grant["granted_by"] == who.actor):
                 continue
@@ -651,17 +837,15 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
         subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
         if row["used_at"] > used.get(subject, ""):
             used[subject] = row["used_at"]
-    for row in (
-        c.execute(
-            "SELECT actor, bot, max(created_at) AS at FROM tool_calls WHERE tool_id=? GROUP BY actor, bot", (tool_id,)
-        )
-        if usage
-        else ()
-    ):
-        subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
-        if (row["at"] or "") > used.get(subject, ""):
-            used[subject] = row["at"]
-    tool = c.execute("SELECT delivery FROM tools WHERE id=?", (tool_id,)).fetchone()
+    for subject in found if usage else ():
+        seeks = [(ACTOR_LAST_CALL_SQL, subject)]
+        if subject.startswith("bot:"):
+            seeks.append((BOT_LAST_CALL_SQL, subject[4:]))
+        for sql, caller in seeks:
+            at = c.execute(sql, (caller, tool_id)).fetchone()[0]
+            if (at or "") > used.get(subject, ""):
+                used[subject] = at
+    tool = _tool(c, tool_id)
     on_computers = tool is not None and tool["delivery"] != "proxy"
     out = []
     for subject, level in found.items():
@@ -692,7 +876,7 @@ def _module_sources(c, key_ids):
 
 
 def finance_rows(c, tool_id):
-    """Who can use it, Finance's part: one row while a Finance connection (fin_connections, on installs with Finance)
+    """Who may use it, Finance's part: one row while a Finance connection (fin_connections, on installs with Finance)
     reads one of the tool's keys, at Read and write when that is the Read and write key, last used at its last sync.
     Read-only here: it goes when the source is disconnected."""
     keys = {k["id"]: k for k in _keys(c, tool_id)}
@@ -1081,13 +1265,19 @@ def send_check(url, headers, params, read_body=False):
     redirects followed, no proxy from the environment, at most CHECK_TIMEOUT seconds. With `read_body`, a 2xx reply's
     first ENDS_BODY bytes come back too, for its end date (`vendor_end_date`)."""
     import httpx
-    from . import egress
+    from . import egress, outbound_tls
 
     parts = egress.check(url)
     address = egress.address_for(parts, budget=CHECK_TIMEOUT)
     pinned = httpx.URL(url, params=params or None).copy_with(host=address)
     host = parts.hostname + (f":{parts.port}" if parts.port else "")
-    with httpx.Client(timeout=CHECK_TIMEOUT, follow_redirects=False, trust_env=False, transport=TRANSPORT) as client:
+    with httpx.Client(
+        timeout=CHECK_TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,
+        transport=TRANSPORT,
+        verify=outbound_tls.context(trust_env=False),
+    ) as client:
         with client.stream(
             "GET", pinned, headers={**headers, "Host": host}, extensions={"sni_hostname": parts.hostname}
         ) as response:
@@ -1188,6 +1378,25 @@ def _check_one(tool, key, secret, auth=None):
     return ok, code, text, ends
 
 
+def retest_key(store, tool, key, secret, auth=None):
+    """Check the same credentials the proxy just sent, outside its write transaction."""
+    if not _checked_today(tool, key):
+        return
+    try:
+        with store.read() as c:
+            if _revision(c, key["id"]) != key["revision"]:
+                return
+        if _field(tool, "mcp_url"):
+            (ok, code, detail), _ = mcp_connect.list_tools(tool, secret)
+            result = ok, code, detail, None
+        else:
+            result = _check_one(tool, key, secret, auth)
+        _record_checks(store, tool["id"], [(key, *result)])
+        reconnect_tasks.checked(store, tool["id"])
+    except Exception:  # noqa: BLE001 - a health check cannot fail the proxied call
+        log.warning("Could not record a health re-test for tool %s", tool["id"])
+
+
 def check_tool(store, vault, tool_id):
     """Check each stored key of the tool and record a tool_checks row for it; the rows written, worst first. A tool that
     reads Key rejected now gets its Reconnect task, and one that reads Working ends it (backend/reconnect_tasks.py)."""
@@ -1204,7 +1413,7 @@ def _check_tool(store, vault, tool_id):
         elif not tool["base_url"] or not check_path_of(tool):
             raise Problem(
                 "check",
-                f"{tool['name']} has no check. Set its address and check path in Tools > {tool['name']} > Settings",
+                f"{tool['name']} has no check. Set its address and check path in Library > Apps > {tool['name']}",
                 409,
             )
         else:
@@ -1236,7 +1445,7 @@ def _check_tool(store, vault, tool_id):
     if not stored:
         if held:
             raise Problem("check", f"{tool['name']} holds only ids, no key to check", 409)
-        raise Problem("check", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 409)
+        raise Problem("check", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 409)
     results = [(key, *_check_one(tool, key, secret)) for key, secret in stored]
     stored = None  # the values leave scope before anything is written
     return _record_checks(store, tool_id, results)
@@ -1255,14 +1464,18 @@ def _record_checks(store, tool_id, results):
                 "detail": text,
                 "checked_at": H.now(),
             }
+            rows.append(row | {"ok": ok})
+            revision = key.get("revision") if isinstance(key, dict) else None
+            if revision is not None and _revision(c, key["id"]) != revision:
+                continue
             c.execute(
                 "INSERT INTO tool_checks(id,tool_id,credential_id,ok,status_code,detail,checked_at) "
                 "VALUES(:id,:tool_id,:credential_id,:ok,:status_code,:detail,:checked_at)",
                 row,
             )
-            rows.append(row | {"ok": ok})
             if ends is not None:
-                _keep_end_date(c, key["id"], ends, key.get("revision"))
+                _keep_end_date(c, key["id"], ends, revision)
+    setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
 
@@ -1313,7 +1526,7 @@ def check_soon(store, settings=None, vault=None):
     if getattr(settings, "demo", False):
         return None
     with store.read() as c:
-        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tools'").fetchone():
+        if not H._has_table(c, "tools"):
             return None
         ids = due(c)
     if not ids or not _checking.acquire(blocking=False):
@@ -1338,14 +1551,35 @@ def check_soon(store, settings=None, vault=None):
     return thread
 
 
-def sweep(store, now=None):
-    """The storage trim: tool calls and checks older than RETENTION_DAYS."""
+def _delete_batches(store, sql, args, batch):
+    """Run a bounded `LIMIT ?` delete in short write transactions so a backlog never holds the writer."""
+    deleted = 0
+    while True:
+        with store.transaction() as c:
+            took = c.execute(sql, (*args, batch)).rowcount
+        deleted += took
+        if took < batch:
+            return deleted
+
+
+def sweep(store, now=None, batch=SWEEP_BATCH):
+    """The storage trim: tool calls and checks older than RETENTION_DAYS, in short write batches."""
     cutoff = H.shift(now or H.now(), days=-RETENTION_DAYS)
-    with store.transaction() as c:
-        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tools'").fetchone():
+    with store.read() as c:
+        if not H._has_table(c, "tools"):
             return {"tool_calls": 0, "tool_checks": 0}
-        calls = c.execute("DELETE FROM tool_calls WHERE created_at<?", (cutoff,)).rowcount
-        checks = c.execute("DELETE FROM tool_checks WHERE checked_at<?", (cutoff,)).rowcount
+    calls = _delete_batches(
+        store,
+        "DELETE FROM tool_calls WHERE rowid IN (SELECT rowid FROM tool_calls WHERE created_at<? LIMIT ?)",
+        (cutoff,),
+        batch,
+    )
+    checks = _delete_batches(
+        store,
+        "DELETE FROM tool_checks WHERE rowid IN (SELECT rowid FROM tool_checks WHERE checked_at<? LIMIT ?)",
+        (cutoff,),
+        batch,
+    )
     return {"tool_calls": calls, "tool_checks": checks}
 
 
@@ -1529,7 +1763,8 @@ def create_tool(c, who, body, admins, vault=None):
         "created_by": who.actor,
         "created_at": H.now(),
     }
-    tool["delivery"] = "proxy" if tool["base_url"] else "computer"
+    direct = not tool["base_url"] or TS.signs_model_in(canonical, tool["base_url"])
+    tool["delivery"] = "computer" if direct else "proxy"
     tool["updated_at"] = tool["created_at"]
     c.execute(
         "INSERT INTO tools(id,name,service,base_url,auth_scheme,check_path,delivery,created_by,created_at,updated_at) "
@@ -1773,7 +2008,7 @@ def _key_at(c, tool_id, level, other_than=None, env=None):
 def _taken(tool, level):
     return Problem(
         "key_level",
-        f"{tool['name']} already has a {LEVEL_NAMES[level]} key. Replace its value in Tools > {tool['name']} > Keys",
+        f"{tool['name']} already has a {LEVEL_NAMES[level]} key. Replace its value in Library > Apps > {tool['name']}",
         409,
     )
 
@@ -2046,14 +2281,14 @@ def _set_level(c, who, vault, tool, tool_id, subject, level):
         )
         if target is None:
             raise Problem(
-                "tool_access", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 409
+                "tool_access", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 409
             )
     elif level == "read_write":
         target = next((k for k in keys if k["access_level"] == "read_write"), None)
         if target is None:
             raise Problem(
                 "tool_access",
-                f"{tool['name']} has no Read and write key. Add one in Tools > {tool['name']} > Keys",
+                f"{tool['name']} has no Read and write key. Add one in Library > Apps > {tool['name']}",
                 409,
             )
     for key in _keys(c, tool_id):
@@ -2077,7 +2312,9 @@ def _set_template_level(c, who, vault, tool, subject, level, keys):
             targets[key["env"]] = key
     if not targets:
         missing = "stored key" if level == "read" else "Read and write key"
-        raise Problem("tool_access", f"{tool['name']} has no {missing}. Add one in Tools > {tool['name']} > Keys", 409)
+        raise Problem(
+            "tool_access", f"{tool['name']} has no {missing}. Add one in Library > Apps > {tool['name']}", 409
+        )
     chosen = {k["id"] for k in targets.values()}
     for key in _keys(c, tool["id"]):
         if key["id"] not in chosen:
@@ -2115,12 +2352,26 @@ def _index_row(id, kind, name, status_, href, *, detail="", way="", who=(), who_
     }
 
 
+def _bots_seen(view, bots):
+    """{bot id: what the reader may do with it} (`Auth.bot_accesses`), asked once for all the bots a list names and
+    kept with its view: only a bot not asked about yet is read."""
+    missing = set(bots) - view.bots_seen.keys()
+    if missing:
+        view.bots_seen.update(view.auth.bot_accesses(view.c, view.who, sorted(missing)))
+    return view.bots_seen
+
+
 def _api_rows(c, who, admins, view, access=False):
     admin = _admin(c, who, admins)
     person = who.role in ("owner", "human") and not who.support
     out = []
-    for tool in c.execute("SELECT * FROM tools WHERE kind='api' ORDER BY lower(name), id").fetchall():
-        if not (admin and tool["audience"] is None) and not visible(c, who, tool, admins, view.auth):
+    tools = [tool for tool in read_cache.rows(c, TOOLS_SQL) if tool["kind"] == "api"]
+    shown = {
+        tool["id"] for tool in tools if (admin and tool["audience"] is None) or visible(c, who, tool, admins, view.auth)
+    }
+    _prime_health(c, sorted(shown))
+    for tool in tools:
+        if tool["id"] not in shown:
             if person and tool["audience"] is None:
                 # An Everyone tool a person holds nothing on: its name and id alone, so they can ask for an agent's
                 # access to it. No service, vendor, address or delivery: nothing about how it is set up.
@@ -2142,8 +2393,7 @@ def _api_rows(c, who, admins, view, access=False):
         people = access_rows(c, who, tool["id"], admins, view.auth, usage=False)
         if who.role in ("owner", "human"):
             # A bot listed is one the reader may see (the same rule every list of bots follows).
-            bots = {r["id"] for r in people if r["kind"] == "bot"}
-            seen = view.auth.bot_accesses(c, who, sorted(bots)) if bots and not admin else {}
+            seen = _bots_seen(view, (r["id"] for r in people if r["kind"] == "bot")) if not admin else {}
             people = [r for r in people if r["kind"] != "bot" or admin or (seen.get(r["id"]) or {}).get("see")]
         host = re.sub(r"^https://", "", tool["base_url"]).split("/")[0]
         out.append(
@@ -2192,6 +2442,17 @@ def _mailbox_rows(c, who, view):
     if CN.table(c, "mailboxes") and who.role in ("owner", "human"):
         page = channel_hooks.mail().mailbox_listing(c, who)
         boxes = page["mailboxes"] if page["admin"] else [b for b in [page["mine"], *page["shared"]] if b]
+        holders = {}
+        for part in H.chunks({b["id"] for b in boxes if b["id"]}):
+            for row in c.execute(
+                "SELECT mailbox_id, grantee_type, grantee_id FROM mailbox_accesses "
+                f"WHERE mailbox_id IN ({','.join('?' * len(part))}) "
+                "ORDER BY mailbox_id, created_at, grantee_type, grantee_id",
+                part,
+            ):
+                subject = ("human:" if row["grantee_type"] == "person" else "bot:") + row["grantee_id"]
+                holders.setdefault(row["mailbox_id"], []).append(subject)
+        view.names(subject for found in holders.values() for subject in found)
         for box in boxes:
             seen.add(box["address"])
             tone, text = MAILBOX_STATE.get(box["state"], ("idle", box["state"]))
@@ -2200,12 +2461,7 @@ def _mailbox_rows(c, who, view):
             people = []
             if box.get("person_id"):
                 people.append(_person("human:" + box["person_id"], box.get("person_name") or box["person_id"]))
-            for kind, gid in c.execute(
-                "SELECT grantee_type, grantee_id FROM mailbox_accesses WHERE mailbox_id=? ORDER BY created_at",
-                (box["id"],),
-            ).fetchall():
-                subject = ("human:" if kind == "person" else "bot:") + gid
-                people.append(_person(subject, view.name(subject)))
+            people += [_person(subject, view.name(subject)) for subject in holders.get(box["id"], ())]
             out.append(
                 _index_row(
                     "mailbox:" + box["address"],
@@ -2302,16 +2558,25 @@ def _declared_rows(c, who, view, covered_services, covered_envs):
     """Tools bots declare in bot.yaml (backend/bot_tools.py) that have no tools row, for the bots the reader may read."""
     from . import bot_tools
 
+    from .repositories import Reads
+
     found = {}
-    for bot in H.bots(c):
-        if bot["state"] == "archived":
-            continue
-        if who.actor != "bot:" + bot["id"] and not (
-            who.role in ("owner", "human") and view.auth.bot_access(c, who, bot["id"])["read"]
-        ):
-            continue
+    live = [bot for bot in H.bots(c) if bot["state"] != "archived"]
+    if who.role in ("owner", "human"):
+        seen = _bots_seen(view, (bot["id"] for bot in live))
+        live = [bot for bot in live if seen[bot["id"]]["read"]]
+    else:
+        live = [bot for bot in live if who.actor == "bot:" + bot["id"]]
+    ids = [bot["id"] for bot in live]
+    try:
+        bot_tools.prime_state(c, ids)
+        reads = Reads(c, ids)
+    except Exception as exc:  # noqa: BLE001 - each bot then reads its own, where one that cannot be read is left out
+        log.warning("tool-index: declared tools read one bot at a time: %s", type(exc).__name__)
+        reads = None
+    for bot in live:
         try:
-            tools = bot_tools.listing(c, view.settings, bot["id"])["tools"]
+            tools = bot_tools.listing(c, view.settings, bot["id"], reads=reads)["tools"]
         except Exception as exc:  # noqa: BLE001 - one bot's broken bot.yaml leaves its rows out, never the list
             log.warning("tool-index: declared tools of %s unreadable: %s", bot["id"], type(exc).__name__)
             continue
@@ -2353,11 +2618,11 @@ def _declared_rows(c, who, view, covered_services, covered_envs):
     return out
 
 
-def _website_rows(c, who, auth, admins):
+def _website_rows(c, who, view, admins):
     """Website tools the reader may see (backend/website_tools.py)."""
     from . import website_tools
 
-    return website_tools.index_rows(c, who, auth, admins)
+    return website_tools.index_rows(c, who, view.auth, admins, seen=lambda bots: _bots_seen(view, bots))
 
 
 def index_rows(c, who, auth, settings, admins, access=False):
@@ -2366,20 +2631,23 @@ def index_rows(c, who, auth, settings, admins, access=False):
     from . import connections as CN
 
     view = CN.view(c, auth, who, settings)
+    view.bots_seen = {}
+    actors = prime_tools(c, read_cache.rows(c, TOOLS_SQL))
+    bots = {bot["id"] for bot in H.bots(c)} | {H.actor_id(a) for a in actors if a.startswith("bot:")}
+    if who.role in ("owner", "human"):
+        _bots_seen(view, bots)  # every bot a row below may name, in one pass over the access rules
+    view.names({"bot:" + bot for bot in bots} | actors)
     rows = _api_rows(c, who, admins, view, access)
     covered = {r["service"] for r in rows if r.get("service")}
     # A tool the reader may not see, or sees by name alone (`requestable`), covers nothing: its keys' variables are not
     # the reader's to know, and the list reads as if it did not exist.
     shown = {r["id"][len("api:") :] for r in rows if not r.get("requestable")}
-    envs = {
-        r[0]
-        for r in c.execute("SELECT env, tool_id FROM credentials WHERE tool_id IS NOT NULL AND env<>''")
-        if r[1] in shown
-    }
-    rows += _website_rows(c, who, auth, admins)
+    envs = {key["env"] for tool_id in shown for key in _keys(c, tool_id) if key["env"]}
+    rows += _website_rows(c, who, view, admins)
     rows += _mailbox_rows(c, who, view)
     rows += _connection_rows(view)
     rows += _declared_rows(c, who, view, covered, envs)
+    rows += setup_tools.index_rows(c, who)  # "Named in setup": tools the owner named, not connected yet
     for row in rows:
         if "vendor" not in row:
             row["vendor"] = (

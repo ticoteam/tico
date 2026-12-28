@@ -93,4 +93,4 @@ For accounts not worked one by one, write one plan per segment in `knowledge/acc
 - the trigger that moves an account out of the segment plan and into one-by-one attention: a hard signal, a reply
   that needs a person, or revenue above the line set at setup.
 
-Segments themselves are defined in Tico Growth (`tico growth segment list`). Use those, not a private list.
+Segments themselves are defined once in `knowledge/customers/segments.md`. Use those, not a private list.

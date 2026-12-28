@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_system_jobs_list.py": {
+    "or-assert": 1
+  }
+}

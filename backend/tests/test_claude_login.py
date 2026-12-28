@@ -291,6 +291,8 @@ def test_maintenance_credentials_stop_when_the_computer_loses_the_pick(api, chan
     other = computer(api, label="Other box")
     refreshing = add(api, "claude_login", full(minutes=30))["id"]
     usage = add(api, "claude_login", full("other@acme.example"))["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM agent_subscriptions")  # Ana's other agents on the computer started on her pool too
     pick(api, "ops", "claude", person="ana")
     answer = poll(api, m)
     [lease] = answer["refreshes"]
@@ -544,7 +546,7 @@ def test_usage_is_read_on_a_schedule_waits_out_a_429_and_reports_all_windows(api
 
 def test_a_usage_read_shows_the_plans_reset_credits_until_they_expire(api):
     """A full login's usage read carries the plan's reset credits, one option per kind and expiry (runner-rs
-    claude_login.rs `reset_credits`). Settings > Models shows each kind with its count and soonest expiry, drops only
+    claude_login.rs `reset_credits`). Settings > Providers shows each kind with its count and soonest expiry, drops only
     the grants that have expired since the read, keeps them while the plan has no percentage to show, and the next read
     that has none clears them. Showing only: nothing redeems one."""
     setup(api)

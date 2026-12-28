@@ -31,7 +31,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import ci_runs, maintenance_limits, run_triggers
+from . import ci_runs, maintenance_limits, run_triggers, runner_online
 from .store import H, Problem
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -44,16 +44,21 @@ ALREADY_POSTED = "it had posted since it was due"
 # the bot can run; the rest of the queue goes on without it.
 WAIT_PREFIX = "waiting: "
 PAYER_WAITS = ("payer_wait", "cooling_off")
+ONBOARDING_WAIT = "it was still onboarding"
+BUSY_WAIT = "it was busy with other work"
+QUEUED_WORK_WAIT = "it had other work waiting to start"
+OFFLINE_WAIT = "its assigned computer was offline"
+WAKE_LIMIT_WAIT = "Maintenance reached its wake limit"
+QUEUE_EXPIRED = "the update queue did not reach it before the day ended"
 CLEANUP_MAX = 8  # stale tasks the update turn's cleanup lists
 TEAM_BODY_CHARS = 300  # a report's update as its manager's request quotes it
 # An update's shape (three bullets of work, plus any `Blocked:` and `Suggestion:` bullets) is asked for in the request
 # the writer reads (`_post_step`), never checked at the door: rewriting for a linter cost bots whole runs. A post is
 # refused only when it is empty or past MAX_CHARS. `format_version` records the request a post was written under.
 FORMAT_VERSION = 2
-# BULLETS_MAX also bounds a rolling window that automations keep (automation_actions._pointer).
 BULLETS_MAX = 3
 LIMITS = {"words": 90, "bullet": 25}
-MAX_CHARS = 2000  # a sanity bound on one post, far past the shape the request asks for
+MAX_CHARS = 8000  # a sanity bound on one post, far past the shape the request asks for
 MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
 
@@ -153,7 +158,7 @@ def due_bots(c, now=None):
 def _chart(c):
     from . import views
 
-    archived = {r["id"] for r in c.execute("SELECT id FROM bots WHERE state='archived'")}
+    archived = {r["id"] for r in H.bot_roster(c) if r["state"] == "archived"}
     return views.roster(c), views.entries(c), archived
 
 
@@ -339,15 +344,26 @@ def cycle_done(c, day):
     )
 
 
-def _busy(c, bot):
-    return (
-        c.execute(
-            "SELECT 1 FROM jobs WHERE bot_id=? AND state IN ('queued','leased','running','input') "
-            f"AND {H.unheld_sql('jobs')} LIMIT 1",
-            (bot,),
-        ).fetchone()
-        is not None
-    )
+def _work_wait(c, bot):
+    unheld = H.unheld_sql("jobs")
+    if c.execute(
+        f"SELECT 1 FROM jobs WHERE bot_id=? AND state IN ('leased','running','input') AND {unheld} LIMIT 1",
+        (bot,),
+    ).fetchone():
+        return BUSY_WAIT
+    if not c.execute(
+        f"SELECT 1 FROM jobs WHERE bot_id=? AND state='queued' AND {unheld} LIMIT 1",
+        (bot,),
+    ).fetchone():
+        return None
+    computer = c.execute(
+        "SELECT r.last_seen_at FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+        "WHERE a.bot=? AND r.revoked_at IS NULL",
+        (bot,),
+    ).fetchone()
+    if computer and not runner_online.is_online(computer["last_seen_at"]):
+        return OFFLINE_WAIT
+    return QUEUED_WORK_WAIT
 
 
 def _would_wait(c, bot):
@@ -357,6 +373,18 @@ def _would_wait(c, bot):
 
     if kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,)):
         return holds.words(c, bot, kind, None)
+    return None
+
+
+def _queue_wait(c, bot, parked):
+    if bot in parked:
+        return ONBOARDING_WAIT
+    if wait := _would_wait(c, bot):
+        return WAIT_PREFIX + wait
+    if wait := _work_wait(c, bot):
+        return wait
+    if not maintenance_limits.allow(c, bot):
+        return WAKE_LIMIT_WAIT
     return None
 
 
@@ -436,11 +464,13 @@ def _finish(c, row, state, reason=None):
     c.execute("UPDATE update_queue SET state=?, done_at=?, reason=? WHERE id=?", (state, H.now(), reason, row["id"]))
 
 
-def day_update(c, author, day, columns="*", since=None):
+def day_update(c, author, day, columns="*", since=None, *, or_later=False):
     """The author's update for `day`: the one lookup of (author, day) that posting, a redo's old words, a request's
     settling and automation pointers share. On a legacy day with both a daily and a weekly the one written last wins;
-    `kind` is never read. With `since`, only an update created or rewritten at or after it."""
-    where, args = "bot=? AND day=?", [author, day]
+    `kind` is never read. With `since`, only an update created or rewritten at or after it. Scheduled requests can
+    be answered by a newer day's update (`or_later`)."""
+    day_op = ">=" if or_later else "="
+    where, args = f"bot=? AND day{day_op}?", [author, day]
     if since is not None:
         where, args = where + " AND coalesce(updated_at, created_at)>=?", [*args, since]
     return c.execute(
@@ -453,7 +483,8 @@ def settle_sent(c, row):
     """The request out now: posted, ended without a post, or still going. True while it is going. Only a post written
     since the request went out settles it: one from earlier that day (a legacy daily, the words a redo rewrites) does
     not, so the request's run and its receipts are waited for."""
-    posted = day_update(c, row["bot"], row["day"], since=row["sent_at"] or "")
+    # A scheduled ask can run after midnight, and the bot posts for the day it writes.
+    posted = day_update(c, row["bot"], row["day"], since=row["sent_at"] or "", or_later=not row["redo"])
     if posted:
         delivery_feedback(c, row, posted)
         _finish(c, row, "posted")
@@ -642,10 +673,39 @@ def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, 
         "AND (status IS NULL OR status NOT IN ('done','dropped')) ORDER BY rank LIMIT 5",
         (actor,),
     ).fetchall()
+    resolved_bot = H.resolve_bot(c, bot)
+    plan_bot_id = resolved_bot["id"] if resolved_bot else bot
+    plan_target = "bot:" + plan_bot_id
+    has_plan = bool(
+        not retry
+        and not redo
+        and c.execute(
+            "SELECT 1 FROM page_links l JOIN bot_files f ON f.id=l.page_id JOIN pages p ON p.file_id=f.id "
+            "WHERE l.target=? AND l.role='plan' AND f.state<>'deleted' AND f.archived=0 AND p.archived=0 LIMIT 1",
+            (plan_target,),
+        ).fetchone()
+    )
     post_day = f" with day {day}" if redo else ""
     if retry:
         ask = [RETRY_LEAD.format(day=day), "", _post_step(post_day)]
     else:
+        plan_step = (
+            [
+                "3. Plan: check your plan and the plans above you with `tico page list --linked <target> --role plan` "
+                "(company:company, your manager, and "
+                + plan_target
+                + ") and `tico file read`. Revise your HTML plan (`tico page publish <file> --audience everyone` then "
+                "`tico page link <id> --bot "
+                + plan_bot_id
+                + " --as plan`; omit `--audience everyone` if it holds restricted details or your bot's access is "
+                "restricted) only if something materially changed, or draft a concise first plan if you own goals "
+                "and have none yet; note any plan change in your update. Never quote restricted plan details into a "
+                "wider-audience plan or update."
+            ]
+            if (not redo and (has_plan or goals))
+            else []
+        )
+        n = 3 + len(plan_step)
         ask = [
             f"Time for your update ({day}). Keep this turn short: do these steps in order, then carry on.",
             "",
@@ -655,9 +715,10 @@ def request_text(c, bot, day, redo=False, batch_id=None, suggestion_items=None, 
             "2. Check in on each of your goals below, one check-in each with a signal: tico_goal_checkin (or "
             '`tico goal checkin <id> "<one line>" --signal on_track|at_risk|off_track`). You may link up to three of '
             "your open tasks that serve a goal to it (tico_task_update with goal_id).",
-            "3. You may move at most one open task to the top of your queue, or file at most one task. Do not start "
+            *plan_step,
+            f"{n}. You may move at most one open task to the top of your queue, or file at most one task. Do not start "
             "the work in this turn: your normal runs pick it up.",
-            "4. " + _post_step(post_day),
+            f"{n + 1}. " + _post_step(post_day),
         ]
     facts = [
         "",
@@ -827,7 +888,9 @@ def shipped_release():
     return W.policy(wait=SHIPPED_WAIT, warm=True, deadline=W.RUN, session=W.FRESH)
 
 
-def send_request(c, row):
+def send_request(c, row, asked=False):
+    """Send this queued request to its bot. `asked`: a person pressed Get update, so it starts at once rather than
+    waiting for a warm session."""
     redo = bool(row["redo"]) if "redo" in row.keys() else False
     tries = row["tries"] if "tries" in row.keys() else 0
     from . import suggestions
@@ -842,7 +905,7 @@ def send_request(c, row):
         # A retry asks only for the post (request_text's `retry`); its try number keeps it from being dropped as a
         # duplicate wake.
         refs["try"] = row["tries"]
-    if not redo:
+    if not redo and not asked:
         # A shipped routine: it waits for a warm session up to a day, then runs cold, in a fresh session
         # (backend/wake_presets.py). A redo a person asked for starts at once.
         refs["release"] = shipped_release()
@@ -865,7 +928,7 @@ def send_request(c, row):
     now = H.now()
     # A scheduled request's first try is when it was asked (the TTL clock); a retry or a redo keeps that time.
     c.execute(
-        "UPDATE update_queue SET state='sent', message_id=?, sent_at=?, batch_id=?, "
+        "UPDATE update_queue SET state='sent', message_id=?, sent_at=?, batch_id=?, reason=NULL, "
         "asked_at=CASE WHEN redo=0 AND tries=0 THEN ? ELSE asked_at END WHERE id=?",
         (message["id"], now, batch, now, row["id"]),
     )
@@ -890,12 +953,29 @@ def dispatch(c, at=None, build=True):
         "WHERE bot LIKE 'human:%' AND state IN ('queued','sent')",
         (H.now(),),
     )
-    if build and local.hour >= START_HOUR:
-        build_queue(c, day)
-    # Every request out: one still going holds the queue; one waiting for a warm session does not.
+    # A request still going holds dispatch, but other requests can settle and expired rows can close.
+    in_flight = False
     for out in c.execute("SELECT * FROM update_queue WHERE state='sent' ORDER BY sent_at").fetchall():
         if settle_sent(c, out):
-            return None
+            in_flight = True
+    parked = H.parked_bots(c)
+    for row in c.execute("SELECT * FROM update_queue WHERE state='queued' AND day<? AND redo=0", (day,)).fetchall():
+        # A retry may already be queued when the original turn's late post is written.
+        if (
+            row["tries"]
+            and row["asked_at"]
+            and (posted := day_update(c, row["bot"], row["day"], since=row["asked_at"], or_later=True))
+        ):
+            delivery_feedback(c, row, posted)
+            _finish(c, row, "posted")
+        else:
+            # Dispatch may have passed over this bot hours ago. Check what is holding it now.
+            reason = _queue_wait(c, row["bot"], parked) or QUEUE_EXPIRED
+            _finish(c, row, "missed", reason)
+    if build and local.hour >= START_HOUR:
+        build_queue(c, day)
+    if in_flight:
+        return None
     # Today's requests first, deepest first, then any redo of a past day an owner asked for.
     for row in c.execute(
         "SELECT q.* FROM update_queue q JOIN bots b ON b.id=q.bot WHERE q.state='queued' "
@@ -917,22 +997,13 @@ def dispatch(c, at=None, build=True):
                 # It posted since it was queued (its own post, an automation's, a late answer to an earlier request).
                 _finish(c, row, "posted", ALREADY_POSTED)
                 continue
-        if wait := _would_wait(c, row["bot"]):
-            c.execute("UPDATE update_queue SET reason=? WHERE id=?", (WAIT_PREFIX + wait, row["id"]))
-            continue  # stays queued with nothing sent: asked once it can run
-        if (row["reason"] or "").startswith(WAIT_PREFIX):
-            c.execute("UPDATE update_queue SET reason=NULL WHERE id=?", (row["id"],))
-        if _busy(c, row["bot"]):
-            continue  # asked once its run is over
-        if not maintenance_limits.allow(c, row["bot"]):
-            continue  # refused for now: the row stays queued, and the next pass asks again
-        send_request(c, row)
-        maintenance_limits.record(c, row["bot"])  # one update request is one Maintenance wake
-        return row["bot"]
-    # A day that ends with bots never free leaves their requests behind; they are missed (and queued again while due).
-    for row in c.execute("SELECT * FROM update_queue WHERE state='queued' AND day<? AND redo=0", (day,)).fetchall():
-        waited = (row["reason"] or "").startswith(WAIT_PREFIX)
-        _finish(c, row, "missed", row["reason"] if waited else "it was busy all day")
+        reason = _queue_wait(c, row["bot"], parked)
+        if reason is None:
+            send_request(c, row)
+            maintenance_limits.record(c, row["bot"])  # one update request is one Maintenance wake
+            return row["bot"]
+        if reason != row["reason"]:
+            c.execute("UPDATE update_queue SET reason=? WHERE id=?", (reason, row["id"]))
     return None
 
 
@@ -964,6 +1035,28 @@ def requeue(c, author, day, rank, reason, redo=None):
         "INSERT INTO update_queue(id,bot,kind,day,rank,state,tries,redo,reason) VALUES(?,?,?,?,?,'queued',0,?,?)",
         (H.new_id(), author, KIND, day, rank, redo or 0, reason),
     )
+
+
+REQUESTED = "requested by a person"
+
+
+def request_now(c, bot):
+    """Get update: ask this bot for its update now, whatever its cadence (off included) and however fresh its last one.
+    It is today's request, written as a scheduled one (the usual request text, its asked time restarting the cadence
+    clock as any ask does), and sent at once with no wait for a warm session; a run in progress takes it next. A
+    request already out is left to finish."""
+    if bot == H.RULES_OWNER or (H.bot(c, bot) or {}).get("state") != "active":
+        raise Problem("updates_unavailable", "Only an active bot that publishes updates can be asked for one", 422)
+    day = today()
+    row = queue_row(c, bot, day)
+    if row and row["state"] == "sent":
+        return {"bot": bot, "state": "sent", "request": row["id"]}
+    last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue").fetchone()[0]
+    requeue(c, bot, day, last + 1, REQUESTED, redo=0)
+    row = queue_row(c, bot, day)
+    send_request(c, row, asked=True)
+    maintenance_limits.record(c, bot)
+    return {"bot": bot, "state": "sent", "request": row["id"]}
 
 
 def redo(c, day, bots=None, managers=False):

@@ -8,6 +8,7 @@ import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Select } from '@/kit/Select';
+import { Skeleton, useDelayed } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { Foot, Line, Verb, Word, act } from './parts';
@@ -18,6 +19,29 @@ import {
 } from './queries';
 
 /* General's cards from the old app (ui/app/settings.ts, settings-repositories.ts): the team icon and Repositories. Each reads its own call and stays away when the server says it is not yours. */
+
+/** Reserve the section head and the usual single row immediately. Only slow reads show the bars. */
+export function PendingSection() {
+  const show = useDelayed();
+  return (
+    <section className="stage pk-sec is-skeleton" aria-hidden="true">
+      <header className="stage-head">{show && <Skeleton className="sk-head" width={18} />}</header>
+      <div className="facts">
+        <PendingLine />
+      </div>
+    </section>
+  );
+}
+
+/** One line's place inside a section already drawn. */
+export function PendingLine() {
+  const show = useDelayed();
+  return (
+    <div className="fact" aria-hidden="true">
+      {show && <Skeleton width={60} />}
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------- the team icon (owner changes it)
 
@@ -131,7 +155,7 @@ function NewRepo({ onClose }: { onClose: () => void }) {
       description={seen?.name === name.trim() ? `${seen.repository}, private, empty. ${seen.capability_detail}` : 'Private and empty.'}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           {ok ? (
@@ -166,6 +190,7 @@ export function Repositories({ admin, owner }: { admin: boolean; owner: boolean 
   const [find, setFind] = useState('');
   const [making, setMaking] = useState(false);
   const v = q.data;
+  if (q.isLoading) return <PendingSection />;
   if (!Array.isArray(v?.repositories)) return null;
   if (!v.github_connected)
     return (

@@ -16,6 +16,7 @@ __all__ = [
     "pick",
     "held_answer",
     "claim_runner_status",
+    "plan_claim",
     "held_starts",
     "company_waiter",
     "empty_claim",
@@ -84,33 +85,16 @@ def _candidate(
     a bot-wide check that raises, and stops picking once CLAIM_HOLDS jobs are held; without it the error
     propagates. `skip`: the job ids a claim has already dropped, which are passed over."""
     E = _E()
-    # Taken lanes, each "bot|lane": the server's active attempts and the runner's own busy list.
-    busy = set(E.live_lanes(c))
-    mine = {tuple(entry.split("|", 1)) for entry in (body.busy_lanes or ()) if "|" in entry}
-    busy |= mine
-    # Prefer the bot holding the fewest real places; waiting workers still fence their lanes,
-    # but neither occupy a place nor impose a per-bot cap.
-    held = E.turns_here(c, assigned_runner)
-    followed = {}
-    ready: Any = E.readiness_document(runner["readiness"])
-    if preparing:
-        ready = {**ready, "bots": {}}
-    # Unconfirmed effects hold the interrupted conversation and task until review. Other
-    # tasks and routines for the same bot can continue. A person's unrelated chat also
-    # remains claimable so an interrupted routine cannot silence its owner.
-    default = E.usage_limits.company(c)
-    from .subscriptions import context  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from . import read_cache
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .subscriptions import context  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    subscription_context = cast(Any, context)(c)
-    held_bots = set(body.busy_bots or ())
     # The runner may name its bot by id or slug, as everywhere a bot is named from outside.
     only = (
         (E.H.resolve_bot(c, body.bot) or cast("dict[Any, Any]", {})).get("id", body.bot)
         if body.bot is not None
         else None
     )
-    bots: list[Any] = []
     # A selected-job recheck must not classify unrelated queued bots while
     # holding the writer. Resolve its current bot, state and hold here.
     # A bot whose only queued runs wait out a claim error is not read either: an idle computer polls while they
@@ -122,9 +106,9 @@ def _candidate(
         f"AND NOT {E.CLAIM_WAITING_SQL})"
     )
     assigned = c.execute(
-        f"SELECT a.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL} draining FROM assignments a "
-        f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
-        "WHERE a.runner_id=? AND b.state='active' AND (? IS NULL OR a.bot=?) "
+        f"SELECT a.bot,{E.DRAINING_SQL} draining FROM assignments a "
+        "JOIN bots b ON b.id=a.bot "
+        "WHERE a.runner_id=? AND b.state IN ('active','quarantined') AND (? IS NULL OR a.bot=?) "
         # A guest on a pool computer takes turns there only once it lives there (sticky): not while its borrowed turn
         # is out, nor once it is going home. Every picker reads this, the company's oldest waiter too.
         "AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot AND g.runner_id=a.runner_id "
@@ -134,20 +118,40 @@ def _candidate(
     ).fetchall()
     if eligible is not None:
         assigned = [row for row in assigned if row["bot"] in eligible]
+    if not assigned:
+        return None
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c)}
+    assigned = [row for row in assigned if row["bot"] in configs]
+    if not assigned:
+        return None
+    # Taken lanes, each "bot|lane": the server's active attempts and the runner's own busy list.
+    busy = set(E.live_lanes(c))
+    mine = {tuple(entry.split("|", 1)) for entry in (body.busy_lanes or ()) if "|" in entry}
+    busy |= mine
+    # Prefer the bot holding the fewest real places; waiting workers still fence their lanes,
+    # but neither occupy a place nor impose a per-bot cap.
+    held = E.turns_here(c, assigned_runner)
+    followed = {}
+    ready: Any = E.runner_readiness.local_sign_ins(read_cache.readiness(c, runner["id"], runner["readiness"]))
+    if preparing:
+        ready = {**ready, "bots": {}}
+    # Unconfirmed effects hold the interrupted conversation and task until review. Other
+    # tasks and routines for the same bot can continue. A person's unrelated chat also
+    # remains claimable so an interrupted routine cannot silence its owner.
+    default = E.usage_limits.company(c)
+    subscription_context = cast(Any, context)(c)
+    held_bots = set(body.busy_bots or ())
+    bots: list[Any] = []
     # What the per-bot checks read for every one of these bots, in fixed set queries, before the first check
-    # (claim_loads). No queued bot, no reads. The recheck of one job (under the write lock) reads only its bot's
+    # (claim_loads). The recheck of one job (under the write lock) reads only its bot's
     # holds and this computer's grants, not every open hold and every computer's.
-    loads = (
-        E.claim_loads.read(
-            c,
-            self.store.settings,
-            {runner["id"]: runner},
-            [row["bot"] for row in assigned],
-            narrow=job_id is not None,
-            job=job_id,
-        )
-        if assigned
-        else None
+    loads = E.claim_loads.read(
+        c,
+        self.store.settings,
+        {runner["id"]: runner},
+        [row["bot"] for row in assigned],
+        narrow=job_id is not None,
+        job=job_id,
     )
     if failed is not None and loads is not None:
         # A narrow read for one job keeps what earlier checks in this claim read (company_waiter checks one job of
@@ -156,6 +160,7 @@ def _candidate(
             loads.holds.joined(failed.open_holds) if isinstance(loads.holds, E.claim_loads.Part) else loads.holds
         )
     now = E.H.now()
+    people_bots: set[Any] = set()
     for row in assigned:
         bot = row["bot"]
         if failed is not None and bot in failed.bots:
@@ -169,7 +174,7 @@ def _candidate(
                     self.store.settings,
                     runner,
                     bot,
-                    row["config"],
+                    configs[bot],
                     row["draining"],
                     ready,
                     held_bots,
@@ -178,8 +183,10 @@ def _candidate(
                     loads=loads,
                     ignore_refusals=("not_ready", "readiness_unknown") if preparing else (),
                 )
-                if why:
+                if why and not E.people_only(why, config):
                     continue
+                if why:
+                    people_bots.add(bot)  # at its limit, only a person's message takes its person lane
                 followed_bot = follow(c, bot, config)
         except Exception as exc:
             # A check of one bot (its back-off or budget) that raises is that bot's alone: the claim passes it over.
@@ -195,6 +202,19 @@ def _candidate(
     if not bots:
         return None
     marks = ",".join("?" for _ in bots)
+    # Only a person's messages: on a computer that holds every other start (`people_only`), and of a bot at its limit
+    # with its person lane open. Filtered in the query, so a held backlog is never fetched nor primed on a poll.
+    persons_only = list(bots) if people_only else [bot for bot in bots if bot in people_bots]
+    person = E.H.in_person_name_sql()
+    if len(persons_only) == len(bots):
+        persons_sql, persons_args = f"AND {person} ", ()
+    elif persons_only:
+        persons_sql, persons_args = (
+            f"AND (j.bot_id NOT IN ({','.join('?' * len(persons_only))}) OR {person}) ",
+            tuple(persons_only),
+        )
+    else:
+        persons_sql, persons_args = "", ()
     live = E.live_tasks(c)
     # Readiness, spend and cooldown are checked once per bot, never once per queued job.
     # Keep human chat priority and interrupted-task/conversation fencing in the query.
@@ -205,17 +225,18 @@ def _candidate(
         f"LEFT JOIN tasks qt ON qt.id={E.H.MESSAGE_TASK_SQL} "
         # A job its wake preset holds waits for its release (backend/wake_presets.py tick).
         f"WHERE j.state='queued' AND j.held=0 AND j.bot_id IN ({marks}) AND a.runner_id=? "
-        f"AND {E.lifecycle.claim_message_sql()} "
+        # Replaying a stopped turn is an automatic wake, even if a person wrote its original message.
+        f"AND {E.lifecycle.claim_message_sql(retry='j.attempt_id')} "
         f"AND {E.unfenced_sql()} AND {E.scoped_sql()} AND {E.relationship_queue_head_sql()} "
         # A turn refused while its full Claude login was being refreshed waits for the new token (claude_login.gap).
         f"AND NOT {E.claude_login.PARKED_SQL} "
         + ("AND j.id=? " if job_id is not None else "")
-        + ("AND " + E.H.in_person_name_sql() + " " if people_only else "")
+        + persons_sql
         +
         # A redirect first (it replaces a turn just stopped), then a person's chat. Prep yields its age
         # priority while its own call has a pending reply for the same bot.
         "ORDER BY j.redirect DESC,CASE WHEN "
-        + E.H.in_person_name_sql()
+        + person
         + " THEN 0 ELSE 1 END,"
         f"CASE j.bot_id {' '.join('WHEN ? THEN ?' for _ in bots)} ELSE 0 END,"
         "CASE WHEN j.created_at<? AND NOT EXISTS ("
@@ -229,6 +250,7 @@ def _candidate(
             *bots,
             assigned_runner,
             *((job_id,) if job_id is not None else ()),
+            *persons_args,
             *(v for bot in bots for v in (bot, held.get(bot, 0))),
             E.H.shift(E.H.now(), seconds=-E.QUEUE_STARVE_S),
         ),
@@ -340,19 +362,27 @@ def held_answer(c: Any, runner_id: Any):
 
 def claim_runner_status(c: Any, runner_id: Any):
     E = _E()
-    paused = E.runner_versions.paused(c, runner_id)
+    paused = E.runner_versions.new_work_hold(c, runner_id)
     return (paused, "") if paused else E.cloud_machines.claim_status(c, runner_id)
 
 
 def held_starts(self: Any, c: Any, runner_id: Any):
-    """(people_only, answer) for a computer that holds new starts: overloaded, not reporting, memory high, or with turns already waiting
-    to start there. A person's own message passes CPU overload and stale reports; only Linux memory holds it;
-    with none eligible, `answer` is the claim's answer at once. Capacity still applies to that message."""
+    """(people_only, answer) for a computer that holds new starts: overloaded, not reporting, memory high, with turns
+    already waiting to start there, or with only the place kept for people left (start_places.routine_full). A person's
+    own message passes CPU overload and stale reports; only Linux memory holds it; with none eligible, `answer` is the
+    claim's answer at once. Capacity still applies to that message."""
+    from .read_cache import one
+
     E = _E()
-    hold = E.start_places.computer_hold(c, runner_id)
-    if hold and (person_hold := E.start_places.computer_hold(c, runner_id, person=True)):
+    row = one(c, E.RUNNER_SQL, (runner_id,))
+    hold = E.start_places.computer_hold(c, runner_id, row=row)
+    if hold and (person_hold := E.start_places.computer_hold(c, runner_id, row=row, person=True)):
         return False, {"attempt": None, "waiting": person_hold[1]}
-    if not hold and not E.start_places.ready_waiting(c, runner_id):
+    if (
+        not hold
+        and not E.start_places.ready_waiting(c, runner_id)
+        and not (row and E.start_places.routine_full(c, row))
+    ):
         return False, None
     return True, (None if E.start_places.person_queued(c, runner_id) else self.held_answer(c, runner_id))
 
@@ -395,11 +425,12 @@ def company_waiter(self: Any, c: Any, who: Any, body: Any, runner: Any, failed: 
                 and not (remote and not E.claiming(rid, E.CLAIMED_WAITING_FRESH))
                 and E.runner_online.is_online(target['last_seen_at'])
                 and self.awake(target['awake_since'], E.H.now(), target['platform'])
-                and not E.runner_versions.paused(c, rid)
+                and not E.runner_versions.new_work_hold(c, rid)
                 and not E.cloud_machines.held(c, rid)
                 and not E.start_places.computer_hold(c, rid, row=target, person=bool(queued['person']))
                 and not E.start_places.ready_waiting(c, rid)
                 and sum(E.start_places.live(c, rid).values()) < E.start_places.claim_limit(target, gate)
+                and (queued['person'] or not E.start_places.routine_full(c, target))
                 else None
             )
         target = gates[key]
@@ -433,6 +464,25 @@ def empty_claim(self: Any, c: Any, runner: Any, bot: Any):
     return {"attempt": None}
 
 
+def plan_claim(self: Any, c: Any, who: Any, body: Any, failed: Any = None, skip: Any = ()):
+    """The job a claim should hand out, chosen in a read snapshot by the rules its write rechecks (which computer this
+    is, and whether it takes only a person's message now), or None. `skip`: jobs an earlier write found stale."""
+    opened = _E().privacy.snapshot(c)
+    try:
+        runner = self.runner(c, who)
+        people_only, machine = False, ""
+        if runner:
+            why, machine = self.claim_runner_status(c, runner["id"])
+            people_only, held = self.held_starts(c, runner["id"])
+            if why or held:
+                return None  # the write reads the same hold and says why
+        return self.candidate(c, who, body, runner, people_only=people_only, failed=failed, skip=skip, machine=machine)
+    finally:
+        # Ended before the caller asks for the write lock, which rechecks the job against current policy.
+        if opened and c.in_transaction:
+            c.rollback()
+
+
 def idle_claim(self: Any, c: Any, who: Any, body: Any, key: Any = None, selected: Any = None, failed: Any = None):
     """The answer to a claim that changes nothing, from a read-only connection, or None when
     the claim has something to write or to hand out and must run in the write transaction.
@@ -452,7 +502,12 @@ def idle_claim(self: Any, c: Any, who: Any, body: Any, key: Any = None, selected
         ).fetchone()
     ):
         return None
-    answer = self._idle_claim(c, who, body, selected, failed)
+    opened = E.privacy.snapshot(c)
+    try:
+        answer = self._idle_claim(c, who, body, selected, failed)
+    finally:
+        if opened and c.in_transaction:
+            c.rollback()
     if answer is not None:
         self.record_contact(E.H.now())
     return answer
@@ -468,10 +523,13 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
     if self.maintenance_due(c, who):
         return None  # the writer expires lapsed leases and releases due reset holds before selecting work
     awake_since = self.waking(runner, now)
+    if awake_since != runner["awake_since"] or not runner["last_seen_at"]:
+        return None
+    # When there are no queued jobs, keep idle claims on the read-only fast path even if `last_seen_at` is >10s stale
+    # right after a restart; heartbeat/events refresh `last_seen_at` without piling idle runners onto WriterGate.
     if (
-        awake_since != runner["awake_since"]
-        or not runner["last_seen_at"]
-        or runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+        runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+        and c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone() is not None
     ):
         return None
     if c.execute("SELECT 1 " + E.obsolete_notices_sql(c) + " LIMIT 1", (who.runner_id, E.H.TICO_ACTOR, now)).fetchone():

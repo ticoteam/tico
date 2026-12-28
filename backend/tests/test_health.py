@@ -2,21 +2,25 @@
 
 import json
 import re
+import time
 
 import pytest
 
-from backend import health
+from backend import health, health_compute
+from backend import hubdb_pools as pools
 from backend import models_preset, releases, replication, runner_online
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.getting_started import SIGNED_IN, add_bot, enrolled, heartbeat  # noqa: F401
-from backend.tests.helpers.onboarding import as_person, environment, signed_in  # noqa: F401
+from backend.tests.helpers.onboarding import as_person, environment, machine, signed_in  # noqa: F401
 from backend.enqueue import enqueue_stored
 from backend.tests.usage_rows import segment
 from backend import bot_settings as BS
 from backend.tests.helpers.health import health_of
 from backend.tests.helpers.gateway_connection import KEY, delete, fake_gateway, save, setup
 from backend.tests.helpers.onboarding import TOKEN
+
+GB = 1024**3
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +38,9 @@ def test_all_good(environment, monkeypatch):
     api = environment()
     runner = enrolled(api)
     heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
-    with_backup(monkeypatch, {"mode": "remote", "last_replicated_at": H.now(), "target_kind": "s3"})
+    with_backup(
+        monkeypatch, {"mode": "remote", "checked_at": H.now(), "last_replicated_at": H.now(), "target_kind": "s3"}
+    )
     health.record_never_stuck(api.app.state.store)  # the hourly reading
     body, checks = health_of(api)
     assert {k: v["status"] for k, v in checks.items() if k != "signin"} == {
@@ -124,9 +130,9 @@ def test_a_computer_silent_with_work_queued_goes_to_its_owner(environment):
     body, checks = health_of(api)
     assert (
         checks["waiting"]["status"] == "bad"
-        and "Owner Mac has not checked in for 11 minutes" in checks["waiting"]["summary"]
+        and "Owner Mac has not checked in for 11 min" in checks["waiting"]["summary"]
     )
-    assert body["stuck"][0]["why"].startswith("Owner Mac has not checked in for 11 minutes")
+    assert body["stuck"][0]["why"].startswith("Owner Mac has not checked in for 11 min")
     # Past thirty, the person who enrolled it has it in Needs you; nobody else does while they are here.
     heartbeat(api, runner, seconds_ago=1900, runtimes=SIGNED_IN)
     assert machine_issue(api, riley)["needs_person"] and machine_issue(api, riley)["action"]
@@ -158,7 +164,7 @@ def test_backups_are_judged_by_how_long_they_have_been_behind_and_how_many_files
     from types import SimpleNamespace
 
     remote = SimpleNamespace(loopback=False)
-    base = {"mode": "remote", "target_kind": "s3", "last_replicated_at": H.now()}
+    base = {"mode": "remote", "checked_at": H.now(), "target_kind": "s3", "last_replicated_at": H.now()}
 
     def check(**extra):
         return health._backups({"backup": {**base, **extra}}, remote)
@@ -299,6 +305,160 @@ def test_a_low_disk_check_names_the_computers_own_clean_up(environment):
     body, checks = health_of(api)
     assert "freed 2.0 GB" in checks["disk:" + runner]["summary"]
     assert body["computers"][0]["disk"]["cleanup"]["freed_bytes"] == 2 * gb
+    assert "The most it kept" not in checks["disk:" + runner]["summary"]
+    # A runner that reports what it kept: the largest group and its cause are named while the disk is still low.
+    report["disk_cleanup"]["blocked"] = [
+        {"kind": "home_cache", "cause": "credential_name", "count": 1, "bytes": 3 * gb},
+        {"kind": "tmp", "cause": "in_use", "count": 2, "bytes": gb},
+    ]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runner_states SET readiness=? WHERE runner_id=?", (json.dumps(report), runner))
+    _, checks = health_of(api)
+    assert "The most it kept: 1 home cache (credential name, 3.0 GB)." in checks["disk:" + runner]["summary"]
+
+
+def disk_points(api, runner, *readings, total=157):
+    """One-minute readings of a computer's disk: (hours ago, free GB)."""
+    now = int(time.time()) // 60 * 60
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM perf_points WHERE runner_id=?", (runner,))
+        c.executemany(
+            "INSERT INTO perf_points(runner_id,span,created_at,n,cpu,cpu_max,disk_free,disk_total) VALUES(?,60,?,1,5,5,?,?)",
+            [(runner, now - int(ago * 3600), int(free * GB), int(total * GB)) for ago, free in readings],
+        )
+
+
+def test_a_disk_on_its_way_to_its_low_mark_is_named_hours_ahead(environment):
+    api = environment()
+    runner = enrolled(api)
+    heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
+    key = "disk_headroom_trajectory:" + runner
+
+    def falling(*readings):
+        disk_points(api, runner, *readings)
+        return health_of(api)[1].get(key)
+
+    steady = [(hours, 24.8 + 5.9 * hours / 5) for hours in (4.98, 4, 3, 2, 1, 0)]  # 30.7 to 24.8 GB
+    found = falling(*steady)
+    assert found["status"] == "warn"
+    assert "from 30.7 to 24.8 GB in 5 h" in found["summary"] and "23.5 GB low mark" in found["summary"]
+    with api.app.state.store.read() as c:
+        other = health_compute.disk_falls(c, [runner, "unknown"])
+    assert list(other) == [runner]
+    # The same fall far above the mark, one that already ended, a short record and a disk that grew are no trend.
+    assert falling(*[(hours, free + 60) for hours, free in steady]) is None
+    assert falling((4.9, 30.7), (4, 24.8), (2, 24.8), (1, 24.8), (0, 24.8)) is None
+    assert falling(*[(hours, free) for hours, free in steady if hours <= 2]) is None
+    disk_points(api, runner, *steady)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE perf_points SET disk_total=? WHERE disk_free>?", (100 * GB, 30 * GB))
+    assert key not in health_of(api)[1]
+    disk_points(api, runner, *steady)
+    with api.app.state.store.transaction() as c:  # the middle readings are of another volume
+        c.execute("UPDATE perf_points SET disk_total=? WHERE disk_free BETWEEN ? AND ?", (100 * GB, 25 * GB, 30 * GB))
+    assert key not in health_of(api)[1]
+    # Offline, its last trend says nothing about now.
+    disk_points(api, runner, *steady)
+    heartbeat(api, runner, seconds_ago=3600, runtimes=SIGNED_IN)
+    assert key not in health_of(api)[1]
+
+
+def test_two_low_disk_clean_ups_that_free_nothing_are_named(environment):
+    api = environment()
+    computer = machine(api)
+    runner = computer["runner_id"]
+    key = "disk_headroom_trajectory:" + runner
+
+    def beat(minute, *, freed=0, free=5, still_low=True):
+        readiness = {
+            "schema_version": 1,
+            "runtimes": {},
+            "bots": {},
+            "disk": {"total_bytes": 100 * GB, "free_bytes": free * GB},
+            "disk_cleanup": {
+                "at": f"2026-11-06T08:{minute:02d}:00+00:00",
+                "free_before_bytes": 5 * GB,
+                "free_after_bytes": free * GB,
+                "low_bytes": 15 * GB,
+                "freed_bytes": freed,
+                "still_low": still_low,
+                "blocked": [{"kind": "home_cache", "cause": "in_use", "count": 2, "bytes": 30 * GB}],
+            },
+        }
+        body = {"version": "test", "platform": "test", "capabilities": [], "readiness": readiness}
+        sent = api.post("/api/v2/runners/heartbeat", json=body, headers=signed_in(computer["token"]))
+        assert sent.status_code == 200, sent.text
+        return health_of(api)[1].get(key)
+
+    assert beat(0) is None
+    assert beat(0) is None  # the same clean-up reported again is not a second one
+    found = beat(30)
+    assert (
+        "last 2 low-disk clean-ups freed nothing and kept 30.0 GB, most of it home cache (in use)" in found["summary"]
+    )
+    assert beat(30, free=60) is None  # space came back since that clean-up
+    assert beat(31, freed=20 * GB) is None
+    assert beat(32) is None  # the count starts again
+
+
+def test_pool_rows_that_match_no_working_computer_are_named_with_their_bots(environment):
+    api = environment()
+    ids = {
+        label: machine(api, label)["runner_id"]
+        for label in ("Healthy", "Twin", "Removed", "Stayed", "Old base", "Overflow", "Elsewhere")
+    }
+    add_bot(api, "acme-qa")
+    add_bot(api, "acme-docs")
+    with api.app.state.store.transaction() as c:
+        pid = pools.create(c, "Production", None)["id"]
+        for label in ("Healthy", "Twin", "Removed", "Stayed", "Overflow"):
+            pools.add(c, pid, ids[label], "human:morgan")
+        pools.add(c, pools.create(c, "Staging", None)["id"], ids["Elsewhere"], "human:morgan")
+        c.execute(
+            "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,1,'now')",
+            (ids["Old base"], pid),
+        )
+    assert "Healthy" not in health_of(api)[1]["pool_membership_integrity"]["summary"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM compute_pool_members WHERE runner_id=?", (ids["Old base"],))
+    assert "pool_membership_integrity" not in health_of(api)[1]
+
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,1,'now')",
+            (ids["Old base"], pid),
+        )
+        c.execute("INSERT INTO cloud_machines(bot,runner_id) VALUES('_burst:1',?)", (ids["Overflow"],))
+        c.execute(
+            "UPDATE runners SET device_id=? WHERE id IN (?,?,?)",
+            ("a" * 64, ids["Healthy"], ids["Twin"], ids["Elsewhere"]),
+        )
+        c.execute("UPDATE runners SET revoked_at='now' WHERE id IN (?,?)", (ids["Removed"], ids["Stayed"]))
+        c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (ids["Stayed"],))
+        slugs = {r["slug"]: r["id"] for r in c.execute("SELECT id,slug FROM bots")}
+        for slug in ("acme-qa", "acme-docs"):
+            c.execute(
+                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,'now','test')",
+                (slugs[slug], ids["Stayed"]),
+            )
+        c.execute("INSERT INTO assignment_pins(bot) VALUES(?)", (slugs["acme-qa"],))
+    found = health_of(api)[1]["pool_membership_integrity"]
+    texts = [item["text"] for item in found["items"]]
+    assert found["status"] == "warn" and found["summary"].startswith("6 Pool entries need a look.")
+    # The computer whose bots are stuck comes first, each bot with why it cannot leave by itself.
+    assert texts[0].startswith("Stayed in Production was removed but still has ")
+    assert "acme-qa (pinned there)" in texts[0]
+    assert "acme-docs (its work there was never saved to GitHub)" in texts[0]
+    assert sorted(texts[1:]) == [
+        "Elsewhere in Staging is the same computer as Healthy in Production",
+        "Old base in Production is not linked to a computer the Pool can use",
+        "Overflow in Production is not linked to a computer the Pool can use",
+        "Removed in Production was removed from the company but is not leaving its Pool",
+        "Twin in Production is the same computer as Healthy in Production",
+    ]
+    with api.app.state.store.transaction() as c:  # both bots moved: that row is only waiting to be deleted
+        c.execute("DELETE FROM assignments WHERE runner_id=?", (ids["Stayed"],))
+    assert "Stayed" not in health_of(api)[1]["pool_membership_integrity"]["summary"]
 
 
 def test_health_counts_each_bots_session_worktrees_and_their_size_per_computer(environment):
@@ -397,7 +557,7 @@ def test_a_local_credential_key_that_is_not_backed_up_is_a_warning_or_a_note():
 
     from backend import health
 
-    remote = {"mode": "remote", "last_replicated_at": H.now(), "target_kind": "s3"}
+    remote = {"mode": "remote", "checked_at": H.now(), "last_replicated_at": H.now(), "target_kind": "s3"}
     server, local = SimpleNamespace(loopback=False), SimpleNamespace(loopback=True)
     check = lambda backup, where=server: health._backups({"backup": backup}, where)
     # No local key (a KMS install, or no credential saved yet): as before.
@@ -828,7 +988,8 @@ def test_a_bot_the_gateway_runs_while_claude_code_is_signed_out_is_not_an_alarm(
     _claude_signed_out_on_an_isolated_computer(api, runner, isolated=True)
     models, logins, signin = alarms()
     assert (
-        models["status"] == "ok" and models["summary"] == "Bots run on Tico AI Gateway until Claude Code is signed in."
+        models["status"] == "ok"
+        and models["summary"] == "Agents run on Tico AI Gateway until Claude Code is signed in."
     )
     assert logins is None and signin is None
 
@@ -982,11 +1143,17 @@ def test_models_check_recognises_agent_subscriptions_per_runtime_and_only_for_ac
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET status='working' WHERE id='sub1'")
     assert models()["status"] == "ok"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id='sub1'")
+        c.execute("UPDATE model_subscriptions SET owner_id='', status='working' WHERE id='claude-sub'")
+    assert (models()["status"], models()["summary"]) == ("ok", "Claude Code runs on your AI subscriptions.")
+    reconnect = health_of(api)[1]["plans_need_connection"]
+    assert reconnect["status"] == "warn" and reconnect["summary"] == "Company Max"
 
 
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
     """Uncached input only: cache reads are cheap and would dominate the count. A deleted bot's usage stays after its
-    row is gone, and it is named "Deleted bot", never by its raw id."""
+    row is gone, and it is named "Deleted agent", never by its raw id."""
     api = environment()
     add_bot(api, "loop")
     gone = "01a1cdda-6f96-7593-be09-719b45a9df76"
@@ -1001,7 +1168,7 @@ def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
     checks = health_of(api)[1]
     summary = checks["tokens"]["summary"]
     assert checks["tokens"]["status"] == "warn" and "1,100 uncached input tokens in 24 h" in summary
-    assert "Deleted bot: 2,000 uncached input tokens in 24 h" in summary and gone not in summary
+    assert "Deleted agent: 2,000 uncached input tokens in 24 h" in summary and gone not in summary
 
 
 def _parked(api, slug, days_ago, created_by="", operator="morgan"):
@@ -1033,9 +1200,8 @@ def test_a_bot_left_in_setup_warns_once_its_held_work_is_old_is_stuck_for_a_day_
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET created_at='2026-01-02T03:04:05Z' WHERE id=?", (task["id"],))
     check = health_of(api)[1]["setup:held"]
-    assert (
-        check["status"] == "warn" and check["summary"] == "held is still onboarding; 1 task waiting since 2026-01-02."
-    )
+    assert check["status"] == "warn"
+    assert check["summary"] == "held is still onboarding; 1 task waiting since Jan 2, 03:04 UTC."
     assert check["label"] == "Onboarding not finished"
     assert check["fixes"][0]["href"] == "#/bot/held"
     assert "setup:held" not in health_of(api, as_person(api, "quinn"))[1]
@@ -1368,7 +1534,7 @@ def test_manual_quarantine_has_no_lift_promise_and_other_holds_keep_their_explan
     runner = silent_computer(api, 0)
     with api.app.state.store.transaction() as c:
         claimable(c, runner, "helper")
-        H.quarantine(c, "helper", "A person is checking its work")
+        H.status_set(c, "human:morgan", "helper", state="quarantined", reason="A person is checking its work")
     [held] = health_of(api)[0]["stuck"]
     status = api.get("/api/v2/status", headers=signed_in()).json()["bots"]
     quarantine = next(row for row in status if row["bot"] == "helper")["quarantine"]
@@ -1458,6 +1624,13 @@ def test_an_interrupted_run_fence_explains_a_busy_bot_queue(environment, monkeyp
         c.execute("UPDATE runner_states SET capacity=1 WHERE runner_id=?", (runner,))
         [full] = health._waiting(c, online)[1]
         assert (full["reason"], full["wait_reason"]) == ("busy", "no_slot") and full["dead"] >= 1
+        # One turn of two leaves only the place kept for a person's message: routine work has no slot, a person's has.
+        c.execute("UPDATE runner_states SET capacity=2 WHERE runner_id=?", (runner,))
+        [routine] = health._waiting(c, online)[1]
+        assert routine["wait_reason"] == "no_slot"
+        monkeypatch.setattr(execution, "bot_claimable", lambda *args, **kwargs: ("lane_held", None, True))
+        monkeypatch.setattr(health, "_fenced_queue_reason", lambda row, refused, first, person: (refused, first, True))
+        assert not [w for w in health._waiting(c, online)[1] if w["wait_reason"] == "no_slot"]
 
 
 def fenced_task_jobs(c, bot, created):
@@ -1587,7 +1760,7 @@ def test_work_a_computer_holds_while_it_waits_to_update_is_the_update_not_a_tico
     assert held["kind"] == maintenance_health.SETUP
     assert (
         f"Team box is holding new work to update to Tico 0.6.459: it starts once dev's turn (running since {since} "
-        "UTC) ends; it holds 1 queued job(s) for ops."
+        "UTC) ends; it holds 1 queued job for ops."
     ) in held["detail"]
     # Nothing to update by hand, and nothing to watch: Agent Ops is told not to hold its own computer watching this one.
     assert "Agent Ops: update the runner" not in held["fix"] and "record the wait" in held["fix"]
@@ -1662,7 +1835,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
                 "started_at) VALUES(?,?,?,?,1,?,'running',?,?,?)",
                 (run[bot], job, bot, runner, "x" + bot, H.shift(H.now(), hours=1), since, since),
             )
-        watch = H.task_create(c, "bot:botops", "Watch HotMic's update to 0.3.48", "x", "bot:botops", lint=False)
+        watch = H.task_create(c, "bot:botops", "Watch Acme's update to 0.3.48", "x", "bot:botops", lint=False)
         secret = H.task_create(c, "bot:audit", "Private release gate", "x", "bot:audit", lint=False, private=True)
         c.execute("UPDATE attempts SET task_id=? WHERE id='b-agent-ops'", (watch["id"],))
         c.execute("UPDATE attempts SET task_id=? WHERE id='a-audit'", (secret["id"],))
@@ -1680,7 +1853,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
             "botops",
             "b-agent-ops",
             watch["id"],
-            "Watch HotMic's update to 0.3.48",
+            "Watch Acme's update to 0.3.48",
         )
         assert (qa["bot"], qa["task"], qa["task_title"]) == ("audit", "", "")  # its only task is private
         words = health.updating_words(row)
@@ -1691,7 +1864,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
         assert "Private release gate" not in words and words.endswith(health.OUTSIDE_WAIT)
         one = {**row, "turns": row["turns"][:1], "running": 1}
         assert (
-            f"it starts once Agent Ops's turn on \u201cWatch HotMic's update to 0.3.48\u201d (running since "
+            f"it starts once Agent Ops's turn on \u201cWatch Acme's update to 0.3.48\u201d (running since "
             f"{started['botops'][11:16]} UTC) ends. {health.OUTSIDE_WAIT}"
         ) in health.updating_words(one)
 
@@ -1712,11 +1885,11 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
             return out["why"]
 
         since = started["botops"][11:16]
-        assert f"Agent Ops's turn on \u201cWatch HotMic" in why(Access(set(), "1"))
-        assert f"once another bot's turn (running since {since} UTC) ends" in why(Access({"botops"}, "1"))
+        assert f"Agent Ops's turn on \u201cWatch Acme" in why(Access(set(), "1"))
+        assert f"once another agent's turn (running since {since} UTC) ends" in why(Access({"botops"}, "1"))
         assert f"once Agent Ops's turn (running since {since} UTC) ends" in why(Access(set(), "0"))
-        assert f"once another bot's turn (running since {since} UTC) ends" in why(None)
-        assert "Watch HotMic" not in why(Access({"botops"}, "1")) + why(Access(set(), "0")) + why(None)
+        assert f"once another agent's turn (running since {since} UTC) ends" in why(None)
+        assert "Watch Acme" not in why(Access({"botops"}, "1")) + why(Access(set(), "0")) + why(None)
 
 
 def test_health_names_queued_bot_for_bot_reader(environment, monkeypatch):

@@ -152,3 +152,42 @@ def test_search_finds_a_nested_passage_and_tools_read_it_as_untrusted(api):
         == []
     )
     call(api, 'GET', 'docs/external/' + hit['id'], params={'revision': hit['commit']}, expected=404)
+
+
+def test_idle_doc_sources_claim_and_cleanup_take_zero_write_transactions_and_github_reuses_client(api, monkeypatch):
+    """Idle doc_sources claim/cleanup passes stay read-only, and GitHub.get uses the cached TLS context and shared client."""
+    import threading
+    import httpx
+    from backend import outbound_tls
+    from backend.doc_sources import GitHub
+
+    worker = api.app.state.doc_sources
+    store = api.app.state.store
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        txns.append(1)
+        return real_txn(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'transaction', counted_txn)
+    assert worker.claim() is None
+    worker.cleanup()
+    assert txns == []
+
+    # GitHub.client uses outbound_tls.context(trust_env=False) and GitHub.get reuses a shared httpx.Client.
+    seen_verify = []
+    real_client = httpx.Client
+
+    def capture_client(*args, **kwargs):
+        seen_verify.append((kwargs.get('verify'), kwargs.get('trust_env')))
+        return real_client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json={'ok': req.url.path})),
+        )
+
+    monkeypatch.setattr(httpx, 'Client', capture_client)
+    gh = GitHub(api.app, 'acme/handbook', threading.Event())
+    with gh.client() as shared:
+        assert gh.get('/git/blobs/one', client=shared) == {'ok': '/repos/acme/handbook/git/blobs/one'}
+        assert gh.get('/git/blobs/two', client=shared) == {'ok': '/repos/acme/handbook/git/blobs/two'}
+    assert seen_verify == [(outbound_tls.context(trust_env=False), False)]

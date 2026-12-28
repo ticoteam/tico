@@ -178,7 +178,15 @@ pub fn disk_floor(workspace: &Path) -> R<()> {
     Ok(())
 }
 
-/// Runner git in a worktree or base clone (worktrees.git): the restricted environment, at most 120 s.
+const GIT_TIMEOUT: u64 = 300;
+
+#[test]
+fn worktree_git_and_clone_allow_large_repositories_time_to_finish() {
+    assert_eq!(GIT_TIMEOUT, 300);
+    assert_eq!(crate::repositories::CLONE_TIMEOUT, 600);
+}
+
+/// Runner git in a worktree or base clone (worktrees.git): the restricted environment, at most five minutes.
 pub async fn git(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
     crate::repo_safety::outside_installation(path)?;
     if args.len() >= 2
@@ -190,17 +198,18 @@ pub async fn git(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
             "Worktree registrations point outside the base clone; left as they are",
         ));
     }
-    let done = gitrun::git_as_bot(path, &crate::safegit::environment(env), args, 120).await;
+    let done = gitrun::git_as_bot(path, &crate::safegit::environment(env), args, GIT_TIMEOUT).await;
     finished(args, check, done)
 }
 
 /// Runner git that only talks to origin (`ls-remote`, `push`), outside the repository's command gate
-/// (`gitrun::remote_ungated_as_bot`): a remote that stalls for its two minutes holds up no other Git work on the
+/// (`gitrun::remote_ungated_as_bot`): a remote that stalls for its five minutes holds up no other Git work on the
 /// repository.
 async fn git_remote(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
     crate::repo_safety::outside_installation(path)?;
     let done =
-        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, 120).await;
+        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, GIT_TIMEOUT)
+            .await;
     finished(args, check, done)
 }
 
@@ -2436,7 +2445,11 @@ pub(crate) fn scratch(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) || entry.file_name() == ".git" {
+        // Folders a restore kept are left whole (move_aside).
+        if !entry.file_type().is_ok_and(|t| t.is_dir())
+            || entry.file_name() == ".git"
+            || entry.file_name() == LEFT_BEHIND
+        {
             continue;
         }
         if rebuildable(&path) {
@@ -3029,7 +3042,16 @@ where
         )
         .await?
         .stdout;
-        if ignored.split('\0').any(|n| !n.is_empty() && !build_file(n)) {
+        // A tree left on a computer its bot no longer runs on is never worked in here again: its commits and loose
+        // files are saved below before it goes, and what the repository ignores outside build folders is moved to a
+        // kept folder beside it just before it goes. Kept for them, it never left (task #7027).
+        let moved_away = crate::util::truthy(detail(&value).get("left_behind"));
+        let kept_ignored: Vec<String> = ignored
+            .split('\0')
+            .filter(|n| !n.is_empty() && !build_file(n))
+            .map(str::to_string)
+            .collect();
+        if !moved_away && !kept_ignored.is_empty() {
             return Err(WtErr::msg("kept: ignored files"));
         }
         catch_up_moved_branch(&path, &own(row, "id"), env).await?;
@@ -3050,6 +3072,23 @@ where
             .trim()
             .to_string();
         let against = upstreams(&path, env, &branch, &defaults).await?;
+        // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
+        // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
+        // the branch refuses) goes to the wip/ copy (task #6829).
+        let left_open = moved_away
+            && !crate::util::truthy(row.get("task_closed"))
+            && !crate::util::truthy(row.get("prs_finished"))
+            && current == branch
+            && !defaults.contains(&branch);
+        if left_open && dirty && unpushed(&path, env, &against).await? > 0 {
+            git(
+                &path,
+                env,
+                &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                false,
+            )
+            .await?;
+        }
         if crate::util::truthy(row.get("release")) {
             // Released while its task is open: the bot may still use it, so nothing is saved on its behalf.
             if dirty {
@@ -3141,6 +3180,16 @@ where
             )
             .await?
             .stdout;
+            // What is staged is saved too (its own commit below), so it is checked for secrets as well: a file whose
+            // staged edit differs from its working copy shows only the working copy above (task #7448).
+            patch += &git(
+                &path,
+                env,
+                &["diff", "--no-ext-diff", "--no-textconv", "--cached", "HEAD"],
+                true,
+            )
+            .await?
+            .stdout;
             for n in &names {
                 match regular_file::read(path.join(n), 20 * CONTENT) {
                     Ok(bytes) => patch += &String::from_utf8_lossy(&bytes),
@@ -3189,22 +3238,41 @@ where
                 }
                 git(&path, env, &["switch", "-C", &wip], true).await?;
             }
+            let save = |message: &'static str| {
+                let path = path.clone();
+                async move {
+                    git(
+                        &path,
+                        env,
+                        &[
+                            "-c",
+                            "user.name=Tico",
+                            "-c",
+                            "user.email=bot@example.com",
+                            "commit",
+                            "-m",
+                            message,
+                        ],
+                        true,
+                    )
+                    .await
+                }
+            };
+            // The index first, as it is: `add --all` would replace a staged edit with a different unstaged one on
+            // the same file, and the checkout is removed once this is pushed (task #7448).
+            if !git(&path, env, &["diff", "--cached", "--quiet"], false)
+                .await?
+                .ok()
+            {
+                save("Save staged task work before cleanup").await?;
+            }
             git(&path, env, &["add", "--all"], true).await?;
-            git(
-                &path,
-                env,
-                &[
-                    "-c",
-                    "user.name=Tico",
-                    "-c",
-                    "user.email=bot@example.com",
-                    "commit",
-                    "-m",
-                    "Save task work before cleanup",
-                ],
-                true,
-            )
-            .await?;
+            if !git(&path, env, &["diff", "--cached", "--quiet"], false)
+                .await?
+                .ok()
+            {
+                save("Save task work before cleanup").await?;
+            }
             git(
                 &path,
                 env,
@@ -3262,11 +3330,20 @@ where
                 return Err(WtErr::msg(
                     "Unpushed history on another or default branch; kept worktree",
                 ));
-            } else {
+            } else if !git(
+                &path,
+                env,
+                &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                !left_open,
+            )
+            .await?
+            .ok()
+            {
+                // The branch refused them (a local rebase): the tree is leaving, so they go to the wip/ copy.
                 git(
                     &path,
                     env,
-                    &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                    &["push", "origin", &format!("HEAD:refs/heads/{wip}")],
                     true,
                 )
                 .await?;
@@ -3286,6 +3363,10 @@ where
                 "Task reopened or bot is running; retry cleanup later".into(),
             ));
         }
+        if moved_away && !kept_ignored.is_empty() {
+            keep_ignored(workspace, &path, &kept_ignored).map_err(WtErr::msg)?;
+            note_left_behind(&path, row);
+        }
         git(
             &base,
             env,
@@ -3297,16 +3378,26 @@ where
     }
     let branch = checked_branch(&own(row, "branch")).await?;
     disk_floor(workspace)?;
+    let mut own_checkout = false;
     if path.exists() {
         let mut probe = value.clone();
         if text_of(&probe["id"]).is_empty() {
             probe["id"] = row.get("link_id").cloned().unwrap_or(Value::Null);
         }
         if inspect(workspace, &probe, env, None).await["state"] != "present" {
-            return Err(WtErr::msg(
-                "Restore path already exists and is not a worktree",
-            ));
+            let refused = |why: String| WtErr::msg(format!("{RESTORE_REFUSED}; {why}"));
+            if holds_checkout(&path, env).await.map_err(refused)? {
+                // Perhaps the checkout an earlier try of this restore made before its record was written: it
+                // counts only once it verifies as this task's checkout below. Never moved.
+                own_checkout = true;
+            } else {
+                // A folder cleanup left behind, or one written there since: moved aside whole, never deleted, so
+                // the checkout comes back at its path.
+                move_aside(workspace, &path).map_err(refused)?;
+            }
         }
+    }
+    if path.exists() {
         let base = verify_worktree(
             &path,
             workspace,
@@ -3317,8 +3408,19 @@ where
             None,
             false,
         )
-        .await?;
+        .await
+        .map_err(|e| {
+            if own_checkout {
+                WtErr::msg(format!(
+                    "{RESTORE_REFUSED}; it holds another Git checkout ({}); left as it is",
+                    e.text()
+                ))
+            } else {
+                e
+            }
+        })?;
         crate::isolation::adopt(&[path.clone(), base]);
+        note_left_behind(&path, row);
         return Ok("present");
     }
     let (base, default) = repositories::worktree_base(workspace, row, env).await?;
@@ -3355,7 +3457,178 @@ where
     }
     // Restored by the supervisor for the bot user to work in, as a prepared worktree is.
     crate::isolation::adopt(&[path.clone(), base.clone()]);
+    note_left_behind(&path, row);
     Ok("present")
+}
+
+/// What a restore reports when something that is not the task's checkout sits at its path.
+const RESTORE_REFUSED: &str = "Restore path already exists and is not a worktree";
+
+/// Where a folder found at a checkout's path goes: `.left-behind/` in the same task folder. Finished-task cleanup
+/// never walks into it.
+const LEFT_BEHIND: &str = ".left-behind";
+
+/// How much of the checkout's folder name a kept folder's name carries, so the note fits the server's 100
+/// characters.
+const KEPT_NAME: usize = 40;
+
+/// Characters a checkout's folder name keeps as they are in its kept folder's name. `~` marks an encoded name and
+/// `;` ends the note Health reads, so neither is one.
+fn plain_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// The name a kept folder carries for the checkout folder `name`: the name itself when it is up to KEPT_NAME plain
+/// characters, else its start (other characters as `_`), `~` and a hash of the whole name. A plain name never holds
+/// `~`, so no checkout's kept name can equal another's encoded one.
+fn kept_name(name: &str) -> String {
+    if name.chars().count() <= KEPT_NAME && name.chars().all(plain_char) {
+        return name.to_string();
+    }
+    // FNV-1a: stable across runs and builds, unlike the standard library's hasher.
+    let hash = name.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let start: String = name
+        .chars()
+        .take(KEPT_NAME - 9)
+        .map(|c| if plain_char(c) { c } else { '_' })
+        .collect();
+    format!("{start}~{hash:08x}")
+}
+
+/// Whether `path` holds a Git checkout of any kind (Git reads it), which a restore never moves. A `.git` that Git
+/// cannot read (a broken pointer) is not one; Git that cannot run at all is a refusal.
+async fn holds_checkout(path: &Path, env: &Env) -> Result<bool, String> {
+    if path.join(".git").symlink_metadata().is_err() {
+        return Ok(false);
+    }
+    match git(path, env, &["rev-parse", "--git-dir"], false).await {
+        Ok(out) => Ok(out.ok()),
+        Err(e) => Err(format!(
+            "could not check it with Git ({}); left as it is",
+            e.text()
+        )),
+    }
+}
+
+/// Move a plain folder found at a checkout's path to `.left-behind/<name>-<UTC time>` beside it, whole: nothing in
+/// it is deleted. A file, a symlink, a holder that is not a real folder, or a holder inside a folder finished-task
+/// cleanup deletes as rebuildable (`node_modules/`) stay where they are (the reason is returned).
+fn move_aside(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
+    let meta = path
+        .symlink_metadata()
+        .map_err(|e| format!("could not read it: {e}"))?;
+    if !meta.is_dir() {
+        return Err("it is not a folder; left as it is".into());
+    }
+    let target = kept_slot(workspace, path)?;
+    std::fs::rename(path, &target).map_err(|e| format!("could not move it aside: {e}"))?;
+    Ok(target)
+}
+
+/// A new, not yet made `.left-behind/<name>-<UTC time>` beside the checkout at `path`, with `.left-behind/` made.
+fn kept_slot(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("it has no folder to move it to".into());
+    };
+    let holder = parent.join(LEFT_BEHIND);
+    if is_symlink(&holder) {
+        return Err(format!("{LEFT_BEHIND} is a symlink; left as it is"));
+    }
+    let root = resolve(workspace);
+    if let Some(cache) = parent
+        .ancestors()
+        .take_while(|a| a.starts_with(&root) && *a != root.as_path())
+        .find(|a| rebuildable(a))
+    {
+        return Err(format!(
+            "{} is a rebuildable folder cleanup may delete; left as it is",
+            cache.display()
+        ));
+    }
+    crate::isolation::mkdir(&holder, 0o755)
+        .map_err(|e| format!("could not make {LEFT_BEHIND}: {e}"))?;
+    let stamp = text_of(&crate::util::iso(&json!(crate::util::epoch_s().floor())))
+        .replace("+00:00", "Z")
+        .replace(['-', ':'], "");
+    let stem = format!("{}-{stamp}", kept_name(&name.to_string_lossy()));
+    let mut target = holder.join(&stem);
+    let mut n = 1;
+    while target.symlink_metadata().is_ok() {
+        n += 1;
+        target = holder.join(format!("{stem}-{n}"));
+    }
+    Ok(target)
+}
+
+/// Move the ignored files `names` (paths inside the checkout at `path`, not build output) to a new kept folder beside
+/// it, keeping their paths: a left-behind tree is about to go, and an ignored file may be work kept only on this disk
+/// (notes, a local config). They stay on this computer, never pushed (task #7027).
+fn keep_ignored(workspace: &Path, path: &Path, names: &[String]) -> Result<PathBuf, String> {
+    let target = kept_slot(workspace, path)?;
+    for name in names {
+        let from = path.join(name);
+        if from.symlink_metadata().is_err() {
+            continue;
+        }
+        let to = target.join(name);
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder)
+                .map_err(|e| format!("could not keep ignored files: {e}"))?;
+        }
+        std::fs::rename(&from, &to).map_err(|e| format!("could not keep ignored files: {e}"))?;
+    }
+    Ok(target)
+}
+
+/// The newest folder `move_aside` kept for the checkout at `path`, as `.left-behind/<name>`. Read from the disk,
+/// so a restore that stopped after the move still names it when a later try succeeds.
+fn kept_for(path: &Path) -> Option<String> {
+    static STAMP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let stamp = STAMP.get_or_init(|| Regex::new(r"^-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?$").unwrap());
+    let short = kept_name(&path.file_name()?.to_string_lossy());
+    let holder = path.parent()?.join(LEFT_BEHIND);
+    if is_symlink(&holder) {
+        return None;
+    }
+    std::fs::read_dir(&holder)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| {
+            let rest = n.strip_prefix(&short).filter(|r| stamp.is_match(r))?;
+            // Newest by its time, then by the number a second move in the same second took.
+            let order = (
+                rest[1..17].to_string(),
+                rest.get(18..).map_or(1, |k| k.parse::<u32>().unwrap_or(1)),
+            );
+            Some((order, n))
+        })
+        .max()
+        .map(|(_, n)| format!("{LEFT_BEHIND}/{n}"))
+}
+
+/// Record in the action row (`restore_source`, which the server keeps and Health shows) where earlier files of the
+/// checkout at `path` were kept, ahead of any note already there.
+fn note_left_behind(path: &Path, row: &mut Map<String, Value>) {
+    let Some(kept) = kept_for(path) else {
+        return;
+    };
+    let note = [
+        format!("Kept earlier files in {kept}"),
+        own(row, "restore_source"),
+    ]
+    .into_iter()
+    .filter(|t| !t.is_empty())
+    .collect::<Vec<_>>()
+    .join("; ");
+    // The server keeps at most 100 characters of it; the kept path comes first, whole.
+    row.insert(
+        "restore_source".into(),
+        json!(note.chars().take(100).collect::<String>()),
+    );
 }
 
 fn server_lacks_checkout_fields(e: &ApiError) -> bool {
@@ -3379,11 +3652,14 @@ fn server_lacks_checkout_fields(e: &ApiError) -> bool {
         .any(|m| d.contains(m))
 }
 
+/// Whether this computer is done with the tree: its task finished, its bot archived, its removal asked, or its bot
+/// moved to another computer (`left_behind`, task #6829), which sets it up again from what this one saves.
 pub(crate) fn closed(row: &Value) -> bool {
     let d = detail(row);
     ["done", "closed", "declined"].contains(&text_of(&row["task_status"]).as_str())
         || row["bot_state"] == "archived"
         || crate::util::truthy(d.get("delete_requested"))
+        || crate::util::truthy(d.get("left_behind"))
 }
 
 /// Remove actions for every finished task's worktree the server already asked to clean up and has not given up on,
@@ -3699,9 +3975,11 @@ impl Worktrees {
         for r in &rows {
             let mut report = inspect(&self.workspace, r, &env, Some(&mut stats)).await;
             // What this pass found in the tree is newer than the last failed action, which comes back once it clears.
+            // A restore's refusal that names its reason is kept over the inspection error of the folder it left.
+            let refusal = format!("{RESTORE_REFUSED}; ");
             if let Some(e) = errors
                 .get(&text_of(&report["link_id"]))
-                .filter(|_| report["error"].is_null())
+                .filter(|e| report["error"].is_null() || e.contains(&refusal))
             {
                 report["error"] = json!(e);
             }
@@ -3785,7 +4063,7 @@ impl Worktrees {
 
     /// Copy each inspected checkout's unpushed head to its wip/ branch in the background, each on its own and at
     /// most BACKUP_AT_ONCE at a time, unless that checkout's last copy is still running. The pass goes on without
-    /// waiting: a push may take its full two minutes, and a restore, a ready report or another checkout's copy
+    /// waiting: a push may take its full five minutes, and a restore, a ready report or another checkout's copy
     /// queued behind it would wait far longer (task #3448's review).
     fn start_backups(self: &Arc<Self>, rows: &[Value], reports: &[Value]) {
         let mut running = self.backing_up.lock().unwrap();
@@ -4501,6 +4779,152 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("Could not read its remote: Git config failed"));
+        server.abort();
+    }
+
+    fn kept_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "tico-kept-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_kept_folder_named_with_non_ascii_digits_is_skipped_without_a_panic() {
+        let root = kept_root("digits");
+        let path = root.join("tasks/t/product");
+        std::fs::create_dir_all(&path).unwrap();
+        // Full-width digits: `\d` matched them, and slicing the stamp by bytes then cut a character in two.
+        let wide = "\u{ff12}\u{ff10}\u{ff12}\u{ff16}\u{ff11}\u{ff11}\u{ff12}\u{ff18}T\u{ff12}\u{ff10}\u{ff11}\u{ff10}\u{ff10}\u{ff10}Z";
+        std::fs::create_dir_all(root.join(format!("tasks/t/{LEFT_BEHIND}/product-{wide}")))
+            .unwrap();
+        assert_eq!(kept_for(&path), None);
+        std::fs::create_dir_all(
+            root.join(format!("tasks/t/{LEFT_BEHIND}/product-20261128T201000Z")),
+        )
+        .unwrap();
+        assert_eq!(
+            kept_for(&path).as_deref(),
+            Some(".left-behind/product-20261128T201000Z")
+        );
+    }
+
+    #[test]
+    fn two_long_checkout_names_that_share_their_start_never_share_kept_folders() {
+        let root = kept_root("long");
+        let first = root.join(format!("tasks/t/{}a", "x".repeat(45)));
+        let second = root.join(format!("tasks/t/{}b", "x".repeat(45)));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join("run.log"), "first\n").unwrap();
+        move_aside(&root, &first).unwrap();
+        assert_eq!(
+            kept_for(&second),
+            None,
+            "the other checkout's kept folder is not this one's"
+        );
+        let kept = kept_for(&first).unwrap();
+        let mut row = Map::new();
+        row.insert("restore_source".into(), json!("local (remote unavailable)"));
+        note_left_behind(&first, &mut row);
+        assert!(
+            text_of(&row["restore_source"]).starts_with(&format!("Kept earlier files in {kept}")),
+            "the whole kept path survives the server's 100 characters: {}",
+            text_of(&row["restore_source"])
+        );
+    }
+
+    #[test]
+    fn a_short_checkout_named_like_a_long_ones_kept_name_never_shares_its_kept_folders() {
+        let root = kept_root("lookalike");
+        let long = root.join(format!("tasks/t/{}", "x".repeat(41)));
+        std::fs::create_dir_all(&long).unwrap();
+        std::fs::write(long.join("run.log"), "long\n").unwrap();
+        move_aside(&root, &long).unwrap();
+        let lookalike = root.join(format!("tasks/t/{}", kept_name(&"x".repeat(41))));
+        assert_eq!(
+            kept_for(&lookalike),
+            None,
+            "a 40-character name equal to the long checkout's kept name is a different checkout"
+        );
+        assert!(kept_for(&long).is_some());
+    }
+
+    #[test]
+    fn a_kept_name_never_holds_the_separator_health_reads_the_note_by() {
+        let name = "a-20261207T000000Z;b";
+        let kept = kept_name(name);
+        assert!(!kept.contains(';'), "{kept}");
+        assert_ne!(
+            kept_name("a-20261207T000000Z_b"),
+            kept,
+            "escaping keeps names apart"
+        );
+    }
+
+    #[test]
+    fn a_checkout_inside_a_rebuildable_folder_is_not_moved_aside() {
+        let root = kept_root("cache");
+        let path = root.join("tasks/t/node_modules/product");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("run.log"), "kept\n").unwrap();
+        let refused = move_aside(&root, &path).unwrap_err();
+        assert!(refused.contains("rebuildable"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("run.log")).unwrap(),
+            "kept\n"
+        );
+        assert!(!root
+            .join(format!("tasks/t/node_modules/{LEFT_BEHIND}"))
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn a_restore_refusal_that_names_its_reason_is_reported_over_the_folders_inspection_error()
+    {
+        struct IdleHost;
+        impl Host for IdleHost {
+            fn idle(&self, _: &str, _: &str) -> bool {
+                true
+            }
+            fn try_locks(&self, _: &str, _: &str) -> Option<Box<dyn Send>> {
+                Some(Box::new(()))
+            }
+            fn vault(&self, _: &str) -> Vec<String> {
+                vec![]
+            }
+            fn retain_vault(&self, _: &HashSet<String>) {}
+            fn repositories(&self) -> Option<Arc<repositories::Repositories>> {
+                None
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "tico-restore-refusal-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("tasks/task/product")).unwrap();
+        let folder = Folder(root.canonicalize().unwrap());
+        let row = Arc::new(Mutex::new(json!({
+            "id": "link", "task_id": "task", "path": "tasks/task/product", "repo": "", "branch": "task",
+            "owner": "bot:ops", "task_status": "open", "bot_state": "active", "state": "removed", "detail_json": "{}"
+        })));
+        let (url, server) = serve_rows(row).await;
+        let manager = Arc::new(Worktrees::new(
+            &folder.0,
+            Client::new(&url, "fixture", 5, 0).unwrap(),
+        ));
+        let refused = format!(
+            "Worktree action failed; history kept. {RESTORE_REFUSED}; could not move it aside: Permission denied"
+        );
+        manager
+            .inner
+            .lock()
+            .unwrap()
+            .errors
+            .insert("link".into(), refused.clone());
+        manager.clone().sync(Arc::new(IdleHost), vec![]).await;
+        assert_eq!(manager.latest()[0]["error"], json!(refused));
         server.abort();
     }
 

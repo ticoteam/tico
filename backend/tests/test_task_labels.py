@@ -68,9 +68,13 @@ def _a_bot_adds_and_removes_a_classification_label_on_its_own_roadmap_item(api):
     asked = post(api, "tasks", {"owner": "ops", "title": "Size the exports work", "body": "x"}, token=token)
     assert label(api, asked["id"], ["priority-high"], token)["labels"] == ["priority-high"]
     other = post(api, "tasks", {"owner": "cmo", "title": "Research imports", "body": "x", "pipeline": "product"})
-    label(api, other["id"], ["area-imports"], token, expected=403)
-    manage(api, "product", "cpo")
+    # Workspace bots can set plain classification labels on non-private company tasks.
     assert label(api, other["id"], ["area-imports"], token)["labels"] == ["area-imports"]
+    manage(api, "product", "cpo")
+    assert label(api, other["id"], ["area-imports", "priority-low"], token)["labels"] == [
+        "area-imports",
+        "priority-low",
+    ]
 
 
 def old_roadmap_settings(api, labels=("roadmap",)):
@@ -113,13 +117,21 @@ def _a_bot_labels_no_private_task_it_cannot_see_nor_a_ticket_it_does_not_manage(
     hidden = post(api, "tasks", {"owner": "ops", "title": "Review the contract", "body": "x", "private": True})
     label(api, hidden["id"], ["qa"], cpo, expected=404)
     ticket = post(api, "tasks", {"owner": "cmo", "title": "Build exports", "body": "x", "pipeline": "engineering"})
-    # A task it has no part in and whose pipeline it does not manage is not its to change at all.
-    refused = label(api, ticket["id"], ["qa"], cpo, expected=403)["error"]
-    assert refused["code"] == "identity" and "Comment on it, or file a new task" in refused["detail"]
+    # On a non-private company task, a workspace bot can update plain labels and normal metadata,
+    # while non-party collaborator bots stay blocked from risk/workflow labels and private tasks.
+    assert label(api, ticket["id"], ["qa"], cpo)["labels"] == ["qa"]
+    assert label(api, ticket["id"], ["qa", "risk:high"], cpo, expected=403)["error"]["code"] == "label"
+    # The task's owner bot keeps its existing right to set risk:* labels on its own company task.
+    cmo = bot_token(api, "cmo")
+    assert label(api, ticket["id"], ["qa", "risk:high"], cmo)["labels"] == ["qa", "risk:high"]
+    assert label(api, ticket["id"], ["qa"], cmo)["labels"] == ["qa"]
     ops = bot_token(api, "ops")
     assert label(api, ticket["id"], ["qa"], ops)["labels"] == ["qa"]  # the pipeline's manager
     assert label(api, hidden["id"], ["qa"], ops)["labels"] == ["qa"]  # its own private task
-    # The manager's right is to labels only.
+    # A private task shared as reader-only still blocks edits from non-party bots.
+    post(api, f"tasks/{hidden['id']}/readers", {"add": ["bot:cpo"]})
+    assert label(api, hidden["id"], ["qa", "area-exports"], cpo, expected=403)["error"]["code"] == "identity"
+    # Normal metadata edits on non-private company tasks work for workspace bots, while structural fields stay gated.
     assert label(api, ticket["id"], ["qa", "area-exports"], ops)["labels"] == ["qa", "area-exports"]
     r = api.post(
         "/api/v2/tasks/" + ticket["id"],
@@ -130,29 +142,40 @@ def _a_bot_labels_no_private_task_it_cannot_see_nor_a_ticket_it_does_not_manage(
         },
         headers=headers(ops),
     )
-    assert r.status_code == 403 and r.json()["error"]["code"] == "identity", r.text
+    assert r.status_code == 200, r.text
+    r_roles = api.post(
+        "/api/v2/tasks/" + ticket["id"],
+        json={"version": r.json()["task"]["version"], "roles": {"human": ["human:ana"]}},
+        headers=headers(ops),
+    )
+    assert r_roles.status_code == 403 and r_roles.json()["error"]["code"] == "identity", r_roles.text
 
 
 def _a_pipelines_manager_bot_labels_its_tasks_and_gains_no_more(api):
     token = bot_token(api, "cpo")
     ticket = post(api, "tasks", {"owner": "cmo", "title": "Ship the release", "body": "x", "pipeline": "engineering"})
-    # Not the pipeline's Manager: not its to change at all.
-    refused = label(api, ticket["id"], ["release:next"], token, expected=403)["error"]
-    assert refused["code"] == "identity", refused
+    # Workspace bots can edit plain labels on non-private company tasks.
+    assert label(api, ticket["id"], ["release:next"], token)["labels"] == ["release:next"]
+    assert label(api, ticket["id"], [], token)["labels"] == []
     manage(api, "engineering", "cpo")
     assert label(api, ticket["id"], ["release:next"], token)["labels"] == ["release:next"]
     assert label(api, ticket["id"], [], token)["labels"] == []
-    # Managing one pipeline is nothing on another.
-    other = post(api, "tasks", {"owner": "cmo", "title": "Research imports", "body": "x", "pipeline": "product"})
+    # Private tasks outside the bot's own parties still cannot be edited without pipeline management.
+    other = post(
+        api,
+        "tasks",
+        {"owner": "cmo", "title": "Private imports", "body": "x", "pipeline": "product", "private": True},
+    )
+    post(api, f"tasks/{other['id']}/readers", {"add": ["bot:cpo"]})
     refused = label(api, other["id"], ["area-imports"], token, expected=403)["error"]
     assert refused["code"] == "identity", refused
-    # The Manager's right is to labels only.
+    # Structural fields stay protected on non-party tasks.
     r = api.post(
         "/api/v2/tasks/" + ticket["id"],
         json={
             "version": get(api, "tasks/" + ticket["id"])["task"]["version"],
             "labels": ["release:next"],
-            "due": "2026-12-01T00:00:00Z",
+            "roles": {"human": ["human:ana"]},
         },
         headers=headers(token),
     )
@@ -244,7 +267,13 @@ def _a_mover_grants_a_bot_one_tag_and_it_sets_that_tag_and_nothing_else(api):
     assert r.status_code >= 400 and r.json()["error"]["code"] == "kind", r.text
     granted = post(api, "tags/" + tag["id"], {"version": tag["version"], "bot_writers": ["cpo"]}, token="ben-test")
     assert granted["tag"]["bot_writers"] == ["bot:cpo"]
-    ticket = post(api, "tasks", {"owner": "cmo", "title": "Build checks", "body": "x", "pipeline": "engineering"})
+    # On a private task shared with the bot as a reader, bot_writers grants ONLY that tag and nothing else.
+    ticket = post(
+        api,
+        "tasks",
+        {"owner": "cmo", "title": "Build private checks", "body": "x", "pipeline": "engineering", "private": True},
+    )
+    post(api, f"tasks/{ticket['id']}/readers", {"add": ["bot:cpo", "human:ben"]})
     assert label(api, ticket["id"], ["qa"], "ben-test")["labels"] == ["qa"]
     assert label(api, ticket["id"], ["qa", "check-passed"], token)["labels"] == ["qa", "check-passed"]
     assert label(api, ticket["id"], ["qa"], token)["labels"] == ["qa"]
@@ -253,7 +282,7 @@ def _a_mover_grants_a_bot_one_tag_and_it_sets_that_tag_and_nothing_else(api):
         refused = label(api, ticket["id"], wanted, token, expected=403)["error"]
         assert refused["code"] == "identity", refused
     assert get(api, "tasks/" + ticket["id"])["task"]["labels"] == ["qa"]
-    # Nothing else on the ticket becomes the bot's, and a task it cannot read stays hidden.
+    # Nothing else on the private ticket becomes the bot's, and a task it cannot read stays hidden.
     r = api.post(
         "/api/v2/tasks/" + ticket["id"],
         json={

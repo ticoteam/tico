@@ -119,3 +119,25 @@ def test_the_cli_releases_a_hold_and_a_peer_bot_cannot(api, flow_file):
     assert refused.value.status == 403
     out = cli(api, "ana-test", "held", aid, "release")
     assert out["moved"] == 1 and "hold" not in out
+
+
+def test_list_by_a_bots_bare_name_shows_a_reader_its_automations_and_a_see_only_bot_that_they_are_hidden(api):
+    """`tico automation list --owner ops`, the form docs and the spec give: Read lists them read-only, See only is told
+    they are hidden (403), never an empty list."""
+    from backend.tests.helpers.api import post, restrict
+
+    aid = post(
+        api,
+        "automations",
+        {"name": "Ops", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": []},
+    )["id"]
+    finance = as_bot(api, "finance")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"bots": ["finance"]}, write={})
+    listed = cli(api, finance, "list", "--owner", "ops")["automations"]
+    assert [(a["id"], a["can_edit"]) for a in listed] == [(aid, False)]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    with pytest.raises(remotecli.APIError) as refused:
+        cli(api, finance, "list", "--owner", "ops")
+    assert refused.value.status == 403 and "automations are hidden" in refused.value.detail, refused.value.detail

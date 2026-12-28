@@ -88,7 +88,7 @@ def test_local_mcp_attach_refuses_unsafe_paths(monkeypatch, tmp_path, bad):
     safe.write_text('safe')
     outside = tmp_path / 'outside.txt'
     outside.write_text('outside')
-    secret = root / 'credentials.txt'
+    secret = root / 'credentials.json'
     secret.write_text('example only')
     link = root / 'link.txt'
     link.symlink_to(outside)

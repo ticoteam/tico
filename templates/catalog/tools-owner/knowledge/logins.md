@@ -10,7 +10,7 @@ browser. Sources: `docs/credential-vault.md#website-logins`, `integrations/websi
   15 minutes idle and the sign-in is kept, so a person's sign-in usually lasts until the site itself ends the session.
 - A bot drives it a verb at a time (`tico browser open|read|click|type ...`) and signs in only with `tico login fill
   <site> username|password|code`: Tico types the value on the tool's own sites over https, never shows it. The 2FA key
-  never leaves the server; Tico sends only the current 6 to 8 digit code. At most 20 fills, copies and codes an hour
+  never leaves the server; Tico sends only the current 6 to 8 digit code. At most 100 fills, copies and codes an hour
   per account.
 - When a step needs a person, the bot runs `tico browser needs-you <site> "<what to do>"` and ends its turn. The person
   watches or takes control from the tool's page (the **live view**), does the step, clicks Done, and the bot is woken.

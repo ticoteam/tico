@@ -29,7 +29,7 @@ def token_list(api, args):
     "Make a personal API token for yourself; the answer shows it once. Only from a signed-in browser session: a "
     "token cannot make tokens.",
     {
-        "label": _s("What the token is for, shown in Settings > Computers > API tokens", maxLength=80),
+        "label": _s("What the token is for, shown in Settings > Account > API tokens", maxLength=80),
         "expires_in_days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "90 unless given"},
     },
     required=("label",),
@@ -472,6 +472,7 @@ def api_call(api, args):
         "on_behalf_of": ON_BEHALF_OF,
     },
     writes=True,
+    pack='core',
 )
 def generic_call(api, args):
     return api_call(api, args)  # pragma: no cover - Protocol._call_tool handles tico_call with full gate context
@@ -491,6 +492,7 @@ def generic_call(api, args):
         },
     },
     required=("query",),
+    pack='core',
 )
 def find_tools(api, args):
     from clients.commands._find import find_operations
@@ -638,6 +640,7 @@ def audit(api, args):
         "person": _s("Optional person id: that person and everyone under them"),
         "team": _s("Optional group id: that group and the groups in it, like engineering or sales"),
     },
+    pack='core',
 )
 def org(api, args):
     return api.get("org", person=args.get("person") or None, team=args.get("team") or None)
@@ -654,6 +657,7 @@ def org(api, args):
         "thread": _s("A thread id: a direct chat (or a thread under one) offers only its members"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "At most this many (default 8)"},
     },
+    pack='core',
 )
 def mention_search(api, args):
     return api.get(
@@ -661,23 +665,43 @@ def mention_search(api, args):
     )
 
 
-# ----------------------------------------------------------------------------- sql, integrations
+# ----------------------------------------------------------------------------- weekly stats, integrations
 @tool(
-    "tico_sql",
-    "Read-only SQL over what you may see (docs/hub-sql.md). One SELECT, WITH or "
-    "EXPLAIN QUERY PLAN; bind `:key` with `params`.",
+    "tico_weekly_stats",
+    "Typed weekly aggregate stats (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
+    "assistant_actions, mcp_calls) and daily snooze_refusals (bots' snoozes refused past their limits, by day and bot, "
+    "of the refusals you may read: the owner's all, a bot's its own; covered=true means every refused snooze in the "
+    "range is on record, so no rows is a genuine zero). assistant_actions and mcp_calls require owner or "
+    "outcome-stats grant.",
     {
-        "sql": _s("The statement"),
-        "params": {"type": "object", "description": "Named bindings"},
-        "max_rows": {"type": "integer", "minimum": 1, "description": "At most this many rows"},
+        "metric": {
+            "type": "string",
+            "enum": [
+                "runs",
+                "rules",
+                "human_decisions",
+                "first_text",
+                "repeat_asks",
+                "ask_answers",
+                "assistant_actions",
+                "mcp_calls",
+                "snooze_refusals",
+            ],
+            "description": "One of: runs, rules, human_decisions, first_text, repeat_asks, ask_answers, assistant_actions, mcp_calls, snooze_refusals",
+        },
+        "since": _s("Optional ISO date/time or duration such as 28d"),
+        "until": _s("Optional ISO date/time or duration (exclusive upper week bound; day bound for snooze_refusals)"),
+        "bot": _s("Optional bot slug filter (for runs, rules, mcp_calls, snooze_refusals)"),
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "At most this many rows"},
     },
-    required=("sql",),
+    required=("metric",),
 )
-def sql(api, args):
-    body = {"sql": args["sql"], "params": args.get("params") or {}}
-    if args.get("max_rows"):
-        body["max_rows"] = int(args["max_rows"])
-    return api.post("sql", body)
+def weekly_stats(api, args):
+    params = {"metric": args["metric"]}
+    for key in ("since", "until", "bot", "limit"):
+        if args.get(key) is not None:
+            params[key] = args[key]
+    return api.get("stats/weekly", **params)
 
 
 @tool(
@@ -905,5 +929,15 @@ TEAM_AFTER_ICON = (
         "team budget",
         "read or set the team's default runs per hour and per day for bots (owner and admins)",
         example="tico team budget --hour 20 --day 200",
+    ),
+)
+STATS = (
+    Group("stats", "weekly aggregate metrics"),
+    Command(
+        "stats weekly",
+        "typed weekly aggregate metrics (runs, rules, human_decisions, first_text, repeat_asks, ask_answers, "
+        "assistant_actions, mcp_calls) and daily snooze_refusals",
+        tool="tico_weekly_stats",
+        example="tico stats weekly runs --since 28d",
     ),
 )

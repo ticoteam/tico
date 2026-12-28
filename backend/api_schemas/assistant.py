@@ -13,6 +13,7 @@ SCHEMAS.update(
                 "bot": "s",
                 "name": "s",
                 "can_turn_on": "b",
+                "live_voice": "b",
                 "room_id": "n",
                 "personal_tainted": "b",
                 "visibility_label": {"type": ["string", "null"]},
@@ -30,14 +31,6 @@ SCHEMAS.update(
                     "(a message whose refs.action names one is a Confirm / Cancel card)",
                 },
                 "pending": "a",
-                "earlier": {
-                    "oneOf": [
-                        obj({"room_id": "s", "bot": "s", "name": "s"}, required=["room_id", "bot", "name"]),
-                        {"type": "null"},
-                    ],
-                    "description": "The owner's earlier chat with the Strategy Owner, read-only (GET "
-                    "/api/v2/conversations/{room_id}/messages); null for everyone else, or none",
-                },
             },
             required=[
                 "available",
@@ -52,10 +45,10 @@ SCHEMAS.update(
                 "execution",
                 "actions",
                 "pending",
-                "earlier",
             ],
             actors=ACTORS,
         ),
+        "AssistantLive": obj({"interaction": "s", "token": "s"}),
         "AssistantInfo": obj(
             {
                 "available": "b",
@@ -63,6 +56,7 @@ SCHEMAS.update(
                 "bot": "s",
                 "name": "s",
                 "can_turn_on": "b",
+                "live_voice": "b",
                 "room_id": "n",
                 "personal_tainted": "b",
                 "visibility_label": {"type": ["string", "null"]},

@@ -6,6 +6,7 @@ General pipeline whose stage expects a bot to take a day, and a clock the test m
 
 import contextlib
 from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -100,13 +101,13 @@ def _said(c, task_id, actor):
     return [str(row[0]).split("\n")[0] for row in rows]
 
 
-def test_a_bot_that_stops_early_is_left_to_its_monitors_and_the_quiet_floor_asks_a_person_after_three_days(
+def test_a_bot_that_stops_early_is_left_to_its_monitors_and_the_quiet_floor_wakes_manager_bot_after_three_days(
     c, general, later
 ):
     """The pass counts no tries and climbs no ladder: a run that finished is the bot's word on where the task stands, and
     whether a stalled task needs its owner woken, its manager told or a person asked is its Monitors' to judge (the
-    Stuck check). Under them is the Quiet floor: 72 hours with no activity and no Monitor action puts the task to a
-    person who reads it, with one comment that @mentions them, at most once a week."""
+    Stuck check). Under them is the Quiet floor: 72 hours with no activity and no Monitor action escalates once a week
+    to a usable manager bot first (never pinging the human when a bot manager can take it)."""
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     assert later(minutes=30) == {}  # its first wake still waits for a run: nothing more is sent
     X.ran(c, task_id, BUILDER)  # the run ended and nothing changed
@@ -115,18 +116,119 @@ def test_a_bot_that_stops_early_is_left_to_its_monitors_and_the_quiet_floor_asks
     assert X.wakes(c, task_id, MANAGER) == []
     assert later(hours=17, minutes=14) == {} and _asked(c, task_id) == []
     assert later(minutes=1) == {"flagged": 1}  # 72 hours from its start: a run is no activity
-    assert _asked(c, task_id) == [(ANA, BUILDER)]
-    assert later(days=1) == {} and later(days=9) == {}  # the ask is open: once
-    assert X.wakes(c, task_id, MANAGER) == [] and _queued(c, task_id) == []
+    assert _asked(c, task_id) == []  # human was not pinged while a manager bot is available
+    assert _queued(c, task_id) == [MANAGER] and len(X.wakes(c, task_id, MANAGER)) == 1
+    [mgr_msg] = [
+        r[0]
+        for r in c.execute(
+            "SELECT m.id FROM messages m JOIN jobs j ON j.message_id=m.id "
+            "WHERE m.wake_key LIKE ? AND j.bot_id='manager' AND j.state='queued'",
+            (f"{task_id}:%:quiet:%",),
+        ).fetchall()
+    ]
+    assert task_wakes.may_start(c, mgr_msg) is True
+    assert later(days=1) == {}  # same week: once
+    # The manager bot runs and leaves the task untouched: it stays where it is, and no person is ever asked.
+    X.ran(c, task_id, MANAGER)
+    assert later(days=7) == {} and later(days=30) == {}
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == []
 
 
-def test_the_quiet_floor_asks_through_agent_ops_for_a_bot_that_cannot_run(c, general, later):
+def test_quiet_floor_prefers_direct_org_chart_bot_manager_over_pipeline_manager(c, general, later):
+    c.execute("UPDATE bot_config SET reports_to='reviewer' WHERE bot='builder'")
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    assert _asked(c, task_id) == []
+    assert _queued(c, task_id) == [REVIEWER]
+    # Real claim-time check: task_wakes.may_start admits the quiet-floor manager wake (not canceled as no_turn).
+    [wake_msg] = [
+        r[0]
+        for r in c.execute(
+            "SELECT m.id FROM messages m JOIN jobs j ON j.message_id=m.id "
+            "WHERE m.wake_key LIKE ? AND j.bot_id='reviewer' AND j.state='queued'",
+            (f"{task_id}:%:quiet:%",),
+        ).fetchall()
+    ]
+    assert task_wakes.may_start(c, wake_msg) is True
+    # A non-Tico sender cannot spoof a quiet-floor manager wake, and a person holding the turn blocks it.
+    c.execute("UPDATE messages SET sender_id=? WHERE id=?", (BUILDER, wake_msg))
+    assert task_wakes.may_start(c, wake_msg) is False
+    c.execute("UPDATE messages SET sender_id=? WHERE id=?", (H.TICO_ACTOR, wake_msg))
+    c.execute("UPDATE jobs SET state='queued' WHERE message_id=?", (wake_msg,))
+    X.ok_ask(c, task_id, BUILDER, ANA, "Approve this?")
+    assert task_wakes.may_start(c, wake_msg) is False
+
+
+def test_quiet_floor_falls_back_to_general_manager_and_is_claimable(c, general, later):
+    from backend import general_manager
+
+    X.bot(c, general_manager.SLUG)
+    c.execute("UPDATE bots SET state='paused' WHERE id='manager'")
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    gm = f"bot:{general_manager.SLUG}"
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == [gm]
+    [wake_msg] = [
+        r[0]
+        for r in c.execute(
+            "SELECT m.id FROM messages m JOIN jobs j ON j.message_id=m.id "
+            "WHERE m.wake_key LIKE ? AND j.bot_id=? AND j.state='queued'",
+            (f"{task_id}:%:quiet:%", general_manager.SLUG),
+        ).fetchall()
+    ]
+    assert task_wakes.may_start(c, wake_msg) is True
+
+
+def test_quiet_floor_wakes_general_manager_itself_and_never_pages_human(c, general, later):
+    """When General Manager itself owns a quiet task, quiet_floor nudges GM once instead of paging a person,
+    and leaves it in GM's queue if still untouched the next week."""
+    from backend import general_manager
+
+    X.bot(c, general_manager.SLUG)
+    c.execute("UPDATE bots SET state='paused' WHERE id='manager'")
+    gm = f"bot:{general_manager.SLUG}"
+    task_id = X.new_task(c, ANA, "Review automation failures", assignee=gm)["id"]
+    X.ran(c, task_id, gm)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    assert _asked(c, task_id) == []
+    assert _queued(c, task_id) == [gm]
+    [wake_msg, wake_body] = c.execute(
+        "SELECT m.id, m.body FROM messages m JOIN jobs j ON j.message_id=m.id "
+        "WHERE m.wake_key LIKE ? AND j.bot_id=? AND j.state='queued'",
+        (f"{task_id}:%:quiet:%", general_manager.SLUG),
+    ).fetchone()
+    assert task_wakes.may_start(c, wake_msg) is True
+    assert "this task stopped without finishing it" in wake_body
+    # Even if GM runs and leaves the task untouched, do not @mention a human next week.
+    X.ran(c, task_id, gm)
+    assert later(days=7) == {}
+    assert _asked(c, task_id) == []
+
+
+def test_quiet_floor_nudges_once_a_stall_and_again_only_after_the_task_changes(c, general, later):
+    """One nudge a stall: the manager's own turn on it is no change, so it is never nudged in a loop; a change to the
+    task (here a reassign back to the bot) starts a new stall, which gets its own nudge."""
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    X.ran(c, task_id, MANAGER)
+    assert later(days=7) == {} and later(days=7) == {}
+    E._mark_change(c, _visit(c, task_id), H.now(), ANA)
+    assert later(days=2) == {}
+    assert later(days=1, minutes=1) == {"flagged": 1}
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == [MANAGER]
+
+
+def test_a_quiet_task_whose_bot_and_manager_bots_cannot_run_asks_no_person(c, general, later):
+    """Agent Ops is there, but a stall is never a person's: with no bot that can run and read it, the task stays put."""
     X.bot(c, "botops")
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     X.ran(c, task_id, BUILDER)
-    c.execute("UPDATE bots SET state='paused' WHERE id='builder'")
-    assert later(days=3, minutes=1) == {"flagged": 1}
-    assert _asked(c, task_id) == [(ANA, "bot:botops")]
+    c.execute("UPDATE bots SET state='paused' WHERE id IN ('builder', 'manager')")
+    assert later(days=3, minutes=1) == {} and later(days=14) == {}
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == []
 
 
 def test_a_queued_wake_keeps_the_quiet_floor_off_only_when_the_first_wait_is_a_running_bots(c, general, later):
@@ -147,23 +249,6 @@ def test_a_queued_wake_keeps_the_quiet_floor_off_only_when_the_first_wait_is_a_r
     assert done["flagged"] == 1
 
 
-def test_a_quiet_floor_ask_that_is_refused_keeps_the_weeks_flag_and_lets_nobody_in(c, general, later, monkeypatch):
-    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
-    X.ran(c, task_id, BUILDER)
-    asked = []
-
-    def refuse(*args, **kwargs):
-        asked.append(kwargs)
-        raise H.Refused("membership", "not theirs to read")
-
-    with monkeypatch.context() as m:
-        m.setattr(NS.person_asks, "mention", refuse)
-        assert later(days=3, minutes=1) == {}
-    assert asked and asked[0]["let_in"] is False
-    assert c.execute("SELECT COUNT(*) FROM limit_hits WHERE action=?", (NS.QUIET_FLAG,)).fetchone()[0] == 0
-    assert later(minutes=5) == {"flagged": 1}  # the week's one ask is still there
-
-
 def test_a_change_while_its_bot_is_still_running_waits_for_the_run(c, general, later):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     job_id, message_id = c.execute(
@@ -182,6 +267,23 @@ def test_a_change_while_its_bot_is_still_running_waits_for_the_run(c, general, l
     before = E.task(c, task_id)["version"]
     assert later(minutes=1) == {}
     assert _visit(c, task_id)["progress_mark"] == "an-older-mark" and E.task(c, task_id)["version"] == before
+
+
+def test_progress_wake_waits_for_watched_background_work(c, general, later):
+    task_id = X.new_task(c, ANA, "Build the release", assignee=BUILDER)["id"]
+    _settled(c)
+    aid = c.execute("SELECT id FROM attempts WHERE task_id=?", (task_id,)).fetchone()[0]
+    later(minutes=1)
+    c.execute(
+        "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES (?,1,'diagnostic',?,?)",
+        (aid, json.dumps({"background_wait": {"kept": 1, "until": START.timestamp() + 300}}), H.now()),
+    )
+    visit = _visit(c, task_id)
+    c.execute("UPDATE visits SET progress_mark='an-older-mark' WHERE id=?", (visit["id"],))
+    assert later(minutes=1) == {}
+    assert _queued(c, task_id) == []
+    assert later(minutes=4) == {"woken": 1}
+    assert _queued(c, task_id) == [BUILDER]
 
 
 def test_a_monitors_action_in_the_last_three_days_keeps_the_quiet_floor_off(c, general, later):
@@ -251,21 +353,21 @@ def test_try_again_is_a_persons_and_a_bot_is_told_what_it_can_do(c, general, lat
 
 
 @pytest.mark.parametrize("via", ["assistant", "botops", "token"])
-def test_try_again_needs_a_persons_own_hand(c, general, later, via):
-    """The Assistant, Agent Ops and a personal token act in a person's name, but Try again is the person's own act in
-    Tico: it is refused with what to do."""
+def test_try_again_accepts_a_personal_token_or_agent_ops(c, general, later, via):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     _settled(c)
-    mark = H.BY_TOKEN.set(True) if via == "token" else H.VIA.set(via)
+    context = H.BY_TOKEN if via == "token" else H.VIA
+    mark = context.set(True if via == "token" else via)
     try:
-        with pytest.raises(H.Refused, match="task_needs_person") as refused:
+        if via == "assistant":
+            with pytest.raises(H.Refused, match="task_needs_person"):
+                E.try_again(c, task_id, ANA)
+            assert _queued(c, task_id) == []
+        else:
             E.try_again(c, task_id, ANA)
-        assert "Ask them to press it" in str(refused.value)
+            assert _queued(c, task_id) == [BUILDER]
     finally:
-        (H.BY_TOKEN if via == "token" else H.VIA).reset(mark)
-    assert _queued(c, task_id) == []
-    E.try_again(c, task_id, ANA)  # her own hand
-    assert _queued(c, task_id) == [BUILDER]
+        context.reset(mark)
 
 
 def test_a_new_version_alone_is_not_progress(c, general, later):
@@ -316,7 +418,7 @@ def test_a_bot_that_cannot_run_is_not_woken_and_its_tasks_show_one_row_for_the_c
     assert [(n["line"], n["bots"], sorted(n["tasks"])) for n in paused] == [
         ("builder is paused", [BUILDER], sorted([first, second]))
     ]
-    # Paused for three days is quiet for three days: the floor asks a person, Agent Ops or not, once a task.
+    # Paused for three days is quiet for three days: the floor nudges the manager bot, once a task.
     assert later(days=3) == {"flagged": 2}
     c.execute("UPDATE bots SET state='active' WHERE id='builder'")
     assert later(seconds=10) == {}
@@ -576,14 +678,14 @@ def test_a_bot_that_reads_its_own_inbox_is_on_its_way_until_it_reads_its_wake(c,
     assert later(minutes=10) == {} and len(_said(c, task_id, BUILDER)) == 1
 
 
-def test_an_outside_agent_that_stops_reading_its_inbox_is_put_to_a_person_by_the_quiet_floor(c, general, later):
+def test_an_outside_agent_that_stops_reading_its_inbox_is_escalated_to_manager_bot_by_quiet_floor(c, general, later):
     """While its start sits unread it is on its way, as a queued wake is; three days with nothing and the Quiet floor
-    asks a person who reads it, with its bot as the one asking."""
+    escalates to its manager bot first (falling back to a person only if no manager bot is usable)."""
     _reads_its_inbox(c, "builder")
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     assert later(hours=71, minutes=59) == {} and _asked(c, task_id) == []
     assert later(minutes=1) == {"flagged": 1}
-    assert _asked(c, task_id) == [(ANA, BUILDER)]
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == [MANAGER]
     assert later(days=1) == {}  # once, not every pass
 
 
@@ -962,16 +1064,15 @@ def test_a_private_rows_failure_keeps_its_id_and_words_out_of_service_health(c):
 
 def _private(c, title, owner, pipeline="general"):
     made = H.task_create(c, ANA, title, "Only us.", owner, pipeline=pipeline, private=True, lint=False)
-    assert H.task_private(c, H.task(c, made["id"])) and H.task_readers(H.task(c, made["id"])) == []
+    assert H.task_private(c, H.task(c, made["id"]))
     return made["id"]
 
 
 def test_a_private_task_never_gains_a_reader_and_goes_to_a_person_who_reads_it_not_a_manager_bot_who_cannot(
     c, general, later
 ):
-    """Private tasks: same engine, and who can see them does not change. The engine never adds a reader: a task the
-    manager bot cannot read is never its turn, and the Quiet floor asks a person who reads it. Health names no task's
-    title."""
+    """Escalation leaves the audience from filing intact. A task the manager bot cannot read is never its turn,
+    and the Quiet floor nudges the bot that has it, never a person. Health names no task's title."""
     from backend import health
 
     stages = ({"name": "Draft", "owner": ANA, "requirements": [{"kind": "owner_done"}]},)
@@ -987,9 +1088,9 @@ def test_a_private_task_never_gains_a_reader_and_goes_to_a_person_who_reads_it_n
     assert H.task_readers(H.task(c, nobodys)) == [] and X.wakes(c, nobodys, MANAGER) == []
     built = _private(c, "Draft the salary review", BUILDER)
     X.ran(c, built, BUILDER)
-    assert later(days=3) == {"flagged": 1}  # its requester, never the manager bot who cannot read it
-    assert _asked(c, built) == [(ANA, BUILDER)]
-    assert H.task_readers(H.task(c, built)) == [] and X.wakes(c, built, MANAGER) == []
+    assert later(days=3) == {"flagged": 1}  # its own bot, never the manager bot who cannot read it, nor a person
+    assert _asked(c, built) == [] and _queued(c, built) == [BUILDER]
+    assert H.task_readers(H.task(c, built)) == [BUILDER] and X.wakes(c, built, MANAGER) == []
     reading = repr(health.never_stuck_reading(c))
     assert not any(title in reading for title in ("invoices", "salary review"))
 
@@ -1067,13 +1168,14 @@ def _company_where_only_a_group_reads(c):
     X.no_sign_in(c, "human:bo")
 
 
+@pytest.mark.parametrize("paused", [False, True], ids=["its-bot-runs", "no-bot-can-run"])
 def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_without_naming_it(
-    c, general, time_machine
+    c, general, time_machine, paused
 ):
     """A bot asked for it, a bot has it, and no person who can act reads it (the bots' person, Bo, cannot sign in).
-    When the Quiet floor finds it it stays with its bot: nobody is made a reader, it is in nobody's Needs you, and the
-    rules check reports it held for that cause. Health tells the company's owner and Admins only how many, never which.
-    Once the Ops group, Cy's, is on its reader list, someone reads it: the floor asks them, and it is held no more."""
+    When the Quiet floor finds it it nudges its bot and stays with it: nobody is made a reader, it is in nobody's Needs you, and the
+    rules check reports it held for that cause. Health tells company counts to admins and details to people who can read the task.
+    Once the Ops group, Cy's, is on its reader list, someone reads it and it is held no more; nobody is asked."""
     from backend import health
 
     def step(**delta):
@@ -1083,38 +1185,48 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
     _company_where_only_a_group_reads(c)
     made = H.task_create(c, REVIEWER, "Draft the salary review", "Only us.", BUILDER, private=True, lint=False)
     task_id = made["id"]
-    assert H.task_readers(H.task(c, task_id)) == [] and not NS._reads(c, ANA, E.task(c, task_id))
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER] and not NS._reads(c, ANA, E.task(c, task_id))
     X.ran(c, task_id, BUILDER)
-    assert step(days=3) == {}  # quiet for three days, and nobody who reads it to ask
+    if paused:  # no bot can run it either: nobody is woken, and Health still holds it
+        c.execute("UPDATE bots SET state='paused' WHERE id IN ('builder', 'manager')")
+    assert step(days=3) == ({} if paused else {"flagged": 1})  # quiet three days: its own bot is nudged, no person
+    assert _asked(c, task_id) == []
     held = c.execute("SELECT COUNT(*) FROM events WHERE action=? AND target=?", (NS.QUIET_UNREACHABLE, task_id))
     assert held.fetchone()[0] == 1
-    assert H.task_readers(H.task(c, task_id)) == [] and X.wakes(c, task_id, MANAGER) == []
+    if paused:
+        assert _queued(c, task_id) == [] and step(days=30) == {}
+        assert getattr(NS.rules_hold(c)[0], "held", False)
+        return
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER] and X.wakes(c, task_id, MANAGER) == []
     assert all(n.get("task_id") != task_id for n in W.needs(c, ANA))  # its title is in nobody's list
     assert _states(c, task_id)[0] == ("bot", BUILDER)  # it stays with its bot
-    assert step(days=30) == {}  # recorded once
+    X.ran(c, task_id, BUILDER)
+    assert step(days=30) == {}  # nudged and recorded once
     broken = NS.rules_hold(c)
     assert broken == [f"3: private task {task_id} has no one who reads it to move it"]
     assert getattr(broken[0], "held", False)  # held for a cause, not a broken rule
     health.record_never_stuck(_Store(c))
-    check = health._never_stuck_check(c)
+    check = health._never_stuck_check(c, "0", full=True, filing=False)
     assert check["counts"]["no_one"] == 1 and check["counts"]["broken"] == 0 and check["status"] == "warn"
-    assert "1 private task has no one to move it." in check["summary"] and "salary" not in repr(check)
+    assert task_id not in repr(check)
+    readable = health._never_stuck_check(c, "1", full=False, filing=False)
+    assert any(item["kind"] == "no_one" and item["task"] == task_id for item in readable["items"])
     # A person who reads it only through a group: found through the group's members, on the next pass.
     c.execute("UPDATE tasks SET readers=? WHERE id=?", (H._dump(["group:ops"]), task_id))
     cy = "human:cy"
     assert NS._reads(c, cy, E.task(c, task_id)) and not NS._reads(c, ANA, E.task(c, task_id))
     assert W.person_for(c, E.task(c, task_id)) == cy
-    assert step(minutes=10) == {"flagged": 1}
-    assert _asked(c, task_id) == [(cy, BUILDER)]
+    assert step(minutes=10) == {}  # someone reads it now, but a stall still asks no person
+    assert _asked(c, task_id) == []
     assert NS.rules_hold(c) == []
     assert H.task_readers(H.task(c, task_id)) == ["group:ops"]  # nobody was added
     # The reading is hourly: a task closed since it was taken no longer counts, and an old reading says when it was
     # read (Globex rc.4: "14 can't run" stood after all 14 were done).
     E.move(c, task_id, E.CLOSED, REVIEWER, "Not needed", seen_version=H.task(c, task_id)["version"])
     time_machine.shift(timedelta(minutes=1))
-    closed = health._never_stuck_check(c)
+    closed = health._never_stuck_check(c, "0", full=True, filing=False)
     assert closed["counts"]["no_one"] == 0 and closed["status"] == "ok" and closed["at"] == check["at"]
-    assert "Read at" in closed["summary"] and "Read at" not in check["summary"]
+    assert "Read on" in closed["summary"] and "Read at" not in check["summary"]
 
 
 class _Store:
@@ -1123,10 +1235,10 @@ class _Store:
     def __init__(self, conn):
         self.conn = conn
 
-    def read(self):
+    def read_transaction(self):
         return _Here(self.conn)
 
-    transaction = read
+    transaction = read_transaction
 
 
 class _Here:

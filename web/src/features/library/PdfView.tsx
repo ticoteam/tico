@@ -1,15 +1,17 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
-import { lazy, Suspense, use, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, use, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { backCloses } from '@/kit/Popover';
 import { InViewer } from '@/kit/Viewer';
 import { openPdf, type PdfDoc } from './pdf';
 import type { SignTarget } from './PdfSign';
 
 // Sign mode, its signature pad and pdf-lib load only when the person signs.
-const PdfSign = lazy(() => import('./PdfSign').then((m) => ({ default: m.PdfSign })));
+const PdfSign = lazyRetry(() => import('./PdfSign').then((m) => ({ default: m.PdfSign })));
 
 /* A PDF wherever it opens (an email's attachment or letter, a task's file, Files): its pages drawn by PDF.js as one
    long scroll, each fit to the width and drawn only as it nears the view, the same in every browser and on a phone.
@@ -216,10 +218,10 @@ export function PdfView({ src, title, url, name, sign }: { src: string; title: s
         )}
       </div>
       <BaseDialog.Root open={full} onOpenChange={setFull}>
-        <BaseDialog.Portal>
-          <BaseDialog.Backdrop className="scrim kit-scrim" />
+        <BaseDialog.Portal className="dialog-stack">
+          <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
           <BaseDialog.Viewport className="scrim kit-viewport fv-pdf-viewport">
-            <BaseDialog.Popup className="fv-pdf-full" aria-label={title} finalFocus={expand}>
+            <BaseDialog.Popup ref={backCloses} className="fv-pdf-full" aria-label={title} finalFocus={expand}>
               <div className="fv-pdf-bar">
                 <span>{title}</span>
                 <span className="grow" />

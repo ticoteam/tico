@@ -32,7 +32,6 @@ they stay greppable.
 | [`bot_files.state`](#bot_filesstate) | check | refused | `ready`, `deleted`, `not_synced` |
 | [`doc_sources.status`](#doc_sourcesstatus) | check | refused | `link_only`, `queued`, `preparing`, `updating`, `ready`, `empty`, `failed`, `access_needed` |
 | [`model_subscriptions.status`](#model_subscriptionsstatus) | check | refused | `new`, `working`, `needs_reconnect` |
-| [`strategy_actions.state`](#strategy_actionsstate) | check | refused | `proposed`, `done`, `undone` |
 | [`google_connects.status`](#google_connectsstatus) | check | refused | `signing_in`, `finishing`, `connected`, `disconnected`, `failed` |
 | [`google_workspaces.status`](#google_workspacesstatus) | check | refused | `pending`, `connected`, `failing` |
 | [`fin_cards.status`](#fin_cardsstatus) | check | refused | `active`, `frozen`, `canceled` |
@@ -401,16 +400,6 @@ CHECK. NOT NULL, default `new`.
 Transitions (`backend/model_subscriptions.py`): any to `new` when the key is saved again (`revision` goes up);
 `new` to `working` or `needs_reconnect` from a check (`_status`); `needs_reconnect` blocks use until reconnected.
 
-### strategy_actions.state
-
-CHECK. NOT NULL.
-
-- `proposed`: suggested, not yet acted on.
-- `done`: carried out.
-- `undone`: reversed (an undo records `undone_at` and `undone_by`).
-
-Transitions (`backend/strategy_acts.py`): insert `proposed`; `proposed` to `done`; `done` to `undone`.
-
 ### google_connects.status
 
 CHECK. NOT NULL, no default.
@@ -524,7 +513,6 @@ Already constrained by a CHECK in the base schema:
 - `live_meetings.state`: live, paused, ended.
 - `meeting_items.status`: proposed, pushed, dismissed.
 - `org_rules.status`: suggested, active, retired. `org_rule_holds.state`: held, sent, kept.
-- `growth_channels.stage`: the Growth module's channel stages.
 - `fin_actions.status`, `fin_bills.status`, `fin_invoices.status`, `fin_entries.status`, `fin_holds.status`, `fin_outbox.status`
   (pending, sent, failed, withheld), `fin_feed_txns.status`, `fin_periods.status`, `fin_reconciliations.status`,
   `fin_recipients.status`, `fin_view_grants.status`, `fin_money_accounts.kind`, and others in the Finance schema.
@@ -550,8 +538,8 @@ Without a CHECK (values are whatever the code writes):
   `lens_runs.status`, `listening_sources.status`, `flight_slow.status`, `redesign_migrations.state`,
   `task_trash.status`, `assistant_actions.status`, `automation_mail_actions.state`,
   `batches.state`, `attempts.outcome`, `schedule_occurrences.outcome`, `stale_suggestions.verdict`,
-  `trigger_bodies.outcome`, `trigger_deliveries.outcome`, `webhook_attempts.status`, `org_rule_holds.reviewer`, `kpis.stage`
-  (the funnel stage from `backend/modules/growth/growth.py`), `status_source` and `status_by` in a goal's `history_events.data` (event history).
+  `trigger_bodies.outcome`, `trigger_deliveries.outcome`, `webhook_attempts.status`, `org_rule_holds.reviewer`,
+  `status_source` and `status_by` in a goal's `history_events.data` (event history).
 
 Spellings still outside the stable set:
 
@@ -561,7 +549,7 @@ Spellings still outside the stable set:
 
 Tables without a status column: `principals` (its `kind` is a type, enforced by a CHECK), `pages`, `humans`, `runners`,
 `cards`, `docs`, `automations` (its state is in `automation_versions.status` and `automation_runs.status`).
-`conversations.kind`, `messages.kind`, `kpis.stage`, `goal_kpis.kind` and `kpi_readings` are types, not statuses.
+`conversations.kind`, and `messages.kind` are types, not statuses.
 
 ## Decisions
 

@@ -18,6 +18,7 @@ import sqlite3
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Literal, cast
 
+import anyio.to_thread
 from fastapi import Request
 from pydantic import Field
 
@@ -26,6 +27,7 @@ from . import api_routing, rooms, screening
 from .models import Contract, Slug
 from .store import H, Problem
 from .deps import Injected
+from .fast_json import answering_json
 
 if TYPE_CHECKING:
     from .execution import Execution
@@ -127,6 +129,8 @@ def defang(text, c=None):
     text = PROTECTED.sub("\\1\u200b/", str(text or ""))
     if c is None:
         return text
+    if not BOT_REPO.search(text):
+        return text  # nothing to look the bots up for: a report holds the write lock, and calls this for every event
     known = H.known_repos(c)
     return BOT_REPO.sub(lambda m: m.group(1) + "\u200b/" if m.group(1).lower() in known else m.group(0), text)
 
@@ -215,7 +219,7 @@ def _turn_wake(c, bot, task_id, text, why):
     return _note(c, H.task(c, task_id), text)
 
 
-def _tell(c, bot, task, text, why):
+def tell(c, bot, task, text, why):
     """Tell whoever has the turn on the open task, after ending its bot's own snooze; a note while anyone else's
     snooze holds it."""
     if _resume(c, bot, task) == "kept":
@@ -270,14 +274,14 @@ def _apply(c, auth, bot, event, item, task, pending, triage, *, help_event, help
         task = _screened(c, auth, bot, event, triage, help_key)
     elif event.op == "comment":
         if live(task):
-            return _tell(c, bot, task, event.text, "watcher")
+            return tell(c, bot, task, event.text, "watcher")
         if task and task["status"] == "done":
             reopened = _reopened(c, bot, task, event.text, help_key)
             if reopened:
                 return reopened
         task = _screened(c, auth, bot, event.model_copy(update={"body": event.body or event.text}), triage, help_key)
     else:
-        return _tell(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
+        return tell(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
     if task is None:
         return None
     remember(c, bot, event.key, task["id"], help_event=help_event)
@@ -392,7 +396,13 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/runners/watchers")
-def watcher_report(request: Request, body: WatcherReport, deps: Injected):
+async def watcher_report(request: Request, body: WatcherReport, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_watcher_report), request, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _watcher_report(request: Request, body: WatcherReport, deps: Injected):
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate

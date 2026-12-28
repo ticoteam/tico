@@ -59,7 +59,7 @@ def test_only_the_owner_asks_and_a_runner_cannot_ask_for_itself(api):
     assert rows(api) == []
     # Nor may another person read the pending requests through the owner's page.
     # (An admin sees the company's computers, but only the owner sees or asks for their tool actions.)
-    assert [m["harness_actions"] for m in get(api, "operations", token="ben-test")["machines"]] == [[]]
+    assert [m["harness_actions"] for m in get(api, "operations", token="ben-test")["computers"]] == [[]]
 
 
 def test_an_action_is_relayed_to_the_runner_reported_and_audited(api):
@@ -71,7 +71,7 @@ def test_an_action_is_relayed_to_the_runner_reported_and_audited(api):
         {"id": first["id"], "harness": "codex", "action": "update"}
     ]
     post(api, f"runner-harness-actions/{first['id']}/report", {"state": "running"}, token=r["token"])
-    assert get(api, "operations")["machines"][0]["harness_actions"][0]["state"] == "running"
+    assert get(api, "operations")["computers"][0]["harness_actions"][0]["state"] == "running"
     post(
         api,
         f"runner-harness-actions/{first['id']}/report",
@@ -84,7 +84,7 @@ def test_an_action_is_relayed_to_the_runner_reported_and_audited(api):
         post(api, f"runner-harness-actions/{first['id']}/report", {"state": "failed"}, token=r["token"])["state"]
         == "done"
     )
-    done = get(api, "operations")["machines"][0]["harness_actions"][0]
+    done = get(api, "operations")["computers"][0]["harness_actions"][0]
     assert (done["state"], done["message"]) == ("done", "Codex is at 0.160.0")
     assert [e["actor"] for e in events(api, "runner.harness.update")] == ["human:ana"]
     assert [e["actor"] for e in events(api, "runner.harness.done")] == ["runner:" + r["runner_id"]]
@@ -118,7 +118,7 @@ def test_the_owners_on_off_per_harness_is_kept_per_computer_and_handed_to_its_ru
     choose("antigravity", False)
     assert get(api, "runner-harness-actions", token=r["token"])["choices"] == {"antigravity": False, "codex": False}
     assert get(api, "runner-harness-actions", token=other["token"])["choices"] == {}
-    machine = next(m for m in get(api, "operations")["machines"] if m["id"] == r["runner_id"])
+    machine = next(m for m in get(api, "operations")["computers"] if m["id"] == r["runner_id"])
     assert machine["harness_choices"] == {"antigravity": False, "codex": False}
     assert [e["actor"] for e in events(api, "runner.harness.off")] == ["human:ana", "human:ana"]
 
@@ -132,7 +132,7 @@ def company(api, **record):
 
 
 def machine(api, r):
-    return next(m for m in get(api, "operations")["machines"] if m["id"] == r["runner_id"])
+    return next(m for m in get(api, "operations")["computers"] if m["id"] == r["runner_id"])
 
 
 def test_what_a_bot_there_runs_on_its_fallback_included_cannot_be_turned_off(api):

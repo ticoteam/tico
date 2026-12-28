@@ -17,10 +17,12 @@ import { MenuThreads } from './MenuThreads';
 import { MessagePick } from './MessagePick';
 import type { Thread, ThreadList } from './model';
 import { archivedQuery, browseQuery, chatQuery, learnedQuery, membersQuery, renameThread, threadKeys, threadQuery } from './queries';
-import { loadThreads } from './routing';
+import { loadThread } from './routing';
 import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
 import { ThreadsPage } from './ThreadsPage';
+import { newAddressFor } from '@/oldAddress/map';
+import { Route as ThreadRoute } from '@/routes/threads.$thread';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -144,6 +146,27 @@ describe('A thread @s157', () => {
     await waitFor(() => expect(sent('POST', '/api/v2/threads/t1/messages')?.body).toMatchObject({ text: 'On it' }));
   });
 
+  it.each([
+    ['a thread', thread()],
+    ['a team’s thread', thread({ audience: 'home', home: { actor: 'group:g1' } } as Partial<Thread>)],
+  ])('opens %s on the message its address names, as an old link gives it', async (_, t) => {
+    serve((url) => (/\/timeline\?.*cursor=9/.test(url) ? ok({ messages: [msg('m4', 'bot:qa', 'Here is the card.')], next_cursor: null, read_marks: {} }) : url.includes('/updates') ? ok({ updates: [], next: null }) : undefined));
+    seedList();
+    queryClient.setQueryData(groupsQuery.queryKey, [{ id: 'g1', name: 'Support' }] as never);
+    queryClient.setQueryData(threadKeys.team('g1'), t);
+    seedThread(t, [msg('m9', 'human:ana', 'Much later.')], '9');
+    const root = createRootRoute();
+    const route = ThreadRoute.update({ id: '/threads/$thread', path: '/threads/$thread', getParentRoute: () => root } as never);
+    const router = createRouter({ routeTree: root.addChildren([route as never]), context: { queryClient } as never, history: createMemoryHistory({ initialEntries: [newAddressFor('#/thread/t1?m=m4')!] }) });
+    bind({ router: router as never });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router as never} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText('Here is the card.').closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
+  });
+
   it('has no box where the person may only read', async () => {
     serve();
     seedList();
@@ -224,6 +247,22 @@ describe('A thread from outside @4882', () => {
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/threads/s1/messages'))).toBe(false);
     await waitFor(() => expect(new URLSearchParams(router.state.location.searchStr).get('chat')).toBe('thread:d5'));
   });
+
+  it('a linked Slack channel thread keeps the thread composer so replies go straight to Slack', async () => {
+    serve();
+    const channel = thread({
+      id: 'c1',
+      title: '#marketing',
+      audience: 'company',
+      root_id: 'c1',
+      members: { members: [{ actor: 'slack:C0123456' }, { actor: 'bot:qa' }] },
+    });
+    seedList([channel]);
+    seedThread(channel, [msg('m1', 'human:ben', 'Launch copy is ready', 'c1')]);
+    show(<ThreadsPage pane="thread" thread="c1" />, '/threads/c1');
+    expect(await screen.findByText('Launch copy is ready')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Message #marketing' })).toBeTruthy();
+  });
 });
 
 describe('A chat with an agent @s605', () => {
@@ -252,16 +291,18 @@ describe('The second chat @s225 @s226', () => {
   });
 });
 
-describe('The Agent bar reads the member-private DM @4857-S28', () => {
-  it('asks for the private DM, never an older pair chat', async () => {
-    const dm = thread({ id: 't9', title: '', audience: 'personal', root_id: 't9', members: { members: [{ actor: 'human:me' }, { actor: 'bot:qa' }] } });
-    serve((url) => (url.includes('/threads/dm?') ? ok(dm) : undefined));
-    show(<ChatSheet chat="agent:qa" dm />, '/tasks');
-    await waitFor(() => expect(calls.some((c) => c.url.includes('/api/v2/threads/dm?with=bot%3Aqa&private=true'))).toBe(true));
+describe('A thread that is gone', () => {
+  it('says so, with no Try again, box or menu for what cannot work', async () => {
+    serve((url) => (url.includes('/threads/t1') ? { status: 404, body: { error: { code: 'not_found', detail: 'Thread not found' } } } : undefined));
+    queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+    show(<ThreadsPage pane="thread" thread="t1" />, '/threads/t1');
+    expect(await screen.findByRole('heading', { name: 'This chat is gone' })).toBeTruthy();
+    for (const name of ['Try again', 'More']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 });
 
-describe('The Agent bar that did not load @4857-S16', () => {
+describe('The second chat that did not load @4857-S16', () => {
   it('keeps its head, the agent named and linked, where the frame puts its fold control, and says why', async () => {
     serve((url) => (url.includes('/threads/dm?') ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : undefined));
     queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -399,12 +440,19 @@ describe('The menu\'s Threads list @s156', () => {
     expect(mail.closest('.cr')?.querySelector('.cr-arch')).toBeTruthy();
   });
 
+  it('says there are no threads yet, once they are read, over Archived', async () => {
+    serve((url) => (url.includes('/api/v2/threads') ? ok({ threads: [], next_cursor: null }) : ok()));
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    expect(await screen.findByText('No threads yet')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Archived/ })).toBeTruthy();
+  });
+
   it('reads Archived only once it is pointed at or opened, and says when there are none', async () => {
     serve((url) => (url.includes('/threads/archived') ? ok({ threads: [], next_cursor: null }) : ok()));
     queryClient.setQueryData(threadKeys.list, seeded());
     show(<MenuThreads asks={new Set()} />, '/threads');
     await screen.findByTitle('Hiring');
-    const fold = screen.getByRole('button', { name: /Archived/, expanded: false });
+    const fold = await screen.findByRole('button', { name: /Archived/, expanded: false });
     const archivedReads = () => calls.filter((c) => c.url.includes('/threads/archived')).length;
     expect(archivedReads()).toBe(0);
     fireEvent.pointerEnter(fold);
@@ -412,6 +460,40 @@ describe('The menu\'s Threads list @s156', () => {
     fireEvent.click(fold);
     expect(await screen.findByText('No archived threads')).toBeTruthy();
     expect(archivedReads()).toBe(1);
+    // the same button, still under the finger
+    expect(screen.getByRole('button', { name: /Archived/, expanded: true })).toBe(fold);
+  });
+
+  it('draws Archived once every list over it is in, so none pushes it down', async () => {
+    let openTexts!: (r: Reply) => void;
+    const texts = new Promise<Reply>((resolve) => { openTexts = resolve; });
+    serve((url) => (url.includes('/inbound/messages') ? texts : ok()));
+    queryClient.setQueryData(threadKeys.list, seeded());
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    await screen.findByTitle('Hiring');
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/inbound/messages'))).toBe(true));
+    expect(screen.queryByRole('button', { name: /Archived/ })).toBeNull();
+    await act(async () => openTexts(ok()));
+    expect(await screen.findByRole('button', { name: /Archived/ })).toBeTruthy();
+  });
+
+  it('keeps Archived while a texts or mailbox read that failed is tried again', async () => {
+    let again = false;
+    serve((url) => {
+      if (url.includes('/mail/mailboxes')) return ok({ mailboxes: [{ address: 'ops@acme.example', connection: 'direct' }] });
+      if (url.includes('/inbound/messages') || url.includes('/mail/')) return again ? new Promise<Reply>(() => {}) : { status: 403, body: { detail: 'no' } };
+      return ok();
+    });
+    queryClient.setQueryData(threadKeys.list, seeded());
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    const fold = await screen.findByRole('button', { name: /Archived/ });
+    again = true;
+    const before = calls.length;
+    act(() => {
+      void queryClient.refetchQueries({ predicate: (q) => q.state.status === 'error' });
+    });
+    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(before + 2));
+    expect(screen.getByRole('button', { name: /Archived/ })).toBe(fold);
   });
 
   it('shows a rename at once and takes it back when the server refuses it', async () => {
@@ -436,7 +518,7 @@ describe('The menu\'s Threads list @s156', () => {
 });
 
 describe('Opening a thread', () => {
-  it('starts loading messages while the header is in flight and does not wait for the menu list', async () => {
+  it('shows the chat\'s own bars and starts loading messages while the header is in flight', async () => {
     let openHeader!: (r: Reply) => void;
     let openMessages!: (r: Reply) => void;
     let openList!: (r: Reply) => void;
@@ -446,10 +528,13 @@ describe('Opening a thread', () => {
     const view = '/api/v2/threads/t1';
     const timeline = `${view}/timeline?flat=1&limit=50`;
     serve((url) => (url === view ? header : url === timeline ? messages : list));
-    const loaded = loadThreads(queryClient, { thread: 't1' });
+    loadThread(queryClient, 't1');
+    show(<ThreadsPage pane="thread" thread="t1" />, '/threads/t1');
+    expect(await screen.findByRole('status', { name: 'Loading messages' })).toBeTruthy();
     await waitFor(() => expect(asked()).toEqual(expect.arrayContaining([view, timeline])));
     openHeader(ok(row('t1', 'Launch plan', 0)));
-    await loaded;
+    // the page's h1: what the tab, the trail and Recent views call it (tico/pageName)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Launch plan' })).toBeTruthy();
     expect(queryClient.getQueryState(threadKeys.list)?.fetchStatus).toBe('fetching');
 
     const read = queryClient.ensureInfiniteQueryData(timelineQuery('t1'));
@@ -462,8 +547,8 @@ describe('Opening a thread', () => {
   it('preloads the header on intent and waits until navigation to read messages', async () => {
     queryClient.setQueryData(threadKeys.list, seeded());
     serve(() => ok(row('t1', 'Launch plan', 0)));
-    await loadThreads(queryClient, { thread: 't1', preload: true });
-    expect(asked()).toEqual(['/api/v2/threads/t1']);
+    loadThread(queryClient, 't1', true);
+    await waitFor(() => expect(asked()).toEqual(['/api/v2/threads/t1']));
     expect(queryClient.getQueryState(timelineQuery('t1').queryKey)).toBeUndefined();
   });
 
@@ -561,6 +646,28 @@ describe('Chat outline @s219', () => {
 });
 
 describe('People in a thread @s177', () => {
+  it('draws no People button for a thread that has nobody else in it', async () => {
+    serve(() => undefined);
+    queryClient.setQueryData(threadKeys.view('t1'), thread({ members: { members: [{ actor: 'human:me' }] } }));
+    show(<ThreadHead id="t1" />, '/threads/t1');
+    expect(await screen.findByRole('button', { name: 'More' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'People' })).toBeNull();
+  });
+
+  it('names a linked Slack channel, which is in no roster', async () => {
+    serve(() => undefined);
+    queryClient.setQueryData(threadKeys.view('t1'), thread());
+    queryClient.setQueryData(membersQuery('t1').queryKey, {
+      pages: [{ members: [{ actor: 'slack:C0ACME1', name: '#marketing', role: 'member' }], next_cursor: null }],
+      pageParams: [null],
+    });
+    show(<ThreadHead id="t1" />, '/threads/t1');
+    fireEvent.click(await screen.findByRole('button', { name: 'People' }));
+    const dialog = await screen.findByRole('dialog', { name: 'People' });
+    expect(within(dialog).getByText('#marketing')).toBeTruthy();
+    expect(dialog.textContent).not.toContain('C0ACME1');
+  });
+
   it('opens from the faces under the title; someone being taken out stays, busy, until the server answers', async () => {
     let refuse!: () => void;
     serve((_url, method) => (method === 'DELETE' ? new Promise<Reply>((r) => (refuse = () => r({ status: 403, body: { detail: 'no' } }))) : undefined));
@@ -621,6 +728,11 @@ describe('Thread settings @s178', () => {
     expect(within(dialog).getByText('Notify me')).toBeTruthy();
     expect(within(dialog).queryByText('Who can read')).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Delete thread' })).toBeNull();
+  });
+
+  it('hides the thread Notify me selector on a task chat', async () => {
+    const dialog = await settings(thread({ audience: 'task', task_id: 'task-1' }));
+    expect(within(dialog).queryByText('Notify me')).toBeNull();
   });
 
   it('lets a team be chosen as its reader', async () => {

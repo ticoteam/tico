@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_thread_catch_up_budget.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

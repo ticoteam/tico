@@ -36,6 +36,7 @@ from . import (
 )
 from . import models as M
 from .models import Contract
+from .plain_time import counted, day_time, minutes_words
 from .store import H, Problem
 from . import bot_settings as BS
 from .api_contract import api_v2
@@ -58,6 +59,7 @@ QUIET_REQUESTS = 600  # requests in that hour below which the server counts as i
 REPEATED = 3  # a runner error line seen this often in its last 50 is a pattern, not a blip
 CHECK_HELD_HOURS = 12  # a check subtask whose every turn this long stopped on its model's usage limit
 LOGIN_LIMITS = 2  # turns in a row on a computer's default login that stopped on a usage limit: out of quota
+AUTOMATION_FAILS = 2  # terminal runs in a row that failed on an enabled automation's current version
 # A server start (a deploy, an update, a restart) ends every runner's event stream: a drop from this long before a start
 # to this long after it is the restart, not the stream. The span allows for the old server stopping first and for clocks.
 RESTART_BEFORE, RESTART_AFTER = 300, 120
@@ -73,7 +75,7 @@ LOG_PATTERNS = (
         BUG,
         re.compile(r"runs in the bot's checkout \(.*permission denied", re.I),
         1,
-        "A task's turn ran in the bot's main checkout because its worktree could not be made (Permission denied)",
+        "A task's turn ran in the agent's main checkout because its worktree could not be made (Permission denied)",
         "Tico bug: the runner could not make a task worktree it owns.",
     ),
     (
@@ -81,9 +83,9 @@ LOG_PATTERNS = (
         SETUP,
         re.compile(r"unpushed commits and push failed", re.I),
         1,
-        "A bot's checkout has commits it cannot push (the branch has diverged)",
+        "An agent's checkout has commits it cannot push (the branch has diverged)",
         "Agent Ops: the runner's own rebase already kept both sides of memory notes, so a real conflict is left (the "
-        "error names its files). On that computer, fetch the bot's repository, rebase its unpushed commits onto the "
+        "error names its files). On that computer, fetch the agent's repository, rebase its unpushed commits onto the "
         "remote branch keeping both sides' facts (or save them on a new branch) and push, so the runner can pull again.",
     ),
     (
@@ -91,8 +93,8 @@ LOG_PATTERNS = (
         SETUP,
         re.compile(r"cannot fetch \S+ onto this computer", re.I),
         REPEATED,
-        "A computer keeps failing to fetch a bot's repository",
-        "Agent Ops: check the bot's repository exists and the GitHub App or credential that computer uses can read it.",
+        "A computer keeps failing to fetch an agent's repository",
+        "Agent Ops: check the agent's repository exists and the GitHub App or credential that computer uses can read it.",
     ),
     # One drop logs "lost" and then, once per runner process, "unavailable" as the reconnect fails: count the drops.
     (
@@ -117,12 +119,12 @@ MEANING = {
     "runner_outdated": "A computer runs an older Tico release than its server, or failed to update.",
     "update_stuck": "A computer has held new work for an update for 45 minutes, or its update made no progress for "
     "15 minutes.",
-    "limited_no_fallback": "A bot's turns stopped on a usage limit and it has no fallback model.",
+    "limited_no_fallback": "An agent's turns stopped on a usage limit and it has no fallback model.",
     "runner_restarting": "A computer has been restarting for over 34 minutes since a person pressed Restart.",
     "default_login_limited": "A computer's default AI login (no subscription) keeps stopping on a usage limit that has "
     "no reset time or has not reset yet.",
-    "stuck_setup": "A bot has been in setup for over an hour while work waits for it.",
-    "computer_silent": "A computer has not checked in for 10 minutes or more while work is queued for its bots.",
+    "stuck_setup": "An agent has been in setup for over an hour while work waits for it.",
+    "computer_silent": "A computer has not checked in for 10 minutes or more while work is queued for its agents.",
     "queue_idle": "Work a claim would hand out stayed queued 15 minutes or more (a person's message: 2) on an online "
     "computer with room and no limit.",
     "worktree_error": "A task worktree failed on its computer.",
@@ -130,17 +132,18 @@ MEANING = {
     "its speed and idle-CPU checks measure nothing.",
     "server_cpu": f"The server averaged {SERVER_CPU:g}% CPU or more for an hour with under {QUIET_REQUESTS} requests.",
     "local_busy": "A process or container on a computer running Tico was busy in two hourly checks in a row while idle.",
-    "run_hold": "Tico stopped a bot after five runs in a row failed within a minute of starting.",
-    "new_sessions": "A bot started more than 2 new sessions in a day because its old one was lost or would not continue.",
-    "turn_budget": "Tico stopped a bot that started more runs in an hour or a day than its budget allows.",
-    "reviewer_holds_tasks": "A bot with the Reviewer profile owns open tasks that are not review or QA requests.",
-    "responder_has_tasks": "A bot with the Responder profile, which takes no tasks, has open tasks.",
+    "run_hold": "Tico stopped an agent after five runs in a row failed within a minute of starting.",
+    "new_sessions": "An agent started more than 2 new sessions in a day because its old one was lost or would not continue.",
+    "turn_budget": "Tico stopped an agent that started more runs in an hour or a day than its budget allows.",
+    "reviewer_holds_tasks": "An agent with the Reviewer profile owns open tasks that are not review or QA requests.",
+    "responder_has_tasks": "An agent with the Responder profile, which takes no tasks, has open tasks.",
     "doer_idle": "A Doer's runs for a week all did nothing: its profile may not fit what it is asked to do.",
-    "org_rules_unchecked": "A fifth or more of today's bot outputs that rules apply to went out without a rule check.",
+    "org_rules_unchecked": "A fifth or more of today's agent outputs that rules apply to went out without a rule check.",
+    "automation_failing": "An enabled automation has failed on its last two runs without a successful run or edit since.",
     "check_limited": "A check subtask's turns have stopped on its model's usage limit on every try for hours.",
-    "queue_refused": "A bot's oldest queued job has been refused by its execution gate for over 12 hours.",
-    "claim_failed": "Tico could not start a bot's queued runs: an error happened while it prepared each one.",
-    "claim_check": "Tico's claim check for a bot's queued runs keeps failing, so the claim passes the bot over.",
+    "queue_refused": "An agent's oldest queued job has been refused by its execution gate for over 12 hours.",
+    "claim_failed": "Tico could not start an agent's queued runs: an error happened while it prepared each one.",
+    "claim_check": "Tico's claim check for an agent's queued runs keeps failing, so the claim passes the agent over.",
     "runner_route_latency": "Runner requests to the server wait too long.",
     **{p[0]: p[4] + "." for p in LOG_PATTERNS},
 }
@@ -206,6 +209,12 @@ def _holding_fix(label):
     )
 
 
+def _names(c, bots):
+    """The agents' names, in order, for a list of their ids (or the ids joined with commas)."""
+    ids = bots.split(",") if isinstance(bots, str) else bots
+    return ", ".join(sorted(H.actor_name(c, H.bot_actor(bot)) for bot in ids))
+
+
 def _update_stuck(c, machine, found, live):
     """The one finding for a computer whose update holds new work too long or stopped moving (runner_versions.stuck):
     what it observed, the queued work assigned to it, and the way out for its kind of computer."""
@@ -218,7 +227,7 @@ def _update_stuck(c, machine, found, live):
         (machine["id"],),
     ).fetchone()
     waits = (
-        f" {queued} queued job(s) are assigned to this computer ({bots.replace(',', ', ')})."
+        f" {counted(queued, 'queued job is', 'queued jobs are')} assigned to this computer ({_names(c, bots)})."
         if queued
         else " No queued work is assigned to this computer."
     )
@@ -238,7 +247,13 @@ def _update_stuck(c, machine, found, live):
         f"Computer {label} has taken no new work for {found['held']} min to update"
         + (f" to Tico {update['target']}" if update.get("target") else "")
         + f"; its update ({update['update_state'] or 'unknown'}) has not moved for {quiet_words}."
-        + (f" Its drain: {progress}." if progress else f" {running} turn(s) still run there." if running else "")
+        + (
+            f" Its drain: {progress}."
+            if progress
+            else f" {counted(running, 'turn still runs', 'turns still run')} there."
+            if running
+            else ""
+        )
         + waits,
         f"Nothing to do by hand while turns still run on {label}: its update starts when they end. "
         "Stopping one is a person's choice (Runs)."
@@ -282,15 +297,17 @@ def _runner_checks(c, settings, stuck=None):
         rows = held.get(machine["id"], [])
         holds = (
             (
-                f" {health.updating_words(rows[0], advise=False)}; it holds {sum(r['queued'] for r in rows)} queued "
-                "job(s) for " + ", ".join(r["name"] for r in rows) + "."
+                f" {health.updating_words(rows[0], advise=False)}; it holds "
+                f"{counted(sum(r['queued'] for r in rows), 'queued job')} for "
+                + ", ".join(r["name"] for r in rows)
+                + "."
             )
             if rows
             else ""
         )
         if rows and (since := runner_versions.holding_since(c, machine["id"])):
             minutes = max(0, int((H.parse_ts(H.now()) - H.parse_ts(since)).total_seconds() // 60))
-            holds += f" It has taken no new work since {since[11:16]} UTC ({minutes} min), waiting to update."
+            holds += f" It has taken no new work since {day_time(since)} ({minutes_words(minutes)}), waiting to update."
         if machine["online"] and (update["state"] in ("needs_update", "incompatible") or update["error"] or rows):
             out.append(
                 _finding(
@@ -327,9 +344,10 @@ def _runner_checks(c, settings, stuck=None):
         running = c.execute(
             "SELECT count(*) FROM attempts WHERE runner_id=? AND state IN ('leased','running')", (r["id"],)
         ).fetchone()[0]
-        since = str(r["restart_since"])[:16]
+        since = day_time(r["restart_since"])
         holds = (
-            f"; it holds {sum(x['queued'] for x in rows)} queued job(s) for " + ", ".join(x["name"] for x in rows)
+            f"; it holds {counted(sum(x['queued'] for x in rows), 'queued job')} for "
+            + ", ".join(x["name"] for x in rows)
             if rows
             else ""
         )
@@ -339,8 +357,8 @@ def _runner_checks(c, settings, stuck=None):
                 "runner_restarting",
                 SETUP,
                 f"{r['label']} has been restarting since {since}",
-                f"Computer {r['label']} has said since {since} UTC that it is restarting, which takes at most "
-                f"{health.RESTART_STUCK_MINUTES} minutes; {running} turn(s) still run there{holds}.",
+                f"Computer {r['label']} has said since {since} that it is restarting, which takes at most "
+                f"{health.RESTART_STUCK_MINUTES} minutes; {counted(running, 'turn still runs', 'turns still run')} there{holds}.",
                 f"Agent Ops: look at the turns still running on {r['label']} (Runs); stopping one is a person's "
                 f"choice. If none runs, restart Tico on {r['label']} by hand (`tico-computer restart`).",
             )
@@ -348,16 +366,20 @@ def _runner_checks(c, settings, stuck=None):
     for x in health.silent_computers(c):
         if x["id"] in stuck:
             continue  # its update_stuck finding
+        # Its Pool already moved what it could: these wait for a person, or for the computer.
+        stuck_here = f" ({x['blocked']} of them can't move: pinned, or saved only there)" if x["blocked"] else ""
+        left = f" {counted(x['moved'], 'job', 'jobs')} already moved to other computers." if x["moved"] else ""
         out.append(
             _finding(
                 "computer_silent:" + x["id"],
                 "computer_silent",
                 SETUP,
-                f"{x['label']} has not checked in for {x['minutes']} minutes",
-                f"Computer {x['label']} was last heard from at {(x['last_seen_at'] or '')[:16]}; "
-                f"{x['queued'] + x['dead']} job(s) wait for {', '.join(x['bots'])}.",
+                f"{x['label']} has not checked in for {minutes_words(x['minutes'])}",
+                f"Computer {x['label']} was last heard from on {day_time(x['last_seen_at'])}; "
+                f"{counted(x['queued'] + x['dead'] + x['quarantine_held'], 'job waits', 'jobs wait')} "
+                f"for {_names(c, x['bots'])}{stuck_here}.{left}",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "
-                "(`tico-computer status`; `tico-computer restart` starts it again), or move its bots to an online computer.",
+                "(`tico-computer status`; `tico-computer restart` starts it again), or move its agents to an online computer.",
             )
         )
     starts = None
@@ -522,7 +544,7 @@ def _login_checks(c, settings):
                     "default_login_limited",
                     SETUP,
                     f"{label}'s {login} login is used up",
-                    f"{label}'s {login} login is used up. Bots are on Tico Gateway until it resets.",
+                    f"{label}'s {login} login is used up. Agents are on Tico Gateway until it resets.",
                     f"Sign in another {login} login on {label} in Settings > Computers, or wait for it to reset.",
                 )
                 | _rest(x)
@@ -532,9 +554,9 @@ def _login_checks(c, settings):
         reset = (
             "; the provider gave no reset time"
             if not x["resets_at"]
-            else f"; the provider's reset at {x['resets_at'][:16].replace('T', ' ')} UTC has passed"
+            else f"; the provider's reset on {day_time(x['resets_at'])} has passed"
             if x["resets_at"] <= now
-            else f"; the provider says it resets at {x['resets_at'][:16].replace('T', ' ')} UTC"
+            else f"; the provider says it resets on {day_time(x['resets_at'])}"
         )
         out.append(
             _finding(
@@ -543,12 +565,12 @@ def _login_checks(c, settings):
                 SETUP,
                 f"{label}'s default {name} login is out of quota",
                 f"{label}'s default {name} login is out of quota: {x['limits']} turns on it since "
-                f"{x['since'][:16].replace('T', ' ')} UTC stopped on a usage limit and none has completed "
-                f"since{reset}. Bots on {label} "
+                f"{day_time(x['since'])} stopped on a usage limit and none has completed "
+                f"since{reset}. Agents on {label} "
                 f"without a subscription that run on {name}, or fall back to it, will fail there.",
                 f"Agent Ops: on {label}, sign the default {name} login in to an account with quota, or top up "
-                "its plan or billing; or give the bots there a subscription with quota (Settings > AI "
-                "providers > Subscriptions).",
+                "its plan or billing; or give the agents there a subscription with quota (Settings > "
+                "Providers).",
             )
             | _rest(x)
         )
@@ -614,7 +636,7 @@ def _check_hold_checks(c):
                 SETUP,
                 f"{name}'s check on {model} is held by its usage limit",
                 f"{name}'s check on {model} has been held by its usage limit for {hours} h (since "
-                f"{since[:16].replace('T', ' ')} UTC); {title}. Every turn on it since then ({tries}) "
+                f"{day_time(since)}); {title}. Every turn on it since then ({tries}) "
                 "stopped on the limit, and Tico retries it after every reset.",
                 f"Agent Ops: wait for {model}'s limit to reset; or switch the check model: {name} declines "
                 "this check and files it again on another model (tico task child --check-model); or drop "
@@ -714,7 +736,7 @@ def _bot_checks(c, settings=None):
                     SETUP,
                     f"{label} stopped: its {login} login is used up",
                     f"{label} stopped: its {login} login is used up, and no computer here can run Tico "
-                    f"Gateway work. {n} turn(s) stopped in the last 24 hours.",
+                    f"Gateway work. {counted(n, 'turn')} stopped in the last 24 hours.",
                     f"Sign in another {login} login, or add a Docker runner.",
                 )
                 | _rest(_bot_wait(hits[bot]))
@@ -726,10 +748,10 @@ def _bot_checks(c, settings=None):
                     "limited_no_fallback",
                     SETUP,
                     f"{label} stopped on a usage limit and has no fallback model",
-                    f"{n} turn(s) of {label} stopped on a subscription or spend limit in the last 24 hours, "
-                    "and the bot has no fallback model to finish them on.",
-                    f"Agent Ops: give {label} a fallback model on another provider (Settings > Bots > {label} > "
-                    "Fallback), or raise its limit if the team chose one.",
+                    f"{counted(n, 'turn')} of {label} stopped on a subscription or spend limit in the last 24 hours, "
+                    "and the agent has no fallback model to finish them on.",
+                    f"Agent Ops: give {label} a fallback model on another provider (Fallback, "
+                    "in its Settings), or raise its limit if the team chose one.",
                 )
                 | _rest(_bot_wait(hits[bot]))
             )
@@ -739,8 +761,8 @@ def _bot_checks(c, settings=None):
                 "stuck_setup:" + slug,
                 "stuck_setup",
                 SETUP,
-                f"{name} has been stuck in setup since {oldest[:16]}",
-                f"{name} is still in setup and holds {count} {what}(s), the oldest from {oldest[:16]} UTC.",
+                f"{name} has been stuck in setup since {day_time(oldest)}",
+                f"{name} is still in setup and holds {counted(count, what)}, the oldest from {day_time(oldest)}.",
                 f"Agent Ops: finish {name}'s setup with the person it serves, or pause it so its work is not held.",
             )
         )
@@ -752,7 +774,7 @@ def _bot_checks(c, settings=None):
                 'queue_refused',
                 SETUP,
                 f"{row['name']}'s oldest queued job has been refused for over 12 hours",
-                f"Queued since {row['oldest'][:16]} UTC; refusal reason: {row['reason']}.",
+                f"Queued since {day_time(row['oldest'])}; refusal reason: {row['reason']}.",
                 'Agent Ops: inspect the refusal in Health and resolve its execution gate.',
             )
         )
@@ -766,7 +788,7 @@ def _bot_checks(c, settings=None):
                     "queue_idle",
                     BUG,
                     f"{row['name']}'s work is queued but no turn starts",
-                    f"{row['queued']} job(s) for {row['name']} queued since {str(row['oldest'])[:16]} UTC on "
+                    f"{counted(row['queued'], 'job')} for {row['name']} queued since {day_time(row['oldest'])} on "
                     f"{row['computer']}, which is online, not full and not limited. The claim's own checks "
                     "(draining, worktree maintenance, a lapsed lease still running, interrupted work, usage "
                     "limit, readiness, sign-in, subscription profile, check model, lane) hold none of it.",
@@ -775,36 +797,49 @@ def _bot_checks(c, settings=None):
             )
     from .worktrees import current_error, finished_and_retired, statuses
 
+    failing = {}  # one finding per bot and error, naming every task it holds (spec #7027 AC-5)
     for r in statuses(
         c,
         c.execute(
-            "SELECT t.owner_id,t.status AS task_status,l.* FROM task_links l JOIN tasks t ON t.id=l.task_id "
-            "WHERE l.kind='worktree' AND l.state<>'removed'"
+            "SELECT t.owner_id,t.status AS task_status,t.number AS task_number,l.* FROM task_links l "
+            "JOIN tasks t ON t.id=l.task_id WHERE l.kind='worktree' AND l.state<>'removed'"
         ),
     ):
         if finished_and_retired(r):
             continue
-        error = current_error(r["state"], json.loads(r["detail"] or "{}"))
+        detail = json.loads(r["detail"] or "{}")
+        error = current_error(r["state"], detail)
         if error:
             bot = H.actor_id(r["owner_id"])
-            label = (H.bot(c, bot) or {}).get("slug", bot)
             digest = hashlib.sha256(error.encode()).hexdigest()[:8]
-            out.append(
-                _finding(
-                    f"worktree_error:{bot}:{digest}",
-                    "worktree_error",
-                    SETUP,
-                    f"A task worktree of {label} failed",
-                    f"{label}: {error[:400]}",
-                    (
-                        f"Run `tico task worktree add {r['repo']} --task {r['task_id']}` on the owner's current computer. "
-                        "Unpushed work stayed on the retired computer."
-                        if r['state'] == 'retired'
-                        else "Agent Ops: save any unique work in that worktree on a branch, then remove its link so "
-                        "the computer can make it again (docs/worktrees.md)."
-                    ),
-                )
+            seen = failing.setdefault(f"worktree_error:{bot}:{digest}", (bot, error, r, detail, []))
+            seen[4].append(f"#{r['task_number']}" if r["task_number"] else r["task_id"])
+    for key, (bot, error, r, detail, tasks) in failing.items():
+        label = (H.bot(c, bot) or {}).get("slug", bot)
+        which = f"task{'s' if len(tasks) > 1 else ''} {', '.join(tasks[:20])}"
+        out.append(
+            _finding(
+                key,
+                "worktree_error",
+                SETUP,
+                f"A task worktree of {label} failed",
+                f"{label}, {which}: {error[:400]}",
+                (
+                    f"Run `tico task worktree add {r['repo']} --task {r['task_id']}` on the owner's current computer. "
+                    "Unpushed work stayed on the retired computer."
+                    if r['state'] == 'retired'
+                    else f"{label} was archived and this computer could not save {which} to GitHub, so it keeps the "
+                    "checkout. Fix the error above (repository access, network, disk); the computer tries again by itself."
+                    if detail.get('left_behind') == 'archived'
+                    else f"{label} was moved to another computer and this one could not save {which} to GitHub, so "
+                    "it keeps the checkout and the task's turn waits. Fix the error above (repository access, network, "
+                    "disk); the computer tries again by itself."
+                    if detail.get('left_behind')
+                    else "Agent Ops: save any unique work in that worktree on a branch, then remove its link so "
+                    "the computer can make it again (docs/worktrees.md)."
+                ),
             )
+        )
     out.extend(_stop_checks(c))
     out.extend(_session_checks(c))
     out.extend(_profile_checks(c))
@@ -821,14 +856,14 @@ def _profile_checks(c):
                 f"{name} is a Reviewer but owns {n} open task{'s' if n != 1 else ''} that {'are' if n != 1 else 'is'} not review or QA requests",
                 "A Reviewer takes review and QA requests only and does not pull other open tasks by itself, so "
                 "these wait for a person to start them.",
-                f"Agent Ops: give those tasks to a bot that does the work, or change {name}'s profile to Doer.",
+                f"Agent Ops: give those tasks to an agent that does the work, or change {name}'s profile to Doer.",
             )
         ),
         "responder_has_tasks": (
             lambda name, n: (
                 f"{name} is a Responder but has {n} open task{'s' if n != 1 else ''}",
                 "A Responder wakes for people in chat only and never starts a task, so these sit untouched.",
-                f"Agent Ops: give those tasks to a bot that does the work, or change {name}'s profile to Doer.",
+                f"Agent Ops: give those tasks to an agent that does the work, or change {name}'s profile to Doer.",
             )
         ),
         "doer_idle": (
@@ -871,7 +906,7 @@ def _stop_checks(c):
                 f"{name} was stopped after {hold['streak']} failed runs in a row",
                 f"{name}'s last {hold['streak']} runs each failed within a minute of starting, with "
                 f"{words.get(kind, words[run_failures.OTHER])}. Held "
-                f"since {str(details.get('held_at'))[:16]} UTC. Last error: {details.get('error') or 'none reported'}.",
+                f"since {day_time(details.get('held_at'))}. Last error: {details.get('error') or 'none reported'}.",
                 f"Agent Ops: read {name}'s last runs, fix the cause, then release it (tico bot release {row.get('slug', bot)}). "
                 "Tico also tries one run on its own at growing intervals and releases it when one completes. "
                 "Its queued work is kept.",
@@ -890,7 +925,7 @@ def _stop_checks(c):
                 SETUP,
                 f"{name} was stopped: {hold['runs']} runs in the last {hold['window']}",
                 f"{name} started {hold['runs']} runs in the last {hold['window']}, over its budget of "
-                f"{hold['budget']}. Held since {str(hold['held_at'])[:16]} UTC. This looks like a runaway "
+                f"{hold['budget']}. Held since {day_time(hold['held_at'])}. This looks like a runaway "
                 "loop, not normal work.",
                 f"Agent Ops: read {name}'s last runs for what keeps waking it, then release it "
                 f"(tico bot release {row.get('slug', bot)}) or raise its budget (tico bot budget {row.get('slug', bot)} --{hold['window']} N).",
@@ -910,7 +945,7 @@ def _stop_checks(c):
                 SETUP,
                 f"Tico could not start {hold['jobs']} queued run{'s' if hold['jobs'] != 1 else ''} for {name}",
                 f"{name} has {hold['jobs']} queued run{'s' if hold['jobs'] != 1 else ''} held, "
-                f"held since {str(hold['since'])[:16]} UTC: an error happened while Tico prepared each "
+                f"held since {day_time(hold['since'])}: an error happened while Tico prepared each "
                 "one to start. "
                 "Each waits, then Tico tries it again on its own; the wait doubles with each failed try, "
                 "up to an hour. The server log has the traceback.",
@@ -930,9 +965,9 @@ def _stop_checks(c):
                 "claim_check",
                 SETUP,
                 f"{name}'s claim check is failing: {error}",
-                f"Tico could not check {name}'s queued runs for a claim: the check raised {error} at "
-                f"{str(failure['failed_at'])[:16]} UTC. The claim passes {name} over, so its runs wait "
-                "while the other bots' runs are unaffected. The server log has the traceback.",
+                f"Tico could not check {name}'s queued runs for a claim: the check raised {error} on "
+                f"{day_time(failure['failed_at'])}. The claim passes {name} over, so its runs wait "
+                "while the other agents' runs are unaffected. The server log has the traceback.",
                 f"Fix the cause in the server log. This finding clears when one of {name}'s runs starts.",
                 subject=error,
                 severity=BAD,
@@ -1039,6 +1074,63 @@ def _org_rule_checks(c, settings):
     ]
 
 
+def _failed_step_id(saved_state):
+    """Allowlisted step id from the newest failed run's saved state, never error text or payloads."""
+    try:
+        steps = (json.loads(saved_state or "{}") or {}).get("steps") or []
+    except (TypeError, ValueError):
+        return ""
+    for step in reversed(steps):
+        if isinstance(step, dict) and step.get("status") == "failed":
+            sid = str(step.get("id") or "")
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", sid):
+                return sid
+    return ""
+
+
+def _automation_checks(c):
+    """Enabled automations whose last AUTOMATION_FAILS terminal runs on the current version all failed."""
+    from . import cloud_access
+
+    if cloud_access.routines_paused(c):
+        return []
+    rows = c.execute(
+        "SELECT id, name, owner_id, version, updated_at FROM automations "
+        "WHERE deleted_at IS NULL AND enabled=1 ORDER BY id"
+    ).fetchall()
+    out = []
+    for row in rows:
+        aid = row["id"]
+        if c.execute(
+            "SELECT 1 FROM holds WHERE kind='runaway' AND holdable_type='automation' "
+            "AND holdable_id=? AND coalesce(bot_id,'')='' AND released_at IS NULL LIMIT 1",
+            (aid,),
+        ).fetchone():
+            continue
+        runs = c.execute(
+            "SELECT status, saved_state FROM automation_runs "
+            "WHERE automation_id=? AND version=? AND started_at>=? AND status IN ('ok', 'failed') "
+            "ORDER BY started_at DESC, rowid DESC LIMIT ?",
+            (aid, row["version"], row["updated_at"], AUTOMATION_FAILS),
+        ).fetchall()
+        if len(runs) < AUTOMATION_FAILS or any(r["status"] != "failed" for r in runs):
+            continue
+        step = _failed_step_id(runs[0]["saved_state"])
+        at_step = f" at step {step}" if step else ""
+        out.append(
+            _finding(
+                f"automation_failing:{aid}",
+                "automation_failing",
+                SETUP,
+                f"Automation {row['name']} keeps failing",
+                f"Automation {aid} ({row['name']}, owner {row['owner_id']}, v{row['version']}) "
+                f"failed on its last {AUTOMATION_FAILS} runs{at_step}.",
+                "Open Automations, inspect the failed runs, and fix or disable the automation.",
+            )
+        )
+    return out
+
+
 def findings(c, settings, stuck=None):
     """Everything wrong right now, each once by key. `stuck`: the Health pass's runner_versions.stuck, else read here."""
     out = {}
@@ -1049,6 +1141,7 @@ def findings(c, settings, stuck=None):
         _bot_checks(c, settings),
         _server_checks(c),
         _org_rule_checks(c, settings),
+        _automation_checks(c),
     ):
         for item in part:
             out.setdefault(item["key"], item)
@@ -1148,7 +1241,7 @@ def report_message(c, row):
         + (f"Process: {process}\n" if process else "")
         + (f"Where: {where}\n" if where else "")
         + f"Signature: {row['signature']}\nKind: {row['kind']}\nTico: {releases.version()}\n"
-        f"First seen: {row['first_seen_at'][:16]} UTC; seen {seen['times'] or 1} time(s) in {seen['n']} place(s).\n\n"
+        f"First seen: {day_time(row['first_seen_at'])}; seen {counted(seen['times'] or 1, 'time')} in {counted(seen['n'], 'place')}.\n\n"
         "What it means: "
         + BUG_FIX.get(row["check_id"], "Tico bug.")
         + "\n\nThe redacted diagnostics bundle is attached."
@@ -1162,7 +1255,7 @@ def report(c_factory, support, auth, settings, who, key):
 
     store = c_factory
     if H.is_bot(who.actor) and support.from_source():
-        # Only the owner's own click reports from a copy run from source (support.from_source).
+        # Reports from a source copy require a person unless it names an HQ URL.
         raise Problem(
             support.SOURCE_COPY, "A copy run from source sends no automatic report; set TICO_HQ_URL to send them.", 409
         )
@@ -1211,8 +1304,8 @@ def report(c_factory, support, auth, settings, who, key):
         if kept_ticket:
             support.note(
                 kept_ticket,
-                f"[Health Monitor] Seen again ({row['occurrences']} times), last at "
-                f"{row['last_seen_at'][:16]} UTC. Signature {row['signature']}.",
+                f"[Health Monitor] Seen again ({row['occurrences']} times), last on "
+                f"{day_time(row['last_seen_at'])}. Signature {row['signature']}.",
             )
         with store.transaction() as c:
             c.execute(
@@ -1402,7 +1495,7 @@ def check(store, auth, settings, support=None):
 
 # ---------------------------------------------------------------------------------------------------- the routes
 def findings_view(c):
-    """Open findings, for the Health page (Settings > Health): a finding waiting on its confirmation run is not listed."""
+    """Open findings, for the Health page (Settings > Status > Health): a finding waiting on its confirmation run is not listed."""
     from . import health_monitor
     from .maintenance_steps import check_health
 
@@ -1436,11 +1529,11 @@ def health_findings(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    if who.role not in ("owner", "human") and who.actor != "bot:" + AGENT_OPS:
-        raise Problem("forbidden", "People and Agent Ops read the health findings", 403)
+    from . import views
+
+    if not (auth.bot_admin(who) or views.ops_health_reader(who)):
+        raise Problem("forbidden", "Owners, admins, Agent Ops and Health Monitor read the health findings", 403)
     with store.read() as c:
-        if who.role == "human" and not auth.bot_admin(who):
-            raise Problem("forbidden", "Owners and admins read the health findings", 403)
         return findings_view(c)
 
 
@@ -1449,7 +1542,7 @@ def health_findings(request: Request, deps: Injected):
     **api_v2(
         "Health",
         "reportHealthFinding",
-        "People and Agent Ops: report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
+        "Owners, admins, Agent Ops and Health Monitor can report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
     ),
 )
 def report_finding(request: Request, key: str, body: M.Empty, deps: Injected):
@@ -1457,8 +1550,10 @@ def report_finding(request: Request, key: str, body: M.Empty, deps: Injected):
     auth = deps.auth
     settings = deps.settings
     who = request.state.identity
-    if who.actor != "bot:" + AGENT_OPS and who.role != "owner":
-        raise Problem("forbidden", "Only Agent Ops or the owner reports a finding", 403)
+    from . import views
+
+    if not (auth.bot_admin(who) or views.ops_health_reader(who)):
+        raise Problem("forbidden", "Owners, admins, Agent Ops and Health Monitor can report a finding", 403)
     support = getattr(request.app.state, "support", None)
     if support is None:
         raise Problem("support_off", "Contact support is not available here.", 409)

@@ -302,6 +302,7 @@ ENGINE_REFS = (
     "purpose",
     "parts",
     "by_run",
+    "turn_post",
 )
 
 
@@ -349,8 +350,8 @@ def add(
     if not quiet and H.is_bot(target):
         waiting = conn.execute(
             "SELECT j.id, m.body, m.refs, m.wake_key FROM messages m CROSS JOIN jobs j ON j.message_id = m.id "
-            f"WHERE {_KEY} AND j.bot_id=? AND j.state='queued' ORDER BY m.created_at, m.rowid",
-            (*_range(task["id"]), H.actor_id(target)),
+            f"WHERE {_KEY} AND NOT ({_KEY}) AND j.bot_id=? AND j.state='queued' ORDER BY m.created_at, m.rowid",
+            (*_range(task["id"]), *_range(f"{task['id']}:background-done"), H.actor_id(target)),
         ).fetchall()
         for found in waiting:
             # What the folded wake's caller attached (a new task's automation run, the work to reconcile with) rides
@@ -463,6 +464,11 @@ RUNS_FAILING = "keeps failing its runs"
 RUNAWAY = "was stopped for starting too many runs"
 USAGE_LIMIT = "is at its usage limit"
 LOGIN = "has a login to reconnect"
+# One task's turn, held by the plan it is paid by for another reason than a usage limit (`shown_cause`). The plan's name
+# is a person's own label, so neither says it.
+PAYER_WAIT = "can't use its Paid by plan for this turn now"
+PAYER_UPDATE = "can't use its Paid by plan for this turn until its computer is updated"
+PAYER_CAUSES = {"payer_wait": PAYER_WAIT, "payer_update": PAYER_UPDATE}
 COMPANY_PAUSED = "The company is paused"
 CLOUD_LOCKED = "Tico Cloud is locked"
 OUT_OF_CREDIT = "Tico Cloud is out of credit"
@@ -496,6 +502,7 @@ def cause_line(conn: "sqlite3.Connection", actor: str | None, cause: str) -> str
 
 # Where a person sees, or fixes, what keeps a bot from running: a page of the app, for a link beside the line.
 COMPUTERS_PAGE = "#/settings/computers"
+PROVIDERS_PAGE = "#/settings/providers"
 BILLING_PAGE = "#/settings/billing"
 CAUSE_PAGES = {
     NO_COMPUTER: COMPUTERS_PAGE,
@@ -503,11 +510,13 @@ CAUSE_PAGES = {
     CLOUD_FAILED: COMPUTERS_PAGE,
     OUT_OF_CREDIT: BILLING_PAGE,
     CLOUD_LOCKED: BILLING_PAGE,
+    PAYER_WAIT: PROVIDERS_PAGE,
+    PAYER_UPDATE: COMPUTERS_PAGE,
 }
 
 
 def cause_href(cause: str | None) -> str | None:
-    """The page for a cause from `cannot_run` (CAUSE_PAGES), or None."""
+    """The page for a cause from `cannot_run` or `shown_cause` (CAUSE_PAGES), or None."""
     return CAUSE_PAGES.get(cause or "")
 
 
@@ -526,7 +535,29 @@ def cannot_run(conn: "sqlite3.Connection", actor: str | None, seen: dict[str, st
     return cause
 
 
-def _cause(conn: "sqlite3.Connection", bot: str) -> str | None:
+def shown_cause(
+    conn: "sqlite3.Connection", task_id: str, actor: str | None, seen: dict[str, str | None] | None = None
+) -> str | None:
+    """`cannot_run` as this one task shows it. A usage limit is the login's that the agent's next turn would use, and
+    the agent's turn on this task can be running already, or be queued on another plan or model (a check): the task then
+    shows what else stops the agent or that turn, or None. Only for what a reader is shown: whether to wake the agent
+    or give it work stays `cannot_run`'s."""
+    cause = cannot_run(conn, actor, seen)
+    if cause != USAGE_LIMIT:
+        return cause
+    from . import queue_refusals, task_reads
+
+    bot = str(_h().actor_id(actor))
+    held: str | None = None
+    if not task_reads.live_runs(conn, {task_id: bot}):
+        held = cast("Any", queue_refusals).task_hold(conn, bot, task_id)
+    if held == "cooling_off":
+        return cause
+    return _cause(conn, bot, usage_limit=False) or PAYER_CAUSES.get(held or "")
+
+
+def _cause(conn: "sqlite3.Connection", bot: str, usage_limit: bool = True) -> str | None:
+    """`cannot_run` for one bot; without `usage_limit`, what else stops it."""
     from . import (
         bot_settings,
         cloud_access,
@@ -548,7 +579,8 @@ def _cause(conn: "sqlite3.Connection", bot: str) -> str | None:
         return STATE_CAUSES.get(state, f"is {state}")
     # A hold that stops the bot: its own pause or quarantine, the company's pause, a locked Tico Cloud company, its
     # failed runs, its run budget, or its login's usage limit (backend/holds.py, the claim's own answer).
-    if kind := holds.why(conn, bot, kinds=holds.STOPS):
+    stops = holds.STOPS if usage_limit else tuple(kind for kind in holds.STOPS if kind != holds.USAGE_LIMIT)
+    if kind := holds.why(conn, bot, kinds=stops):
         return HOLD_CAUSES[kind]
     # These modules are untyped: what they return is Any here.
     cloud: Any = cloud_access
@@ -628,9 +660,8 @@ def prime_bots(conn: "sqlite3.Connection", actors: Collection[str | None]) -> No
     ):
         placed.setdefault(str(r[0]), (r[1],))
     RC.prime(conn, _PLACED, {(b,): placed.get(b) for b in bots})
-    # Whole rows, onboarding_state first: hubdb reads the same statement by column name.
     onboarding = {
-        str(r["bot"]): r
+        str(r["bot"]): RC.one_col("onboarding_state", r["onboarding_state"])
         for r in conn.execute(
             "SELECT onboarding_state, bot FROM bot_config WHERE bot IN (SELECT value FROM json_each(?))", listed
         )
@@ -755,8 +786,8 @@ def live_bots(conn: "sqlite3.Connection", now: str | None = None) -> LiveBots:
     live = LiveBots()
     live.tasks = {}
     for bot, task_id in conn.execute(
-        "SELECT j.bot_id, a.task_id FROM attempts a JOIN jobs j ON j.attempt_id = a.id "
-        "WHERE a.state IN ('leased','running') AND a.lease_until > ?",
+        "SELECT j.bot_id, a.task_id FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id "
+        "WHERE a.state IN ('leased','running') AND j.state=a.state AND a.lease_until > ?",
         (now or H.now(),),
     ).fetchall():
         live.add(str(bot))
@@ -792,8 +823,11 @@ def live_run(
             "UNION SELECT r.message_id FROM attempts t JOIN jobs r ON r.id = t.job_id WHERE t.task_id = ? "
             "AND t.state IN ('leased', 'running')) w "
             "CROSS JOIN jobs j ON j.message_id = w.id JOIN attempts a ON a.id = j.attempt_id "
+            "JOIN jobs owner ON owner.id=a.job_id AND owner.attempt_id=a.id AND owner.state=a.state "
             "JOIN messages m ON m.id = w.id "
-            f"WHERE j.bot_id=? AND a.state IN ('leased', 'running') AND a.lease_until > ? AND {_ON_TASK_ROW} LIMIT 1",
+            "WHERE j.bot_id=? AND a.state IN ('leased', 'running') AND a.lease_until > ? "
+            "AND (j.id=owner.id OR j.state='input') "
+            f"AND {_ON_TASK_ROW} LIMIT 1",
             (
                 *_range(task["id"]),
                 on_task[-1] if on_task[-2] else "",  # the conversation's messages, only when it is this task's alone
@@ -884,6 +918,23 @@ _LAST_RUN = (
 _LAST_ENDED = _LAST_RUN.replace("a.started_at IS NOT NULL", "a.started_at IS NOT NULL AND a.finished_at IS NOT NULL")
 
 
+def background_pending(conn: "sqlite3.Connection", task: Row, actor: str, at: str) -> bool:
+    """The bot's latest task turn left watched commands whose runner has yet to report completion."""
+    H = _h()
+    return (
+        _read(
+            conn,
+            "SELECT 1 FROM (SELECT id FROM attempts WHERE task_id=? AND bot_id=? AND started_at>=? "
+            "ORDER BY rowid DESC LIMIT 1) a JOIN attempt_events e ON e.attempt_id=a.id AND e.kind='diagnostic' "
+            "WHERE json_extract(e.payload,'$.background_wait.kept')>0 "
+            "AND json_extract(e.payload,'$.background_wait.until')>unixepoch(?) "
+            "AND NOT EXISTS (SELECT 1 FROM events WHERE action='attempt.background-done' AND target=a.id) LIMIT 1",
+            (task["id"], H.actor_id(actor), task["visit"]["entered_at"], at),
+        )
+        is not None
+    )
+
+
 def _since(task: Row) -> int:
     """Where the task's visit last changed, by order: the newest messages row there was then
     (`visits.last_change_message`, written by a trigger whenever `last_change_at` is). A wake with a larger rowid came
@@ -941,8 +992,8 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
     while the task is open and not snoozed, and while its bot has a turn on it (`waiting_on.turns`; a stage rule's tell
     to the owner bot, `STAGE_RULE`, a Monitor's wake of it, `MONITOR`, and the owner's wake that what it filed ended,
     `FILED`, need none). How many runs a task gets is the claim's `task.auto_run` limit (backend/limits.py), which
-    defers a run, never drops it. An engine wake must also be about the task's open visit. When the run is held its queued job is canceled, here, and
-    a message that came after the task ended says so once a day in the task's history (`ended_note`). Admit for a
+    defers a run, never drops it. An engine wake must also be about the task's open visit. When the claim's run is held its queued job is canceled, here,
+    and a message that came after the task ended says so once a day in the task's history (`ended_note`). Admit for a
     person's own message (their words always get an answer) and anything about no task on the engine. A message in a
     person's name they did not type themselves (the Assistant, Agent Ops, a token: hubdb.delegated) gets past a snooze,
     a closed task and the turns, as theirs would; it is still charged to `task.auto_run` and `bot.run`. A quiet message is held like any other once it has a job. The rate limits are the claim's to charge
@@ -984,14 +1035,32 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
         kind = parts[2] if found[0] and task["id"] == parts[0] and len(parts) > 2 else ""
         if found[3] == H.TICO_ACTOR and refs.get("monitor") and refs.get("monitor_action") == "tell_manager":
             kind = MONITOR_MANAGER  # only the server writes as Tico, so the refs are its own
+        elif found[3] == H.TICO_ACTOR and kind == "quiet" and refs.get("monitor") == "quiet":
+            kind = QUIET_MANAGER  # only the server writes as Tico, so the quiet-floor escalation is its own
         allowed = _may_start(conn, task, str(found[1] or ""), kind, attempt, H.in_person_name(said))
     if allowed:
         return Admit(str(task["id"]))
-    conn.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (message_id,))
     ended = task["status"] in ("done", "closed")
-    if ended:
-        arrived_after_end(conn, task, str(found[5] or ""))
+    if attempt is None:  # a leased run's job is queued no more, and its computer's renewals ask this from a read
+        conn.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (message_id,))
+        if ended:
+            arrived_after_end(conn, task, str(found[5] or ""))
     return Refuse("task_ended" if ended else "no_turn", str(task["id"]))
+
+
+def may_carry(conn: "sqlite3.Connection", thread: Row, source: Row, bot: str) -> bool:
+    """Whether Tico's carrier of `source` (threads._carrier), written now in `thread`, could start `bot`'s run: what the
+    claim will ask of it, before it is written. The claim drops one in the conversation of a task that ended
+    (execution.obsolete_notices_sql) and one about a task the engine holds it back from (`may_start_decision`)."""
+    from . import task_engine as E
+
+    if thread.get("task_id"):
+        ended = "SELECT 1 FROM tasks WHERE id=? AND status IN ('done','closed')"
+        if conn.execute(ended, (thread["task_id"],)).fetchone():
+            return False
+    named = message_task(conn, str(source["id"]), carried=False)
+    task = E.task(conn, named) if named else None
+    return task is None or _may_start(conn, task, bot, "", None, _h().is_human(source.get("sender_id")))
 
 
 def arrived_after_end(conn: "sqlite3.Connection", task: Row, created_at: str) -> bool:
@@ -1053,7 +1122,7 @@ def message_task(conn: "sqlite3.Connection", message_id: str | None, carried: bo
     ).fetchone()
     if not found:
         return None
-    if found[0]:
+    if found[0] and not str(found[0]).startswith("report_back:"):
         return str(found[0]).split(":", 1)[0]
     refs: Row = H._json(found[1], {}) or {}
     named = H.message_task_id({"refs": refs})
@@ -1074,9 +1143,11 @@ def _may_start(
         return False
     waits = None
     ruled = kind in (STAGE_RULE, FILED, MONITOR) and bot == task.get("owner_id")
-    # A Monitor's tell to the pipeline's manager bot: the Monitor judged the task stalled, so the manager needs no turn.
+    # A Monitor's tell to the pipeline's manager bot, or the Quiet floor's escalation to a manager bot:
+    # the task stalled, so the manager bot needs no turn of its own.
     ruled = ruled or (kind == MONITOR_MANAGER and bot == (task.get("pipeline") or {}).get("manager_id"))
-    if ruled and kind in (STAGE_RULE, MONITOR, MONITOR_MANAGER):
+    ruled = ruled or kind == QUIET_MANAGER
+    if ruled and kind in (STAGE_RULE, MONITOR, MONITOR_MANAGER, QUIET_MANAGER):
         # A rule's or a Monitor's tell runs with no turn of its own (a blocked task's waits are its blockers), not
         # while a person holds the turn: a person's OK or answer asked since the wake was written comes first.
         waits = W.of(conn, task)
@@ -1098,6 +1169,8 @@ def _related(conn: "sqlite3.Connection", task: Row, bot: str, kind: str) -> bool
 
 # The wake key's kind for a bot Jev picked to comment on a Related input stage (backend/related_input.py).
 RELATED = "related"
+# Server-only internal kind for never_stuck.quiet_floor's manager-bot escalation (trusted via sender_id == keeper).
+QUIET_MANAGER = "quiet_manager"
 # The wake key's kind for "what this task filed has ended" (task_engine._ended): its owner bot's run may start though
 # it has no turn, since the task waits on a person's OK that the filed review was about.
 FILED = "filed"
@@ -1217,15 +1290,15 @@ _QUEUED = (
 def drop(conn: "sqlite3.Connection", task_id: str, keep: str | Collection[str] | None = None) -> int:
     """Cancel every wake still queued for this task, whoever it is for: the turn they were about is over. With `keep`
     (a bot, or several), those bots' wakes stay queued. A run that already took its wake is left alone. Returns how
-    many."""
+    many. A watched command's results still go to the bot that started it, even after a task handoff."""
     H = _h()
     keeping = [keep] if isinstance(keep, str) else list(keep or ())
     kept = sorted({str(H.actor_id(bot)) for bot in keeping if H.is_bot(bot)})
     cursor = conn.execute(
         "UPDATE jobs SET state='canceled' WHERE state='queued' AND message_id IN "
-        f"(SELECT id FROM messages m WHERE {_KEY})"
+        f"(SELECT id FROM messages m WHERE {_KEY} AND NOT ({_KEY}))"
         + (f" AND bot_id NOT IN ({','.join('?' * len(kept))})" if kept else ""),
-        (*_range(task_id), *kept),
+        (*_range(task_id), *_range(f"{task_id}:background-done"), *kept),
     )
     return cursor.rowcount
 

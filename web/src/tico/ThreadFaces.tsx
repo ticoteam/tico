@@ -4,20 +4,20 @@ import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { chatAddress } from '@/lib';
-import type { Ping } from '@/shell';
+import { byUrgency, type Ping } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
 import { useThreadPings } from './TicoDock';
 
 /* The phone's faces under the thread's title (tico-chat-first-t1.html, "Tap a face"): the teammates the thread pings
    (useThreadPings), each with its mark: a spinner while their task is
-   open, amber when one waits on you, a check when all are done. A face opens your one chat with them (`?chat=`), which
+   open, amber when one waits on you, a check when all are done. Who waits on you comes first (byUrgency). A face opens your one chat with them (`?chat=`), which
    lies over Tico's card as a sheet (shell/phone). */
 export function ThreadFaces() {
   const pings = useThreadPings();
   if (!pings.size) return null;
   return (
     <div className="th-faces" aria-label="Who this thread pings">
-      {[...pings].map(([id, ping]) => (
+      {byUrgency(pings).map(([id, ping]) => (
         <Face key={id} id={id} ping={ping} />
       ))}
     </div>

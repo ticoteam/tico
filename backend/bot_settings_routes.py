@@ -10,20 +10,18 @@ from . import (
     api_routing,
     agent_subscriptions,
     bot_settings as BS,
-    company_billing,
     company_pause,
-    gateway_connection,
+    execution_machines,
     holds,
     login_holds,
     model_login,
     model_subscriptions,
     models as M,
     task_privacy as privacy,
-    wake_presets,
 )
 from .execution import claim_scope, clear_limits, lift_after_model_change, model_choice, own_login_hold
 from .harnesses import resolve_harness, runtime_of
-from .providers import MODEL_BY_ID
+from . import providers as Providers
 from .readiness import absolute as absolute_link, can_run
 from .store import H, Problem
 from .api_contract import api_v2, error
@@ -31,7 +29,6 @@ from .deps import Injected
 
 if TYPE_CHECKING:
     from .auth import Auth
-    from .credentials import Vault
     from .execution import Execution
     from .settings_admin import SettingsAdmin
 
@@ -107,7 +104,6 @@ def _last_turn(c, settings, auth, who, bot, chosen):
 class Services:
     """What the routes take from create_app besides Deps, as fleet_runner_routes.placement had them."""
 
-    admin_only: Callable[..., Any]
     closed_computer: Callable[..., Any]
     delegated_identity: Callable[..., Any]
     execution: "Execution"
@@ -121,7 +117,6 @@ class Services:
 def wire(
     app: Any,
     *,
-    admin_only: Callable[..., Any],
     closed_computer: Callable[..., Any],
     delegated_identity: Callable[..., Any],
     execution: "Execution",
@@ -132,7 +127,6 @@ def wire(
     reset_bot_sessions: Callable[..., Any],
 ) -> None:
     app.state.bot_settings_routes_services = Services(
-        admin_only=admin_only,
         closed_computer=closed_computer,
         delegated_identity=delegated_identity,
         execution=execution,
@@ -146,12 +140,6 @@ def wire(
 
 def services(request: Request) -> Services:
     return request.app.state.bot_settings_routes_services
-
-
-def _vault(request: Request) -> "Vault":
-    """The app's vault, read on each request as the closure read `app.state.vault`."""
-    vault: Vault = request.app.state.vault
-    return vault
 
 
 router = api_routing.router()
@@ -273,6 +261,15 @@ def placement(request: Request, bot: str, body: M.BotPlacement, deps: Injected):
         # computer's operator.
         operator = config["owner_id"] if auth.member_bot(c, bot) else runner["owner_id"]
         if current and current["runner_id"] == runner["id"] and config["owner_id"] == operator:
+            # An admin who confirms the closed computer a member's bot is already on means it to run there.
+            if auth.bot_admin(who) and execution_machines.keep_closed(c, bot, runner):
+                H.event(
+                    c,
+                    who.actor,
+                    "bot.placement_changed",
+                    bot,
+                    {"runner": runner["id"], "operator": operator, "sessions_reset": 0},
+                )
             return {
                 "bot": bot,
                 "owner_id": config["owner_id"],
@@ -316,20 +313,13 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
     def work(c):
-        from . import person_only
-
-        # the owner's at every level
-        person_only.gate(
-            c, who.actor, "cost", f"change {(H.bot(c, bot) or {}).get('slug') or bot}'s model to {body.model}"
-        )
         settings_admin._manager(c, who, bot, report="model")
         from .shared_bots import refuse_copy
 
         refuse_copy(c, bot)
-        choice = MODEL_BY_ID.get(body.model)
+        choice = Providers.accepted(c).get(body.model)
         if not choice:
             raise Problem("model", "Choose one of the supported models", 422)
-        settings_admin.refuse_retired(choice)
         row = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
         if not row:
             raise Problem("not_found", "Bot not found", 404)
@@ -340,7 +330,11 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         old_runtime = config.get("runtime") or ""
         old_effort = config.get("reasoning_effort") or H.bot(c, bot).get("effort")
         old_harness = resolve_harness(config, old_runtime)
-        effort = settings_admin._effort(choice, body.effort, old_effort)
+        # The bot's own model and effort, asked for again, always save: only a change is checked.
+        same = old_model == choice["id"]
+        if not same:
+            settings_admin.refuse_retired(choice)
+        effort = settings_admin._effort(choice, body.effort, old_effort, old_effort if same else None)
         harness = settings_admin._harness(choice, body.harness, old_harness)
         runtime = runtime_of(harness) or choice["runtime"]
         manages = model_subscriptions._may_manage(auth, who)
@@ -539,18 +533,6 @@ def bot_verbosity(request: Request, bot: str, body: M.BotVerbosity, deps: Inject
     return mutate(request, body, lambda c: settings_admin.set_verbosity(c, request.state.identity, bot, body))
 
 
-@router.get("/api/v2/wake-presets/measures")
-def wake_preset_measures(request: Request, deps: Injected, since: str | None = None, until: str | None = None):
-    """Per wake preset a past job recorded, over jobs queued in [since, until) (the last 7 days by default): turns and
-    tokens per accepted ticket, pickup latency, blocked time and missed actions. History only: the presets are
-    retired and new jobs record none. Owners and admins."""
-    store = deps.store
-    admin_only = services(request).admin_only
-    admin_only(request.state.identity, "sees wake preset measures")
-    with store.read() as c:
-        return wake_presets.measures(c, since or H.shift(H.now(), days=-7), until)
-
-
 @router.post("/api/v2/bots/{bot}/transitions")
 def begin_transition(request: Request, bot: str, body: M.BotTransitionCreate, deps: Injected):
     store = deps.store
@@ -561,9 +543,17 @@ def begin_transition(request: Request, bot: str, body: M.BotTransitionCreate, de
     with store.read() as c:  # the report-manager check below runs before the write, on the id
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
+    from .execution import verified_revoked_repository
+
+    verified = (
+        verified_revoked_repository(store, request.app.state.github_app, deps.auth, who, bot)
+        if body.kind == "machine"
+        else None
+    )
+
     def work(c):
         acting = delegated_identity(c, who, body.on_behalf_of) if body.on_behalf_of else who
-        result = settings_admin.begin(c, acting, bot, body)
+        result = settings_admin.begin(c, acting, bot, body, verified_repository=verified)
         if acting is not who:
             H.event(
                 c,
@@ -643,21 +633,22 @@ def stop_turn(request: Request, bot: str, body: M.StopTurn, deps: Injected):
     **api_v2(
         "Bots",
         "getBotPauseState",
-        "Pause state and recorded person/time, readable open-task count and company billing pause; no billing amounts",
+        "Pause state, who paused it and when, and the count of its open tasks the caller may read",
         "BotPauseState",
     ),
 )
 def bot_pause_state(request: Request, bot: str, deps: Injected):
-    """The public pause banner, without billing amounts or unreadable task counts."""
+    """What a paused agent's card says and whether the caller may resume it. Tasks they may not read are not counted."""
     store = deps.store
     auth = deps.auth
-    settings = deps.settings
     who = request.state.identity
     auth.domain(who)
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         auth.require_see(c, who, bot)
         row = H.bot(c, bot)
+        if not row:
+            raise Problem("not_found", "Bot not found", 404)
         config = c.execute("SELECT owner_id,revision FROM bot_config WHERE bot=?", (bot,)).fetchone()
         operator = (H.human(c, config["owner_id"]) or {}) if config else {}
         hold = holds.get(c, holds.PAUSED, "bot", bot)  # its own pause, by whom and since when
@@ -673,7 +664,7 @@ def bot_pause_state(request: Request, bot: str, deps: Injected):
             )
         )
         count = sum(1 for task in tasks if privacy.task_readable(c, who, task))
-        value = {
+        return {
             "state": row["state"],
             "revision": config["revision"] if config else None,
             "can_control": bool(auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)),
@@ -681,10 +672,6 @@ def bot_pause_state(request: Request, bot: str, deps: Injected):
             "paused_by": paused_by,
             "open_tasks": count,
         }
-        key, base = gateway_connection.target(c, _vault(request), settings)[:2]
-    # HQ calls must never hold a database transaction. Only the pause bit leaves this route.
-    value["company_paused"] = False if settings.demo else company_billing.paused(key, base)
-    return value
 
 
 @router.get("/api/v2/company/pause")
@@ -738,6 +725,8 @@ def control(request: Request, bot: str, body: M.BotControl, deps: Injected):
         if not (auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)):
             raise Problem("forbidden", "You do not manage this bot", 403)
         config = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
+        if not config:
+            raise Problem("not_found", "Agent not found", 404)
         if config["revision"] != body.expected_revision:
             raise Problem("version_conflict", "Bot configuration changed; refresh before controlling it", 409)
         if body.action in ("scope", "unscope"):

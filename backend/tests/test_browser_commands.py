@@ -707,6 +707,14 @@ def test_scrub_report_also_covers_a_short_current_fill_value():
     assert all(value not in str(getattr(report, field)) for field in ("text", "title", "url", "error"))
 
 
+def test_type_and_manual_input_accept_50_000_characters():
+    text = "é" * 50_000
+    assert bc.clean_args("type", {"ref": "e3", "text": text}, [], None)["text"] == text
+    assert bc.BrowserInput(kind="type", text=text).text == text
+    with pytest.raises(bc.Problem):
+        bc.clean_args("type", {"ref": "e3", "text": text + "é"}, [], None)
+
+
 def test_a_typed_secret_reaches_activity_as_the_verb_and_page_path_only(setup, tools, monkeypatch):
     # E-607: a bot that types a secret into a website leaves the verb and page path in Activity, never the text. The
     # real Activity logger writes the row (Review on c4b9a23: a fake logger hid that it refused the verb, after the

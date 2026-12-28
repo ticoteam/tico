@@ -10,7 +10,7 @@ import json
 
 from fastapi import Request
 
-from . import api_routing, models as M, outcome_stats, rooms, task_asks, views
+from . import api_routing, models as M, outcome_stats, read_cache, rooms, task_asks, views
 from . import task_privacy as privacy
 from .api_contract import api_v2
 from .deps import Injected
@@ -18,6 +18,7 @@ from .store import H, Problem
 
 ORDER = {"ok": 0, "task": 1}  # an OK first, then a task filed for them
 BAD_STATES = ("crashed", "quarantined", "limited")
+REQUIREMENT_SQL = "SELECT * FROM requirements WHERE id=?"  # word for word task_requirements.get's, so `_prime` seeds it
 
 
 def _clip(text, n):
@@ -25,13 +26,26 @@ def _clip(text, n):
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
-def _row(c, entry):
+def _prime(c, entries):
+    """Read together what `_row` reads of each entry: its task, and an ask's requirement and grant."""
+    H.prime_tasks(c, [entry.get("task_id") for entry in entries], with_tags=False)
+    asks = sorted({entry["requirement_id"] for entry in entries if entry["kind"] == "ask"})
+    if not asks or read_cache.cache(c) is None:
+        return
+    for sql, key in ((REQUIREMENT_SQL, "id"), (task_asks.GRANT_SQL, "requirement_id")):
+        many = sql.replace("=?", " IN (SELECT value FROM json_each(?))")
+        found = {row[key]: row for row in c.execute(many, (json.dumps(asks),))}
+        read_cache.prime(c, sql, {(rid,): found.get(rid) for rid in asks})
+
+
+def _row(c, entry, task=None):
     """One Needs-you entry as a front end presents it: the whole ask, never a clipped title. None for what no bot is
     waiting on (a person's own to-do, a bot that cannot run)."""
     from . import task_requirements as R
     from . import waiting_on
 
-    task = H.task(c, entry["task_id"]) if entry.get("task_id") else None
+    if task is None and entry.get("task_id"):
+        task = H.task_untagged(c, entry["task_id"])
     if not task:
         return None
     if entry["kind"] == "ask":
@@ -40,9 +54,10 @@ def _row(c, entry):
             return None
         frm = requirement.get("added_by_id") if requirement.get("visit_id") else task.get("owner_id")
         kind = requirement["kind"]
-        if frm == H.TICO_ACTOR and kind == "ok":
+        grant = task_asks.grant(c, entry["requirement_id"]) if kind == "ok" else None
+        if frm == H.TICO_ACTOR and grant:
             # An OK the Assistant asked is filed as Tico's (task_asks.ask_ok): it is from its asker.
-            frm = (task_asks.grant(c, entry["requirement_id"]) or {}).get("asked_by_id") or frm
+            frm = grant.get("asked_by_id") or frm
         row = {
             "key": "ask:" + waiting_on.ask_id(entry),
             "kind": kind,
@@ -53,7 +68,7 @@ def _row(c, entry):
         if requirement.get("shows"):
             row["shows"] = requirement["shows"]
             row["source"] = requirement["shows"]  # its words come from those pages (files.readable_page_refs)
-        if kind == "ok" and task_asks.grant(c, entry["requirement_id"]):
+        if grant:
             # Bound to what it lets go: OK'd only from its preview in Tico, never on a walk.
             row["preview_only"] = True
     elif entry["kind"] == "task":
@@ -146,17 +161,20 @@ def fleet_alerts(c, auth, identity):
     )
 
 
-def relevant(c, actor, reader=None):
-    """What bots are waiting on the person for, from Needs you: each task the reader may read once, an OK above a task,
-    oldest first, only a bot's."""
+def relevant(c, actor, reader=None, *, entries=None):
+    """What bots are waiting on the person for, from Needs you (`entries`, when the caller has read it): each task the
+    reader may read once, an OK above a task, oldest first, only a bot's."""
     from . import waiting_on
 
+    if entries is None:
+        entries = waiting_on.needs(c, actor)
+    _prime(c, entries)
     out, seen = [], set()
-    for entry in waiting_on.needs(c, actor):
-        task = H.task(c, entry["task_id"]) if entry.get("task_id") else None
+    for entry in entries:
+        task = H.task_untagged(c, entry["task_id"]) if entry.get("task_id") else None
         if not task or not H.task_private_readable(c, reader or actor, task):
             continue
-        row = _row(c, entry)
+        row = _row(c, entry, task)
         if not row or row["key"] in seen:
             continue
         seen.add(row["key"])
@@ -165,16 +183,12 @@ def relevant(c, actor, reader=None):
     return out
 
 
-def _name(c, actor):
-    return (H.bot(c, actor) or {}).get("name") or H.actor_id(actor)
-
-
 def _rank(row):
     """An OK first, then a task filed for the person; a due date sooner, then the oldest."""
     return (ORDER.get(row["kind"], 3), row.get("due_at") or "~", row.get("created_at") or "")
 
 
-def lineup(c, rows):
+def lineup(rows):
     """Who needs the person, most important first: each bot ranked by its most pressing item (`_rank`), more items
     breaking a tie."""
     groups = {}
@@ -185,7 +199,7 @@ def lineup(c, rows):
         if g["best"] is None or rank < g["best"]:
             g["best"], g["top"] = rank, row["title"]
     ordered = sorted(groups.values(), key=lambda g: (g["best"], -g["items"]))
-    return [{"who": g["who"], "name": _name(c, g["who"]), "items": g["items"], "top": g["top"]} for g in ordered]
+    return [{"who": g["who"], "name": H.actor_id(g["who"]), "items": g["items"], "top": g["top"]} for g in ordered]
 
 
 router = api_routing.router()
@@ -229,35 +243,36 @@ def live_brief(request: Request, deps: Injected, since: str = ""):
     if since and (not H.parse_ts(since) or H.parse_ts(since).tzinfo is None):
         raise Problem("date", "since must be an ISO-8601 date/time with a timezone", 422)
     start = views.since_time(since) or H.shift(H.now(), hours=-12)
-    with store.read() as c:
+    from . import waiting_on
+
+    reader = privacy.actor(who)
+    with store.read_transaction() as c:
         warned = fleet_alerts(c, auth, who)
-        rows = relevant(c, who.actor, privacy.actor(who))
+        needs = waiting_on.needs(c, who.actor)
+        rows = relevant(c, who.actor, reader, entries=needs)
         said = []
-        for m in c.execute(
+        recent = c.execute(
             "SELECT id, sender_id, kind, body, created_at FROM messages WHERE recipient_id=? AND "
             "sender_id LIKE 'bot:%' AND kind='say' AND created_at>? "
             "AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 6",
             (who.actor, start),
-        ).fetchall():
-            if not privacy.message_readable(c, privacy.actor(who), m):
-                continue
+        ).fetchall()
+        for m in privacy.readable_messages(c, reader, recent):
             said.append(
                 {
-                    "from": _name(c, m["sender_id"]),
+                    "from": H.actor_id(m["sender_id"]),
                     "kind": m["kind"],
                     "when": m["created_at"],
                     "text": _clip(m["body"] or "", 240),
                 }
             )
         # A bot that cannot run, which this person can fix (waiting_on: a Paused cause).
-        from . import waiting_on
-
-        stuck = [n for n in waiting_on.needs(c, who.actor) if n["kind"] == "paused"]
+        stuck = [n for n in needs if n["kind"] == "paused"]
         return {
             "now": H.now(),
             "since": start,
             "alerts": warned,
-            "lineup": lineup(c, rows),
+            "lineup": lineup(rows),
             "said": said,
             "stuck": len(stuck),
         }

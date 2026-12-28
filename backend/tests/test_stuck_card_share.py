@@ -66,12 +66,12 @@ def test_letting_the_named_person_see_it_adds_only_them_and_moves_it_on_with_a_h
     H.task_let_see(c, ANA, task_id, [REVIEWER], _version(c, task_id))
     after = E.task(c, task_id)
     assert (after["stage"]["name"], after["owner_id"]) == ("Review 1", REVIEWER)
-    assert H.task_readers(H.task(c, task_id)) == [REVIEWER]
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER, REVIEWER]
     assert all(n.get("task_id") != task_id for n in W.needs(c, ANA))
     events = c.execute(
-        "SELECT actor_id, old, new FROM history_events WHERE subject_id=? AND kind='reader'", (task_id,)
+        "SELECT actor_id, old, new FROM history_events WHERE subject_id=? AND kind='reader' ORDER BY rowid", (task_id,)
     ).fetchall()
-    assert [tuple(e) for e in events] == [(ANA, None, REVIEWER)]
+    assert [tuple(e) for e in events] == [(ANA, None, BUILDER), (ANA, None, REVIEWER)]
 
 
 def test_a_card_drawn_for_someone_else_adds_nobody_and_says_who_it_is_now(c):
@@ -80,7 +80,7 @@ def test_a_card_drawn_for_someone_else_adds_nobody_and_says_who_it_is_now(c):
     with pytest.raises(H.Refused, match="task_changed") as refused:
         H.task_let_see(c, ANA, task_id, ["bot:other"], _version(c, task_id))
     assert "Cara" in refused.value.detail and "Nobody was added" in refused.value.detail
-    assert H.task_readers(H.task(c, task_id)) == []
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER]
     assert E.task(c, task_id)["stage"]["name"] == "Build"
 
 
@@ -94,7 +94,7 @@ def test_a_bot_never_lets_anyone_see_a_task_and_its_refused_move_says_to_ask_a_p
     assert "Who can see" not in json.dumps(refused.value.extra) and "reader" not in json.dumps(refused.value.extra)
     with pytest.raises(H.Refused):
         H.task_let_see(c, BUILDER, task_id, [REVIEWER], _version(c, task_id))
-    assert H.task_readers(H.task(c, task_id)) == []
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER]
 
 
 def test_a_person_moving_it_by_hand_is_told_the_same_cause_in_plain_words(c):
@@ -143,10 +143,10 @@ def test_a_next_stage_that_shuts_out_two_names_both_and_one_press_lets_both_in_a
     assert turn["line"] == "Stuck in Build: Cara and other can't see this task", turn
     with pytest.raises(H.Refused, match="task_changed"):
         H.task_let_see(c, ANA, task_id, [REVIEWER], _version(c, task_id))  # only one of them: nobody added
-    assert H.task_readers(H.task(c, task_id)) == []
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER]
     H.task_let_see(c, ANA, task_id, [REVIEWER, "bot:other"], _version(c, task_id))
     assert E.task(c, task_id)["stage"]["name"] == "Review 1"
-    assert sorted(H.task_readers(H.task(c, task_id))) == ["bot:other", REVIEWER]
+    assert sorted(H.task_readers(H.task(c, task_id))) == [BUILDER, "bot:other", REVIEWER]
 
 
 def test_letting_in_someone_an_ask_in_this_stage_waits_on_keeps_the_task_and_makes_the_ask_theirs(c):
@@ -158,7 +158,8 @@ def test_letting_in_someone_an_ask_in_this_stage_waits_on_keeps_the_task_and_mak
     turn = next(w for w in H.task_view(c, row["id"], ANA)["waits"] if w.get("share"))
     assert turn["share"] == [BEN] and turn["line"] == "Ben can't see this task", turn
     H.task_let_see(c, ANA, row["id"], [BEN], _version(c, row["id"]))
-    assert H.task_readers(H.task(c, row["id"])) == [BEN] and E.task(c, row["id"])["stage"]["name"] == "Build"
+    assert H.task_readers(H.task(c, row["id"])) == [BUILDER, BEN]
+    assert E.task(c, row["id"])["stage"]["name"] == "Build"
     assert any(n.get("task_id") == row["id"] and n["kind"] == "ask" for n in W.needs(c, BEN))
 
 

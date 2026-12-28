@@ -12,9 +12,9 @@ import { List, Section, SidePanel } from '@/pagekinds';
 import { lineBudget, LineBudgetDialog } from './Budgets';
 import { useCaps } from './caps';
 import { FIN, useFinanceHead } from './head';
-import { budgetDay, cash, colLabel, monShort, nowCol, paceOf, pnlRange, rangeLabel, statement, stepRange, valueAt, type Period, type StatementRow } from './model';
-import { ActLink, Meter, Pfig, Prow, readState, usePhone, usePress, useViewAs } from './parts';
-import { budgetsQuery, lineQuery, pnlQuery, type LineDetail, type Pnl } from './queries';
+import { budgetDay, cash, colLabel, connected, monShort, nowCol, paceOf, pnlRange, rangeLabel, statement, stepRange, valueAt, type Period, type StatementRow } from './model';
+import { ActLink, Meter, Pfig, Prow, readState, useNarrow, usePhone, usePress, useViewAs } from './parts';
+import { budgetsQuery, lineQuery, pnlQuery, sourcesQuery, type LineDetail, type Pnl } from './queries';
 import { panelOf, type FinanceSearch } from './search';
 
 const PERIODS = [
@@ -34,8 +34,14 @@ export function PnlPage({ search }: { search: FinanceSearch }) {
   const period: Period = search.period ?? 'month';
   const basis = search.basis ?? 'accrual';
   const range = pnlRange(period, search.from);
-  const head = useFinanceHead();
+  const head = useFinanceHead('pnl');
+  const { shown } = useCaps();
+  const mayReadSources = shown('sources');
   const q = useQuery(pnlQuery({ start: range.start, end: range.end, period, basis }, search.as));
+  // Only check sources when the P&L has no lines yet, so fresh workspaces still get a Connect CTA.
+  const noRows = q.isSuccess && q.data.rows.length === 0;
+  const sources = useQuery({ ...sourcesQuery(search.as), enabled: mayReadSources && noRows });
+  const needsSource = mayReadSources && noRows && sources.isSuccess && !connected(sources.data?.groups);
   const open = panelOf(search.panel);
   const lineId = open?.[0] === 'line' ? open[1] : null;
   const step = (dir: -1 | 1) => void press('finance.setRange', { from: stepRange(period, search.from, dir) });
@@ -43,8 +49,16 @@ export function PnlPage({ search }: { search: FinanceSearch }) {
   return (
     <List
       {...head}
-      state={readState(q)}
+      state={readState(q, needsSource)}
       reads={[q]}
+      empty={{
+        title: 'No source connected',
+        action: (
+          <Button variant="primary" onClick={() => void press('finance.setTab', { tab: 'sources' })}>
+            Add source
+          </Button>
+        ),
+      }}
       after={
         <span className="range" data-target="range:pnl">
           <IconButton icon="chevron" className="flip" label="Earlier" size="sm" quiet onClick={() => step(-1)} />
@@ -132,10 +146,11 @@ function PhoneStatement({ pnl, open }: { pnl: Pnl; open: string | null }) {
 function Statement({ pnl, open }: { pnl: Pnl; open: string | null }) {
   const rows = statement(pnl);
   const cols = pnl.columns;
-  // With a line open beside it the statement keeps four columns, two before this one and one after, so the names keep
+  const { ref, narrow } = useNarrow();
+  // On a narrow page, or with a line open beside it, the statement keeps four columns, two before this one and one after, so the names keep
   // their room (finance.js: "The statement keeps four months").
   const now = nowCol(cols);
-  const shown = cols.map((_, i) => i).filter((i) => !open || cols.length <= 4 || (i >= Math.min(now - 2, cols.length - 4) && i < Math.max(now + 2, 4)));
+  const shown = cols.map((_, i) => i).filter((i) => !(open || narrow) || cols.length <= 4 || (i >= Math.min(now - 2, cols.length - 4) && i < Math.max(now + 2, 4)));
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const toggle = (name: string) => setFolded((was) => (was.has(name) ? new Set([...was].filter((x) => x !== name)) : new Set([...was, name])));
   const cell = (v: number | null, i: number, pct = false) => {
@@ -151,7 +166,7 @@ function Statement({ pnl, open }: { pnl: Pnl; open: string | null }) {
   const under: string[] = [];
   for (const r of rows) under.push(r.kind === 'group' ? r.name : (under.at(-1) ?? ''));
   return (
-    <div className="t-scroll">
+    <div className="t-scroll" ref={ref}>
       <Table label="P&L" stick>
         <colgroup>
           <col />
@@ -180,7 +195,7 @@ function Statement({ pnl, open }: { pnl: Pnl; open: string | null }) {
             if (r.kind === 'line')
               return (
                 <tr key={r.id} className={[r.depth > 0 && 'is-sub', r.id === open && 'is-selected'].filter(Boolean).join(' ') || undefined} data-target={`line:${r.id}`}>
-                  <td className="t-name">
+                  <td className="t-name" title={r.name}>
                     <ActLink to={FIN} search={{ tab: 'pnl', panel: `line:${r.id}` }} action="finance.openLine" input={{ account: r.id }} className="t-link">
                       {r.name}
                     </ActLink>
@@ -191,7 +206,9 @@ function Statement({ pnl, open }: { pnl: Pnl; open: string | null }) {
               );
             return (
               <tr key={`${r.kind}${k}`} className={`is-${r.kind}`}>
-                <td className="t-name">{r.name}</td>
+                <td className="t-name" title={r.name}>
+                  {r.name}
+                </td>
                 {shown.map((i) => cell(r.values[i] ?? null, i, r.kind === 'pct'))}
               </tr>
             );

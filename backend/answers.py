@@ -15,6 +15,7 @@ Giving the owner's own "done" to someone else is a reassign, which does.
 Names and signatures are in docs/dev/pipelines-v3-build.md.
 """
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
@@ -40,6 +41,31 @@ DONE, OK, NO, GIVE, PUSHED_PAST = "done", "ok", "no", "give", "pushed_past"
 AGAIN = "again"
 # The kinds a person (or a named bot) answers by hand. A page is answered once Jev has looked (task_requirements._page).
 BY_HAND = ("owner_done", "ok", "page")
+
+# Unambiguous case-insensitive synonyms accepted when answering a requirement by hand. All authority, approval-pinning,
+# and notes checks still run on the normalized canonical value (`done`, `ok`, `no`).
+_DONE_SYNONYMS = frozenset({"done", "ok", "yes", "complete", "completed", "finished"})
+_OK_SYNONYMS = frozenset({"ok", "yes", "approve", "approved", "lgtm", "go"})
+_NO_SYNONYMS = frozenset({"no", "reject", "rejected", "deny", "denied", "send back", "changes"})
+
+
+def normalize_value(kind: str, raw: object) -> str:
+    cleaned = str(raw or "").strip()
+    key = re.sub(r"[\s_-]+", " ", cleaned.lower()).strip()
+    if kind == "owner_done" and key in _DONE_SYNONYMS:
+        return DONE
+    if kind in ("ok", "page"):
+        if key in _OK_SYNONYMS:
+            return OK
+        if key in _NO_SYNONYMS:
+            return NO
+    return cleaned
+
+
+def normalize_for_requirement(conn: "sqlite3.Connection", requirement_id: str, raw: object) -> str:
+    found = conn.execute("SELECT kind FROM requirements WHERE id=?", (requirement_id,)).fetchone()
+    kind = str(found[0] or "") if found else ""
+    return normalize_value(kind, raw) if kind else str(raw or "").strip()
 
 
 def _h() -> Any:
@@ -117,7 +143,7 @@ def _may_answer(
 ) -> None:
     """Refuses an answer that does not fit the requirement or comes from someone it is not asked of. Writes nothing.
     An OK added to one task is a person's: a bot never answers one, and the one who asked it OKs it only as a person,
-    by their own click in their own session (`own_click`), never through the Assistant, Agent Ops or a token."""
+    with their own authorized credential (`own_click`)."""
     task_id = row["id"]
     kind = requirement["kind"]
     if value == PUSHED_PAST:
@@ -150,18 +176,13 @@ def _may_answer(
     # already stripped (answer), so " ok " is "ok".
     if value == OK and task_asks.acting_for_people(by):
         _refuse(conn, by, "task_requirement", task_asks.NOT_YOURS, task_id)
-    # An OK bound to exact content is given only through its preview, with the hash of what was shown
-    # (task_asks.give_ok). A send back stays a plain answer.
+    # A bound OK must answer and update its grant together (task_asks.give_ok). A send back stays a plain answer.
     refused = task_asks.refuses_plain_ok(conn, requirement["id"], value)
     if refused:
         _refuse(conn, by, "task_requirement", refused, task_id)
     # A requirement that names nobody (a stage's OK), or a person who left, is any person's. A bot answers only when it
-    # is named. An OK of a kind any allowed person may give (task_asks.ANY_ALLOWED) passed its rule in give_ok.
-    if (
-        by != person
-        and not (person is None and is_human(by))
-        and not task_asks.given_by_another_allowed(conn, requirement["id"], value)
-    ):
+    # is named.
+    if by != person and not (person is None and is_human(by)):
         _refuse(conn, by, "task_requirement", f"This is asked of {_name(conn, person)}", task_id)
     if value == NO and not (notes or "").strip():
         _refuse(conn, by, "task_why", "Say what to change", task_id)
@@ -257,8 +278,7 @@ def _page_version(
     attached, or the one a person's OK brought back from Merge). A caller that names the page it was shown
     (`<file id>@<version>`) is refused when another is attached since (`task_changed`): another file at the same
     version number is another page. A document approval's OK carries its whole key, the visit and the version shown:
-    a person's from a client (`keyed`, the answer route) is refused without the version (a bot's OK there is a review
-    of new commits, never the approval), and a stale key is refused with the version submitted now
+    an omitted version uses the currently submitted page. A stale key is refused with the version submitted now
     (`extra.approval`), which the approver is shown instead."""
     if requirement["kind"] != "page":
         return None
@@ -286,12 +306,12 @@ def _page_version(
         if not readable and not _deciding_bot(conn, by, row, requirement):
             _refuse(conn, by, "task_requirement", "This approval is unavailable", row["id"])
     expected = P.version_key(pages)
-    # A page several people approve settles on the first answer, OK or send back, so each answer names the version it
-    # was given on: an answer to one version never settles the next one.
+    # A shared approval settles on the first answer. A send-back names its version; an unversioned OK uses the
+    # current submission. When a client pins a shared approval to a version, it names the visit too.
     shared = R.shared(requirement) and value in (OK, NO)
-    if keyed and is_human(by) and ((document and value == OK) or shared) and page_version in (None, ""):
+    if keyed and is_human(by) and shared and value == NO and page_version in (None, ""):
         _refuse(conn, by, "task_requirement", f"{APPROVE_SHOWN}: send its page_version", row["id"])
-    if keyed and is_human(by) and shared and not visit_id:
+    if keyed and is_human(by) and shared and (value == NO or page_version) and not visit_id:
         _refuse(conn, by, "task_requirement", f"{APPROVE_SHOWN}: send its visit_id", row["id"])
     stale_visit = bool(visit_id) and visit_id != _part(row, "visit").get("id")
     if stale_visit or (page_version not in (None, "") and (not page or str(page_version) != expected)):
@@ -330,6 +350,8 @@ def _write(
     value: str,
     notes: str | None,
     page_version: int | None = None,
+    *,
+    at: str | None = None,
 ) -> str:
     """Write one answers row. An answer on a page keeps the commits it was given at (`_heads`)."""
     H = _h()
@@ -338,7 +360,7 @@ def _write(
     conn.execute(
         "INSERT INTO answers (id, visit_id, requirement_id, by_id, answer, notes, page_version, heads, created_at) "
         "VALUES (?,?,?,?,?,?,?,?,?)",
-        (answer_id, row["visit"]["id"], requirement_id, str(by), value, notes, page_version, heads, H.now()),
+        (answer_id, row["visit"]["id"], requirement_id, str(by), value, notes, page_version, heads, at or H.now()),
     )
     data: Row = {"requirement": requirement_id, "answer_id": answer_id}
     if page_version is not None:
@@ -480,13 +502,16 @@ def answer(
 ) -> Row:
     """Answer a requirement of the task's open visit: `done` (owner says done), `ok` or `no` with notes (an OK), or `ok`
     or `no` on a page (for the version attached now; `page_version`, when given, is the `<file id>@<version>` the
-    person was shown; on a document approval `visit_id` too, the approval's key, which `keyed` requires). If that was
+    person was shown; on a document approval `visit_id` too, the other part of the approval key). If that was
     the last thing missing, the task moves in the same step. The same answer given twice is one answer. `own_click`:
     the person's own click in their own session (_may_answer)."""
     row = _open_task(conn, task_id, by)
-    E.check_version(conn, by, row, seen_version)
     requirement = _asked(conn, row, requirement_id, by)
-    value = str(value or "").strip()
+    # `owner_done` triggers a structural advance out of the stage; keep optimistic locking on it while non-structural
+    # `ok`/`page` answers rely on `_open_task`, `_asked`, and `_page_version`.
+    if requirement["kind"] == "owner_done":
+        E.check_version(conn, by, row, seen_version)
+    value = normalize_value(str(requirement.get("kind") or ""), value)
     pinned = _page_version(conn, by, row, requirement, page_version, value, visit_id, keyed, page_reader, notes)
     _may_answer(conn, by, row, requirement, value, notes, own_click=own_click)
     newest = R.newest_answers(conn, row["visit"]["id"]).get(requirement_id)
@@ -545,10 +570,9 @@ def give_to(
 ) -> Row:
     """Give an ask to another person: it gets their name and moves to their list. A requirement added to one task gets
     the new name. A stage's OK gets a `give` answer naming them. The owner's own "done" is a reassign (C29: only a
-    person is named, and one who is still here). A bot says which version of the task it saw."""
+    person is named, and one who is still here; bots send `seen_version` because reassign is a structural change)."""
     H = _h()
     row = _open_task(conn, task_id, by)
-    E.check_version(conn, by, row, seen_version)
     if not is_human(person):
         _refuse(conn, by, "task_requirement", "Give it to a person", task_id)
     if not R.active_person(conn, person):
@@ -560,7 +584,7 @@ def give_to(
     if kind == "owner_done":
         if by != row.get("owner_id") and not is_human(by):
             _refuse(conn, by, "task_requirement", "Only the owner or a person gives this task to someone", task_id)
-        return E.reassign(conn, task_id, person, by, seen_version=row.get("version"))
+        return E.reassign(conn, task_id, person, by, seen_version=seen_version)
     if kind != "ok":
         _refuse(conn, by, "task_requirement", f"{R.name_of(requirement)} can't name a person", task_id)
     visit = row["visit"]

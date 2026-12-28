@@ -25,7 +25,7 @@ def exit_code(exc):
     """The exit code for an APIError the CLI prints."""
     if exc.retryable:
         return EXIT_FAILED
-    if exc.status == 401 or 300 <= exc.status < 400:  # a redirect is a sign-in page (clients/tico.py NoRedirect)
+    if exc.status == 401 or 300 <= exc.status < 400:  # a redirect is a sign-in page (clients/keepalive.py NoRedirect)
         return EXIT_SIGN_IN
     if exc.status == 404:
         return EXIT_NOT_FOUND
@@ -77,7 +77,7 @@ def add_parsers(sub):
         "token",
         help="your personal API tokens (list, create, revoke)",
         description="Your personal API tokens. A token lists and revokes its person's own tokens; making one "
-        "takes a signed-in browser (Settings > Computers > API tokens), so a token cannot extend its own life.",
+        "takes a signed-in browser (Settings > Account > API tokens), so a token cannot extend its own life.",
     ).add_subparsers(dest="sub")
     s = token.add_parser("list", help="your tokens; never a secret. --all: everyone's (owner, admins; browser)")
     s.set_defaults(fn="token list")
@@ -216,8 +216,13 @@ def events_tail(client, args, fields=None):
     return EXIT_OK
 
 
-def credential_hint():
-    """The words after "HUB_API_URL is not set" for a person's shell."""
+def no_credential():
+    """What to do when a command has no server to talk to: a person's shell adds a profile, a bot's turn has the
+    runner's settings."""
+    turn = "HUB_API_URL is not set (in a bot turn the runner sets HUB_API_URL, HUB_TOKEN and HUB_BOT)"
     if os.environ.get("HUB_BOT") or os.environ.get("HUB_EMPLOYEE"):
-        return ""
-    return "; from your own shell add a profile: tico auth add <name> --url <https://...> --token-file <path>"
+        return turn
+    return (
+        "`tico` has no Tico server to talk to. Add yours: tico auth add <name> --url <https://...> "
+        f"--token-file <path>. {turn}"
+    )

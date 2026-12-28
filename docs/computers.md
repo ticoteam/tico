@@ -25,7 +25,8 @@ spare for an agent currently using another plan from the pool. Old links to Mode
 ## Subscriptions
 
 Open **Settings → Providers → Add** to connect a plan or paste a key. Each person can save plans and API keys
-in their own pool. Owners and admins can add for a teammate. The provider's owner or an admin can reconnect,
+in their own pool. Owners and admins can add for a teammate, or tick **Company key** to save an API key for the whole
+company: agents can be set to use it, and the server uses it for [Decide](configuration.md) when it has nothing else. The provider's owner or an admin can reconnect,
 rename, replace or remove it.
 
 A personal plan pool shows **Exit** in its header. Tico picks the owner's most recently seen registered personal
@@ -53,8 +54,13 @@ success. Otherwise its owner reconnects the plan.
 **Paid by** on an agent's settings picks a person's pool, one plan or one key for each AI tool. The **Paid by**
 column in **Settings → Agents** shows the choice for the agent's current tool. **Last turn** shows the recorded payer
 or the current payer wait with its reason, known reset time and who can fix it. New agents
-start on their human owner's pool for each tool where the owner has a connected plan. The pool's owner or an admin
-can assign it or one of its providers to an agent they manage. Run `tico subscription show <agent>` to read the choice
+start on their human owner's pool for each tool where the owner has a connected plan. When nothing else can run a
+tool (the Gateway is off and no computer is signed in to it), the first plan or API key you save for it also becomes
+**Paid by** for the agents nobody picked a payer for: a person's plan or key for the agents they own, a company key for
+the agents owners and admins own. Their later agents without a pool start on that key too. An admin picks a payer for
+a member's agent. When such a key is removed and still nothing else can run the tool, those agents move to the same
+owner's next key for it. An agent whose **Paid by** a person cleared stays clear. The pool's owner or an admin can assign
+it or one of its providers to an agent they manage. Run `tico subscription show <agent>` to read the choice
 and `tico subscription set <agent> <tool> <pool|plan|key|unset> [person or provider id]` to change it.
 
 On a pool, the next turn uses the compatible plan with the soonest reset and more than 0.5% left. Plans with
@@ -62,7 +68,11 @@ no usage reading rank after measured plans. A plan whose credential cannot be op
 **Max live turns** defaults to 20 leased or running turns across all computers. The plan's owner or an admin can
 set it to 1–200 on the plan's Providers row. A pool skips a plan at its limit and an exact plan pick waits for a
 turn to finish. API keys have no turn limit.
-When no provider in the choice can pay, the turn waits and Health shows the reason and next known reset.
+A plan that needs reconnecting shows **Needs connection** in Providers. When that plan is picked directly, the next
+turn tries other available plans for the same tool in its owner's pool, then shared plans under **No owner**.
+A pool with a plan that needs reconnecting can also use those shared plans when it has no eligible plan of its own.
+The saved choice stays in place, so a direct pick uses the original plan again when it reconnects.
+When no eligible provider can pay, the turn waits and Health shows the reason and next known reset.
 With **Paid by** unset, the computer's sign-in and Gateway still work where configured. Fallbacks can only
 hop to tools with **Paid by** unset. A saved fallback session waits if its tool gains a **Paid by** choice.
 A computer that needs a runner update can use an explicitly configured
@@ -83,7 +93,7 @@ turns on other providers. See [the Gateway boundary](ai-gateway.md#pick-a-tico-m
 
 ## Turn counts
 
-**Settings → Health** reports four turn counts:
+**Settings → Status → Health** reports four turn counts:
 
 | Count | What it means |
 |---|---|
@@ -98,8 +108,8 @@ bots, tasks, people or accounts. The bot list still follows each viewer's access
 
 On an upgraded runner, a turn holds its place from its claim until it ends. A computer runs up to its turn limit, and
 holds at most twice that in claimed work, waiting turns included; the rest stays queued on the server, unleased, until
-a claim ends. A turn claimed past the limit holds no place: its start is refused as "computer busy" until one frees. A
-login, quota or other pre-start wait is parked: the turn keeps its claim but takes no start place, so
+a claim ends. A turn claimed past the limit holds no place: its start is refused as "computer busy" until one frees. One place (at
+a limit of 2 or more) and one claim are [kept for people's messages](#pause-a-computer-or-keep-room-for-people). A login, quota or other pre-start wait is parked: the turn keeps its claim but takes no start place, so
 other work can start beside it. Waiting for
 a lane or login releases only the start reservation; continuing requires a fresh atomic reservation. Two turns cannot
 take the last start reservation together. Codex's shared ChatGPT login does not queue turns
@@ -134,6 +144,11 @@ wait, and so do messages between bots. On Linux computers (including cloud machi
 holds a person's messages. On Macs and computers whose platform is unknown, a person's messages pass the server's memory
 hold too.
 
+A Linux computer whose work mostly waits for its disk (PSI `full avg300` at 50% or more, until it is below 25%) starts
+turns as usual, but counts as full in its Pool: new agents and jobs go to another computer while one has room, and
+agents from a running Tico machine are not brought back to it.
+From 20%, Tico also ends an agent's search over the whole computer (`find /`) that has run for more than 20 seconds.
+
 The Linux runner also checks current memory before starting a harness or preparing its thread, including when a
 fallback is the first harness for the turn. Its local hold uses the same 85% and 80% thresholds, even with diagnostics
 off. While waiting it gives its start place back and keeps its delivery lease. The run, Computers and Health say
@@ -164,7 +179,7 @@ a healthy wait keeps its place. The task and its history stay, and the task gets
 will retry.** A dead turn that may have pushed, sent or paid is not retried blindly: one that only read runs again,
 and any other is held for Agent Ops with the tools it used.
 
-When the company reaches its warning level, **Settings → General → Health → Details** shows one **Company turns** finding for the
+When the company reaches its warning level, **Settings → Status → Health → Details** shows one **Company turns** finding for the
 incident: the counts by wait reason, the oldest waits, the last progress of each running turn, each computer's CPU
 and memory, and the likely bottleneck in one sentence. Later runs update the same finding, and when the count drops
 below the warning level it says when the incident resolved. If the incident is still open after 5 minutes, Agent Ops
@@ -183,7 +198,7 @@ This counts people with sign-in access, not the number currently online or the A
 
 | Level | Default per person | What happens at or above it |
 |---|---|---|
-| **Warning** | **40** | New turns can still start. The Health page (**Settings → General → Health → Details**) records the crossing as an incident under **Company turns**. Tico sends no “no more slots” alert to a bot. |
+| **Warning** | **40** | New turns can still start. The Health page (**Settings → Status → Health → Details**) records the crossing as an incident under **Company turns**. Tico sends no “no more slots” alert to a bot. |
 | **Stop** | **100** | New turns wait with “Your company is at its limit; Tico is fixing what's stuck.” Running turns continue. |
 
 For example, four people who can sign in, plus one guest, give a warning at **160** and a stop at **400**.
@@ -220,7 +235,7 @@ To restore the defaults, enter **40** and **100** and click **Save** again.
 
 If saving fails, read the error beside the button and correct the values before trying again.
 If the card is missing, ask an owner or admin to change the levels.
-Check **Settings → Health** for the company count and individual wait reasons.
+Check **Settings → Status → Health** for the company count and individual wait reasons.
 Changing the levels does not add computer capacity or clear a login, quota or overload wait.
 
 ## Connections
@@ -261,8 +276,8 @@ below) on a Linux computer that runs Tico's latest runner, else `claude setup-to
 own. That computer's own login stays as it was. The page shows the link and any code, never the result, which the
 computer sends straight to Tico and keeps no copy of. If it has to run on someone else's computer, the page says so before
 the sign-in, since the result passes through that computer. **Paste instead** ends the sign-in before showing the paste form.
-With no such computer online, a company with Tico Cloud computers has its shared one started (made first, if it never was) and kept on until
-the sign-in ends; if none is up within five minutes, or the company has no cloud computers, the sheet says **No
+With no such computer online, a company with Tico machines has its shared one started (made first, if it never was) and kept on until
+the sign-in ends; if none is up within five minutes, or the company has no Tico machines, the sheet says **No
 computer online** and offers **Add a computer** and **Paste instead**. A sign-in the command reports as failed saves nothing. If the sign-in cannot
 accept the code and asks to retry, Tico ends that attempt and offers **Try again**. Open the new link and use the code
 from that page; a code from the previous attempt does not carry over.
@@ -346,14 +361,151 @@ login in its Keychain, and runs only on computers whose runner says `claude_logi
 - **Reconnect**: the login itself lasts about a month and refreshes do not extend it. A few days before it ends the row
   shows **Reconnect by** and the date.
 
+## Pools
+
+A **Pool** groups computers that can run the same agents. You can have several named Pools, such as
+**Production** and **Dev**, even on a self-hosted server. **Your machines** are computers you enroll,
+such as a Mac, a Linux server or an AWS instance. **Tico machines** are virtual machines that Tico
+provisions where available. A Pool can contain both kinds.
+
+1. In **Settings → Computers**, an owner or admin selects **New pool**, names it and selects **Add machine**
+   to add an enrolled computer. Each computer belongs to at most one Pool.
+2. On an agent’s **Settings** page, choose **Pool · Production** under **Computer**. The name in parentheses
+   shows where the agent currently runs. Choose a standalone computer to pin the agent there instead.
+3. To move a machine between Pools, open its row and set **Pool** to **None (standalone)**. A machine with
+   assigned Pool agents shows **Draining** until they move. You can cancel the drain from the same panel.
+   Once the machine is standalone, add it to another Pool. An owner or admin can delete an empty Pool
+   under **Settings**, except for the default Pool.
+
+Removing a computer from the company also takes it out of its Pool. Tico moves its agents to the Pool's other
+computers, those with work waiting first, and the Pool forgets the computer when the last one has moved. An agent you pinned
+there, or one whose work was never saved to GitHub, stays listed until you place it.
+
+The CLI accepts a Pool slug and a computer label or ID. For example, to create Dev and allow its
+[Tico machines](cloud-machines.md) to scale down to zero, run
+
+```sh
+tico pool create Dev
+tico pool add dev studio
+tico pool set dev --tico-machines auto --min 0
+tico pool show dev
+```
+
+Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain or remove the computer.
+`tico pool show` also sums up the last seven days under `week`: minutes in which a turn waited because the Pool's
+computers were full, machine-minutes overflow machines ran and were in use, and the most turns at once on the Pool's
+computers, overflow included. A turn waiting for an offline computer is not counted.
+
+### Pause a computer or keep room for people
+
+To pause a computer without moving anything, set its turns at once to 0 with
+`tico computer turns-at-once studio 0`; `automatic` resumes it.
+
+With turns at once at 2 or more, one of those places is kept for people's own messages, so routines, sweeps and
+agents' messages to each other run in one place fewer: 39 of 40. The limit itself never grows. At 1, the place takes
+either, and a person's waiting message gets it first when it frees. A Pool counts a computer as full once its routine
+places are taken.
+
+### Say how a Pool should be used
+
+Tico already moves agents off computers that are offline, draining or low on disk, and spreads long-term load. For
+anything else, tell it in plain English under **Settings → Computers**, in the Pool's **Guidance**, or with the CLI:
+
+```sh
+tico pool set dev --guidance "Keep QA agents off studio on weekdays"
+```
+
+- Every ten minutes [Decide](ai-gateway.md) reads the guidance beside each computer's load, its agents and its jobs, and
+  picks one agent to move, or none. A Pool without guidance is only looked at while one of its computers is full.
+  A full computer gives up at most one agent an hour.
+- It moves only an idle agent, to an online computer with room, disk space and the agent's tools, and then leaves that
+  agent there for six hours. An agent with a task worktree or a pinned computer stays.
+- In a Pool with guidance this also replaces the automatic moves that even out load and bring agents back from Tico
+  machines, so they never work against it. Without a working Decide those moves carry on as before.
+- Everyone in the company can read the guidance.
+- It never starts or rents a computer. If Decide is off, unavailable or unsure, nothing moves.
+
+### Run a command on a Pool
+
+An agent can run a long or heavy command, such as a crawl or a large conversion, on its Pool instead of in its turn.
+It says what the command needs, and Tico gives it the least busy computer with room:
+
+```sh
+tico compute run --about "Convert the 2026 archive" --memory 4 --hours 6 --files ./convert -- python3 convert.py
+tico compute list
+tico compute show <job>
+tico compute get <job> --out ./result
+tico compute stop <job>
+```
+
+- The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
+  come back with `tico compute get`. Larger data moves by the command's own links.
+- With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
+  half of a computer's memory, or half of what turns and jobs share there where that is less: 31% of the memory of a
+  Tico machine with Docker. What a `--docker` job asks for also has to fit in Docker's own 28%.
+- One paused Tico machine with the room is woken for a waiting job. After 15 minutes without room anywhere, a Pool whose
+  **Tico machines** are on **Automatic** adds one, if a new machine would have the room: one per job at most. A Pool on
+  **Off** or **Fixed** adds none, and a computer whose CPU is only busy is waited for.
+- One computer runs at most four jobs, one of them with `--docker`. One agent or person runs at most three at once, one
+  of them with `--docker`, and whoever has the fewest running goes first.
+- `--docker` sends the job to a computer that keeps Docker under a memory limit of its own, with its daemon's containers
+  in `tico-docker.slice`. A Tico machine where that limit is not in place yet takes them too, one at a time, with
+  nothing capping what its containers use. Where no computer of the Pool does either, the job waits and says so.
+  Compose projects are named `tico-<job>`: Tico removes them, and anything labelled `tico.job=<job>`, when the job
+  ends, with the unnamed volumes that appeared meanwhile and that no container uses. Anything else that appeared in
+  Docker while the job ran stays, since an agent's turn or a person may have made it, and closes that computer to
+  Docker jobs, with a **Docker jobs** warning in Health, until it is removed. Use `--user "$(id -u):$(id -g)"`: files
+  root leaves in the job's folder cannot be deleted.
+- On a computer with systemd, agents' turns and jobs share one memory limit (`tico-work.slice`, 90% of its memory less
+  what Docker has), and swap is off for them. A job without `--docker` also has to be unable to reach Docker, with
+  `sudo` included; once one computer of the Pool passes both checks, such jobs go only to computers that do.
+- `--repo <owner/name> --ref <full commit>` starts the job in that commit of a private repository. The agent has to be
+  able to read it by its own repository access; being in the Pool gives none. The computer fetches that one commit with
+  a read-only token, and the job's folder holds no token, no remote and no other branch.
+- Only Linux computers take jobs, and only while **Performance** is on, which is how Tico knows their free memory.
+- Tico wakes the agent when the job ends, and once if it has waited 15 minutes, on the task or in the chat it started the
+  job from. The wait message says what is short and the most free disk any computer has.
+- A job ends at its time limit or when it uses more memory than it asked for. When its computer's disk is nearly full,
+  one job is stopped: one that used more than its `--disk`, else the Docker job, else the one with the largest folder.
+- `--restartable` says the command may run more than once. Such a job starts again, up to five times in all, when its
+  computer restarted under it, when it was stopped to free the disk, or when the provider confirms its machine is gone.
+  After using more than its `--disk` it starts again asking for twice as much.
+- Without it, a job cut off once it may have begun ends **failed** with "unknown outcome — inspect before retrying", or
+  "used more disk than it asked for; ask for more with --disk". A runner update waits for such a job to end, takes no
+  new ones meanwhile, and keeps starting turns.
+- A job whose computer is not heard from for 30 minutes ends **failed** the same way, `--restartable` or not, since it may
+  still be running there. One that had not begun goes to another computer.
+- A job gets no Tico token and no saved credential. It runs as the same system user as the agents' turns.
+- An agent starts jobs as itself. Agent Ops and a person's Assistant cannot start one in that person's name.
+- An agent uses only its own Pool, and sees only its own jobs. Owners and admins can use any Pool with `--pool`.
+  Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.
+- Jobs and their files are deleted seven days after they end.
+
+### Move an agent to more room
+
+An agent whose own turns need more disk, memory or Docker than its computer has asks to move:
+
+```bash
+tico compute move --about "Build the full site" --disk 80 --memory 8
+```
+
+- With the room already there, Tico says so and nothing moves. Otherwise the agent ends its turn, and moves to a computer
+  of its Pool once one has the room and none of its turns is running. While only its running turns hold it up, it gets no
+  new ones. Tico wakes it there, on the task or in the chat it asked from.
+- Only what is on GitHub comes along, so the agent commits and pushes first. It starts a new
+  session there, so it also notes on the task where it got to. An agent whose repository is on no GitHub stays, and
+  `tico compute show` says why.
+- The request waits like a job: a message after 15 minutes, for up to a day. An agent an admin keeps on one computer,
+  or with a cloud machine of its own, cannot move itself.
+
 ## The computers list
 
-Each enrolled computer has one row, including computers with no agents. On a phone the row wraps onto two lines.
+Pool members appear in their Pool. **Your computers** lists standalone machines, including those with no agents. On a phone the row wraps onto two lines.
 
 | Column | What it shows |
 |---|---|
 | **Computer** | Its name. |
-| **Kind** | **Cloud shared**, **Cloud** or **Your own**. |
+| **Kind** | **Tico machine**, **Tico machine (dedicated)**, **Overflow** or **Your computer**. |
 | **State** | **Online**, **Offline** or **Restarting**, as reported by Tico. |
 | **Version** | The reported runner version. |
 | **Agents** | How many assigned agents the viewer can see. |
@@ -363,7 +515,7 @@ to manage the computer's own sign-ins. **Hosted servers** and **When idle** appe
 
 ## A computer's pop-up
 
-The panel shows the computer's **State**, **Kind**, **Platform** and runner **Version** where available. Cloud computers
+The panel shows the computer's **State**, **Kind**, **Platform** and runner **Version** where available. Tico machines
 also show **Size** and **Place** when reported. Select an agent under **Agents** to open its page.
 
 When the computer supports screen sharing, its operator and admins can set **Screen** to **Off**, **View** or **Control**.
@@ -531,7 +683,7 @@ computer home.
 Custom auth-folder overrides never select a folder for this ownership repair.
 
 A new computer whose team signs in with a plan needs its own sign-in: a plan login cannot be copied between computers.
-Settings > General > Health > Details shows "*computer name*: sign in to Codex" (or Claude Code) until it is done.
+Settings > Status > Health > Details shows "*computer name*: sign in to Codex" (or Claude Code) until it is done.
 
 ## Change or clear a login
 
@@ -630,7 +782,7 @@ The rest of this page is for administrators and integrators: where readings come
 
 Weekly reports are scoped to a Computer, profile and runtime. Codex reports its seven-day window when its running host emits one. Claude Code may report the seven-day reset and limit state without a percentage; that percentage stays unknown. No API calls or token-to-percentage estimates are used to invent a provider balance. Usage elsewhere on the same provider account counts toward that allowance.
 
-The last provider report includes its observation time and reset. Reports older than a day are labelled as possibly out of date. After reset they stay labelled as the previous week and never read as a fresh allowance. Reports survive a runner restart on the server. An updated computer can refresh its Codex login’s weekly usage directly. For a routed ChatGPT plan, the exit reads its weekly and 5-hour usage. An unnamed computer-default login has no named subscription snapshot; it remains unknown rather than being assigned to another profile. When that default login keeps stopping on a usage limit, **Settings → General → Health → Details** says it is out of quota ([Check health](health-monitor.md), `default_login_limited`).
+The last provider report includes its observation time and reset. Reports older than a day are labelled as possibly out of date. After reset they stay labelled as the previous week and never read as a fresh allowance. Reports survive a runner restart on the server. An updated computer can refresh its Codex login’s weekly usage directly. For a routed ChatGPT plan, the exit reads its weekly and 5-hour usage. An unnamed computer-default login has no named subscription snapshot; it remains unknown rather than being assigned to another profile. When that default login keeps stopping on a usage limit, **Settings → Status → Health → Details** says it is out of quota ([Check health](health-monitor.md), `default_login_limited`).
 
 Computers report the account each login is signed in to: email, plan and organization from `claude auth status --json`, and email and plan from Codex app-server's `account/read`, always requested with `refreshToken: false`. A Codex turn's or refresh's `planType` keeps the plan current. This deliberately reverses the earlier rule that Tico kept no account records: it is the first stored account identity, so the page can show which account each Computer and profile uses (`signed in as <email> · <plan>`). Credential files and `codex login status` output are never read for it, only allow-listed fields are kept, and a value that looks like a key or token is dropped on the computer and refused by the server, without affecting the sign-in state. The account is read alongside the existing one-minute sign-in probe; Codex's app-server read runs in the background at most every ten minutes. A signed-out login shows no account. An account stays one login's report: two profiles that show the same email are not merged.
 
@@ -638,7 +790,7 @@ Only owners and admins and the Computer's operator see accounts in `GET /api/v2/
 
 Next to the weekly window, a profile reports Codex's 5-hour window (`five_hour`, from the same rate-limit events) with its own reset and observation time. A 5-hour reading whose reset is more than 5 hours 10 minutes after it was taken (10 minutes for clock skew) is unknown; the weekly window keeps its 8-day limit. The computer's pop-up shows both windows on each connection line as "% left" bars with the reading's age; each tool's installed version and Enabled switch are under **Versions and updates**. Tools without an account or usage source (pi) read "unavailable", never empty or full.
 
-The Computer's own login (the one its bots use when no profile is assigned) reports the same two windows on its runtime row in readiness (`weekly`, `five_hour`), checked against the same limits and shown to the same people as its account. Claude reads them from each turn's `rate_limit_event`, and from the limit a reply it blocked carries (`api_error_params.rate_limit_info`), since Claude Code does not repeat an unchanged event: Claude Code 2.1.30x sends both windows in `unifiedWindows` with a 0–1 `utilization`, which becomes the percentage used (the page shows what is left). That field is undocumented, so a missing or out-of-range value reads "percentage unavailable", never 0% or 100%, and an older CLI reports only the reset as before. Until a Claude turn runs on that login, the line says "Weekly usage unavailable · reported after a Claude Code turn on this computer": Tico never starts a turn just to read usage. Codex's windows come from the same background app-server session that reads its account (at most every ten minutes, `account/rateLimits/read`, no turn and no paid request), for the own login and each named profile; an API-key login has no plan usage and is not asked. A server from before this change refuses the two runtime fields; the runner then leaves them out for ten minutes and sends the rest. A Claude turn can also report one model's own week (`seven_day_overage_included`, with no window length): the runner keeps it as `model_weekly`, never as the plan's week, sends it only to a server whose heartbeat answer says `subscription_usage_models`, and lets it hold no login. Settings > Models shows it on the first model the plan's last usage read listed, while the turn is newer than that read.
+The Computer's own login (the one its bots use when no profile is assigned) reports the same two windows on its runtime row in readiness (`weekly`, `five_hour`), checked against the same limits and shown to the same people as its account. Claude reads them from each turn's `rate_limit_event`, and from the limit a reply it blocked carries (`api_error_params.rate_limit_info`), since Claude Code does not repeat an unchanged event: Claude Code 2.1.30x sends both windows in `unifiedWindows` with a 0–1 `utilization`, which becomes the percentage used (the page shows what is left). That field is undocumented, so a missing or out-of-range value reads "percentage unavailable", never 0% or 100%, and an older CLI reports only the reset as before. Until a Claude turn runs on that login, the line says "Weekly usage unavailable · reported after a Claude Code turn on this computer": Tico never starts a turn just to read usage. Codex's windows come from the same background app-server session that reads its account (at most every ten minutes, `account/rateLimits/read`, no turn and no paid request), for the own login and each named profile; an API-key login has no plan usage and is not asked. A server from before this change refuses the two runtime fields; the runner then leaves them out for ten minutes and sends the rest. A Claude turn can also report one model's own week (`seven_day_overage_included`, with no window length): the runner keeps it as `model_weekly`, never as the plan's week, sends it only to a server whose heartbeat answer says `subscription_usage_models`, and lets it hold no login. Settings > Providers shows it on the first model the plan's last usage read listed, while the turn is newer than that read.
 
 ### A bot's connection in the API
 

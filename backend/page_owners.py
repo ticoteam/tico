@@ -1,19 +1,18 @@
 # pyright: strict
-"""Who owns a page: the one bot you chat with from it, in the shell's Agent bar (web/src/features/threads/OwnerBar.tsx).
+"""Who owns a page: the one bot that answers for it, shown in Settings and on the bot's own page.
 
-A page names only its owner. The bar is the viewer's own private direct chat with that bot, the same one as on the bot's
-page, never a shared thread; a message sent from any page carries `from_page` (`check_from`: `refs.from_page` on a
-thread post, `from_page` on a post to the Assistant), which a page owner's turn reads and the Assistant's does not
-(runner-rs prompt.rs `from_page`).
+A page names only its owner; it does not show that bot's chat. A message sent from any page carries `from_page`
+(`check_from`: `refs.from_page` on a thread post, `from_page` on a post to the Assistant), which a page owner's turn
+reads and the Assistant's does not (runner-rs prompt.rs `from_page`).
 
 One owner per page, changeable on the agent's page, in Settings > General > Page owners or with
 `tico settings set pages.<page>.owner` by the owner or an admin. A page follows its owner at the next load, with no release. The choices are kept in
 registry_metadata under `page_owners` ({page: bot id, or null for "no owner"}); a page with no choice kept has its
 default ("default" in a save drops the choice). Every page has an owner (style guide "Where chat lives"): a chosen
 owner or default that is missing, planned or archived gives way to the next in line (the page's default, then the
-General Manager, which every company has), so a page has no owner only when a person chose "No owner". That page has
-no chat at all. The General Manager stands in only to chat: what a page's owner may do beyond that (the Tools owner's
-key guard and key-grant cards, secret_drop.py and key_grants.py) asks for the page's own owner (`fallback=False`).
+General Manager, which every company has), so a page has no owner only when a person chose "No owner". The General
+Manager stands in only to chat: what a page's owner may do beyond that (the Tools owner's key guard and key-grant cards,
+secret_drop.py and key_grants.py) asks for the page's own owner (`fallback=False`).
 
   PAGES                    the pages that have an owner, with their name and default bot
   read(c)                  {page: {"bot": the owner now ("bot:<id>" or None), "name": the page's name,
@@ -38,8 +37,8 @@ KEY = "page_owners"
 # The bot that does each page's work, one per company page the menu and the router reach, in the menu's order (Settings
 # lists them so). web/src/shell/pageOwner.ts maps every address to its key: a page with an item open (a pipeline) asks
 # the item's owner first, then the page's, then the General Manager. A default names a bot a new company has where one
-# fits (the built-ins: general-manager, strategy-owner, finance-owner, librarian, agent-ops, automations-owner,
-# tools-owner); the others (growth-manager, legal-owner, product-lead) are catalogue bots a company may
+# fits (the built-ins: general-manager, finance-owner, librarian, agent-ops, automations-owner,
+# tools-owner); the others (legal-owner, product-lead) are catalogue bots a company may
 # not have hired: their pages fall back to the General Manager. A page may name a second bot in line (`then`): Tools goes
 # to an IT Support Specialist a company hired when it has no Tools Owner, and only then to the General Manager.
 # Rules and Risk are the Legal Owner's (Rules merged into Legal, Nov 21); the built-in Rules Owner still reads the
@@ -48,15 +47,12 @@ KEY = "page_owners"
 # page whose chat IS the page (a teammate's page, a thread, a task, a call) or the style guide.
 PAGES: dict[str, dict[str, str]] = {
     "tasks": {"name": "Tasks", "default": "general-manager"},  # a pipeline's own manager answers while one is shown
-    "roadmap": {"name": "Roadmap", "default": "general-manager"},
     "company": {"name": "Company", "default": "general-manager"},  # Company's dashboards, its teams', the Company page
-    "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Market, Org, Brand
     # /alignment: goals and updates by the org chart (and old /updates)
-    "goals": {"name": "Alignment", "default": "strategy-owner"},
-    "limits": {"name": "Limits", "default": "botops"},
+    "goals": {"name": "Alignment", "default": "general-manager"},
+    "limits": {"name": "Access & Budgets", "default": "botops"},
     "products": {"name": "Products", "default": "product-lead"},
     "finance": {"name": "Finance", "default": "finance-owner"},  # with Bills (Payables)
-    "growth": {"name": "Growth", "default": "growth-manager"},
     "risk": {"name": "Risk", "default": "legal-owner"},  # with Disputes
     "rules": {"name": "Rules", "default": "legal-owner"},
     "automations": {"name": "Automations", "default": "automations-owner"},  # Routines

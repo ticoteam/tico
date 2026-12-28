@@ -49,8 +49,8 @@ def raw(message):
     return base64.urlsafe_b64encode(message.as_bytes()).decode()
 
 
-def _unsupported_recipient_visible_bodies_always_ask(inbox, form):
-    autonomous(inbox, ask_attachments=False, ask_legal_money=False)
+def _unsupported_recipient_visible_bodies_ask_when_legal_review_is_on(inbox, form):
+    autonomous(inbox, ask_attachments=False, ask_legal_money=True)
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = BOX, CONTACT, "Alternative body"
     message.set_content("Thanks for the update.")
@@ -81,11 +81,11 @@ def _unsupported_recipient_visible_bodies_always_ask(inbox, form):
     assert preview["preview_complete"] and preview["bodies"]
 
 
-def test_unsupported_recipient_visible_bodies_always_ask(inbox, subtests):
+def test_unsupported_recipient_visible_bodies_ask_when_legal_review_is_on(inbox, subtests):
     """Each body a recipient sees that the classifier cannot read asks a person, in one app."""
     for case in ["alternative", "inline_text", "primary_text", "primary_unknown", "primary_multipart"]:
         with subtests.test(case=repr(case)[:60]):
-            _unsupported_recipient_visible_bodies_always_ask(inbox, case)
+            _unsupported_recipient_visible_bodies_ask_when_legal_review_is_on(inbox, case)
 
 
 def _named_inline_bodies_cannot_hide_commitments_from_classification(inbox, form):
@@ -197,19 +197,21 @@ def test_negative_chat_cannot_approve_a_different_large_send_through_the_api(inb
     assert result["approval_id"] != note["id"]
 
 
-def test_company_recipient_message_type_and_approver_cannot_be_loosened(inbox):
+def test_bot_overrides_company_recipient_message_type_and_approver(inbox):
     autonomous(inbox, to="internal", what="replies_only", who_can_ok="inbox_admins")
     with inbox.app.state.store.transaction() as c:
         who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
-        for scope in ("inbox:" + BOX, "bot:ops"):
-            S.update_policy(
-                c, who, scope, S.PolicyUpdate(to="anyone", what="replies_and_new", who_can_ok="bot_managers")
-            )
+        S.update_policy(
+            c,
+            who,
+            "bot:ops",
+            S.PolicyUpdate(to="anyone", what="replies_and_new", who_can_ok="named_people", approvers=["cara"]),
+        )
         found = S.effective(c, BOX, "ops")
-        assert (found["to"], found["what"], found["who_can_ok"]) == ("internal", "replies_only", "inbox_admins")
-        assert not S.can_ok(c, inbox.app.state.auth, "human:cara", BOX, "ops", found)
-    queued = queue(inbox, actor="bot:ops")
-    assert queued["state"] == "blocked" and "internal_only" in queued["decision"]["reasons"]
+        assert S.can_ok(c, inbox.app.state.auth, "human:cara", BOX, "ops", found)
+    blocked = queue(inbox)
+    assert blocked["state"] == "blocked" and "internal_only" in blocked["decision"]["reasons"]
+    assert queue(inbox, actor="bot:ops")["state"] == "pending"
 
 
 def test_unnamed_inline_files_require_approval_and_bind_the_actual_bytes(inbox):
@@ -244,9 +246,13 @@ def test_classifier_sees_html_as_well_as_plain_text_and_never_truncates_to_a_no(
     msg.attach(inline)
     S.classify(inbox.app, inbox.app.state.store, S.snapshot(raw(msg), BOX))
     assert "$500000" in engine.calls[-1]["state"]["body"]
+    body = "a" * 16_001 + "Pay $100000"
+    result = S.classify(inbox.app, inbox.app.state.store, S.snapshot(mime(body=body), BOX))
+    assert result["status"] == "classified" and result["legal_or_money"] is True
+    assert body in engine.calls[-1]["state"]["body"]
     asked = len(engine.calls)
-    result = S.classify(inbox.app, inbox.app.state.store, S.snapshot(mime(body="a" * 16001 + "Pay $100000"), BOX))
-    assert result["legal_or_money"] is None and len(engine.calls) == asked
+    result = S.classify(inbox.app, inbox.app.state.store, S.snapshot(mime(body="a" * 64_001 + "Pay $100000"), BOX))
+    assert result["status"] == "incomplete_content" and result["legal_or_money"] is None and len(engine.calls) == asked
 
 
 def test_the_classifier_reads_the_choice_the_judge_answers(inbox):
@@ -294,46 +300,17 @@ def test_a_stop_always_says_why_in_words(inbox):
         None,
         S.UNANSWERED["unavailable"],
     )
-    whole = S.snapshot(mime(body="a" * 16001), BOX)
-    found = S.classify(inbox.app, inbox.app.state.store, whole, review=second)
-    assert found["review"] is None and found["review_reason"] == S.UNANSWERED["incomplete_content"]
+    # The Cyrillic body fits the visible-character cap but exceeds the judge's JSON state limit.
+    for body in ("a" * 64_001, "я" * 20_001):
+        whole = S.snapshot(mime(body=body), BOX)
+        found = S.classify(inbox.app, inbox.app.state.store, whole, review=second)
+        assert (found["status"], found["review"], found["review_reason"]) == (
+            "incomplete_content",
+            None,
+            S.UNANSWERED["incomplete_content"],
+        )
     # A person's own email has no second reviewer, so no reason either.
     assert "review_reason" not in S.classify(inbox.app, inbox.app.state.store, snap)
-
-
-def _an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, body, files, stopped):
-    fake(inbox, legal_or_money="no", review="send", review_reason="none")
-    snap = S.snapshot(mime(body=body, files=files), BOX)
-    assert S.says_attached_without_files(snap) is stopped
-    found = S.classify(inbox.app, inbox.app.state.store, snap, review={"thread": "", "approver_instruction": ""})
-    assert found["review"] is (not stopped)
-    assert found["review_reason"] == (S.STOPPED["missing_file"] if stopped else "")
-    if files:
-        assert inbox.app.state.judge.calls[-1]["state"]["attachments"] == ["proof.pdf"]
-    # With no decision model at all, the deterministic check still says it.
-    inbox.app.state.judge.fail = __import__("clients.judge", fromlist=["JudgeError"]).JudgeError("unavailable", "x")
-    found = S.classify(inbox.app, inbox.app.state.store, snap, review={"thread": "", "approver_instruction": ""})
-    assert found["review_reason"] == (S.STOPPED["missing_file"] if stopped else S.UNANSWERED["unavailable"])
-
-
-def test_an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, subtests):
-    """Whatever the model answers: a reviewed email whose own words say files are attached, with none attached, is
-    stopped with exactly that reason. Quoted lines and a negation are not a claim."""
-    for case in [
-        ("Please find attached the records you asked for.", False, True),
-        ("The signed declaration is enclosed.", False, True),
-        ("Attachments: records.zip", False, True),
-        ("Please find attached the records you asked for.", True, False),
-        ("The files are not attached yet; they follow tomorrow.", False, False),
-        ("Thanks, see you Monday.\n\n> Please send the attached form back.", False, False),
-        (
-            "Thanks, will do.\n\nOn Mon, 16 Nov 2026 at 09:00, Dana <dana@vendor.example> wrote:\nForm attached.",
-            False,
-            False,
-        ),
-    ]:
-        with subtests.test(case=repr(case)[:60]):
-            _an_email_that_says_files_are_attached_and_has_none_is_stopped_for_that(inbox, *case)
 
 
 def test_a_queued_send_keeps_the_reviewers_reason_for_the_person_it_asks(inbox):
@@ -370,18 +347,99 @@ def test_nested_email_attachment_headers_and_mime_charset_are_bound_to_the_proof
     assert before["content_sha256"] != S.snapshot(raw(html), BOX)["content_sha256"]
 
 
-def test_mime_reply_headers_enforce_loop_and_duplicate_guards_without_caller_metadata(inbox):
+def test_automated_ticket_reply_can_be_approved_without_caller_metadata(inbox):
     autonomous(inbox, ask_new_address=True)
     with inbox.app.state.store.transaction() as c:
-        incoming(c, facts={"auto-submitted": "auto-replied"}, mid="automatic", sender="robot@vendor.example")
-    blocked = queue(inbox, raw=mime(to=["robot@vendor.example"], In_Reply_To="<automatic@vendor.example>"))
-    assert blocked["state"] == "blocked" and "reply_loop" in blocked["decision"]["reasons"]
-    first = queue(inbox, raw=mime(In_Reply_To="<inbound@vendor.example>"))
-    assert first["state"] == "pending"
-    repeated = queue(inbox, raw=mime(body="Second answer", In_Reply_To="<inbound@vendor.example>"))
-    assert "already_replied" in repeated["decision"]["reasons"]
+        incoming(c, facts={"precedence": "bulk"}, mid="ticket", sender="ticket@vendor.example")
+    queued = queue(
+        inbox,
+        raw=mime(to=["ticket@vendor.example"], In_Reply_To="<ticket@vendor.example>"),
+        actor="bot:ops",
+    )
+    assert queued["state"] == "waiting_approval" and queued["decision"]["reasons"] == ["reply_loop"]
+    assert dispatch(inbox) == []
+    approved(inbox, queued)
+    assert len(dispatch(inbox) + dispatch(inbox)) == 1
     with pytest.raises(Problem, match="Reply identifiers"):
-        queue(inbox, raw=mime(In_Reply_To="<inbound@vendor.example>"), reply_to_id="automatic")
+        queue(inbox, raw=mime(In_Reply_To="<inbound@vendor.example>"), reply_to_id="ticket")
+
+
+def test_same_thread_followups_and_ten_minute_reply_deduplication(inbox):
+    autonomous(inbox)
+    headers = {"In_Reply_To": "<inbound@vendor.example>"}
+    first = queue(inbox, raw=mime(**headers), operation_id="first")
+    followup = queue(inbox, raw=mime(body="Second answer", **headers))
+    assert first["state"] == followup["state"] == "pending" and first["id"] != followup["id"]
+    assert queue(inbox, raw=mime(Message_ID="<retry@acme.example>", **headers))["id"] == first["id"]
+    with pytest.raises(Problem, match="identical reply"):
+        queue(inbox, raw=mime(**headers), draft_id="another-draft")
+    assert len(dispatch(inbox)) == 2
+    assert queue(inbox, raw=mime(**headers))["id"] == first["id"]
+    with inbox.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE outbound_actions SET metadata=json_set(metadata,'$.finished_at',?) WHERE id=?",
+            (H.shift(H.now(), minutes=-11), first["id"]),
+        )
+    assert queue(inbox, raw=mime(**headers), operation_id="first")["id"] == first["id"]
+    repeat = queue(inbox, raw=mime(**headers), operation_id="later")
+    assert repeat["state"] == "pending" and repeat["id"] != first["id"]
+    assert len(dispatch(inbox)) == 1
+    assert queue(inbox, raw=mime(**headers), operation_id="first")["id"] == first["id"]
+
+
+def test_reply_dedup_ignores_reply_headers_but_distinguishes_attachments(inbox):
+    autonomous(inbox)
+    with inbox.app.state.store.transaction() as c:
+        incoming(c, mid="newer")
+    original = mime(In_Reply_To="<inbound@vendor.example>")
+    newer = mime(In_Reply_To="<newer@vendor.example>", References="<inbound@vendor.example>")
+    longer = mime(In_Reply_To="<inbound@vendor.example>", References="<earlier@vendor.example>")
+    assert S.snapshot(original, BOX)["content_sha256"] != S.snapshot(newer, BOX)["content_sha256"]
+    queue(inbox, raw=original, draft_id="first")
+    assert len(dispatch(inbox)) == 1
+    for copy in (newer, longer):
+        with pytest.raises(Problem, match="identical reply"):
+            queue(inbox, raw=copy, draft_id="copy")
+    assert queue(inbox, raw=mime(In_Reply_To="<newer@vendor.example>", files=True))["state"] == "pending"
+    assert len(dispatch(inbox)) == 1
+
+
+def test_an_old_reply_awaiting_approval_blocks_a_copy_in_another_draft(inbox):
+    policy(inbox, mode="ask_first")
+    raw = mime(In_Reply_To="<inbound@vendor.example>")
+    first = queue(inbox, raw=raw, draft_id="first")
+    assert first["state"] == "waiting_approval"
+    with inbox.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE outbound_actions SET created_at=? WHERE id=?",
+            (H.shift(H.now(), minutes=-20), first["id"]),
+        )
+    with pytest.raises(Problem, match="identical reply"):
+        queue(inbox, raw=raw, draft_id="another")
+
+
+def test_dispatch_blocks_a_legacy_copy_that_was_queued_before_delivery(inbox):
+    autonomous(inbox)
+    raw = mime(In_Reply_To="<inbound@vendor.example>")
+    first = queue(inbox, raw=raw, draft_id="first")
+    # Simulate the old queue accepting two drafts of the same reply.
+    with inbox.app.state.store.transaction() as c:
+        c.execute("UPDATE outbound_actions SET state='canceled' WHERE id=?", (first["id"],))
+    second = queue(inbox, raw=raw, draft_id="another")
+    old = H.shift(H.now(), minutes=-20)
+    delivered = H.shift(H.now(), minutes=-11)
+    with inbox.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE outbound_actions SET state='done',payload='',"
+            "metadata=json_set(json_remove(metadata,'$.classification.reply_parts_sha256'),'$.finished_at',?) "
+            "WHERE id=?",
+            (delivered, first["id"]),
+        )
+        c.execute("UPDATE outbound_actions SET created_at=? WHERE id=?", (old, second["id"]))
+    assert dispatch(inbox) == []
+    with inbox.app.state.store.read() as c:
+        stored = c.execute("SELECT state,decision FROM outbound_email WHERE id=?", (second["id"],)).fetchone()
+    assert stored["state"] == "blocked" and "duplicate_reply" in json.loads(stored["decision"])["reasons"]
 
 
 def test_an_older_computers_abandoned_lease_is_recovered_and_its_old_lease_fenced(inbox):
@@ -433,7 +491,10 @@ def test_cutover_reports_uncertain_delivery_once_and_withdraws_an_unused_ok(inbo
             scans = [
                 row[3] for row in c.execute("EXPLAIN QUERY PLAN " + sql) if row[3].startswith("SCAN outbound_actions")
             ]
-            assert scans == ["SCAN outbound_actions USING INDEX outbound_email_cutover"]
+            # SQLite may answer from the index alone, and then says COVERING.
+            assert [scan.replace("COVERING ", "") for scan in scans] == [
+                "SCAN outbound_actions USING INDEX outbound_email_cutover"
+            ]
 
 
 def test_email_lease_is_released_when_the_permit_refuses(inbox, monkeypatch):
@@ -553,8 +614,30 @@ def test_rehearsal_keeps_restrictions_but_discards_send_permits_and_proofs(inbox
         assert c.execute("SELECT mailbox,address FROM email_suppressed_recipients").fetchall() == [(BOX, CONTACT)]
 
 
+def test_styled_gmail_signature_is_classified_and_passes_second_review(inbox):
+    autonomous(inbox, ask_legal_money=False, second_review=True)
+    engine = fake(inbox, legal_or_money="no", review="send", review_reason="none")
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = BOX, CONTACT, "Update"
+    msg.set_content(
+        '<div style="font-family: sans-serif">Thanks for the update.</div>'
+        '<div dir="ltr" class="gmail_signature" lang="en" role="presentation">'
+        '<table width="200" border="0" cellpadding="0" cellspacing="0"><tr>'
+        '<td align="left" valign="top" colspan="1" rowspan="1" bgcolor="white">'
+        '<a href="https://acme.example" target="_blank" rel="noopener" id="signature">Acme</a>'
+        '<img src="https://acme.example/logo.png" height="30" alt="Acme logo"></td></tr></table></div>',
+        subtype="html",
+    )
+    _, _, attempt = setup_attempt(inbox, "ops")
+    queued = post(inbox, "email/sends", {"mailbox": BOX, "raw": raw(msg)}, token=attempt["token"])["send"]
+    assert queued["classification"]["status"] == "classified"
+    assert queued["state"] == "pending"
+    assert "Thanks for the update." in engine.calls[0]["state"]["body"]
+    assert "Acme logo" in engine.calls[0]["state"]["body"]
+
+
 def _render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless(inbox, html):
-    autonomous(inbox, ask_legal_money=False)
+    autonomous(inbox, ask_legal_money=True)
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = BOX, CONTACT, "Update"
     msg.set_content(html, subtype="html")
@@ -586,15 +669,19 @@ def test_render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless
             _render_dependent_body_is_previewed_but_cannot_be_classified_as_harmless(inbox, case)
 
 
-def _unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, body, status):
+def _unknown_classification_respects_the_legal_prompt_setting(inbox, body, status):
     autonomous(inbox, ask_legal_money=False)
     inbox.app.state.judge = None  # no decision model is configured on this server
     queued = post(inbox, "email/sends", {"mailbox": BOX, "raw": mime(body=body)})["send"]
-    assert queued["state"] == "waiting_approval" and queued["classification"]["status"] == status
+    assert queued["state"] == "pending" and queued["classification"]["status"] == status
+    autonomous(inbox, ask_legal_money=True)
+    held = post(inbox, "email/sends", {"mailbox": BOX, "raw": mime(body=body, subject="Legal triage on")})["send"]
+    assert held["state"] == "waiting_approval"
+    assert held["decision"]["reasons"] == ["legal_or_money_or_unclassified"]
 
 
-def test_unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, subtests):
-    """No decision model, and a body too long to classify whole, both ask a person."""
-    for case in [("Thanks.", "unavailable"), ("a" * 16001 + "Pay $100000", "incomplete_content")]:
+def test_unknown_classification_respects_the_legal_prompt_setting(inbox, subtests):
+    """An unavailable or incomplete classification holds a send when legal and money prompts are on."""
+    for case in [("Thanks.", "unavailable"), ("a" * 64_001 + "Pay $100000", "incomplete_content")]:
         with subtests.test(case=repr(case)[:60]):
-            _unknown_classification_needs_approval_even_when_the_legal_prompt_is_off(inbox, *case)
+            _unknown_classification_respects_the_legal_prompt_setting(inbox, *case)

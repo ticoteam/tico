@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_task_creation_rule.py": {
+    "no-time-machine-with-api": 3
+  }
+}

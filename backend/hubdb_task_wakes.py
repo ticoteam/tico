@@ -10,6 +10,7 @@ unchanged. This module imports nothing from hubdb at load, so hubdb can import i
 (`now`, `new_id`, `refuse`, `event`...) through `_H()` when it runs, so a test that patches `H.now` patches them too.
 """
 
+import json
 import re
 import functools
 import sqlite3
@@ -17,7 +18,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
+from .hubdb_core import TICO_ACTOR, hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 actor_id = _core.actor_id
@@ -37,19 +38,16 @@ __all__ = [
     "setup_finished",
     "HELD_REVIEW_TITLE",
     "HELD_OPERATOR_REVIEW_TITLE",
+    "KEEPS_STOPPING_TITLE",
+    "CLOUD_MACHINE_TITLE",
     "HELD_OPERATOR_REVIEW_BOT",
     "BOT_REVIEW_ID",
     "_BOT_REVIEW_ID",
     "bot_review_tasks",
+    "last_bot_review",
     "task_run_now",
     "_wake",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def parked_bots(conn: Any) -> set[str]:
@@ -151,6 +149,14 @@ HELD_REVIEW_TITLE = "Review {bot}'s stopped runs held for a check"
 HELD_OPERATOR_REVIEW_TITLE = "Review {display_name}'s unresolved interrupted runs"
 
 
+# Agent Ops's task when a bot's request keeps stopping (execution._tell_maintainer).
+KEEPS_STOPPING_TITLE = "Find why {bot}'s runs keep stopping"
+
+
+# Agent Ops's task when a bot's cloud machine does not restart (backend/cloud_machine_health.py).
+CLOUD_MACHINE_TITLE = "Check {bot}'s cloud machine"
+
+
 # The operator review's title carries the bot's display name, which is neither unique nor fixed, so its body names the
 # bot's slug too and the stall guard reads that first.
 HELD_OPERATOR_REVIEW_BOT = "Bot: {slug}."
@@ -164,20 +170,52 @@ BOT_REVIEW_ID = "Bot id: {id}."
 _BOT_REVIEW_ID = re.compile(r"^Bot id: (\S+)\.$", re.M)
 
 
-def bot_review_tasks(conn: Any, bot_id: Any, owner: Any, title: Any):
-    """The tasks `owner` holds about this bot, the ones still open first and then newest first: those whose words
-    (`task_words`, given as `body`) name its id, and one filed before they did under the title the bot has now, unless
-    its words name another bot."""
+def _titled(kind: str, name: str):
+    """A task title of this kind (one of the templates above) for the bot called `name`; "%" gives the LIKE pattern."""
+    return re.sub(r"\{\w+\}", lambda _: name, kind)
+
+
+def _about_bot(conn: Any, bot_id: Any, owner: Any, kind: str, name: str, which: str, *args: Any):
     H = _H()
     rows = conn.execute(
-        "SELECT id,status FROM tasks WHERE owner_id=? AND "
-        f"(title=? OR (requester_id=? AND {H.TASK_SAYS_SQL})) "
-        "ORDER BY (status='open') DESC,created_at DESC",
-        (owner, title, TICO_ACTOR, BOT_REVIEW_ID.format(id=bot_id)),
+        f"SELECT id,status FROM tasks WHERE owner_id=? AND {which} AND requester_id=? AND title LIKE ? AND "
+        f"(title=? OR {H.TASK_SAYS_SQL}) ORDER BY created_at DESC",
+        (owner, *args, TICO_ACTOR, _titled(kind, "%"), _titled(kind, name), BOT_REVIEW_ID.format(id=bot_id)),
     ).fetchall()
     found = [{**dict(row), "body": H.task_words(conn, row["id"])} for row in rows]
     named = ((row, _BOT_REVIEW_ID.search(row["body"])) for row in found)
     return [row for row, mark in named if not mark or mark.group(1) == bot_id]
+
+
+def bot_review_tasks(conn: Any, bot_id: Any, owner: Any, kind: str, name: str):
+    """The open tasks of one kind (a title template above) Tico gave `owner` about this bot, newest first: those whose
+    words (`task_words`, given as `body`) name its id, and one filed before they did under the title the bot has now
+    (`name`), unless its words name another bot. Tico files several kinds about one bot, and each ends for its own
+    reason: a machine to check or a run that cannot start is not over when the held runs are decided.
+    Every sweep asks this inside its write for each held run, so it never reads the words of finished tasks: Agent Ops
+    keeps well over a thousand of those."""
+    return _about_bot(conn, bot_id, owner, kind, name, "status='open'")
+
+
+def last_bot_review(conn: Any, bot_id: Any, owner: Any, kind: str, name: str):
+    """The newest open one of `bot_review_tasks`, else the newest finished one of that kind, or None. Finished ones
+    are read a page at a time, newest first, and no further back than the first found."""
+    if found := bot_review_tasks(conn, bot_id, owner, kind, name):
+        return found[0]
+    # `+` keeps SQLite on the owner's tasks: by requester it reads every task Tico ever filed.
+    ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM tasks WHERE owner_id=? AND status<>'open' AND +requester_id=? AND title LIKE ? "
+            "ORDER BY created_at DESC",
+            (owner, TICO_ACTOR, _titled(kind, "%")),
+        )
+    ]
+    for start in range(0, len(ids), 50):
+        page = json.dumps(ids[start : start + 50])
+        if found := _about_bot(conn, bot_id, owner, kind, name, "id IN (SELECT value FROM json_each(?))", page):
+            return found[0]
+    return None
 
 
 def _private_task_write[**P, R](fn: Callable[P, R]) -> Callable[P, R]:

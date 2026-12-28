@@ -1,4 +1,4 @@
-import { fmtDate } from '@/lib';
+import { fmtDate, fmtHours } from '@/lib';
 import type { ExactCheck, Hook, OnlyIf, OrgRule, Routine, Run, StageRule, Trigger } from './types';
 
 /* Plain words for what the server stores: a schedule, a trigger, a stage rule's When / If / Then. Ported from the old
@@ -32,6 +32,7 @@ export function runLink(run: Pick<Run, 'steps'>): string | undefined {
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const LONG_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -39,6 +40,26 @@ export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Server text people read: "bot" said as "agent" (the app's word). */
 export const agentWords = (s: string) =>
   s.replace(/\b([Bb])ots?\b/g, (w, b: string) => (b === 'B' ? 'Agent' : 'agent') + (w.endsWith('s') ? 's' : '')).replace(/\ba agent/g, 'an agent').replace(/\bA agent/g, 'An agent');
+
+const clockAt = (h: number, m: number) => `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+
+/** Several minutes of each hour ("every hour at :17 and :47"), or some hours of the day, first run to last ("every 15
+    minutes, 6:00 AM to 9:45 PM"); null for any other. */
+function hourWords(mi: string, hr: string): string | null {
+  if (hr === '*' && /^\d+(,\d+)+$/.test(mi)) {
+    const at = mi.split(',').map(Number).sort((a, b) => a - b).map((m) => `:${String(m).padStart(2, '0')}`);
+    return `every hour at ${at.slice(0, -1).join(', ')} and ${at.at(-1)}`;
+  }
+  const span = /^(\d+)-(\d+)(?:\/(\d+))?$/.exec(hr);
+  if (!span) return null;
+  const [from, to, step] = [Number(span[1]), Number(span[2]), Number(span[3] ?? 1)];
+  if (from >= to || to > 23 || !step) return null;
+  const each = /^\*\/(\d+)$/.exec(mi);
+  if (each && step === 1 && +each[1]! > 0 && +each[1]! < 60)
+    return `every ${+each[1]!} minutes, ${clockAt(from, 0)} to ${clockAt(to, 59 - (59 % +each[1]!))}`;
+  if (!/^\d+$/.test(mi)) return null;
+  return `every ${step > 1 ? `${step} hours` : 'hour'}, ${clockAt(from, +mi)} to ${clockAt(to - ((to - from) % step), +mi)}`;
+}
 
 /** "every day at 9 AM", "weekdays at 3:30 PM", "every 15 minutes"; anything else comes back as the cron (format.ts:110). */
 export function cronWords(expr: string): string {
@@ -49,10 +70,13 @@ export function cronWords(expr: string): string {
     if (/^\*\/\d+$/.test(mi) && hr === '*') return `every ${mi.slice(2)} minutes`;
     if (/^\d+$/.test(mi) && hr === '*') return +mi ? `every hour at :${mi.padStart(2, '0')}` : 'every hour';
     if (/^\d+$/.test(mi) && /^\*\/\d+$/.test(hr)) return `every ${hr.slice(2)} hours` + (+mi ? ` at :${mi.padStart(2, '0')}` : '');
+    const some = hourWords(mi, hr);
+    if (some) return some;
   }
-  if (!/^\d+$/.test(mi) || mon !== '*') return expr;
+  const month = /^\d{1,2}$/.test(mon) ? MONTHS[+mon - 1] : undefined;
+  if (!/^\d+$/.test(mi) || (mon !== '*' && !month)) return expr;
   // "7:00 AM"; several read "1:30 AM, 9:30 AM and 5:30 PM" (rules.md: times like 10:15 AM)
-  const clock = (h: number) => `${h % 12 || 12}:${mi.padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  const clock = (h: number) => clockAt(h, +mi);
   const all = hr.split(',').every((h) => /^\d+$/.test(h)) ? hr.split(',').map((h) => clock(+h)) : null;
   const times = all && (all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all[0]);
   if (!times) return expr;
@@ -69,6 +93,7 @@ export function cronWords(expr: string): string {
     return out;
   };
   let when: string;
+  if (month) return dow === '*' && /^\d+$/.test(dom) ? `every ${month} ${+dom} at ${times}` : expr;
   if (dom === '*' && dow === '*') when = 'every day';
   else if (dom === '*' && dow === '1-5') when = 'weekdays';
   else if (dom === '*' && /^[0-7]$/.test(dow)) when = `every ${LONG_DAYS[+dow % 7]}`;
@@ -87,7 +112,7 @@ export function cronWords(expr: string): string {
 export function scheduleWords(cron: string): string {
   const f = cron.trim().split(/\s+/);
   const [mi = '', hr = '', dom = '', mon = '', dow = ''] = f;
-  if (f.length === 5 && dom === '*' && mon === '*' && /^[\d,-]+$/.test(dow) && /^(\*|\*\/\d+)$/.test(hr) && /^(\d+|\*\/\d+)$/.test(mi)) {
+  if (f.length === 5 && dom === '*' && mon === '*' && /^[\d,-]+$/.test(dow) && /^(\*|\*\/\d+|\d+-\d+(\/\d+)?)$/.test(hr) && /^(\d+(,\d+)*|\*\/\d+)$/.test(mi)) {
     const each = cronWords(`${mi} ${hr} * * *`);
     const days = cronWords(`0 0 * * ${dow}`).replace(/ at 12:00 AM$/, '').replace(/^every /, '');
     if (each !== `${mi} ${hr} * * *` && !days.includes('*')) return `${each}, ${days}`;
@@ -195,10 +220,9 @@ const EVENTS: Record<string, string> = {
   'rules.escalated': 'a rule asks first',
   'rules.warned': 'a rule warns',
   'meeting.ready': 'a meeting is ready',
-  'strategy.published': 'the strategy is published',
-  'brand.published': 'the brand is published',
   'inbound.received': 'a message comes in',
   'webhook.received': 'a webhook is called',
+  'tico.wake': 'a message reaches an agent',
   'tico.builtin.wakes': 'anything happens',
 };
 
@@ -303,8 +327,32 @@ export function onlyIfOf(d: OnlyIfDraft): OnlyIf | null {
   return Number.isInteger(n) && n >= 1 && n <= 1000 ? { read, at_least: n } : null;
 }
 
-/** The About row: "Release ready has a task", "app has a PR idle 48h", otherwise the read; `none` "… is empty". */
-export function onlyIfWords(o: OnlyIf, stageName: (id: string) => string | undefined = () => undefined): string {
+/** Open tasks narrowed by stage, owner, label or search, in words: "2 open tasks in Triage for Quinn labelled “bug”
+    with “refund”". Undefined for any other read, or an owner nobody here is: its row shows the read itself. */
+function taskReadWords(o: OnlyIf, stageName: (id: string) => string | undefined, who: (id: string) => string | undefined): string | undefined {
+  const [path, query = ''] = o.read.split('?');
+  const params = [...new URLSearchParams(query)];
+  const by = new Map(params);
+  if (path !== 'tasks' || by.size !== params.length || by.get('status') !== 'open') return undefined;
+  if (params.some(([k, v]) => !v || !['status', 'stage', 'owner', 'label', 'q'].includes(k))) return undefined;
+  const [stage, owner, label, q] = ['stage', 'owner', 'label', 'q'].map((k) => by.get(k));
+  const name = owner && who(owner);
+  if (owner && !name) return undefined;
+  const n = o.at_least ?? 1;
+  return [
+    o.none ? 'No open tasks' : n === 1 ? 'An open task' : `${n} open tasks`,
+    stage && `in ${stageName(stage) ?? stage}`,
+    name && `for ${name}`,
+    label && `labelled “${label}”`,
+    q && `with “${q}”`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** The About row: "Release ready has a task", "app has a PR idle 48h", "An open task labelled “bug”", otherwise the
+    read; `none` "… is empty". */
+export function onlyIfWords(o: OnlyIf, stageName: (id: string) => string | undefined = () => undefined, who: (id: string) => string | undefined = () => undefined): string {
   const s = onlyIfSource(o.read);
   const n = o.at_least ?? 1;
   if (s.kind === 'tasks') {
@@ -315,7 +363,7 @@ export function onlyIfWords(o: OnlyIf, stageName: (id: string) => string | undef
     const idle = s.idle !== undefined ? ` idle ${s.idle}h` : '';
     return o.none ? `${s.repo} PRs${idle} is empty` : n === 1 ? `${s.repo} has a PR${idle}` : `${s.repo} has ${n} PRs${idle}`;
   }
-  return o.none ? `${o.read} is empty` : `${o.read} has at least ${n}`;
+  return taskReadWords(o, stageName, who) ?? (o.none ? `${o.read} is empty` : `${o.read} has at least ${n}`);
 }
 
 /** A watch's limits: "10 a day". */
@@ -366,11 +414,32 @@ export const BROKEN = [
   { value: 'warn', label: 'Ask: block or not' },
 ] as const;
 
+const DO_WORDS: Record<string, string> = {
+  wake: 'Wake',
+  wake_owner: 'Wake owner',
+  tell_manager: 'Wake manager',
+  wake_manager: 'Wake manager',
+  leave_alone: 'Leave alone',
+  block: 'Block',
+  escalate: 'Escalate',
+  hold: 'Hold',
+  ask: 'Leave for you',
+  warn: 'Ask: block or not',
+  note: 'Note',
+  ignore: 'Archive',
+  move_forward: 'Move forward',
+  create_task: 'Create task',
+  file: 'Create task',
+};
+
+/** What a rule in the Rules table does, from its `do` (or its `action` when `do` has no words). */
+export const doWords = (d: string, action?: string) => DO_WORDS[d] ?? (action ? DO_WORDS[action] : undefined) ?? d;
+
 function stageWhen(r: Pick<StageRule, 'event' | 'timer'>, where: string): string {
   if (r.event === 'timer' && r.timer?.hours) {
     const kind = r.timer.kind ?? 'in_stage';
-    if (kind === 'in_stage' && where) return `${r.timer.hours} h in ${where}`;
-    return `${r.timer.hours} h ${STAGE_TIMERS.find((t) => t.value === kind)?.label ?? 'in the stage'}`;
+    if (kind === 'in_stage' && where) return `${fmtHours(r.timer.hours)} in ${where}`;
+    return `${fmtHours(r.timer.hours)} ${STAGE_TIMERS.find((t) => t.value === kind)?.label ?? 'in the stage'}`;
   }
   const said = r.event
     .split(',')

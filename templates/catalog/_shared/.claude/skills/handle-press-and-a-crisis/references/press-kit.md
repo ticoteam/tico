@@ -30,7 +30,7 @@ One page. It is the source for everything else in the kit.
 
 - The news in one sentence.
 - Five to ten facts, each with its source and date. Mark each "public" or "cleared for this story".
-- The company in two sentences (from the Brand card), founding year, where it is based.
+- The company in two sentences (from the brand guide), founding year, where it is based.
 - Who can speak: name, role, when available.
 - Customers who agreed to talk, and what each can speak about.
 - Links: pictures, product, earlier coverage.

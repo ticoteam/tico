@@ -96,7 +96,7 @@ export function ReadDocument({ onClose }: { onClose: () => void }) {
       title="Add document"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>

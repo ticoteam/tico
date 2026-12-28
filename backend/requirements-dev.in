@@ -5,7 +5,7 @@ jsonschema>=4.23,<5  # checks the declared OpenAPI schemas are valid JSON Schema
 playwright==1.65.1
 pytest-xdist>=3.6,<4
 pytest-cov==7.1.0  # the merge queue's diff coverage gate (scripts/diff_coverage.py)
-coverage==7.17.0  # the same gate's statement analysis; pinned with pytest-cov
-time-machine>=2.16,<3  # the factory simulation's fake clock (evals/factory)
+coverage==7.18.0  # the same gate's statement analysis; pinned with pytest-cov
+time-machine>=3.6,<4  # the factory simulation's fake clock (evals/factory)
 
-websockets>=17.2,<17.3  # real Rust screen relay contract client
+websockets>=17.2,<17.5  # real Rust screen relay contract client

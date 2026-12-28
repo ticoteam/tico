@@ -49,7 +49,7 @@ The project's research notes held nothing on pricing, so this was researched for
 
 ## Tico
 
-- `docs/growth.md`, `docs/finance-tools.md`, `docs/databases.md`, `docs/pages.md`, `docs/tasks.md`,
+- `docs/finance-tools.md`, `docs/databases.md`, `docs/pages.md`, `docs/tasks.md`,
   `docs/connect-tools.md` on `origin/main`, 2026-11-18: the Growth Experiments pipeline with its Go-live and Results
   pages and result labels; reports and saved queries; asks and OKs bound to a page.
 - Catalog material folded in: `pricing-analyst/knowledge/pricing-practice.md` (stated against real payment; ranges

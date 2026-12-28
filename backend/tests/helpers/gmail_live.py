@@ -83,7 +83,7 @@ def gmail_http(monkeypatch):
         "messages": {"m1": raw_message("m1", 100), "m2": raw_message("m2", 200)},
     }
 
-    def call(url, *, token, data=None):
+    def call(url, *, token, data=None, max_bytes=None):
         parsed = urlsplit(url)
         path, query = unquote(parsed.path), parse_qs(parsed.query)
         state["calls"].append((path, query, token))

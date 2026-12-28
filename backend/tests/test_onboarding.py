@@ -379,7 +379,7 @@ def test_existing_builtin_goals_survive_upgrade(environment):
     assert _agent_ops_goals(api) == []
     made = api.post("/api/v2/goals", json={"title": "Own goal", "owner": "botops"}, headers=signed_in())
     assert made.status_code == 200, made.text
-    api.app.state.store.initialize(seed_market=False)
+    api.app.state.store.initialize()
     assert [g["title"] for g in _agent_ops_goals(api)] == ["Own goal"]
 
 

@@ -91,3 +91,46 @@ export function titleFrom(text: string): string {
   const space = cut.lastIndexOf(' ');
   return `${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,.;:–-]+$/, '')}…`;
 }
+
+/** A teammate as the phone sheet lists them: their id, name, kind and hue for the face, and the view they open. */
+export interface SheetMate {
+  id: string;
+  name: string;
+  kind: 'person' | 'agent';
+  hue?: number;
+  to: string;
+}
+
+/** A row of the phone sheet: an Assistant thread or a teammate, with when it was last touched (0: never). */
+export type SheetRow = { kind: 'thread'; t: AsstThread; at: number } | { kind: 'mate'; m: SheetMate; at: number };
+
+const MATES_KEPT = 20;
+
+/**
+ * The phone sheet's one list: the threads `sheetRows` keeps and the teammates last written with (`dms`, by actor id) or
+ * opened (`seen`, by `key` of their view), the newest at the bottom whichever they are. Without a search, teammates
+ * never touched are left out and only the latest `MATES_KEPT` stay; a search finds any teammate whose name has every
+ * word.
+ */
+export function unifiedSheetRows(
+  list: readonly AsstThread[],
+  open: Open,
+  mates: readonly SheetMate[],
+  dms: ReadonlyMap<string, number>,
+  seen: Readonly<Record<string, number>>,
+  key: (to: string) => string,
+  query = '',
+): SheetRow[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const threads: SheetRow[] = sheetRows(list, open, query).map((t) => ({ kind: 'thread', t, at: lastAt(t) }));
+  let people: SheetRow[] = mates
+    .filter((m) => words.every((w) => m.name.toLowerCase().includes(w)))
+    .map((m) => ({ kind: 'mate', m, at: Math.max(dms.get(m.id) ?? 0, seen[key(m.to)] ?? 0) }));
+  if (!words.length)
+    people = people
+      .filter((r) => r.at > 0)
+      .sort((a, b) => b.at - a.at)
+      .slice(0, MATES_KEPT);
+  const name = (r: SheetRow) => (r.kind === 'thread' ? r.t.title : r.m.name);
+  return [...threads, ...people].sort((a, b) => a.at - b.at || name(a).localeCompare(name(b)));
+}

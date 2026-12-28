@@ -203,6 +203,21 @@ describe("A computer's screen", () => {
     vi.doMock('@novnc/novnc', () => ({ default: class extends EventTarget {} }));
     await expect(mod.loadViewer()).resolves.toBeTypeOf('function');
   });
+
+  it('switches to an active per-turn display when the computer reports one', async () => {
+    serve(screenServer);
+    queryClient.setQueryData(computersQuery.queryKey, [
+      { ...studio, screen_displays: [{ display: ':121', bot: 'ana' }] },
+    ]);
+    show(<TeamWho who="ana" tab="screen" />, '/team/ana?tab=screen');
+    await waitFor(() => expect(fake.viewers).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ control: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'ana (:121)' }));
+    await waitFor(() => expect(fake.viewers).toHaveLength(2));
+    expect(viewer(0).closed).toBe(true);
+    expect(sent[1]?.body).toEqual({ control: false, display: ':121' });
+  });
 });
 
 describe('Open browser', () => {

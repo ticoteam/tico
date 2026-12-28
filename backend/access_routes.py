@@ -95,14 +95,20 @@ def access_limits(request: Request, body: M.AccessLimits, deps: Injected):
 
 
 def _direct_human_owner_only(owner_only: Callable[..., Any], who: Any, what: str) -> None:
-    """Direct signed-in human owner only: never a personal token, delegated bot, Confirm card, or Tico Support."""
+    """The owner acting with their own credential."""
     owner_only(who, what)
-    if who.via or who.via_token or who.support:
+    if not who.is_person_self():
         raise Problem(
             "forbidden",
-            "Clearing a retired rule override requires the owner signed in directly in a browser",
+            "Only the owner acting as themselves can clear a retired rule override",
             403,
         )
+
+
+def _approval_rules_owner_only(owner_only: Callable[..., Any], who: Any, what: str) -> None:
+    owner_only(who, what)
+    if who.via or who.via_token or who.local_bearer or who.support:
+        raise Problem("forbidden", "Change personal API approvals in Settings as the signed-in owner", 403)
 
 
 def _clears_retired(dumped: dict[str, Any]) -> bool:
@@ -121,7 +127,10 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     who = request.state.identity
     dumped = body.model_dump()
     sent = {name for name, value in dumped.items() if value is not None}
-    if _clears_retired(dumped):
+    if body.personal_token_approvals is not None:
+        gate = lambda w, what: _approval_rules_owner_only(owner_only, w, what)
+        what = "changes personal API approvals"
+    elif _clears_retired(dumped):
         gate = lambda w, what: _direct_human_owner_only(owner_only, w, what)
         what = "clears a retired rule override"
     elif sent and sent <= set(team_rules.ADMIN_RULES):
@@ -132,8 +141,10 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     # A retry matches its receipt as the release that saved it hashed the body: the receipt leaves out the Wave 3b
     # fields when unset, as releases before Wave 3b hashed it (Should-fix 7); the Wave 3b release itself hashed every
     # field, those too, so a retry it saved matches that (`retry_body`).
-    new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
-    fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
+    if body.personal_token_approvals is None:
+        dumped.pop(team_rules.PERSONAL_TOKEN_APPROVALS)
+    wave_3b_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
+    fingerprint = {k: v for k, v in dumped.items() if k not in wave_3b_fields or v is not None}
 
     class _RulesReceipt:
         def model_dump(self):
@@ -162,7 +173,7 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
 @router.delete("/api/v2/access/rules/retired/{key}")
 def access_rules_clear_retired(request: Request, key: str, deps: Injected):
     """Explicitly clear one retired restrictive rule override (`admin_credentials`, `admin_sql`, `member_tokens`).
-    Direct signed-in owner only (never delegated bots, Confirm cards, personal tokens, or Tico Support)."""
+    Requires the owner's own credential."""
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate
@@ -192,8 +203,8 @@ def access_rules_clear_retired(request: Request, key: str, deps: Injected):
 
 @router.get("/api/v2/page-owners")
 def page_owners_read(request: Request, deps: Injected):
-    """Each page's owner, the bot its Chat opens (backend/page_owners.py). Anyone on the team reads it; `can_change`
-    says whether the reader may change one (the owner or an admin, as PUT checks)."""
+    """Each page's owner: the bot chosen for it, else the next in line (backend/page_owners.py). Anyone on the team
+    reads it; `can_change` says whether the reader may change one (the owner or an admin, as PUT checks)."""
     store = deps.store
     auth = deps.auth
     with store.read() as c:

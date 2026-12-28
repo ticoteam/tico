@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w6b_relations_steps.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

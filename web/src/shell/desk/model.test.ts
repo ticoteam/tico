@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MenuNode } from '@/shell/Menu';
-import { flatOrg, isCompany, isInbox, pingsOf, railPage, recentMates, teammateOf } from './model';
+import { byUrgency, flatOrg, isInbox, pingsOf, railPage, recentMates, SECTIONS, sectionOf, sectionPageOf, teammateOf } from './model';
 
 const mate = (id: string, kids: MenuNode[] = []): MenuNode => ({
   kind: 'mate',
@@ -15,14 +15,45 @@ describe('the desk', () => {
     expect(railPage('/')).toBe('');
     expect(railPage('/next')).toBe('');
     expect(railPage('/tasks/launch/3')).toBe('tasks');
-    expect(railPage('/next/roadmap')).toBe('roadmap');
-    expect(railPage('/company/strategy')).toBe('company');
+    expect(railPage('/next/tags')).toBe('tags');
+    expect(railPage('/company/finance')).toBe('company');
   });
 
-  it('lights Company on every page under it, the old rail pages too, and on nothing else', () => {
-    for (const p of ['/company', '/company/routines', '/rules', '/calendar', '/library/files', '/alignment', '/improve', '/permissions', '/limits'])
-      expect(isCompany(p)).toBe(true);
-    for (const p of ['/', '/tasks', '/team', '/team/ava', '/inbox', '/settings', '/companyx']) expect(isCompany(p)).toBe(false);
+  it('puts each page in its section, by the longest address that starts it, and nothing else in any', () => {
+    const of = (p: string) => sectionOf(p)?.id;
+    for (const p of ['/alignment', '/rules', '/permissions', '/limits', '/improve']) expect(of(p)).toBe('alignment');
+    for (const p of ['/company/routines', '/company/routines/r1', '/company/listening', '/next/company/listening']) expect(of(p)).toBe('automations');
+    expect(of('/calendar')).toBe('calendar');
+    for (const p of ['/library', '/library/tools', '/library/files', '/library/skills', '/library/doc-1']) expect(of(p)).toBe('library');
+    for (const p of ['/company', '/company/', '/company/finance', '/company/risk/disputes', '/library/contacts', '/company/usage']) expect(of(p)).toBe('company');
+    for (const p of ['/', '/tasks', '/team', '/team/ava', '/inbox', '/settings', '/companyx', '/rulesx']) expect(of(p)).toBeUndefined();
+  });
+
+  it('marks the open page in its strip: Overview at /company alone, a deeper page by the page it is under', () => {
+    const tab = (p: string) => sectionPageOf(p)?.label;
+    expect(tab('/company')).toBe('Overview');
+    expect(tab('/company/risk/disputes')).toBe('Risk');
+    expect(tab('/library/contacts')).toBe('Contacts');
+    expect(tab('/alignment')).toBe('Goals & Plans');
+    expect(tab('/improve')).toBe('Changes');
+    expect(tab('/permissions')).toBe('Access & Budgets');
+    // Limits lives inside Access & Budgets: its old address lights the same tab
+    expect(tab('/limits')).toBe('Access & Budgets');
+    expect(tab('/rules')).toBe('Rules');
+    expect(tab('/library/tools')).toBe('Apps');
+    expect(tab('/library/files')).toBe('Files');
+    expect(tab('/library/doc-1')).toBe('Files');
+    expect(tab('/calendar')).toBeUndefined();
+  });
+
+  it('holds the sections in the rail’s order, Calendar with no strip', () => {
+    expect(SECTIONS.map((s) => [s.label, s.to, s.pages.map((p) => p.label).join(' | ')])).toEqual([
+      ['Alignment', '/alignment', 'Goals & Plans | Rules | Access & Budgets | Changes'],
+      ['Automations', '/company/routines', 'Routines | Listening'],
+      ['Calendar', '/calendar', ''],
+      ['Library', '/library', 'Apps | Files | Skills'],
+      ['Company', '/company', 'Overview | Finance | Products | Risk | Contacts | Usage'],
+    ]);
   });
 
   it('lights the dock’s Inbox at /inbox alone', () => {
@@ -51,6 +82,12 @@ describe('who the thread pings', () => {
     ];
     expect(Object.fromEntries(pingsOf(tasks, new Set(['t3'])))).toEqual({ 'bot:em': 'work', 'bot:fo': 'ask', 'bot:ro': 'done' });
     expect(pingsOf(tasks, undefined).get('bot:fo')).toBe('work');
+    expect(pingsOf(tasks, undefined, 'bot:em').has('bot:em')).toBe(false); // your own task: no chat with yourself
+  });
+
+  it('puts the faces that wait on you first, then who works, then who is done, each in the thread’s own order', () => {
+    const pings = new Map([['d1', 'done'], ['w1', 'work'], ['a1', 'ask'], ['d2', 'done'], ['a2', 'ask'], ['w2', 'work']] as const);
+    expect(byUrgency(pings).map(([id]) => id)).toEqual(['a1', 'a2', 'w1', 'w2', 'd1', 'd2']);
   });
 
   it('draws the whole chart top to bottom with each row’s depth', () => {

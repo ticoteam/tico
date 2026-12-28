@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { run, useAction } from '@/actions';
+import { refusalFor, run, useAction } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
 import { clock, useAimBox } from '@/conversation';
 import { meQuery } from '@/data';
@@ -17,8 +17,8 @@ import { AskCard, Docked, useAnswering, useFlat } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { StoppedDecision } from './Stopped';
 import { followSend } from './sending';
-import { snoozeChoices } from './Head';
-import { addressesOf, answerKey, decisionShownQuery, snoozeAsk, emailSendQuery, sendStateQuery, type AnswerKey, type BoundAction, type BoundRule, type TaskData } from './queries';
+import { SNOOZES } from './snoozes';
+import { addressesOf, answerKey, decisionShownQuery, snoozeAsk, emailSendQuery, sendStateQuery, type AnswerKey, type BoundAction, type BoundRule, type ShownPage, type TaskData } from './queries';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { ReadFault } from '@/pagekinds';
 
@@ -41,12 +41,13 @@ export interface DecisionProps {
   slim?: boolean;
   /** Away from the task (the Inbox), where no tab shows what it decides: an email it sends is shown in the box. */
   preview?: boolean;
+  shownPage?: ShownPage;
 }
 
 /** The decision while something waits on the person, or "Changes asked" once they asked for changes. An answer is shown
     first, which takes the request away; the box is held through the send, and after a refusal until the task's truth
     is back, so it can still say why. */
-export function Decision({ t, dock = false, onAsking, email, requirement, slim = false, preview = false }: DecisionProps) {
+export function Decision({ t, dock = false, onAsking, email, requirement, slim = false, preview = false, shownPage }: DecisionProps) {
   const me = useQuery(meQuery).data?.id;
   const [held, setHeld] = useState<{ r: TaskRequirement; sending: boolean } | null>(null);
   const live = requirement && !email ? askOf(t, requirement) : decisionOf(t, email);
@@ -63,7 +64,7 @@ export function Decision({ t, dock = false, onAsking, email, requirement, slim =
     return t.stopped_agent && t.status === 'open' ? <StoppedDecision t={t} dock={dock} /> : null;
   }
   const box = r ? (
-    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} preview={preview} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
+    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} preview={preview} shownPage={shownPage} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
   ) : (
     <Asked t={t} r={asked as TaskRequirement} />
   );
@@ -121,10 +122,6 @@ function ReviewPill({ t }: { t: TaskData }) {
 /** The face of who asks: the agent that asked, else whoever has the task. */
 const askerOf = (t: TaskData, r: TaskRequirement) => r.asked_by ?? t.owner_id;
 
-/** The version key of a stage's own OK, which has no hash: the page version it is asked on. */
-const pageKey = (r: TaskRequirement) =>
-  r.approval?.page_version ?? r.page?.page_version ?? `${r.approval?.file_id ?? r.page?.file_id ?? ''}@${r.approval?.version ?? r.page?.version ?? ''}`;
-
 interface AnswerProps {
   t: TaskData;
   r: TaskRequirement;
@@ -135,6 +132,7 @@ interface AnswerProps {
   slim?: boolean;
   /** The email it sends, shown in the box (DecisionProps.preview). */
   preview?: boolean;
+  shownPage?: ShownPage;
 }
 
 /** Snooze's choices as the toast says them: a day for the first two, a stretch for the others. */
@@ -142,7 +140,7 @@ const SNOOZED: Record<string, string> = { Tomorrow: 'until tomorrow', 'Next week
 
 /** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve.
     Slim: the row alone, Snooze and Close as icons at its start, saying only Changed. */
-export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail = false }: AnswerProps) {
+export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail = false, shownPage }: AnswerProps) {
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
   const closing = useAction('task.move');
@@ -172,8 +170,9 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
 
   // What Approve binds to, and what the person first saw: when it moves while the box is open, it says Changed.
   const preview = shown.data;
-  const ready = preview?.complete === true && !shown.isPlaceholderData;
-  const key = ready ? (preview.hash ?? pageKey(r)) : null;
+  const drawn = answerKey(r, t.visit_id, shownPage);
+  const ready = preview?.complete === true && !shown.isPlaceholderData && (r.kind !== 'page' || !!drawn);
+  const key = ready ? (preview.hash ?? drawn?.page_version ?? '') : null;
   const [seen, setSeen] = useState<string | null>(null);
   if (key !== null && seen === null) setSeen(key);
   const changed = key !== null && seen !== null && key !== seen;
@@ -181,7 +180,11 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   const fault = !!error || shown.isError || (preview?.complete === false && !shown.isPlaceholderData);
   // Close only on a stage's own OK, about the task itself: an OK bound to one thing (an email, a letter, a webhook, a rule,
   // an action) has a grant, and closing the task is not its answer. Shown to whoever the server would let close it.
-  const closable = t.can_close && t.status === 'open' && !send && ready && preview?.stage === true;
+  const mayClose = t.can_close && t.status === 'open' && !send;
+  const closable = mayClose && ready && preview?.stage === true;
+  // Until that is read, its place in the sheet's row is kept: come late, it would wrap the row and move what is under it.
+  // Not for an ask that names what it shows: that OK is bound to it, and Close never comes.
+  const closeKept = mayClose && !r.shows?.length && flat && !phone && !slim && shown.isPending;
 
   useEffect(() => {
     if (!open) return;
@@ -193,12 +196,12 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
     start(t.id, r.requirement_id);
     setSeen(key);
     hold?.(r, true);
-    const drawn = answerKey(r, t.visit_id); // the version and visit this card shows, never newer ones read since
     const res = await approve.run({ task: t.id, requirement: r.requirement_id, shown: preview?.hash ?? null, ...(drawn && { key: drawn }) });
     hold?.(res.ok ? null : r);
     if (!res.ok) {
-      // It moved under the person: read it again, say Changed, and wait for a new press.
-      if (res.error?.startsWith('task_changed') && here.current) return void shown.refetch();
+      // What Approve is bound to moved under the person: read it again, say Changed, and wait for a new press. A page
+      // has no hash to say Changed by, so its refusal says the server's reason (open the newer version).
+      if (res.error?.startsWith('task_changed') && here.current && preview?.hash) return void shown.refetch();
       return refused(res);
     }
     // The answer to take back: a plain answer names it; an OK bound to what was shown leaves it on the task's request.
@@ -263,14 +266,15 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   };
 
   // Snooze: this one ask leaves the person's own Needs you until then. The task, its stage and its owner stay as they are.
-  const onSnooze = async (label: string, at: Date) => {
+  const onSnooze = async (label: string, until: string) => {
     start(t.id, r.requirement_id);
     setSnoozing(true);
     try {
-      await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', at.toISOString());
-    } catch {
+      await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', until);
+    } catch (e) {
       setSnoozing(false);
-      return refused({ error: 'Couldn’t snooze it. Try again.' });
+      const failure = refusalFor(e, 'Couldn’t snooze it. Try again.');
+      return refused({ error: `snooze_failed: ${failure.name ?? failure.text}` });
     }
     setSnoozing(false);
     toast({ text: `Snoozed ${SNOOZED[label] ?? ''}`.trim(), name });
@@ -320,10 +324,15 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
                   )
                 }
               >
-                {snoozeChoices().map(([label, at]) => (
-                  <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, at)} />
+                {SNOOZES.map(({ label, until }) => (
+                  <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, until())} />
                 ))}
               </Menu>
+            )}
+            {closeKept && (
+              <Button variant="quiet" disabled aria-hidden style={{ visibility: 'hidden' }}>
+                Close
+              </Button>
             )}
             {closable &&
               (slim || (flat && phone) ? (
@@ -427,7 +436,7 @@ const names = (s: { groups?: { id: string; name?: string }[]; bots?: { id: strin
 const BROKEN_WORDS = { block: 'Stop', escalate: 'Ask first', warn: 'Ask: block or not' } as const;
 
 /** The rule a rule's OK adds, exactly as it was asked: its words and every field that decides what it stops. */
-function RuleShown({ rule }: { rule: BoundRule }) {
+export function RuleShown({ rule }: { rule: BoundRule }) {
   // each part of Who on its own: Everyone does not hide the names
   const who = [
     ...(rule.who.everyone ? ['Everyone'] : []),
@@ -471,7 +480,7 @@ function RuleShown({ rule }: { rule: BoundRule }) {
 const PAYLOAD_LABELS: Record<string, string> = { to: 'Status', body: 'Text' };
 
 /** The outbound action an OK lets go, exactly as it was asked: where it goes, what it does, and its payload's words. */
-function ActionShown({ action }: { action: BoundAction }) {
+export function ActionShown({ action }: { action: BoundAction }) {
   // The site an action is for (Jira's) is shown with its destination: `HM-12` alone does not say which Jira.
   const { site, ...rest } = action.payload;
   const fields = Object.entries(rest).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)] as const);

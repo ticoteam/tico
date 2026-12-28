@@ -3,7 +3,7 @@ import { loadAllActions, registry, type Ctx } from '@/actions';
 import { directoryQuery, queryClient, type Actor } from '@/data';
 import type { SearchHit } from '@/search/define';
 import { inOrder, listParams, pipelinesQuery, type Pipeline } from './queries';
-import { NEW_TITLE, pipelinesSearch, sortOf, tasksSearch, validateRoadmapSearch, validateTasksSearch } from './search';
+import { NEW_TITLE, pipelinesSearch, sortOf, tasksSearch, validateTasksSearch } from './search';
 
 // every area's actions, as Search loads them on its first open
 beforeAll(async () => {
@@ -139,14 +139,13 @@ describe('the tasks address', () => {
     expect(navigate).toHaveBeenCalledWith({ to: '/tasks/p1', search: { new: 1 } });
   });
 
-  it('keeps new=1 (the New task box up) and inline editor panel on a pipeline, not on the Roadmap, and drops late', () => {
+  it('keeps new=1 (the New task box up) and inline editor panel on a pipeline, and drops late', () => {
     expect(validateTasksSearch({ new: '1', q: 'frost', late: 'true' })).toEqual({ q: 'frost', new: 1 });
     expect(validateTasksSearch({ new: 'yes' })).toEqual({});
     expect(validateTasksSearch({ panel: 'pipeline' })).toEqual({ panel: 'pipeline' });
     expect(validateTasksSearch({ panel: 'new-pipeline' })).toEqual({ panel: 'new-pipeline' });
     expect(validateTasksSearch({ panel: 'stage:review' })).toEqual({ panel: 'stage:review' });
     expect(validateTasksSearch({ panel: 'bogus' })).toEqual({});
-    expect(validateRoadmapSearch({ new: '1', panel: 'pipeline', late: 'true' })).toEqual({});
   });
 });
 

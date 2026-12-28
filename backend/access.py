@@ -204,7 +204,7 @@ BOT_ACCESS = "bot_access"
 BOT_ACCESS_NOTICE = "bot_access_notice"
 RETIRED_LISTS = ("private_owners", "routing_permissions", "dispatch_permissions")
 RETIRED_NOTICE = (
-    "hub-access.yaml private/routing lists are no longer used; bots are now Open; set access in Settings > Bots"
+    "hub-access.yaml private/routing lists are no longer used; agents are now Open; set access in each agent's Settings"
 )
 
 
@@ -590,6 +590,9 @@ def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
     from . import issue_sync
 
     issue_sync.owner_gone(c, H.human_actor(row["id"]))  # a sync they answered for passes to someone still here
+    from . import channel_hooks
+
+    channel_hooks.mail().person_left(c, str(row["id"]))  # setups on their own mailboxes end with them
     # Their reports move up to their manager rather than falling off the chart.
     moved_reports = []
     new_boss = row.get("reports_to") or ""
@@ -839,11 +842,6 @@ def transfer(c, actor, roster, owner, target_id, *, expected_revision, previous_
         "retired": emails(stored.get("retired")),
     }
     _store(c, OWNER, after)
-    # The owner's earlier Strategy Owner chat, history now, stays with the owner seat: the new owner reads it under
-    # "Earlier chats" (backend/assistant.py). Everyone keeps their own Assistant.
-    from .assistant import move_strategy_room
-
-    move_strategy_room(c, actor, "human:" + target["id"])
     access = load_access(c, settings)
     if previous_bot_admin and owner["email"]:
         _store(

@@ -5,6 +5,8 @@ Settings > General > Team. Routines spec tests 3-9 and 12, task-rules spec tests
 team, Ben is an admin, Cara a member (backend/tests/helpers/api_app.py). Synthetic fixtures only."""
 
 import json
+
+import pytest
 from datetime import datetime, timedelta, timezone
 
 from backend import system_routines as SR
@@ -13,10 +15,17 @@ from backend.scheduler import Scheduler
 from backend.store import H
 from backend.tests.helpers.api import get, post, put  # noqa: F401  (fixture)
 
-TIMED = {
-    "kpi_asks",
-    "bookkeeper_check",
-}  # the jobs with a schedule preset
+TIMED = {"bookkeeper_check"}  # the jobs with a schedule preset
+
+
+@pytest.fixture(autouse=True)
+def books(api):
+    """A Finance Owner, so Books check (the timed job these tests drive) runs here."""
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO bots(id,slug,display_name,state) "
+            "VALUES('finance-owner','finance-owner','Finance Owner','active')"
+        )
 
 
 def rows(api, token="ana-test"):
@@ -42,16 +51,16 @@ def test_admin_sees_a_switch_and_a_schedule_on_the_timed_jobs_and_housekeeping_h
     for key, job in jobs.items():
         if job["needed"]:
             assert not job["switch"] and not job["presets"] and not job["can_change"], key
-    assert jobs["kpi_asks"]["schedule"] == "Hourly" and "stale_review" not in jobs
+    assert jobs["bookkeeper_check"]["schedule"] == "Hourly" and "stale_review" not in jobs
     assert "learnings" not in jobs
 
 
 def test_a_job_offers_only_its_own_presets_and_the_server_refuses_anything_else(api):
     jobs = rows(api)
-    assert [p["key"] for p in jobs["kpi_asks"]["presets"]] == ["15m", "hourly", "4h", "daily"]
-    put(api, "system-routines/kpi_asks", {"preset": "weekly"}, expected=422)
+    assert [p["key"] for p in jobs["bookkeeper_check"]["presets"]] == ["15m", "hourly", "4h", "daily"]
+    put(api, "system-routines/bookkeeper_check", {"preset": "weekly"}, expected=422)
     put(api, "system-routines/learnings", {"preset": "hourly"}, expected=404)
-    put(api, "system-routines/kpi_asks", {"preset": "daily", "at": "25:00"}, expected=422)
+    put(api, "system-routines/bookkeeper_check", {"preset": "daily", "at": "25:00"}, expected=422)
     put(api, "system-routines/cleanup", {"on": False}, expected=404)  # housekeeping has no controls
 
 
@@ -59,9 +68,9 @@ def test_a_member_sees_the_list_with_nothing_to_change_and_the_server_refuses_th
     jobs = rows(api, "cara-test")
     assert len(jobs) == len(SR.JOBS) - len(hidden(api))
     assert not any(j["can_change"] for j in jobs.values())
-    put(api, "system-routines/kpi_asks", {"on": True}, token="cara-test", expected=403)
-    put(api, "system-routines/kpi_asks", {"preset": "4h"}, token="cara-test", expected=403)
-    post(api, "system-routines/kpi_asks/run", {}, token="cara-test", expected=403)
+    put(api, "system-routines/bookkeeper_check", {"on": True}, token="cara-test", expected=403)
+    put(api, "system-routines/bookkeeper_check", {"preset": "4h"}, token="cara-test", expected=403)
+    post(api, "system-routines/bookkeeper_check/run", {}, token="cara-test", expected=403)
 
 
 def test_health_scan_is_replaced_by_the_maintenance_step(api):
@@ -93,22 +102,30 @@ def test_an_old_saved_health_scan_schedule_cannot_bypass_paused_maintenance(api,
         assert c.execute("SELECT count(*) FROM maintenance_runs").fetchone()[0] == 0
 
 
-def test_a_plain_job_runs_on_its_saved_preset_not_hourly(api):
+def test_a_plain_job_runs_on_its_saved_preset_not_hourly(api, monkeypatch):
+    from backend import area_hooks
+
     store = api.app.state.store
-    put(api, "system-routines/kpi_asks", {"preset": "4h"}, token="ben-test")
+    put(api, "system-routines/bookkeeper_check", {"preset": "4h"}, token="ben-test")
+    calls = []
+
+    def books_check(c, auth, at):
+        calls.append(at)
+        return {"words": f"Checked {len(calls)}", "items": [len(calls)]}  # never quiet: each run writes its row
+
+    monkeypatch.setattr(area_hooks.finance(), "books_check", books_check)
     scheduler = Scheduler(store, api.app.state.execution)
     at = datetime.now(timezone.utc)
 
     def runs():
-        with store.read() as c:
-            return c.execute("SELECT count(*) FROM system_runs WHERE job='kpi_asks'").fetchone()[0]
+        return len(calls)
 
     scheduler.tick(at)
     assert runs() == 1
     # The next run is timed from the recorded start (the hub clock when the job began), not from `at`: on a slow
     # runner the first tick's earlier steps can take over a second, so `at + 4h + 1s` was not yet due (run 44617444594).
     with store.read() as c:
-        started = SR.last_started(c, ["kpi_asks"])["kpi_asks"]
+        started = SR.last_started(c, ["bookkeeper_check"])["bookkeeper_check"]
     assert started >= at
     for hours in (1, 2, 3):
         scheduler.tick(started + timedelta(hours=hours))
@@ -117,7 +134,7 @@ def test_a_plain_job_runs_on_its_saved_preset_not_hourly(api):
     assert runs() == 1, "not before 4 hours"
     scheduler.tick(started + timedelta(hours=4))
     assert runs() == 2, "due 4 hours after its last start"
-    put(api, "system-routines/kpi_asks", {"on": False}, token="ben-test")
+    put(api, "system-routines/bookkeeper_check", {"on": False}, token="ben-test")
     scheduler.tick(at + timedelta(hours=9))
     assert runs() == 2, "off: no run"
 
@@ -128,7 +145,7 @@ def test_a_restarted_scheduler_reads_the_last_run_and_does_not_run_early(api):
     Scheduler(store, api.app.state.execution).tick(at)
     Scheduler(store, api.app.state.execution).tick(at + timedelta(minutes=30))  # a fresh process, half an hour on
     with store.read() as c:
-        assert c.execute("SELECT count(*) FROM system_runs WHERE job='kpi_asks'").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM system_runs WHERE job='bookkeeper_check'").fetchone()[0] == 1
 
 
 def test_daily_at_a_time_runs_once_a_day_after_that_time():
@@ -163,12 +180,12 @@ def test_learnings_control_is_retired_and_only_maintenance_changes_its_switch(ap
 
 
 def test_run_now_on_a_plain_job_lands_its_result_on_the_row_and_is_refused_while_off(api):
-    reply = post(api, "system-routines/kpi_asks/run", {}, token="ben-test")
+    reply = post(api, "system-routines/bookkeeper_check/run", {}, token="ben-test")
     assert reply["running"] is False
-    assert reply["job"]["last"]["result"] == "Nothing to ask"
+    assert reply["job"]["last"]["result"]
     assert reply["job"]["switch"] is True and reply["job"]["on"] is True
-    put(api, "system-routines/kpi_asks", {"on": False}, token="ben-test")
-    post(api, "system-routines/kpi_asks/run", {}, token="ben-test", expected=409)
+    put(api, "system-routines/bookkeeper_check", {"on": False}, token="ben-test")
+    post(api, "system-routines/bookkeeper_check/run", {}, token="ben-test", expected=409)
     post(api, "system-routines/topic_fresh/run", {}, token="ben-test", expected=422)
 
 

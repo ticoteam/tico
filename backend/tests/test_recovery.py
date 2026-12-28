@@ -20,6 +20,10 @@ def test_restore_fences_credentials_and_preserves_uncertain_effects(api, tmp_pat
     account = post(api, f'website-tools/{site}/accounts', {'all_bots': True})['id']
     with api.app.state.store.read() as c:
         assert website_tools.can_use(c, 'bot:ops', website_tools._account(c, site, account))
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO kept_sessions(attempt_id,runner_id,since) VALUES(?,?,?)", (a["id"], r["runner_id"], H.now())
+        )
     backup = tmp_path / "backup.sqlite"
     restored = tmp_path / "restored.sqlite"
     snapshot(api.app.state.store.settings.db_path, backup)
@@ -36,6 +40,7 @@ def test_restore_fences_credentials_and_preserves_uncertain_effects(api, tmp_pat
         assert not website_tools.can_use(c, 'bot:ops', website_tools._account(c, site, account))
         assert c.execute("SELECT state FROM jobs WHERE id=?", (a["job_id"],)).fetchone()[0] == "uncertain"
         assert c.execute("SELECT generation FROM assignments WHERE bot='ops'").fetchone()[0] == 2
+        assert c.execute("SELECT count(*) FROM kept_sessions").fetchone()[0] == 0, "no computer is left to end it"
 
 
 def test_a_standalone_restore_finishes_capture_before_it_requeues_service_jobs(api, tmp_path, monkeypatch):

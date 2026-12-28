@@ -75,6 +75,9 @@ def test_read_state_is_personal_and_only_acknowledges_shown_updates(api, monkeyp
         ]
         == 0
     )
+    # One address: the second one, without `v2`, had no caller and is gone.
+    unserved = api.post("/api/changelog/read", json={"ids": [ids["Search tasks"]]}, headers=headers("ben-test"))
+    assert unserved.status_code in (404, 405)
     assert api.get("/api/v2/config", headers=headers("ben-test")).json()["changelog"]["unread_count"] == 0
     assert api.get("/api/v2/changelog?unread=true", headers=headers("ben-test")).json()["entries"] == []
     assert api.get("/api/v2/changelog?unread=true", headers=headers()).json()["unread_count"] == 2

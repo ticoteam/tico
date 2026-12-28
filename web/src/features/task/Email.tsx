@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { stamp } from '@/conversation';
 import { FileFrame, fileSize } from '@/features/library/exports';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
+import { fmtStamp } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import { PageBones } from './FileView';
 import { Go } from './parts';
@@ -139,7 +139,7 @@ function Answered({ task, send }: { task: string; send: MailSend }) {
   const text = (l?.body || l?.snippet || '').trim();
   if (!l || !text) return null;
   const at = l.epoch ? new Date(l.epoch * 1000) : l.date;
-  const when = stamp(at);
+  const when = fmtStamp(at);
   return (
     <div className={open ? 'ap-orig is-open' : 'ap-orig'} role="region" aria-label="In reply to">
       <dt>In reply to</dt>

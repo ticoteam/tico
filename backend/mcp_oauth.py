@@ -332,13 +332,8 @@ def consent_page(settings, who, client_name, grant_id, host):
     from .oidc import _page
 
     name = html.escape(client_name)
-    form = (
-        '<form method="post" action="'
-        + AUTHORIZE_PATH
-        + '"><input type="hidden" name="grant" value="'
-        + html.escape(grant_id)
-        + '">'
-        + name
+    message = (
+        name
         + " will work in "
         + html.escape(settings.app_name)
         + " as you ("
@@ -346,12 +341,15 @@ def consent_page(settings, who, client_name, grant_id, host):
         + "), with your rights. It returns to <b>"
         + html.escape(host)
         + "</b>; deny if that is not the agent you are connecting. You can revoke it any time "
-        "under Settings &gt; Computers &gt; API tokens.</p><p>"
-        '<button class="b" name="decision" value="allow" type="submit">Allow</button> '
-        '<button class="b" name="decision" value="deny" type="submit" style="background:none;color:inherit;'
-        'border:1px solid currentColor">Deny</button></form>'
+        "under Settings &gt; Account &gt; API tokens."
     )
-    return _page(settings, 200, "Connect " + client_name + "?", form)
+    form = (
+        f'<form class="acts" method="post" action="{AUTHORIZE_PATH}">'
+        f'<input type="hidden" name="grant" value="{html.escape(grant_id)}">'
+        '<button class="b" name="decision" value="allow" type="submit">Allow</button>'
+        '<button class="b is-plain" name="decision" value="deny" type="submit">Deny</button></form>'
+    )
+    return _page(settings, 200, "Connect " + client_name + "?", message, form=form)
 
 
 async def _body(request):

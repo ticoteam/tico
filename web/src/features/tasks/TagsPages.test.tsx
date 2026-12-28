@@ -8,6 +8,7 @@ import type { Task } from '@/api/schema';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { nearEnd, watchNear } from '@/test/near';
 import { pipelinesQuery, tagQuery, tagsQuery, type Pipeline, type TaskItem } from './queries';
 import { TagPage, TagsPage } from './TagsPages';
 
@@ -132,6 +133,30 @@ describe('Tags @s3', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/tags/t7'));
   });
 
+  it('waits for the answer: refused, the dialog keeps what was typed', async () => {
+    let answer: (r: Reply) => void = () => {};
+    serve();
+    const plain = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return plain(url, init);
+      const r = await new Promise<Reply>((done) => (answer = done));
+      return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/problem+json' } });
+    });
+    queryClient.setQueryData(tagsQuery.queryKey, [tag('t1', 'bug')]);
+    show(<TagsPage />, '/tags');
+    fireEvent.click(await screen.findByRole('button', { name: 'New tag' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New tag' });
+    const name = within(dialog).getByLabelText<HTMLInputElement>('Name');
+    const create = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Create' });
+    fireEvent.change(name, { target: { value: 'Launch week' } });
+    fireEvent.click(create);
+    await waitFor(() => expect(create.disabled).toBe(true));
+    answer({ status: 422, body: { code: 'taken', detail: 'That name is taken' } });
+    await waitFor(() => expect(create.disabled).toBe(false));
+    expect(name.isConnected && name.value).toBe('Launch week');
+    expect(await screen.findByText("Couldn't make the tag")).toBeTruthy();
+  });
+
   it('narrows the list to the words in the address, and says when nothing matches @s3', async () => {
     serve();
     queryClient.setQueryData(tagsQuery.queryKey, [tag('t1', 'shipping'), tag('t2', 'checkout')]);
@@ -172,7 +197,8 @@ describe('A tag @s4', () => {
   });
 
   it('edits its name and notes from "⋯" Edit @s4', async () => {
-    serve((url, method) => (method === 'POST' && url === '/api/v2/tags/t1' ? { status: 200, body: { tag: tag('t1', 'bug', { label: 'Bugs', version: 2 }) } } : undefined));
+    const saved = tag('t1', 'bug', { label: 'Bugs', version: 2 });
+    serve((url) => (url === '/api/v2/tags/t1' ? { status: 200, body: { tag: saved, editable: true, next_offset: null, tasks: [] } } : undefined));
     seedTag(tag('t1', 'bug'), [task('a', 7, 'Fix the cart')]);
     show(<TagPage tag="t1" />, '/tags/t1');
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
@@ -196,6 +222,24 @@ describe('A tag @s4', () => {
     expect(await screen.findByTitle('The one after five hundred')).toBeTruthy();
     expect(screen.getByTitle('Fix the cart')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'More tasks' })).toBeNull();
+  });
+
+  it('past 12 tasks shows every one, and reads the next page as its end nears, with no click @3535', async () => {
+    watchNear();
+    serve((url) =>
+      url === '/api/v2/tags/t1?offset=500'
+        ? { status: 200, body: { tag: tag('t1', 'bug'), editable: true, next_offset: null, tasks: [task('z', 900, 'The one after five hundred')] } }
+        : undefined,
+    );
+    seedTag(tag('t1', 'bug'), Array.from({ length: 20 }, (_, i) => task(`a${i}`, i + 1, `Bug ${i + 1}`)), { next_offset: 500 });
+    show(<TagPage tag="t1" />, '/tags/t1');
+    await screen.findByTitle('Bug 20');
+    expect(screen.getAllByTitle(/^Bug \d+$/)).toHaveLength(20);
+    expect(screen.queryByRole('button', { name: /^\d+\+? more$|^More tasks$/ })).toBeNull();
+    expect(sent.some((s) => s.url.includes('offset='))).toBe(false);
+    await nearEnd();
+    expect(await screen.findByTitle('The one after five hundred')).toBeTruthy();
+    expect(screen.getAllByTitle(/^Bug \d+$/)).toHaveLength(20);
   });
 
   it('files a new task with the tag on it from the head + @s4', async () => {

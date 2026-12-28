@@ -26,6 +26,10 @@ export type SegmentedProps<V extends string = string> = {
   className?: string;
 };
 
+/** What the kit's buttons are told an option is called: Base UI puts an id of its own in place of an empty value, so
+    "Default" (`''`) would never show as on and pressing it would hand back that id. */
+const own = (value: string) => `=${value}`;
+
 /** The room inside an element, without its padding. */
 function room(el: HTMLElement) {
   const style = getComputedStyle(el);
@@ -71,23 +75,23 @@ export function Segmented<V extends string>({ label, options, value, onValueChan
       ref={group}
       className={[icons ? 'seg' : 'seg is-words', className].filter(Boolean).join(' ')}
       aria-label={label}
-      value={[value]}
+      value={[own(value)]}
       disabled={disabled}
       onValueChange={(next) => {
-        const picked = next[0];
-        if (picked !== undefined) onValueChange(picked as V);
+        const picked = options.find((o) => own(o.value) === next[0]);
+        if (picked) onValueChange(picked.value);
       }}
     >
       {options.map((o) => (
         <Toggle
           key={o.value}
-          value={o.value}
+          value={own(o.value)}
           disabled={o.disabled}
           className={(state) => (state.pressed ? 'is-on' : '')}
           aria-label={icons ? o.label : undefined}
           title={icons ? o.label : undefined}
         >
-          {icons && o.icon ? <Icon name={o.icon} /> : o.label}
+          {icons && o.icon ? <Icon name={o.icon} /> : <span data-t={o.label}>{o.label}</span>}
         </Toggle>
       ))}
     </ToggleGroup>

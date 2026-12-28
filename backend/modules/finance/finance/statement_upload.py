@@ -8,7 +8,7 @@ put in, while nothing it added is reconciled.
 Storage: a preview stores only a token row (fin_statement_previews: the token's hash, the file's hash, the digest of
 the New rows' ids, 30 minutes to live); the file itself is not kept. A post keeps the file (base64) in its action's
 payload, as raw totals keep their sheet, so the action is its own record of what posted; the file is capped at
-SF.MAX_BYTES (1 MB, ~1.4 MB of base64) for that reason and for the request size limit. Tico never writes an upload's
+SF.MAX_BYTES (25 MB before base64 encoding) for that reason and for the request size limit. Tico never writes an upload's
 rows to QuickBooks or Xero: a mirrored book refuses both kinds (no fin_outbox row is ever made here).
 
 Signs: `signs` ("auto" | "as_shown" | "flipped", default auto) says how the file's amounts read; statement_files says how
@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from ....plain_time import counted
 from . import banking, posting_rules as PR, vendors
 from .context import Ctx
 from .core import feeds as F
@@ -297,7 +298,7 @@ def statement_post(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     skip: set[str] = set(V.texts(p, "skip", SF.MAX_ROWS)) if p.get("skip") else set()
     unknown = skip - {j.row.external_id for j in judged}
     if unknown:
-        raise invalid(f"{len(unknown)} skipped row(s) are not in this file")
+        raise invalid(f"{counted(len(unknown), 'skipped row is', 'skipped rows are')} not in this file")
     posting = [j for j in judged if j.status == NEW and j.row.external_id not in skip]
     if not posting:
         raise invalid("no new rows to post: every row is already in Tico or skipped")

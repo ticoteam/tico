@@ -3,7 +3,8 @@ import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CalendarOccurrence } from '@/api/schema';
 import { copyText } from '@/lib/clipboard';
-import { useActorIdentity, useIdentities } from '@/data';
+import { isComposing } from '@/lib/keyboard';
+import { useFace, useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -33,6 +34,7 @@ import {
   type MeetingItem,
   type MeetingMore,
 } from './queries';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* ---------------------------------------------------------------- an event */
 
@@ -225,12 +227,11 @@ function Fact({ k, v }: { k: string; v: string }) {
 }
 
 function Guest({ actor }: { actor: string }) {
-  const a = useActorIdentity(actor);
-  const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
+  const face = useFace(actor);
   return (
     <span className="rail-row call-rail">
-      <Avatar kind={a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={name} hue={a?.hue} decorative />
-      <span>{name}</span>
+      <Avatar {...face} decorative />
+      <span>{face.name}</span>
     </span>
   );
 }
@@ -662,6 +663,7 @@ function Item({ meeting, it, task, canPush, canEdit }: { meeting: string; it: Me
   const made = task && it.status === 'pushed' ? taskOf(it) : null;
   const tmp = it.id.startsWith('tmp:');
   const [editing, setEditing] = useState(false);
+  const { hold, release } = useKeyboardHold();
   const done = (text: string | null) => {
     setEditing(false);
     const t = text?.trim();
@@ -676,8 +678,13 @@ function Item({ meeting, it, task, canPush, canEdit }: { meeting: string; it: Me
           aria-label="Change it"
           defaultValue={it.text}
           autoFocus
-          onBlur={(e) => done(e.currentTarget.value)}
+          onFocus={release}
+          onBlur={(e) => {
+            const v = e.currentTarget.value;
+            if (!hold(() => done(v))) done(v);
+          }}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Enter') done(e.currentTarget.value);
             if (e.key === 'Escape') {
               e.stopPropagation();

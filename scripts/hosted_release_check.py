@@ -56,16 +56,24 @@ def runs_on(env):
     )
 
 
+def ci_pool(env):
+    """A VM of Tico's CI pool (ci-runner/): also launched for one job. Its boot script names the runner and sets the hook."""
+    return (
+        re.fullmatch(r"tico-public-[248]cpu-x64-[a-z2-7]{12}", env.get("RUNNER_NAME", "")) is not None
+        and env.get("ACTIONS_RUNNER_HOOK_JOB_STARTED") == "/opt/no-forks.sh"
+    )
+
+
 def hosted(env):
     kind = env.get("TICO_HOSTED_ENVIRONMENT")
     require(
         env.get("GITHUB_ACTIONS") == "true"
-        and (kind == "github-hosted" or (kind == "runs-on" and runs_on(env)))
+        and (kind == "github-hosted" or (kind == "runs-on" and runs_on(env)) or (kind == "ci-pool" and ci_pool(env)))
         and env.get("RUNNER_OS") == "Linux"
         and env.get("RUNNER_ARCH") == "X64"
         and platform.system() == "Linux"
         and platform.machine() == "x86_64",
-        "requires an ephemeral GitHub-hosted or RunsOn Linux x64 VM; never run on a user or bot host",
+        "requires an ephemeral GitHub-hosted, RunsOn or CI pool Linux x64 VM; never run on a user or bot host",
     )
 
 

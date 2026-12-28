@@ -100,6 +100,9 @@ impl Logins {
         self.done.retain(|_, at| at.elapsed() < REMEMBER);
         // Each answer's tokens are stored as it comes, so a host waiting on one does not wait on the next poll.
         take_tokens(&answer);
+        if answer["inbox_rewrites"] == true {
+            crate::inbox_rewrites::trigger(runner);
+        }
         // The rest of the plans held here, for their tokens only: each answer names the same jobs, done once below.
         let mut failed = None;
         for body in bodies {
@@ -147,7 +150,15 @@ impl Logins {
             let mut result = if job["provider"] == "codex" {
                 codex_usage(&dir, job).await
             } else {
-                read_usage(&text_of(&job["token"])).await
+                let token = text_of(&job["token"]);
+                let mut read = read_usage(&token).await;
+                // `models`: the plan's own Claude Code models too, as its `initialize` lists them (plan_models).
+                if job["models"] == true && read["state"] == "succeeded" {
+                    if let Some(models) = plan_models(&sid, &token).await {
+                        read["claude_models"] = json!(models);
+                    }
+                }
+                read
             };
             // Only a server whose job asks reads it (backend/claude_login.py `UsageResult` refuses it otherwise).
             if job["scoped_model"] != true {
@@ -537,9 +548,14 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
         Err(())
     };
     let _ = std::fs::remove_dir_all(home);
-    let Ok((reply, models)) = result else {
+    let Ok((reply, mut models)) = result else {
         return json!({"state": "failed"});
     };
+    if job["display_names"] != true {
+        if let Some(models) = models.as_mut() {
+            crate::hosts::codex_models::without_names(models);
+        }
+    }
     let mut out = crate::subscription_refresh::codex_plan_windows(&reply);
     // The plan's own models, as its Codex lists them (hosts::codex_models): the server's model pickers offer these.
     // An empty list is sent too (the plan runs none); one past the report's cap is not, since a cut list hides models.
@@ -548,6 +564,56 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
         out["codex_models"] = json!(models);
     }
     out
+}
+
+/// The models a Claude plan's Claude Code offers it (hosts::claude::listed): `initialize` on this computer's `claude`,
+/// signed in with the plan's access token alone in a home of its own, so a computer whose own login is missing (a cloud
+/// computer that runs only on company plans) still learns of a new model. No turn runs, and no refresh token is
+/// written where Claude Code could spend it; it runs as the runner itself, as a refresh does, so no bot's process can
+/// read the token from its environment. Asked at most once an hour per plan and per Claude Code file (a new
+/// version is asked at once); None when it lists nothing, since an empty list would take every model off the pickers.
+async fn plan_models(sid: &str, token: &str) -> Option<Vec<Value>> {
+    let exe = crate::env::which("claude", &std::env::var("PATH").unwrap_or_default())?;
+    if token.is_empty() {
+        return None;
+    }
+    let version = crate::hosts::claude::stamp(&["claude".to_string()]).unwrap_or_default();
+    let home = std::env::temp_dir().join(format!(
+        "{}{}",
+        crate::temp_names::PLAN_MODELS,
+        uuid::Uuid::new_v4().simple()
+    ));
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&home).ok()?;
+    }
+    let mut env: crate::env::Env = std::env::vars().collect();
+    for name in crate::harness_tools::api_key_env("claude") {
+        env.remove(&name);
+    }
+    for name in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ] {
+        env.remove(name);
+    }
+    let dir = home.display().to_string();
+    env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), token.to_string());
+    env.insert("CLAUDE_CONFIG_DIR".into(), dir.clone());
+    env.insert("HOME".into(), dir);
+    let rows = crate::hosts::claude::listed::listed(
+        &exe,
+        &format!("plan:{sid}"),
+        &version,
+        Some(&env),
+        true,
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&home);
+    (!rows.is_empty()).then_some(rows)
 }
 
 async fn codex_rpc(
@@ -572,7 +638,7 @@ async fn codex_session(
 ) -> Result<(Value, Option<Vec<Value>>), ()> {
     use crate::subscription_refresh::rpc;
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
 
     let exe = crate::env::which("codex", &std::env::var("PATH").unwrap_or_default()).ok_or(())?;
     let spawned_ms = (crate::util::epoch_s() * 1000.0) as i64;
@@ -617,7 +683,7 @@ async fn codex_session(
         .spawn()
         .map_err(|_| ())?;
     let mut stdin = child.stdin.take().ok_or(())?;
-    let mut lines = BufReader::new(child.stdout.take().ok_or(())?).lines();
+    let mut lines = crate::lines::lines(child.stdout.take().ok_or(())?);
     let result = async {
         rpc(&mut stdin, &mut lines, 1, "initialize", json!({
             "clientInfo": {"name": crate::hosts::codex_models::CLIENT_NAME, "version": "0.1"}, "capabilities": {"experimentalApi": true}
@@ -1170,7 +1236,7 @@ mod tests {
     }
 
     fn model(slug: &str, hidden: bool) -> Value {
-        json!({"id": slug, "model": slug, "hidden": hidden, "defaultReasoningEffort": "low",
+        json!({"id": slug, "model": slug, "displayName": slug.to_uppercase(), "hidden": hidden, "defaultReasoningEffort": "low",
                "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""},
                                              {"reasoningEffort": "high", "description": ""}]})
     }
@@ -1178,6 +1244,63 @@ mod tests {
     /// T3 Code lists a ChatGPT login's models through every page of model/list, without hidden ones, and lists again
     /// once the app-server's online refresh has rewritten models_cache.json. The plan's usage read does the same when
     /// its job asks (`models`), with Tico's originator set at spawn.
+    /// A company Claude plan's models come from Claude Code's `initialize` signed in with the plan's token alone: the
+    /// computer's own key is not passed, nothing is asked again within the hour, and a list of none is not sent.
+    #[tokio::test]
+    async fn a_claude_plans_models_are_asked_of_claude_code_with_the_plans_token() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+echo "$CLAUDE_CODE_OAUTH_TOKEN ${{ANTHROPIC_API_KEY:-nokey}} $HOME" >> '{dir}/asked'
+read -r line
+case "$line" in *'"initialize"'*) ;; *) exit 3;; esac
+if [ "$CLAUDE_CODE_OAUTH_TOKEN" = empty ]; then models='[]'; else
+models='[{{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)","supportedEffortLevels":["high","max"]}},{{"value":"sonnet","resolvedModel":"claude-sonnet-5-6","displayName":"Sonnet 5.6","supportedEffortLevels":["high"]}}]'
+fi
+echo "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"tico-models\",\"response\":{{\"models\":$models}}}}}}"
+exit 0
+"#,
+            dir = dir.display()
+        );
+        let exe = bin.join("claude");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        std::env::set_var("ANTHROPIC_API_KEY", "computer-key");
+        let sid = uuid::Uuid::new_v4().simple().to_string();
+        let first = plan_models(&sid, "plan-token").await;
+        let again = plan_models(&sid, "plan-token").await;
+        let none = plan_models(&format!("{sid}-2"), "empty").await;
+        std::env::remove_var("ANTHROPIC_API_KEY");
+        std::env::set_var("PATH", before);
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        let want = json!([
+            {"slug": "claude-opus-5-6", "efforts": ["high", "max"], "default_effort": null, "display_name": null},
+            {"slug": "claude-sonnet-5-6", "efforts": ["high"], "default_effort": null, "display_name": "Sonnet 5.6"}
+        ]);
+        assert_eq!(first.map(Value::from), Some(want.clone()));
+        assert_eq!(
+            again.map(Value::from),
+            Some(want),
+            "the hour's list, not a second ask"
+        );
+        assert_eq!(none, None, "a list of none is not sent");
+        let lines: Vec<&str> = asked.lines().collect();
+        assert_eq!(lines.len(), 2, "{asked}");
+        let first_ask: Vec<&str> = lines[0].split(' ').collect();
+        assert_eq!(first_ask[..2], ["plan-token", "nokey"], "{asked}");
+        assert!(
+            first_ask[2].contains("tico-plan-models-"),
+            "a home of its own: {asked}"
+        );
+    }
+
     #[tokio::test]
     async fn a_plan_usage_read_lists_the_plans_codex_models_after_the_catalog_refresh() {
         use std::os::unix::fs::PermissionsExt;
@@ -1238,6 +1361,11 @@ done
             &json!({"provider": "codex", "token": "t", "account_id": "a"}),
         )
         .await;
+        let named = codex_usage(
+            &dir,
+            &json!({"provider": "codex", "token": "t", "account_id": "a", "models": true, "display_names": true}),
+        )
+        .await;
         std::env::set_var("PATH", before);
         let originator = std::fs::read_to_string(dir.join("originator")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1252,6 +1380,7 @@ done
         assert_eq!(originator.trim(), crate::hosts::codex_models::CLIENT_NAME);
         assert_eq!(plain["state"], "succeeded");
         assert!(plain.get("codex_models").is_none(), "{plain}");
+        assert_eq!(named["codex_models"][0]["display_name"], "GPT-6.2-SOL");
     }
 
     /// A plan usage read whose `model/list` is answered by `answer` (shell, with `$id` and `$round`, 1 before the

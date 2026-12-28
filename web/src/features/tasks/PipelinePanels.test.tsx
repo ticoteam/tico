@@ -258,7 +258,7 @@ afterEach(() => {
 });
 
 describe('Inline Edit stage SidePanel', () => {
-  it('opens inline over TasksPage: Share goal, Skip if, When stuck, Move on when… and Try on recent tasks', async () => {
+  it('opens inline over TasksPage: Share goal, Skip if, When stuck, Move on when and Try on recent tasks', async () => {
     serve((url, method) => {
       if (url === '/api/v2/pipelines/eng/stages/review/preview' && method === 'POST') {
         return {
@@ -386,7 +386,7 @@ describe('Inline Edit stage SidePanel', () => {
     const always = within(panel).getByText('Always skip').closest('.sp-ln')!;
     expect(always.getAttribute('title')).toBe('Tasks only come here by hand and go back where they came from.');
     expect(within(panel).queryByText('Tasks only come here by hand and go back where they came from.')).toBeNull();
-    expect(within(panel).getByRole('heading', { name: 'Goes back when…' })).toBeTruthy();
+    expect(within(panel).getByRole('heading', { name: 'Goes back when' })).toBeTruthy();
   });
 
   it('Always skip saves the stage as a side stage, and Stage 1 offers no skipping', async () => {
@@ -430,7 +430,7 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(stuck).getByRole('button', { name: 'Edit After 4 h quiet' })).toBeTruthy();
     expect(within(stuck).getByRole('button', { name: 'Remove After 4 h quiet' })).toBeTruthy();
 
-    const exit = within(panel).getByRole('region', { name: 'Move on when…' });
+    const exit = within(panel).getByRole('region', { name: 'Move on when' });
     const merged = within(exit).getByText('PR merged').closest('.sp-ln')!;
     expect(merged.textContent).toBe('and PR merged');
     const conflict = within(exit).getByText('No merge conflict').closest('.sp-ln')!;
@@ -451,7 +451,7 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(stuck).queryByText('None')).toBeNull();
   });
 
-  it('lists conditions under Move on when…, says whom Human approval asks, and keeps what a task gets on arrival apart', async () => {
+  it('lists conditions under Move on when, says whom Human approval asks, and keeps what a task gets on arrival apart', async () => {
     const extra: PipelineSettingsRecord = {
       ...REC,
       stages: REC.stages.map((s) =>
@@ -476,7 +476,7 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).getByText(/One more check did not fit in this text: Docs updated/)).toBeTruthy();
     expect(within(panel).queryByRole('textbox', { name: /Another check/ })).toBeNull();
 
-    // Move on when…'s + holds conditions only; Review's owner is a bot, so Human approval asks whoever the task falls to
+    // Move on when's + holds conditions only; Review's owner is a bot, so Human approval asks whoever the task falls to
     fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
     const approval = await screen.findByRole('menuitem', { name: /^Human approval/ });
     expect(screen.getByRole('menuitem', { name: /^PR merged/ })).toBeTruthy();
@@ -668,7 +668,7 @@ describe('Inline Edit stage SidePanel', () => {
     await showAt('/tasks/eng?panel=stage:release');
     const lastPanel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
     await waitFor(() => expect(lastPanel.querySelector('[data-target="skip:release"]')?.textContent).toBe('Skip if Hotfix already rolled out'));
-    expect(within(lastPanel).getByRole('heading', { name: 'Done when…' })).toBeTruthy();
+    expect(within(lastPanel).getByRole('heading', { name: 'Done when' })).toBeTruthy();
 
     // Editing an unrelated field on the last stage must NOT silently retire its Skip if
     const instr = within(lastPanel).getByRole('textbox', { name: 'Share goal' });
@@ -996,6 +996,60 @@ describe('Inline Edit stage SidePanel', () => {
     expect(savedMon.do).toBe('file');
     expect(savedMon.cond).toEqual({ turn: 'bot', label: 'urgent', snooze_hours_over: 12 });
   });
+
+  it('exposes all backend requirement kinds in Move on when + menu and lets users inspect & edit Page approval', async () => {
+    const clean: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, requirements: [] } : s)),
+    };
+    serve((url, method) => (url === '/api/v2/pipelines/eng' && method === 'GET' ? { status: 200, body: { pipeline: clean } } : undefined));
+    await showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByRole('textbox', { name: 'Move on when' });
+
+    fireEvent.click(panel.querySelector('[data-target="gate:review:add"]')!);
+    for (const label of [
+      /^Human approval/,
+      /^Page approval/,
+      /^Owner says done/,
+      /^PR open/,
+      /^Checks pass/,
+      /^PR merged/,
+      /^In a release/,
+      /^Linked work done/,
+      /^Related input/,
+    ]) {
+      expect(await screen.findByRole('menuitem', { name: label })).toBeTruthy();
+    }
+
+    // Add Page approval — opens inline editor with free-form Document input, Approval, Approver, Check rubric, and options
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Page approval/ }));
+    const docBox = await within(panel).findByRole('textbox', { name: 'Document' });
+    fireEvent.change(docBox, { target: { value: 'Launch plan' } });
+    const rubricBox = await within(panel).findByRole('textbox', { name: 'Page check rubric' });
+    fireEvent.change(rubricBox, { target: { value: 'Must include test results.' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+
+    // View mode shows clear summary and pencil button to edit again
+    expect(await within(panel).findByText(/Approve Launch plan/)).toBeTruthy();
+    expect(within(panel).getByText(/People only · Checked by model/)).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: 'Edit Approve Launch plan' })).toBeTruthy();
+
+    // Save sends the exact `page` requirement payload with the custom document label
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.some((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toBe(true));
+    const saved = sent.find((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')!.body as {
+      stages: Array<{ id: string; requirements?: Array<Record<string, unknown>> }>;
+    };
+    const rev = saved.stages.find((s) => s.id === 'review');
+    expect(rev?.requirements).toEqual([
+      {
+        kind: 'page',
+        who_oks: 'people_only',
+        settings: { document: 'Launch plan', rubric: 'Must include test results.' },
+      },
+    ]);
+  });
 });
 
 describe('Inline Edit pipeline & New pipeline SidePanels', () => {
@@ -1139,5 +1193,76 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
 
     // Ensure validateTasksSearch keeps panel
     expect(validateTasksSearch({ panel: 'new-pipeline' })).toEqual({ panel: 'new-pipeline' });
+  });
+
+  it('S12: + menu check routes to rubric, In a release edits repo/prereleases, and document approver preserves person_ids', async () => {
+    const withReqs: PipelineSettingsRecord = {
+      ...REC,
+      stages: REC.stages.map((s) =>
+        s.id === 'triage'
+          ? {
+              ...s,
+              requirements: [
+                {
+                  id: 'req-rel',
+                  kind: 'item',
+                  source: 'github',
+                  condition: 'in_release',
+                  settings: { release_repo: 'acme/app', prereleases: true },
+                },
+                {
+                  id: 'req-doc',
+                  kind: 'page',
+                  who_oks: 'people_only',
+                  person_ids: ['human:alex'],
+                  settings: { document: 'QA report' },
+                },
+              ],
+            }
+          : s,
+      ),
+    };
+    serve((url, method, body) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return { status: 200, body: { pipeline: withReqs } };
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') return { status: 200, body: { pipeline: { ...withReqs, settings_version: 6, ...(body as object) } } };
+      return undefined;
+    });
+
+    await showAt('/tasks/eng?panel=stage:triage');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
+    const exit = within(panel).getByRole('region', { name: 'Move on when' });
+
+    // 1) + menu includes Decision model check and focuses the existing rubric textarea
+    await plus(panel, 'Move on when', /^Decision model check/);
+    const rubricArea = within(exit).getByRole('textbox', { name: 'Move on when' });
+    await waitFor(() => expect(document.activeElement).toBe(rubricArea));
+
+    // 2) Edit In a release chip: inspect & edit release_repo and prereleases
+    fireEvent.click(within(exit).getByRole('button', { name: 'Edit In a release' }));
+    const repoInput = (await within(exit).findByRole('textbox', { name: 'Release repository' })) as HTMLInputElement;
+    expect(repoInput.value).toBe('acme/app');
+    fireEvent.change(repoInput, { target: { value: 'acme/releases' } });
+    const preCheck = within(exit).getByRole('checkbox', { name: 'Include pre-releases' });
+    fireEvent.click(preCheck);
+    fireEvent.click(within(exit).getByRole('button', { name: 'Done' }));
+
+    // 3) Edit Page approval with person_ids: preserves existing person_ids when adding another approver
+    fireEvent.click(within(exit).getByRole('button', { name: 'Edit Approve QA report' }));
+    expect(await within(exit).findByRole('button', { name: 'Remove approver human:alex' })).toBeTruthy();
+    fireEvent.click(within(exit).getByRole('combobox', { name: 'Add approver' }));
+    const mayaOpt = await screen.findByRole('option', { name: 'Maya Chen' });
+    fireEvent.pointerDown(mayaOpt, { pointerType: 'mouse' });
+    fireEvent.click(mayaOpt);
+    expect(await within(exit).findByRole('button', { name: 'Remove approver Maya Chen' })).toBeTruthy();
+    fireEvent.click(within(exit).getByRole('button', { name: 'Done' }));
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    const savedStages = (sent.find((r) => r.method === 'POST')!.body as { stages: Array<{ id: string; requirements: Array<Record<string, unknown>> }> }).stages;
+    const savedTriage = savedStages.find((s) => s.id === 'triage')!;
+    const savedRel = savedTriage.requirements.find((r) => r.id === 'req-rel')!;
+    expect(savedRel.settings).toEqual({ release_repo: 'acme/releases', prereleases: false });
+    const savedDoc = savedTriage.requirements.find((r) => r.id === 'req-doc')!;
+    expect(savedDoc.person_ids).toEqual(['human:alex', 'human:maya']);
   });
 });

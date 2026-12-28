@@ -41,7 +41,7 @@ from the map and say so.
 
 - Every number, ranking and "only" or "first" has a source a reader can open, beside the claim. Our own numbers say
   how they were counted.
-- Every claim is on the allowed list (`tico brand show --section claims`). Run `check-a-claim-before-it-ships` when
+- Every claim is on the allowed list (the guide's claims in `knowledge/brand.md`). Run `check-a-claim-before-it-ships` when
   the team has it.
 - A visible author or owner, with a line on why they know. A visible "updated" date that changes only when the
   content does.
@@ -71,7 +71,7 @@ from the map and say so.
 
 - The page links to the next thing the reader needs (pricing, sign-up, a deeper guide), and at least two related
   pages link to it with descriptive text.
-- Name, one-line description and prices match the Brand card, the price sheet and the company's profiles elsewhere.
+- Name, one-line description and prices match the brand guide, the price sheet and the company's profiles elsewhere.
 - Title and meta description say what the page answers. They are written for the person scanning results.
 
 ## 8. After it ships

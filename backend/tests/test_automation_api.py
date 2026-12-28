@@ -54,10 +54,10 @@ def test_a_change_to_what_it_does_is_a_version_a_rename_or_pause_is_not(api):
 def test_a_bot_proposes_and_a_person_restores_or_discards(api):
     aid = make(api)["id"]
     bot = as_bot(api, "finance")
-    get(api, f"automations/{aid}", bot, expected=403)  # not its own, so not shown
+    assert get(api, f"automations/{aid}", bot)["can_edit"] is False
     patch(api, aid, {"enabled": False}, bot, expected=403)  # and not changed
     proposed = patch(api, aid, {"trigger": EVENING, "summary": "Evenings instead"}, bot)
-    assert proposed == {"id": aid, "pending": 2, "can_edit": False}
+    assert proposed["id"] == aid and proposed["pending"] == 2 and proposed["can_edit"] is False
     assert get(api, f"automations/{aid}")["trigger"]["cron"] == "0 9 * * *"
     second = patch(api, aid, {"steps": [NOTE_STEP | {"args": {"bot": "ops", "text": "Again"}}]}, bot)["pending"]
     pending = get(api, f"automations/{aid}/versions?status=pending")["versions"]
@@ -82,8 +82,9 @@ def test_a_bot_without_rights_proposes_and_a_bot_with_them_saves(api):
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot IN ('ops','finance')")
         c.execute("UPDATE bot_config SET reports_to='bot:ops' WHERE bot='assistant'")
     peer, boss = as_bot(api, "finance"), as_bot(api, "assistant")
-    get(api, f"automations/{aid}", peer, expected=403)
-    assert patch(api, aid, {"trigger": EVENING}, peer) == {"id": aid, "pending": 2, "can_edit": False}
+    assert get(api, f"automations/{aid}", peer)["can_edit"] is False
+    proposed = patch(api, aid, {"trigger": EVENING}, peer)
+    assert proposed["id"] == aid and proposed["pending"] == 2 and proposed["can_edit"] is False
     patch(api, aid, {"name": "Mine now"}, peer, expected=403)
     assert patch(api, aid, {"trigger": EVENING}, as_bot(api, "ops"))["version"] == 3  # its own: saved, not proposed
     assert patch(api, aid, {"trigger": EVENING}, boss)["pending"] == 4  # assistant is under ops, not above
@@ -235,41 +236,6 @@ def test_the_answers_match_the_published_contract(api):
     check("deleteAutomationPost", post(api, f"automations/{aid}/delete", {}))
 
 
-def test_the_librarian_gets_the_market_briefing_which_stands_down_for_the_teams_own(api):
-    """Market briefing (daily 07:00 team time, posting to Market and Updates): the top pauses it, nobody deletes it,
-    and the team's own Librarian automation for the same work runs instead of it, never beside it."""
-    from backend import automations
-    from backend.tests.helpers.market import _librarian
-
-    _librarian(api)
-    automations.tick(api.app.state.store)
-    automations.tick(api.app.state.store)  # made once
-    brief = get(api, "automations/auto_builtin_market_briefing")
-    assert (brief["builtin"], brief["enabled"], brief["owner_id"], brief["trigger"]) == (
-        True,
-        True,
-        "bot:librarian",
-        {"type": "schedule", "cron": "0 7 * * *", "tz": "America/Los_Angeles"},
-    )
-    assert [s["type"] for s in brief["steps"]] == ["bot_turn", "action"]
-    assert brief["steps"][1]["args"] == {"to": ["market", "updates"]}
-    assert api.delete("/api/v2/automations/auto_builtin_market_briefing", headers=headers()).status_code == 409
-    patch(api, "auto_builtin_market_briefing", {"enabled": False}, "ben-test", expected=403)
-    assert patch(api, "auto_builtin_market_briefing", {"enabled": False})["warning"]
-
-    # The briefing stands down while the Librarian's own automation posts to Market.
-    patch(api, "auto_builtin_market_briefing", {"enabled": True})
-    make(
-        api,
-        owner="bot:librarian",
-        steps=[{"id": "post", "type": "action", "do": "post_update", "args": {"to": ["market"], "text": "Acme week"}}],
-    )
-    with api.app.state.store.transaction() as c:
-        assert (
-            automations.fire(c, "schedule", {"schedule": {}}, "schedule:x", only="auto_builtin_market_briefing") == []
-        )
-
-
 def test_a_bot_may_not_make_an_automation_it_may_not_change(api):
     """A bot's own call to make an automation it may not change is refused (only Agent Ops, acting for it, saves a draft:
     test_agent_ops_automations). One it may make (its own) is saved as asked."""
@@ -368,3 +334,53 @@ def test_an_edit_keeps_how_an_automation_was_made_and_no_request_can_set_it(api)
     assert "created_via" not in get(api, f"automations/{aid}/versions")["versions"][0]["flow"]
     back = post(api, f"automations/{aid}/versions/1/restore", {})
     assert back["created_via"] == "token" and back["created_by_id"] == "human:ana"
+
+
+def test_the_doorbell_drains_as_no_one_not_as_the_request_that_rang_it():
+    """With no worker the doorbell drains on the request's own way out; the drain must not act as that request's
+    caller, token, delegation, run or wake cause, nor count against its flight cost and route."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from backend import automations, flight, wake_rules
+    from backend import hubdb as H
+    from backend.auth import CURRENT_CONFIRMED_IDENTITY
+
+    request_vars = {
+        H.VIA: "token",
+        H.BY_TOKEN: True,
+        H.DELEGATION: {"for": "human:ana"},
+        H.DELEGATION_ORIGIN: {"by": "bot:ops"},
+        H.RUN: "run-1",
+        CURRENT_CONFIRMED_IDENTITY: Identity("human:ana", "owner", "ana@acme.example"),
+        wake_rules.CAUSE: "comment",
+        flight._COST: [0.0, 0.0, 0, {}, {}, 0.0],
+        flight._ROUTE: ("POST", {}),
+    }
+    seen = {}
+
+    def drain():
+        seen.update({var: var.get() for var in request_vars})
+
+    bell = threading.Event()
+    bell.set()
+    hub = SimpleNamespace(worker=None, drain=drain)
+    sent = []
+
+    async def route(scope, receive, send):
+        for var, value in request_vars.items():
+            var.set(value)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def send(message):
+        sent.append(message["type"])
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    doorbell = automations.Doorbell(route, store=SimpleNamespace(automation_bell=bell), hub=hub)
+    asyncio.run(doorbell({"type": "http", "method": "POST", "path": "/api/v2/tasks"}, receive, send))
+    assert sent == ["http.response.start", "http.response.body"] and not bell.is_set()
+    assert seen == {var: var.get() for var in request_vars}  # every one at its default

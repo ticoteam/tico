@@ -23,23 +23,38 @@ WRITERS_SQL = (
 )
 
 
+COMPANY_TARGET = "company:company"
+PLAN_KINDS = ("company", "bot", "human")
+
+
 def role_name(role: str, target: str = "") -> str:
-    """A link's role as stored: writer, related, an entity's memory, or a task document's name (which may be Memory)."""
+    """A link's role as stored: writer, related, an entity's memory, a node's plan, or a task document's name."""
     said = role.strip()
-    if said.lower() in ("writer", "related") or (said.lower() == "memory" and target.startswith("entity:")):
-        return said.lower()
+    low = said.lower()
+    if low in ("writer", "related") or (low == "memory" and target.startswith("entity:")):
+        return low
+    if low == "plan" and (not target or target == COMPANY_TARGET or target.startswith(("bot:", "human:"))):
+        return low
     return task_documents.canonical(said)
 
 
 def _target(target: str, role: str) -> tuple[str, str]:
     kind, sep, ident = target.partition(":")
-    if not sep or not ident or kind not in ("task", "bot", "human", "goal", "page", "entity"):
+    if not sep or not ident or kind not in ("task", "bot", "human", "goal", "page", "entity", "company"):
         raise Problem(
-            "validation", "A link target is task:, bot:, human:, goal:, page: or entity: followed by its id", 422
+            "validation",
+            "A link target is task:, bot:, human:, goal:, page:, entity: or company:company",
+            422,
         )
-    if kind == "entity":
+    if kind == "company":
+        if ident != "company" or role not in ("related", "plan"):
+            raise Problem("validation", "Company links use company:company as related or plan", 422)
+    elif kind == "entity":
         if role not in ("related", "memory"):
             raise Problem("validation", "An entity's page is related or its memory", 422)
+    elif role == "plan" and kind != "task":
+        if kind not in PLAN_KINDS:
+            raise Problem("validation", "A plan links to company:company, a bot, or a person", 422)
     elif role not in ("writer", "related") and kind != "task":
         raise Problem("validation", "Document roles require a task target", 422)
     if role == "writer" and kind not in ("bot", "human"):
@@ -59,6 +74,9 @@ def link(c: Any, page_id: str, target: str, role: str, by: str) -> bool:
     ):
         # One memory page per entity (page_links_memory): find it with the list's linked and role filters.
         raise Problem("conflict", "This entity already has a memory page", 409)
+    if role == "plan" and not target.startswith("task:"):
+        # One plan per node (page_links_plan): linking a new plan replaces the previous link in one transaction.
+        c.execute("DELETE FROM page_links WHERE target=? AND role='plan' AND page_id<>?", (target, page_id))
     return (
         c.execute(
             "INSERT OR IGNORE INTO page_links(id,page_id,target,role,created_by,created_at) VALUES(?,?,?,?,?,?)",
@@ -111,7 +129,7 @@ def prime(c: Any, rows: Iterable[Any]) -> None:
             f"WHERE file_id IN ({marks}) GROUP BY file_id,actor ORDER BY last_at DESC,actor",
             part,
         ):
-            writers[row["file_id"]].append(row)
+            writers[row["file_id"]].append(read_cache.projected(row, ("actor", "versions", "last_at")))
     read_cache.prime_rows(c, LINKS_SQL, {(fid,): value for fid, value in links.items()})
     read_cache.prime_rows(c, WRITERS_SQL, {(fid,): value for fid, value in writers.items()})
     targets = {str(r["target"]) for found in links.values() for r in found}
@@ -123,11 +141,13 @@ def prime(c: Any, rows: Iterable[Any]) -> None:
     _prime_approvals(c, (r for found in links.values() for r in found))
     actors = targets | {str(v["actor"]) for found in writers.values() for v in found}
     known: dict[str, str] = cast(Callable[..., dict[str, str]], names.lookup)(c, actors)
-    read_cache.prime(c, "SELECT page_link_name FROM names WHERE actor=?", {(a,): known.get(a) for a in actors})
+    cached_names = read_cache.value(c, ("page_link_names",), dict, shared=True)
+    for actor in actors:
+        cached_names.setdefault(actor, known.get(actor))
 
 
 def _prime_targets(c: Any, targets: set[str]) -> None:
-    cast(Callable[..., Any], H.prime_tasks)(c, {t[5:] for t in targets if t.startswith("task:")})
+    cast(Callable[..., Any], H.prime_tasks)(c, {t[5:] for t in targets if t.startswith("task:")}, with_tags=False)
     values = read_cache.cache(c)
     for kind, table in (("goal", "goals"), ("page", "bot_files")):
         ids = sorted(t.split(":", 1)[1] for t in targets if t.startswith(kind + ":"))
@@ -146,14 +166,10 @@ def _prime_targets(c: Any, targets: set[str]) -> None:
 
 def _names(c: Any, actors: set[str]) -> dict[str, str]:
     values = read_cache.cache(c)
-    if values is not None and all(
-        ("one", "SELECT page_link_name FROM names WHERE actor=?", (a,)) in values for a in actors
-    ):
-        return {
-            a: n
-            for a in actors
-            if (n := values[("one", "SELECT page_link_name FROM names WHERE actor=?", (a,))]) is not None
-        }
+    if values is not None and ("page_link_names",) in values:
+        cached = values[("page_link_names",)]
+        if all(a in cached for a in actors):
+            return {a: n for a in actors if (n := cached[a]) is not None}
     return cast(Callable[..., dict[str, str]], names.lookup)(c, actors)
 
 
@@ -225,8 +241,10 @@ def _target_name(c: Any, auth: Any, who: Any, target: str, known: dict[str, str]
                 if not bound:
                     return None
                 who = auth.identity_for_actor(c, bound.sponsor)
+        if kind == "company" and ident == "company":
+            return "Company"
         if kind == "task":
-            task = auth.task(c, who, ident)
+            task = auth.task(c, who, ident, tags=False)
             return (f"D-{task['number']} " if task.get("number") else "") + str(task["title"])
         if kind == "bot" and auth.bot_access(c, who, ident)["see"]:
             return known.get(target, ident)
@@ -373,8 +391,11 @@ def filters(
             clauses.append("target=?")
             args.append(linked)
         if role:
+            resolved_role = role_name(role, linked)
             clauses.append("role=?")
-            args.append(role_name(role, linked))
+            args.append(resolved_role)
+            if resolved_role == "plan" and not linked:
+                clauses.append("target NOT LIKE 'task:%'")
             if check_role_target:
                 clauses.append("page_link_target_readable(target)")
         where.append("f.id IN (SELECT page_id FROM page_links WHERE " + " AND ".join(clauses) + ")")

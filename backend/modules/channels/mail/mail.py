@@ -19,9 +19,10 @@ import re
 from types import SimpleNamespace
 
 from fastapi import Request
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from backend import gmail_live, google_tokens, google_workspace, routines
+from backend import gmail_live, google_tokens, google_workspace, read_cache, routines, row_clock
 from backend import api_routing
 from backend.deps import Injected
 from . import inbox_mail, mail_compose, mailbox_access
@@ -155,6 +156,14 @@ def require_mailbox_read(c, who, mailbox):
     return addr, was_personal
 
 
+def live_read(store, who, mailbox):
+    """Before a live read: (the mailbox, whether it was personal, the company's domains, its Gmail access). The
+    connection is given back before Gmail is asked: the access takes its place in the gmail_live readers."""
+    with store.read() as c:
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
+        return addr, was_personal, mailbox_access.company_domains(c), gmail_live.Held(c, addr)
+
+
 def _is_personal_read(c, who, addr, *, box=None):
     """Capture personal-mailbox classification at authorization time (BEFORE fetching Gmail bytes — Blocker 4)."""
     if not getattr(who, "attempt_id", ""):
@@ -189,9 +198,9 @@ def _taint_if_personal(store, who, addr, *, personal=None):
 
 
 def taint_personal(store, who, addr):
-    """Guard S1 for a read outside these routes (the Inbox's Mail lane, which reads only a personal mailbox): taints an
-    Assistant turn that read its words. The mailbox was personal when it was read, so its kind is not read again: a
-    switch to shared since then must not skip the taint."""
+    """Guard S1 for a read outside these routes (the Inbox's Mail lane, for any personal mailbox — own or delegated):
+    taints an Assistant turn that read its words. The mailbox was personal when it was read, so its kind is not read
+    again: a switch to shared since then must not skip the taint."""
     _taint_if_personal(store, who, addr, personal=True)
 
 
@@ -208,7 +217,10 @@ def epoch_bound(value, name):
     at = H.parse_ts(text)
     if not at:
         raise Problem("date", f"{name} must be an ISO date/time, a unix epoch, or a duration such as 7d", 422)
-    return int(at.timestamp())
+    try:
+        return int(at.timestamp())
+    except (ValueError, OverflowError, OSError):
+        raise Problem("date", f"{name} is out of range", 422) from None
 
 
 def truthy(value):
@@ -285,19 +297,37 @@ def live_message_public(mailbox, item, domains, body=False):
 CONNECTIONS = {"workspace": "workspace", "personal": "personal"}  # google_workspace.authority: anything else is none
 
 
-def mailbox_view(c, address, people, who, auth, box=None):
-    row = c.execute("SELECT person_id,checked_at,check_error FROM mailboxes WHERE address=?", (address,)).fetchone()
-    person = routines.person_for_mailbox(address, mailbox_access.person_mailboxes(c, people), people)
+def _mailbox_facts(c, addresses, people, who, auth):
+    """What mailbox_view reads of these addresses, each table once however many there are. `agents` holds the inbox bots
+    this caller may read, archived ones left out, each with its instructions row or None."""
+    person_boxes = mailbox_access.person_mailboxes(c, people)
+    persons = {address: routines.person_for_mailbox(address, person_boxes, people) for address in addresses}
+    rows, agents = {}, {}
+    for part in H.chunks(addresses):
+        marks = ",".join("?" * len(part))
+        sql = f"SELECT address,person_id,checked_at,check_error FROM mailboxes WHERE address IN ({marks})"
+        rows.update((row["address"], row) for row in c.execute(sql, part))
+    bots = {p["inbox_bot"] for p in persons.values() if p and p.get("inbox_bot")} if who.role != "bot" else ()
+    if bots:
+        states = {row["id"]: row["state"] for row in read_cache.rows(c, row_clock.BOTS)}
+        live = sorted(bot for bot in bots if states.get(H.actor_id(bot), "archived") != "archived")
+        agents = {bot: None for bot, level in auth.bot_accesses(c, who, live).items() if level["read"]}
+    for part in H.chunks(list(agents)):
+        marks = ",".join("?" * len(part))
+        sql = f"SELECT bot,updated_at,length(content) AS size FROM mail_agent_instructions WHERE bot IN ({marks})"
+        agents.update((row["bot"], row) for row in c.execute(sql, part))
+    key, live_grants = google_workspace.active(c), google_workspace._live_mailboxes(c)
+    return SimpleNamespace(persons=persons, rows=rows, agents=agents, key=key, live_grants=live_grants)
+
+
+def mailbox_view(c, address, people, who, auth, box=None, preloaded=None):
+    """One mailbox as the caller sees it. `preloaded`: _mailbox_facts of a list this address is in."""
+    facts = preloaded or _mailbox_facts(c, [address], people, who, auth)
+    row, person = facts.rows.get(address), facts.persons[address]
     bot = (person or {}).get("inbox_bot") or ""
-    bot_row = H.bot(c, bot) if bot and who.role != "bot" else None
-    bot = bot if bot_row and bot_row["state"] != "archived" and auth.bot_access(c, who, bot)["read"] else ""
-    instructions = (
-        c.execute(
-            "SELECT updated_at,length(content) AS size FROM mail_agent_instructions WHERE bot=?", (bot,)
-        ).fetchone()
-        if bot
-        else None
-    )
+    bot = bot if bot in facts.agents else ""
+    instructions = facts.agents.get(bot)
+    authority = google_workspace._decide(str(address or "").strip().lower(), facts.key, facts.live_grants)
     return {
         "address": address,
         "person_id": (person or {}).get("id") or (row["person_id"] if row else None),
@@ -314,7 +344,7 @@ def mailbox_view(c, address, people, who, auth, box=None):
         # What the caller may do here, and which credential the server reads it with (none: nothing can).
         "level": (box or {}).get("level") or mailbox_access.level(c, who, address),
         "may": (box or {}).get("may") or mailbox_access.may(c, who, address),
-        "connection": CONNECTIONS.get(google_workspace.authority(c, address), "none"),
+        "connection": CONNECTIONS.get(authority, "none"),
     }
 
 
@@ -547,9 +577,9 @@ def _refused(c, who, addr, need):
     words = {"draft": "write drafts in", "organize": "organize", "send": "send from"}[need]
     if mailbox_access.level(c, who, addr) == "read_write":
         raise Problem(
-            "forbidden", f"Tico may not {words} {addr}: it is off in Tools > Settings > Email > What Tico may do", 403
+            "forbidden", f"Tico may not {words} {addr}: it is off in Library > Apps > More > Email settings", 403
         )
-    raise Problem("forbidden", f"You may not {words} {addr} (Tools > {addr} > Who can use it)", 403)
+    raise Problem("forbidden", f"You may not {words} {addr} (Library > Apps > {addr} > Who may use it)", 403)
 
 
 def answered(c, addr, body):
@@ -625,22 +655,21 @@ def written(c, addr, body):
 def message_attachments(c, addr, mid):
     from .mail_lib import gmail as gm
 
-    return gm.attachment_refs((gmail_live.payload(c, addr, mid) or {}).get("payload") or {})
+    return gm.attachment_refs((gmail_live.payload(c, addr, mid, max_bytes=None) or {}).get("payload") or {})
 
 
 def attachment_bytes(c, addr, mid, ref, cap=None):
-    """One attachment of message `mid` by its ref (a1): (its listing, its bytes), at most `cap` bytes
-    (gmail_live.ATTACHMENT_MAX_BYTES). Not found, too large or unreadable is a Problem saying so."""
+    """One attachment of message `mid` by its ref (a1): (its listing, its bytes).
+    A cap is supplied by callers composing outbound email."""
     from .mail_lib import Failure
     from .mail_lib import gmail as gm
 
-    cap = cap or gmail_live.ATTACHMENT_MAX_BYTES
     if not gm.valid_attachment_ref(ref):
         raise Problem("ref", "An attachment reference looks like a1: list them with `tico email attachments`", 422)
     item = next((a for a in message_attachments(c, addr, mid) if a["ref"] == ref), None)
     if item is None:
         raise Problem("not_found", f"Message {mid} has no attachment {ref}", 404)
-    if item["size"] > cap:
+    if cap is not None and item["size"] > cap:
         raise Problem("too_large", f"The attachment is over {cap // (1024 * 1024)} MB; open it in Gmail", 413)
     if item["inline"]:
         encoded, size = item["_data"], item["size"]
@@ -680,7 +709,8 @@ def email_files(c, addr, refs, room):
         )
     found, files = [], []
     for mid, part in wanted:
-        item, data = attachment_bytes(c, addr, mid, part)
+        item, data = attachment_bytes(c, addr, mid, part, cap=room)
+        room -= len(data)
         kind = item["type"] or "application/octet-stream"
         found.append(
             {
@@ -710,15 +740,15 @@ def read_audit(c, who, addr, found, why):
 
 def forwarded(c, addr, mid):
     """The message being forwarded, whole: (its headers with its full text, never the read API's shortened one, and its
-    files as (name, type, bytes), in order, each at most gmail_live.ATTACHMENT_MAX_BYTES). A file Gmail cannot give
-    refuses the forward, never drops out of it; a text over the email's limit is refused when the email is built."""
+    files as (name, type, bytes), in order, within the outbound MIME budget. A file Gmail cannot give refuses the
+    forward, never drops out of it; a text over the email's limit is refused when the email is built."""
     from .mail_lib import Failure
     from .mail_lib import gmail as gm
 
     raw = gmail_live.payload(c, addr, mid)
     source = gm.normalize(raw)
     source["body"] = gm.body_text(raw.get("payload") or {})[0]
-    cap, files = gmail_live.ATTACHMENT_MAX_BYTES, []
+    cap, files = mail_compose.RAW_MAX * 3 // 4, []
     for item in gm.attachment_refs(raw.get("payload") or {}):
         if item["size"] > cap:
             raise Problem("too_large", f"{item['name']} is over {cap // (1024 * 1024)} MB; forward it from Gmail", 413)
@@ -730,7 +760,9 @@ def forwarded(c, addr, mid):
         else:
             raise Problem("attachment", f"Gmail gives no data for {item['name']}; forward this message from Gmail", 502)
         try:
-            files.append((item["name"], item["type"], gm.attachment_bytes(encoded, size, limit=cap)))
+            data = gm.attachment_bytes(encoded, size, limit=cap)
+            cap -= len(data)
+            files.append((item["name"], item["type"], data))
         except Failure as bad:
             raise Problem("attachment", bad.msg, 502) from bad
     return source, files
@@ -824,7 +856,7 @@ def _bot_checks(auth, c, bot, addr, snap, thread, reply_id):
 
     if not bot:
         return None
-    errors = ES.lint_findings(c, bot, addr, snap, reply_id)["errors"]
+    errors = ES.lint_findings(snap)["errors"]
     if errors:
         raise Problem(
             "lint",
@@ -865,9 +897,9 @@ def organize(request: Request, body: dict, deps: Injected):
     def access(c):
         if not mailbox_access.may(c, who, addr)["organize"]:
             if mailbox_access.level(c, who, addr) == "read_write":
-                reason = f"Tico may not organize {addr}: it is off in Tools > Settings > Email > What Tico may do"
+                reason = f"Tico may not organize {addr}: it is off in Library > Apps > More > Email settings"
             else:
-                reason = f"You may not organize {addr} (Tools > {addr} > Who can use it)"
+                reason = f"You may not organize {addr} (Library > Apps > {addr} > Who may use it)"
             raise Problem("forbidden", reason, 403)
         if not google_tokens.covered(c, addr):
             raise Problem("mailbox", "Live organizing needs Whole Workspace or Connect Google", 422)
@@ -906,7 +938,11 @@ def organize(request: Request, body: dict, deps: Injected):
             gmail_live.spam(c, addr, ids, restore=action == "not_spam")
         else:
             gmail_live.organize(c, addr, ids, add=add, remove=remove)
-    inbox_mail.invalidate(addr)  # the Inbox's Mail lane reads this mailbox again
+    # The Inbox's Mail lane reads this mailbox again; until then a count leaves out what just left its unread mail.
+    unread = {"INBOX", "UNREAD"}
+    gone = ids if unread & set(remove) or action in ("trash", "spam") else ()
+    back = bool(unread & set(add)) or action in ("untrash", "not_spam")
+    inbox_mail.invalidate(addr, gone=gone, drop_stale=back)
     detail = {"mailbox": addr, "action": action, "label": label, "count": len(ids), "ids": ids}
     label_fields = {"label": label} if label is not None else {}
     result = {
@@ -933,7 +969,7 @@ def mail_access(request: Request, deps: Injected, mailbox: str = ""):
     who = request.state.identity
     if who.role not in ("owner", "human", "bot"):
         raise Problem("identity", "Mail access is answered for a person or a bot's turn", 403)
-    with store.read() as c:
+    with store.read_transaction() as c:
         principal = mailbox_access.principal(c, who)
         out = {
             "principal": principal.ref,
@@ -958,10 +994,11 @@ def mailboxes(request: Request, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     reader(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         people = roster(c)
         boxes = mailbox_access.mailboxes_for(c, who)
-        return {"mailboxes": [mailbox_view(c, box["address"], people, who, auth, box) for box in boxes]}
+        facts = _mailbox_facts(c, [box["address"] for box in boxes], people, who, auth) if boxes else None
+        return {"mailboxes": [mailbox_view(c, box["address"], people, who, auth, box, facts) for box in boxes]}
 
 
 @router.get("/api/v2/mail/agent")
@@ -1002,17 +1039,16 @@ def messages(
     reader(who)
     cap = min(LIMIT_MAX, max(1, int(limit or LIMIT_DEFAULT)))
     since_epoch, until_epoch = epoch_bound(since, "since"), epoch_bound(until, "until")
-    with store.read() as c:
-        if not mailbox:
+    if not mailbox:
+        with store.read() as c:
             if not usable_addresses(c, who):
                 return {"messages": [], "next_cursor": None, "q": q}
-            raise Problem("mailbox", "Choose a mailbox to read live from Gmail", 422)
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        query = gmail_query(q, label, since_epoch, until_epoch, has_attachment)
-        page = gmail_live.list(c, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
-        domains = mailbox_access.company_domains(c)
-        listed = [live_message_public(addr, item, domains) for item in page["messages"]]
-        out = {**page, "messages": with_draft_ids(c, addr, listed)}
+        raise Problem("mailbox", "Choose a mailbox to read live from Gmail", 422)
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    query = gmail_query(q, label, since_epoch, until_epoch, has_attachment)
+    page = gmail_live.list(gmail, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
+    listed = [live_message_public(addr, item, domains) for item in page["messages"]]
+    out = {**page, "messages": with_draft_ids(gmail, addr, listed)}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
@@ -1027,11 +1063,9 @@ def thread(request: Request, thread_id: str, deps: Injected, mailbox: str = ""):
         raise Problem("thread", "thread_id is required", 422)
     # The thread is read outside the write lock; the audit event is written, in a short transaction, before
     # anything is returned.
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        domains = mailbox_access.company_domains(c)
-        items = [live_message_public(addr, item, domains, body=True) for item in gmail_live.thread(c, addr, tid)]
-        out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(c, addr, items)}
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    items = [live_message_public(addr, item, domains, body=True) for item in gmail_live.thread(gmail, addr, tid)]
+    out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(gmail, addr, items)}
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", tid, {"mailbox": addr, "kind": "thread", "messages": len(items)})
         if was_personal:
@@ -1050,15 +1084,12 @@ def message(request: Request, msg_id: str, deps: Injected, mailbox: str = ""):
     mid = str(msg_id or "").strip()
     if not mid:
         raise Problem("message", "msg_id is required", 422)
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        domains = mailbox_access.company_domains(c)
-        if DRAFT_ID.fullmatch(mid):
-            out = draft_public(addr, read_draft(c, addr, mid), domains, body=True)
-        else:
-            out = with_draft_ids(c, addr, [live_message_public(addr, gmail_live.message(c, addr, mid), domains, True)])[
-                0
-            ]
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    if DRAFT_ID.fullmatch(mid):
+        out = draft_public(addr, read_draft(gmail, addr, mid), domains, body=True)
+    else:
+        found = live_message_public(addr, gmail_live.message(gmail, addr, mid), domains, True)
+        out = with_draft_ids(gmail, addr, [found])[0]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "message", "thread_id": out["thread_id"]})
         if was_personal:
@@ -1084,18 +1115,16 @@ def drafts(
     store = deps.store
     who = request.state.identity
     reader(who)
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        page = gmail_live.drafts(
-            c,
-            addr,
-            q.strip(),
-            thread.strip(),
-            cursor,
-            min(max(1, int(limit or LIMIT_DEFAULT)), gmail_live.LIMIT_MAX),
-        )
-        domains = mailbox_access.company_domains(c)
-        out = {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    page = gmail_live.drafts(
+        gmail,
+        addr,
+        q.strip(),
+        thread.strip(),
+        cursor,
+        min(max(1, int(limit or LIMIT_DEFAULT)), gmail_live.LIMIT_MAX),
+    )
+    out = {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
@@ -1107,9 +1136,8 @@ def draft_read(request: Request, draft_id: str, deps: Injected, mailbox: str = "
     who = request.state.identity
     reader(who)
     did = str(draft_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        out = draft_public(addr, read_draft(c, addr, did), mailbox_access.company_domains(c), body=True)
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    out = draft_public(addr, read_draft(gmail, addr, did), domains, body=True)
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", out["msg_id"], {"mailbox": addr, "kind": "draft", "draft": out["draft_id"]})
         if was_personal:
@@ -1415,10 +1443,8 @@ def lint(request: Request, body: LintBody, deps: Injected):
     addr = body.mailbox.strip().lower()
     with store.read() as c:
         require_mailbox(c, who, addr)
-        raw, _thread, _to, _subject, original = compose(
-            c, who, addr, body, mail_compose.message_id("lint", "check", addr)
-        )
-        found = ES.lint_findings(c, who.actor, addr, snapshot(raw, addr), original["id"] if original else "")
+        raw, *_ = compose(c, who, addr, body, mail_compose.message_id("lint", "check", addr))
+        found = ES.lint_findings(snapshot(raw, addr))
     return {"mailbox": addr, "ok": not found["errors"], "errors": found["errors"], "warnings": found["warnings"]}
 
 
@@ -1431,12 +1457,11 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        found = [
-            {k: item[k] for k in ("ref", "name", "type", "size", "part_id", "attachment_id")}
-            for item in _attachments(c, addr, mid)
-        ]
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    found = [
+        {k: item[k] for k in ("ref", "name", "type", "size", "part_id", "attachment_id")}
+        for item in _attachments(gmail, addr, mid)
+    ]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "attachments", "count": len(found)})
         if was_personal:
@@ -1448,15 +1473,13 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
 
 @router.get("/api/v2/mail/messages/{msg_id}/attachments/{ref}")
 def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox: str = ""):
-    """One attachment's bytes (base64), at most gmail_live.ATTACHMENT_MAX_BYTES; `tico email attachment` writes
-    them to a private file."""
+    """One attachment's bytes (base64); `tico email attachment` writes them to a private file."""
     store = deps.store
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        item, data = attachment_bytes(c, addr, mid, ref)
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    item, data = attachment_bytes(gmail, addr, mid, ref)
     with store.transaction() as c:
         H.event(
             c,
@@ -1469,15 +1492,25 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
             from backend import visibility
 
             visibility.taint_assistant_turn(c, who, source="personal_mail")
-    return {
+    metadata = {
         "mailbox": addr,
         "message_id": mid,
         "ref": ref,
         "name": item["name"],
         "type": item["type"],
         "size": len(data),
-        "data": base64.b64encode(data).decode(),
     }
+
+    def chunks():
+        # Keep the existing JSON shape without materializing another full base64 copy on the server.
+        yield json.dumps(metadata).encode()[:-1] + b',"data":"'
+        chunk_bytes = 3 * 64 * 1024  # only the last chunk can need base64 padding
+        view = memoryview(data)
+        for offset in range(0, len(view), chunk_bytes):
+            yield base64.b64encode(view[offset : offset + chunk_bytes])
+        yield b'"}'
+
+    return StreamingResponse(chunks(), media_type="application/json")
 
 
 @router.post("/api/v2/mail/messages/{msg_id}/attachments/{ref}/file")
@@ -1488,9 +1521,8 @@ def attachment_to_file(request: Request, msg_id: str, ref: str, body: Attachment
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, body.mailbox)
-        item, data = attachment_bytes(c, addr, mid, ref)
+    addr, was_personal, _, gmail = live_read(store, who, body.mailbox)
+    item, data = attachment_bytes(gmail, addr, mid, ref)
     # Guard S1 + Blocker 3/4: commit taint BEFORE publishing personal attachment bytes into Tico Files!
     _taint_if_personal(store, who, addr, personal=was_personal)
     fields = {k: v for k, v in {"title": body.title, "task": body.task, "scope": body.scope}.items() if v}
@@ -1517,7 +1549,7 @@ def unsubscribe(request: Request, msg_id: str, body: MailboxBody, deps: Injected
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
+    with store.read_transaction() as c:
         addr, _ = require_mailbox(c, who, body.mailbox)
         _refused(c, who, addr, "organize")
     return {"mailbox": addr, "message_id": mid, **mail_unsubscribe.unsubscribe(store, addr, mid, who.actor)}
@@ -1526,17 +1558,16 @@ def unsubscribe(request: Request, msg_id: str, body: MailboxBody, deps: Injected
 @router.get("/api/v2/mail/messages/{msg_id}/original")
 def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", raw: bool = False):
     """The message as it was received: every header in order (Received, Authentication-Results, DKIM...) and its
-    size; with `raw`, its whole MIME (base64), at most gmail_live.ATTACHMENT_MAX_BYTES. Audited as a read."""
+    size; with `raw`, its whole MIME (base64), up to 6 MiB. Audited as a read."""
     store = deps.store
     from email.parser import BytesHeaderParser
 
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        data = gmail_live.raw_message(c, addr, mid)
-    if raw and len(data) > gmail_live.ATTACHMENT_MAX_BYTES:
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    data = gmail_live.raw_message(gmail, addr, mid)
+    if raw and len(data) > 6 * 1024 * 1024:
         raise Problem("too_large", "This message is over 6 MB; open its original in Gmail", 413)
     parsed = BytesHeaderParser().parsebytes(data)
     out = {
@@ -1569,9 +1600,8 @@ def mail_labels(request: Request, deps: Injected, mailbox: str = ""):
     store = deps.store
     who = request.state.identity
     reader(who)
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        out = {"mailbox": addr, "labels": gmail_live.labels_counted(c, addr)}
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    out = {"mailbox": addr, "labels": gmail_live.labels_counted(gmail, addr)}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 

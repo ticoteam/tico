@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w45a_github_webhook.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

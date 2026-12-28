@@ -132,6 +132,9 @@ work of any bot assigned to that computer, so code a bot runs must not be able t
     repository's config.
   - Shared base clones (`workspace/repos/<base>`), which every computer task worktree of that base uses.
   - Watchers and repository setup commands, which run as `bot`.
+  - Commands agents send to their Pool (`tico compute run`), which run as `bot` with a bare environment: no Tico token
+    and no granted credential. They reach what any turn that runs as `bot` can, on any computer of the agent's Pool.
+    An agent whose turns run as a leased user cannot send one.
   The follow-up that closes the sign-in item gives each turn its own sign-in: Claude Code through
   `CLAUDE_CODE_OAUTH_TOKEN` and a per-turn `CLAUDE_CONFIG_DIR`, Codex through a per-turn `CODEX_HOME` whose
   refreshed login is written back under a lock.
@@ -172,7 +175,7 @@ protect the owner's account with your identity provider's MFA.
 Once someone is signed in, each bot decides three things separately: who may **see** it (the team chart and
 bot lists), who may **read** its activity (tasks, updates, files, status, run log, routines, shared rooms) and
 who may **write** to it (messages, tasks, notes, comments that wake it). Each is everyone, or chosen humans,
-groups and bots, set per bot in Settings > Bots; a new bot starts open to everyone. The owner, the bot itself,
+groups and bots, set per bot in Settings > Agents; a new bot starts open to everyone. The owner, the bot itself,
 the humans above it on the team chart and bot administrators for their own bots always have full access. The
 server decides it in one place for every route, for a personal API token and the MCP tools as much as for the
 web app, and cuts lists and SQL results in the query so counts and pages do not leak; a bot you cannot see is a

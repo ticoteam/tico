@@ -147,6 +147,7 @@ def update_redo(api, args):
         "before": _s("Older than this created time (paging)"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
     },
+    pack='core',
 )
 def updates_list(api, args):
     return api.get(
@@ -282,8 +283,8 @@ def write_fixture(found, parent):
     "\"/api/v2/tasks/<id>/asks/<requirement_id>/answer\", \"body\": {\"value\", \"note\", \"version\"}}, "
     "{\"path\": \"/api/v2/tasks/<id>/comments\", \"body\": {\"text\"}}, ...]} (up to 100; N is the "
     "version tico_task_show printed). An OK goes on a card only when the person's message names "
-    "it (approve, merge, publish, send, spend); 'clear my queue' never OKs anything. The Strategy "
-    "Owner may propose one owner-confirmed org change as POST /api/v2/seats/batch with "
+    "it (approve, merge, publish, send, spend); 'clear my queue' never OKs anything. You may "
+    "propose one owner-confirmed org change as POST /api/v2/seats/batch with "
     "{\"seats\":[{\"title\":\"..\",\"description\":\"..\",\"reports_to\":\"..\",\"team\":\"..\"}]}; no seat "
     "is added before the owner confirms. A task action the person clearly asked for needs no card: pass on_behalf_of "
     "instead.",
@@ -320,7 +321,7 @@ def assistant_propose(api, args):
     "run only (once a company day).",
     {
         "for_person": _s("The person (human:<id>) whose Assistant chat gets it"),
-        "body": _s("The message, in Markdown, at most 2000 characters"),
+        "body": _s("The message, in Markdown, at most 8000 characters"),
         "items": {
             "type": "array",
             "maxItems": 50,
@@ -372,14 +373,14 @@ def assistant_proposals(api, args):
     "In a person's own chat: save one thing they taught you about how they like things ranked and "
     "summarised (\"launches matter more than hiring news\"), as one short line in their words, then "
     "tell them what you saved. It is theirs alone and shows on What it has learned, where they "
-    "can edit or delete it. The Strategy Owner, in the owner's chat, saves what the owner teaches "
+    "can edit or delete it. In the owner's chat, save what the owner teaches "
     "about the company (layer company).",
     {
         "text": _s("One short line, in their words"),
         "layer": {
             "enum": ["personal", "company"],
             "default": "personal",
-            "description": "personal (theirs), or company (the Strategy Owner in the owner's chat only)",
+            "description": "personal (theirs), or company (the owner's chat only)",
         },
     },
     required=("text",),
@@ -394,7 +395,7 @@ def assistant_learn(api, args):
 @tool(
     "tico_assistant_learned",
     "What a person's chat bot has learned: their own layer, and for the owner the "
-    "company layer (vision, priorities, what they taught the Strategy Owner about the company).",
+    "company layer (vision, priorities, what they taught it about the company).",
     {},
 )
 def assistant_learned(api, args):
@@ -410,6 +411,7 @@ def assistant_learned(api, args):
     "since `since`, default 12 hours), and how many bot tasks are stuck (`stuck`). Call it first in a voice "
     "session, and again when they ask what's new, passing the previous reply's `now` as `since`.",
     {"since": _s("ISO date-time with timezone; only what bots said after it")},
+    pack='core',
 )
 def live_brief(api, args):
     return spoken(api.get("live/brief" + (f"?since={args['since']}" if args.get("since") else "")))
@@ -488,6 +490,7 @@ INBOX_STATES = ("snoozed", "done")
         "cursor": _s("The `next_cursor` of the page before"),
         "refresh": {"type": "boolean", "description": "Read their mail from Gmail again"},
     },
+    pack="people",
 )
 def inbox_show(api, args):
     query = {k: args[k] for k in ("lane", "section", "limit", "cursor") if args.get(k) not in (None, "")}
@@ -512,6 +515,7 @@ def inbox_show(api, args):
     },
     required=("item_ref",),
     writes=True,
+    pack="people",
 )
 def inbox_mark(api, args):
     if args.get("state") and args.get("clear_state"):
@@ -524,6 +528,28 @@ def inbox_mark(api, args):
     if args.get("pinned") is not None:
         body["pinned"] = bool(args["pinned"])
     return api.call("PUT", "inbox/marks", body, key=_key(args))
+
+
+@tool(
+    "tico_inbox_rules_show",
+    "The person's Inbox Rules alone, without their Inbox: `rules`, `previous_rules` (what the last save replaced: "
+    "saving it again is undo), `hiding` and, when false, why (`hiding_off`).",
+    {},
+)
+def inbox_rules_show(api, args):
+    return api.call("GET", "inbox/rules")
+
+
+@tool(
+    "tico_inbox_rules_set",
+    "Replace the person's Inbox Rules (ranking and hiding in their Tico Inbox; never mail): plain text, optionally "
+    "under `Prioritize:`, `Deprioritize:` and `Hide:` headings. Read them first with tico_inbox_rules_show.",
+    {"rules": _s("The whole new text")},
+    required=("rules",),
+    writes=True,
+)
+def inbox_rules_set(api, args):
+    return api.call("PUT", "inbox/rules", {"rules": args["rules"]}, key=_key(args))
 
 
 # `tico inbox ...` (clients/cli_spec.py): the person's own Inbox and their marks on it. `tico inbox` alone is still the
@@ -544,6 +570,17 @@ INBOX = (
         ),
         exclusive=(("state", "clear_state"), ("pinned",)),
         example="tico inbox mark thread:th_1 --state done --expected-version 7",
+    ),
+    Group("inbox rules", "the person's own Inbox Rules: what their Inbox ranks higher, lower or hides"),
+    Command(
+        "inbox rules show",
+        "your Inbox Rules, the text the last save replaced, and whether they hide anything now",
+        example="tico inbox rules show",
+    ),
+    Command(
+        "inbox rules set",
+        "replace your Inbox Rules with new text",
+        example='tico inbox rules set "Hide:\nNewsletters, receipts and cold sales pitches"',
     ),
 )
 
@@ -658,7 +695,7 @@ UPDATE_AFTER_CREATE = (
         args=(RETIRED_KIND,),
         example="tico update list --scope direct",
     ),
-    Command("update show", example="tico update show u1"),
+    Command("update show", "read one update", example="tico update show u1"),
     Command(
         "update settings",
         "set how often a bot writes its update, in hours (0 is off)",

@@ -14,7 +14,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def nearby_default(monkeypatch):
+def shipped_default(monkeypatch):
     """conftest.py starts other tests' bots open; these test the shipped default."""
     monkeypatch.delenv("TICO_REACH_DEFAULT", raising=False)
 
@@ -346,3 +346,18 @@ def test_the_book_setting_is_validated_audited_and_its_change_is_an_event(api):
     assert json.loads(audit(api, "reach_setting:group:support")[-1]["after"])["book"] == "nearby"
     assert events(api, "reach.setting_changed", "reach_setting:group:support")[-1]["fields"] == ["book"]
     assert reach(api)["settings"][0]["book"] == "nearby"
+
+
+def test_unset_mode_opens_internal_contact_but_keeps_human_reach_nearby(api):
+    from backend import reach as reach_rules
+
+    org(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='helper'")
+    with api.app.state.store.read() as c:
+        ctx = reach_rules.context(c)
+        assert reach_rules.decide(ctx, "bot:finance", "bot:helper", "chat").allowed
+        assert not reach_rules.decide(ctx, "bot:finance", "human:eve", "chat").allowed
+    put_setting(api, "bot:finance", {"mode": "nearby"})
+    with api.app.state.store.read() as c:
+        assert not reach_rules.decide(reach_rules.context(c), "bot:finance", "bot:helper", "chat").allowed

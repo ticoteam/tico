@@ -11,9 +11,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from typing_extensions import TypeAliasType
 
-from backend import goals, openapi_v2, strategy
+from backend import fast_json, goals, names, openapi_v2, runs
 from backend.api_answers._base import ONE_OF, DateTime, answer, hand_written
-from backend.api_schemas.strategy import SECTION_KEYS
 from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.credentials import setup as setup_vault
@@ -55,6 +54,17 @@ def test_served_to_the_signed_in_only_and_limited_to_the_stable_resources(api):
         for method in openapi_v2.WRITE_METHODS:
             if path.startswith("/api/v2/") and method in ops:
                 assert "Idempotency-Key" in [p["name"] for p in ops[method]["parameters"]], (method, path)
+
+
+def test_the_document_is_built_once_for_every_caller(api, monkeypatch):
+    """Two readers get the same bytes, the generated document's, from one build and no pass for display names."""
+    built, real = [], openapi_v2.spec
+    monkeypatch.setattr(openapi_v2, "spec", lambda app: built.append(app) or real(app))
+    monkeypatch.setattr(names, "annotate_json", lambda *a, **kw: pytest.fail("the document names nobody"))
+    first = api.get("/api/v2/openapi.json", headers=headers())
+    second = api.get("/api/v2/openapi.json", headers=headers("ben-test"))
+    assert first.content == second.content and first.content == runs.public_json(fast_json.dumps(real(api.app)))
+    assert len(built) == 1
 
 
 def test_a_route_declares_its_place_in_the_contract_once():
@@ -119,6 +129,8 @@ PUT_WITHOUT_KEY = {
     "/api/v2/postal/settings",
     "/api/v2/repositories/settings",
     "/api/v2/repositories/{owner}/{repo}",
+    "/api/v2/social/posts/{post_id}",
+    "/api/v2/social/queue/slots",
 }
 
 
@@ -299,7 +311,7 @@ def test_the_contracts_spelling_never_narrows_or_breaks_a_schema():
 
 def test_a_typeddict_answer_never_touches_the_wire(api):
     """FastAPI reads a declared answer for the document only. The route has no response model, so what the handler
-    returns is what orjson encodes: never validated, filtered or reordered on the way out."""
+    returns is what backend/fast_json.py encodes: never validated, filtered or reordered on the way out."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -376,14 +388,9 @@ def test_a_schema_requires_only_what_it_declares():
     assert not wrong
 
 
-def test_the_sections_declared_are_the_fixed_ones():
-    """A section the server adds to strategy.FIXED is declared too, so the page can read it typed."""
-    assert SECTION_KEYS == strategy.FIXED_KEYS
-
-
 def test_the_vocabularies_the_pages_read_match_the_server():
-    """Each value the server can answer is one the typed web client knows: every proposal kind backend/goals.py files
-    (brand_draft among them, which Brand reads), the `slug` the Add teammate action opens the new agent's page by
+    """Each value the server can answer is one the typed web client knows: every proposal kind backend/goals.py files, the
+    `slug` the Add teammate action opens the new agent's page by
     (web/src/features/team/actions.ts), and every filter the Usage handler reads."""
     document = openapi_v2.generate()
     schemas = document["components"]["schemas"]
@@ -478,8 +485,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("addTaskRequester", "post", requesters, json={"actor": "human:ana"})
     call("updateTaskRequester", "post", "%s/%s" % (requesters, added["id"]), json={"important": True})
     assert call("listTaskRequesters", "get", requesters)["requester_count"] == 2
-    ranked = call("listRoadmapTasks", "get", "/api/v2/roadmap-tasks", params={"sort": "organization", "limit": "1"})
-    assert ranked["tasks"][0]["organization"] == "Globex"
     call("deleteTaskRequester", "post", "%s/%s/delete" % (requesters, added["id"]), json={})
     call("listPipelines", "get", "/api/v2/pipelines")
     call("getPipeline", "get", "/api/v2/pipelines/general")
@@ -487,6 +492,11 @@ def test_the_declared_answers_match_the_live_ones(api):
     comment = "/api/v2/tasks/" + task["id"] + "/comments/" + said["comment"]["id"]
     call("editTaskComment", "post", comment, json={"text": "looks good to me"})
     call("deleteTaskComment", "post", comment + "/delete", json={})
+    for op, path in (("withdrawTaskComment", "/api/v2/tasks/{tid}/comments/{mid}/withdraw"), ("withdrawMessage", "")):
+        asked = call("commentOnTask", "post", "/api/v2/tasks/" + task["id"] + "/comments", json={"text": "@ben look?"})
+        mid = asked["comment"]["id"]
+        url = path.format(tid=task["id"], mid=mid) if path else "/api/v2/messages/" + mid + "/withdraw"
+        call(op, "post", url, json={})
     call("listUpdates", "get", "/api/v2/updates")
     call("getAssistant", "get", "/api/v2/assistant")
     call("sendAssistantMessage", "post", "/api/v2/assistant/messages", json={"text": "what's waiting on me"})
@@ -495,7 +505,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("doneTask", "post", "/api/v2/tasks/%s/done" % task["id"], json={"note": "Drafted."})
     call("getPlace", "get", "/api/v2/places/bot:ops")
     call("getBotSidebar", "get", "/api/v2/bots/ops/task-tabs")
-    call("listCards", "get", "/api/v2/cards")
     call("searchMeetings", "get", "/api/v2/meetings/search")
     call("listMeetings", "get", "/api/v2/meetings", params={"review": "shared"})
     call("listMeetingSources", "get", "/api/v2/meetings/sources")
@@ -518,59 +527,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("updateLinkedDoc", "patch", "/api/v2/linked-docs/" + link["id"], json={"description": "Public refunds page"})
     call("searchInternalAndLinkedDocs", "get", "/api/v2/docs/search", params={"q": "refund"})
     goal = call("createGoal", "post", "/api/v2/goals", json={"title": "Raise activation", "owner": "me"})["goal"]
-    kpi = call(
-        "createKpi",
-        "post",
-        "/api/v2/kpis",
-        json={
-            "name": "Activation",
-            "unit": "%",
-            "cadence": "daily",
-            "goal_id": goal["id"],
-            "kind": "improve",
-            "baseline": 40,
-            "target": 70,
-            "deadline": "2099-12-31",
-        },
-    )["kpi"]
-    reading = call(
-        "addKpiReading",
-        "post",
-        "/api/v2/kpis/%s/readings" % kpi["id"],
-        json={"value": 41, "evidence": "https://bi.example/q/1"},
-    )["reading"]
-    call(
-        "addKpiReading",
-        "post",
-        "/api/v2/kpis/%s/readings" % kpi["id"],
-        json={"value": 42, "supersedes": reading["id"], "note": "Double counted"},
-    )
-    call("listKpiReadings", "get", "/api/v2/kpis/%s/readings" % kpi["id"])
-    call("getKpi", "get", "/api/v2/kpis/" + kpi["id"])
-    call("listKpis", "get", "/api/v2/kpis")
-    call("listKpis", "get", "/api/v2/kpis", params={"include_archived": "true"})
-    call("updateKpi", "post", "/api/v2/kpis/" + kpi["id"], json={"definition": "Accounts that finish setup"})
-    call("archiveKpi", "post", "/api/v2/kpis/%s/archive" % kpi["id"], json={})
-    archived_goal = call("getGoal", "get", "/api/v2/goals/" + goal["id"])["goal"]
-    archived_measure = next(k for k in archived_goal["kpis"] if k["id"] == kpi["id"])
-    assert conforms(archived_measure, document["components"]["schemas"]["Kpi"], document) is None
-    assert archived_measure["status"] is None and archived_measure["freshness"] == "archived"
-    call("restoreKpi", "post", "/api/v2/kpis/%s/restore" % kpi["id"], json={})
-    other = call("createKpi", "post", "/api/v2/kpis", json={"name": "NPS", "direction": "range"})["kpi"]
-    call(
-        "linkGoalKpi",
-        "post",
-        "/api/v2/goals/%s/kpis" % goal["id"],
-        json={"kpi_id": other["id"], "kind": "maintain", "min": 30},
-    )
-    call(
-        "setGoalKpiTarget",
-        "post",
-        "/api/v2/goals/%s/kpis/%s" % (goal["id"], other["id"]),
-        json={"kind": "maintain", "min": 30, "max": 60},
-    )
-    call("unlinkGoalKpi", "post", "/api/v2/goals/%s/kpis/%s/unlink" % (goal["id"], other["id"]), json={})
-    call("listBotKpis", "get", "/api/v2/bots/ops/kpis")
     call(
         "addGoalCheckin",
         "post",
@@ -595,7 +551,12 @@ def test_the_declared_answers_match_the_live_ones(api):
         "createGoalProposal",
         "post",
         "/api/v2/proposals",
-        json={"kind": "kpi_definition", "kpi_id": kpi["id"], "payload": {"unit": "pct"}, "reason": "Say it plainly"},
+        json={
+            "kind": "goal_wording",
+            "goal_id": goal["id"],
+            "payload": {"body": "Accounts that finish setup"},
+            "reason": "Say it plainly",
+        },
     )["proposal"]
     call("listGoalProposals", "get", "/api/v2/proposals")
     call("getGoalsNeedsYou", "get", "/api/v2/goals/needs-you")
@@ -604,10 +565,12 @@ def test_the_declared_answers_match_the_live_ones(api):
         "createGoalProposal",
         "post",
         "/api/v2/proposals",
-        json={"kind": "kpi_definition", "kpi_id": kpi["id"], "payload": {"unit": "percent"}, "reason": "Spell it out"},
+        json={"kind": "flag", "goal_id": goal["id"], "payload": {"issue": "vague"}, "reason": "Spell it out"},
     )["proposal"]
     call("decideGoalProposal", "post", "/api/v2/proposals/%s/decide" % turned["id"], json={"decision": "reject"})
-    call("addGoalProposalReason", "post", "/api/v2/proposals/%s/note" % turned["id"], json={"note": "pct is fine"})
+    call(
+        "addGoalProposalReason", "post", "/api/v2/proposals/%s/note" % turned["id"], json={"note": "It is clear enough"}
+    )
     call("getUsage", "get", "/api/v2/usage")
     call("getUsageLimits", "get", "/api/v2/usage/limits")
     call("setUsageDefault", "put", "/api/v2/usage/limits", json={"monthly_usd": 500, "count_subscription": False})
@@ -810,6 +773,9 @@ def test_the_thread_answers_match_the_live_ones(api):
     call("getThreadTimeline", "get", f"/api/v2/threads/{thread_id}/timeline", who="ben-test")
     call("listThreadMembers", "get", f"/api/v2/threads/{thread_id}/members")
     call("searchThreads", "get", "/api/v2/threads/search", who="ben-test", params={"q": "budget"})
+    call(
+        "previewThreadMessage", "post", f"/api/v2/threads/{thread_id}/messages/dry-run", json={"text": "Draft attached"}
+    )
     message = call(
         "postThreadMessage", "post", f"/api/v2/threads/{thread_id}/messages", json={"text": "Draft attached"}
     )
@@ -835,6 +801,7 @@ THREAD_CONTRACT = {
     ("put", "/api/v2/threads/{thread_id}/follow"),
     ("delete", "/api/v2/threads/{thread_id}/follow"),
     ("post", "/api/v2/threads/{thread_id}/messages"),
+    ("post", "/api/v2/threads/{thread_id}/messages/dry-run"),
     ("patch", "/api/v2/messages/{message_id}"),
     ("delete", "/api/v2/messages/{message_id}"),
 }
@@ -940,3 +907,66 @@ def test_a_sends_warnings_are_declared_as_both_shapes_it_has(api):
     message = document["components"]["schemas"]["Message"]["properties"]["warnings"]
     assert conforms(warnings, message, document) is None
     assert conforms([{"rule": "made_up", "actor": "x"}], message, document) is not None
+
+
+def test_contract_problems_catches_each_openapi_defect(api):
+    """contract_problems catches duplicate/bad operationIds, duplicate params, missing Idempotency-Key, raw $defs,
+    unknown/unused tags, dangling refs, and undocumented routes under DOCUMENTED_AREAS."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from backend import openapi_v2
+
+    document = openapi_v2.spec(api.app)
+    assert openapi_v2.contract_problems(api.app, document) == []
+
+    bad = deepcopy(document)
+    first_path, first_ops = next(iter(bad["paths"].items()))
+    first_method, first_op = next(iter(first_ops.items()))
+    dup_id = first_op["operationId"]
+    bad["paths"]["/api/v2/synthetic/broken"] = {
+        "post": {
+            "operationId": dup_id,
+            "tags": ["MadeUpTag"],
+            "parameters": [
+                {"name": "x", "in": "query", "schema": {"type": "string"}},
+                {"name": "x", "in": "query", "schema": {"type": "string"}},
+            ],
+            "responses": {
+                "200": {
+                    "description": "ok",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NoSuchSchema"}}},
+                }
+            },
+        },
+        "get": {
+            "operationId": "Bad_Case",
+            "tags": [first_op["tags"][0]],
+            "responses": {
+                "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/$defs/RawDef"}}}}
+            },
+        },
+    }
+    # Drop one tag from every op so unused TAGS entry is also detected.
+    dropped_tag = next(iter(openapi_v2.TAGS))
+    for ops in bad["paths"].values():
+        for op in ops.values():
+            op["tags"] = [t for t in op["tags"] if t != dropped_tag] or ["MadeUpTag"]
+
+    fake_app = SimpleNamespace(
+        routes=[*api.app.routes, SimpleNamespace(path="/api/v2/rule-holds/undocumented", methods={"GET"})]
+    )
+    problems = "\n".join(openapi_v2.contract_problems(fake_app, bad))
+    for expected in (
+        f"duplicate operationId: {dup_id}",
+        "operationId must be lowerCamelCase: Bad_Case",
+        "duplicate parameter on POST /api/v2/synthetic/broken",
+        "write operation missing Idempotency-Key header: POST /api/v2/synthetic/broken",
+        "raw #/$defs/ reference",
+        "unknown OpenAPI tag(s): MadeUpTag",
+        f"unused TAGS entry(s): {dropped_tag}",
+        "dangling schema ref(s): NoSuchSchema",
+        "served route(s) missing api_v2(...) declaration: GET /api/v2/rule-holds/undocumented",
+    ):
+        assert expected in problems, problems
+    assert first_path and first_method

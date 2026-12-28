@@ -84,7 +84,7 @@ def populate(client):
             "to": "human:ana",
             "line": "Spend $5 on ads for the launch test?",
             "kind": "ok",
-            "show": ["file:%s@1" % ids["file"]],  # a bot's OK shows what it approves (task_engine.OK_SHOWS)
+            "show": ["file:%s@1" % ids["file"]],
             "version": seen["version"],
         },
     )
@@ -101,31 +101,15 @@ def populate(client):
             "to": "human:ana",
             "line": "Spend $9 on ads for a second test?",
             "kind": "ok",
-            "show": ["file:%s@1" % ids["file"]],  # a bot's OK shows what it approves (task_engine.OK_SHOWS)
+            "show": ["file:%s@1" % ids["file"]],
             "version": seen["version"],
         },
     )
     ids["pending_ask"] = waiting["requirement_id"]  # still open: it shows in Needs you
     finish_turn(client, machine, attempt)
-    # A goal with a measure, one reading, and a check-in.
+    # A goal with a check-in.
     goal = api.call("post", "goals", json={"title": "Raise activation", "owner": "me"})["goal"]
     ids["goal"] = goal["id"]
-    kpi = api.call(
-        "post",
-        "kpis",
-        json={
-            "name": "Activation",
-            "unit": "%",
-            "cadence": "daily",
-            "goal_id": goal["id"],
-            "kind": "improve",
-            "baseline": 40,
-            "target": 70,
-            "deadline": "2099-12-31",
-        },
-    )["kpi"]
-    ids["kpi"] = kpi["id"]
-    api.call("post", "kpis/%s/readings" % kpi["id"], json={"value": 41, "evidence": "https://bi.example/q/1"})
     api.call("post", "goals/%s/checkins" % goal["id"], json={"body": "On plan.", "signal": "on_track"})
     # An automation a person owns: scheduled, one step that wakes the ops bot.
     auto = api.call(
@@ -288,8 +272,6 @@ CAPTURES = [
     ("status", "status", {}),
     ("goals", "goals", {}),
     ("goal_detail", "goals/{goal}", {}),
-    ("kpis", "kpis", {}),
-    ("kpi_readings", "kpis/{kpi}/readings", {}),
     ("bot_files", "bots/ops/files", {}),
     ("pages", "pages", {}),
     ("automations", "automations", {}),

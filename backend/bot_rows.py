@@ -8,6 +8,7 @@ list. Health splits the same queue over every job (`health.queue_counts`)."""
 from . import task_privacy as privacy
 from . import read_cache
 from . import providers
+from . import task_models
 from .harnesses import is_external, resolve_harness
 from .shared_bots import _json, source_of
 from .store import H
@@ -145,22 +146,45 @@ def _live_runs(c, slugs):
     return out
 
 
+def _never_its_turn(c, tasks_by_bot):
+    """(task ids, bots) whose tasks cannot be headlined as their owner bot's turn, so what they wait on need not be
+    worked out for a count of those turns (waiting_on.of): a snooze comes before every other wait, or the blocker
+    that hides it does, and a turn of a bot that cannot run is a Paused wait."""
+    from . import task_wakes
+
+    bots = [bot for bot, tasks in tasks_by_bot.items() if any(row.get("pipeline_id") for row in tasks)]
+    if not bots:
+        return set(), set()
+    snoozed = {row[0] for row in c.execute("SELECT task_id FROM snoozes WHERE ended_at IS NULL")}
+    task_wakes.prime_bots(c, ["bot:" + bot for bot in bots])
+    return snoozed, {bot for bot in bots if task_wakes.cannot_run(c, "bot:" + bot)}
+
+
 def task_flow(c, tasks_by_bot, who=None):
     """{bot: {"going", "waiting"}} over each bot's open tasks the reader may see: `going` has a live run, `waiting` is
     the bot's turn with nothing running (it is woken by the never-stuck check). A task that waits on a person,
     another task or room counts in neither. What a task waits on is read only for the tasks it decides: the readable
-    ones with no live run, on the engine (one off it waits on nothing, waiting_on_many), not every open task."""
+    ones with no live run, on the engine (one off it waits on nothing, waiting_on_many), which a snooze or a bot that
+    cannot run does not settle already (`_never_its_turn`), not every open task."""
+    from . import counsel
+
+    # A person acting as themselves reads every company task but a copied page's (hubdb.task_private_readable), so only
+    # their private tasks and those copies are checked one by one. A run or a bot is checked on every task.
+    plain = who is not None and H.is_human(who.actor) and not (who.attempt_id or who.task_actor)
+    copies = counsel.page_copies(c) if plain else {}
     live = _live_runs(c, list(tasks_by_bot))
+    snoozed, stopped = _never_its_turn(c, tasks_by_bot)
     going, pending = {}, {}
     for bot, tasks in tasks_by_bot.items():
         running, rooms = live.get(bot, (set(), set()))
         going[bot], pending[bot] = 0, []
         for row in tasks:
-            if who is not None and not privacy.task_readable(c, who, row):
+            company = plain and row["private"] == 0 and row["id"] not in copies
+            if who is not None and not company and not privacy.task_readable(c, who, row):
                 continue
             if row["id"] in running or (row.get("conversation_id") and row["conversation_id"] in rooms):
                 going[bot] += 1
-            elif row.get("pipeline_id"):
+            elif row.get("pipeline_id") and bot not in stopped and row["id"] not in snoozed:
                 pending[bot].append(row["id"])
     every = [tid for ids in pending.values() for tid in ids]
     waits = H.task_waits(c, every) if every else {}
@@ -176,18 +200,20 @@ def task_flow(c, tasks_by_bot, who=None):
 
 
 class BotRows:
-    def __init__(self, c, who, slugs, readable, activity=True, fields=None):
+    def __init__(self, c, who, slugs, readable, activity=True, fields=None, visible_sql=None):
         """`slugs`: the bots shown; `readable`: those the caller may read, whose activity is read too unless
         `activity` is False. `fields`: the activity fields the answer keeps (GET /api/v2/bots?fields=), None for all;
-        only what those need is read."""
+        only what those need is read. `visible_sql`: `who`'s task rule (Auth.task_sql), which leaves the private tasks
+        they may not read out of the query for `task_flow`."""
         privacy.snapshot(c)
-        slugs = list(dict.fromkeys(slugs))
+        self.slugs = slugs = list(dict.fromkeys(slugs))
         read = [slug for slug in slugs if slug in readable]
         wanted = None if fields is None else set(fields)
         self.wants = lambda *names: wanted is None or any(name in wanted for name in names)
         self.configs = {r["bot"]: r for r in read_cache.configs(c, slugs)}
+        self._declared = {}  # each config parsed once for the whole answer (`declared`)
         # The originals of shared bots, which a branch follows.
-        sources = {source_of(_json(row["config"])) for row in self.configs.values()} - {""} - set(self.configs)
+        sources = {source_of(self.declared(slug)) for slug in self.configs} - {""} - set(self.configs)
         self.configs.update({r["bot"]: r for r in read_cache.configs(c, sources)})
         self.humans = {row["id"]: row for row in H.humans(c)}
         # A bot's activity (its computer, status, queue and tasks) is read only for the bots the caller may read, and
@@ -204,8 +230,20 @@ class BotRows:
                     "WHERE a.bot IN ({})",
                     read,
                 )
-            if self.wants("draining"):
-                self.draining = set(_by(c, "SELECT bot FROM bot_control WHERE draining=1 AND bot IN ({})", read))
+            if self.wants("draining", "claim_scoped", "claim_task"):
+                controls = _by(
+                    c,
+                    "SELECT bot,draining,claim_task FROM bot_control "
+                    "WHERE (draining=1 OR claim_task IS NOT NULL) AND bot IN ({})",
+                    read,
+                )
+                if self.wants("draining"):
+                    self.draining = {bot for bot, row in controls.items() if row["draining"]}
+                if self.wants("claim_scoped", "claim_task"):
+                    self.scopes = {bot: row["claim_task"] for bot, row in controls.items() if row["claim_task"]}
+                    if self.wants("claim_task") and self.scopes:
+                        # For the reader's check on each scoped task (H.task_untagged), which reads none of its tags.
+                        H.prime_tasks(c, list(self.scopes.values()), with_tags=False)
             if self.wants("status"):
                 self.statuses = _by(c, "SELECT * FROM bot_status WHERE bot IN ({})", read)
                 self.status_inputs = privacy.status_inputs(c, list(self.statuses))
@@ -217,12 +255,16 @@ class BotRows:
             if self.wants("task_flow"):
                 from . import waiting_on as W
 
+                # The rule narrows private tasks alone: it also hides a company task a bot they may not read asked for,
+                # which counts here. `task_flow` still checks each private task it leaves.
+                rule = f" AND (coalesce(private,1)=0 OR ({visible_sql}))" if visible_sql else ""
                 stored = []
                 for part in H.chunks(read):
                     stored += c.execute(
                         f"SELECT {W.SLIM_TASK_COLUMNS} FROM tasks WHERE owner_id IN ("
                         + ",".join("?" * len(part))
-                        + ") AND status='open'",
+                        + ") AND status='open'"
+                        + rule,
                         ["bot:" + slug for slug in part],
                     ).fetchall()
                 tasks = {}
@@ -231,16 +273,13 @@ class BotRows:
                 # Prime only the slim wait cache (never SELECT *), so waiting_on_many reuses these rows directly.
                 W.prime_slim_tasks(c, stored)
                 self.task_flow = task_flow(c, {slug: tasks.get(slug, []) for slug in read}, who)
-            if self.wants("claim_scoped", "claim_task"):
-                self.scopes = {
-                    bot: row["claim_task"]
-                    for bot, row in _by(
-                        c, "SELECT bot,claim_task FROM bot_control WHERE claim_task IS NOT NULL AND bot IN ({})", read
-                    ).items()
-                }
-                if self.wants("claim_task"):
-                    # For the reader's check on each scoped task (H.task_untagged), which reads none of its tags.
-                    H.prime_tasks(c, list(self.scopes.values()), with_tags=False)
+            if self.wants("agent", "online"):
+                external_slugs = [slug for slug in read if self.external_harness(slug)]
+                if external_slugs:
+                    from . import agents
+
+                    agent_rows = _by(c, "SELECT * FROM agents WHERE bot IN ({})", external_slugs)
+                    read_cache.prime(c, agents.ROW_SQL, {(slug,): agent_rows.get(slug) for slug in external_slugs})
         self.goals = {}
         for part in H.chunks(slugs if activity and self.wants("goal_active") else []):
             for row in c.execute(
@@ -255,15 +294,24 @@ class BotRows:
         return self.configs.get(slug)
 
     def declared(self, slug):
-        """shared_bots.declared, from the rows read."""
-        row = self.configs.get(slug)
-        return _json(row["config"]) if row else {}
+        """shared_bots.declared, from the rows read: parsed once and shared, so a caller must not change it."""
+        if slug not in self._declared:
+            row = self.configs.get(slug)
+            self._declared[slug] = (_json(row["config"]) or {}) if row else {}
+        return self._declared[slug]
 
     def providers(self, c, settings):
         """The company's choice of providers (providers.load), read once for every bot in the answer."""
         if not hasattr(self, "_providers"):
             self._providers = providers.load(c, settings)
         return self._providers
+
+    def ok_askers(self, c):
+        """The bots of the answer that have asked a person for an OK (task_models.ok_askers), read once, when first
+        asked for."""
+        if not hasattr(self, "_ok_askers"):
+            self._ok_askers = task_models.ok_askers(c, self.slugs)
+        return self._ok_askers
 
     def model(self, c, settings, declared):
         """The model a bot with config `declared` runs on (providers.bot_choice), the company's choice read once."""
@@ -275,8 +323,5 @@ class BotRows:
 
     def external_harness(self, slug):
         """agents.external_harness, from the rows read."""
-        row = self.configs.get(slug)
-        if not row:
-            return None
-        config = H._json(row["config"], {}) or {}
+        config = self.declared(slug)
         return resolve_harness(config) if is_external(config) else None

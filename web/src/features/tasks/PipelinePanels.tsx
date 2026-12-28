@@ -24,6 +24,7 @@ import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Panel } from '@/kit/Panel';
 import { useCards } from '@/kit/Popover';
 import { Select, type SelectOption } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
@@ -44,11 +45,15 @@ import {
   pipelineChanged,
   pipelineSettingsNow,
   pipelineSettingsQuery,
+  pipelinesQuery,
   type Pipeline,
   type PipelineSettingsRecord,
   type StageDraft,
 } from './queries';
+import { InlineNumber } from './InlineNumber';
+import { mayChangeLine } from './many';
 import { StagePreviewTray } from './StagePreviewTray';
+import { MoreStageRules, useInlineStageRule } from './StageRules';
 
 type Req = Record<string, unknown>;
 type StageRow = StageDraft & { k: string };
@@ -63,6 +68,11 @@ const GOAL_MAX = 4000;
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const settingsOf = (q: Req) => (q.settings ?? {}) as Req;
+/** The requirement with one of its settings changed; undefined takes the setting away. */
+const withSetting = (q: Req, name: string, value: unknown): Req => {
+  const { [name]: _was, ...rest } = settingsOf(q);
+  return { ...q, settings: value === undefined ? rest : { ...rest, [name]: value } };
+};
 const conditionOf = (q: Req) => (str(q.kind) === 'item' ? str(q.condition) : str(q.kind));
 const peopleOnly = (q: Req) => (str(q.kind) === 'ok' || str(q.kind) === 'page') && str(q.who_oks) === 'people_only';
 const isCheck = (q: Req) => str(q.kind) === 'check';
@@ -77,17 +87,71 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const ASKS_FALLS_TO = 'Asks the person this task falls to';
 const gatesOf = (reqs: readonly Req[], on: Record<string, unknown>) => JSON.stringify([reqs.filter((q) => !isCheck(q)), on]);
 
-// The conditions a task meets to leave. What a stage does as a task arrives is apart from them (ARRIVE_ACTIONS).
-const HARD_GATES: readonly {
+const WHO_OKS_OPTIONS: readonly SelectOption[] = [
+  { value: 'people_only', label: 'People only' },
+  { value: 'people_with_exceptions', label: 'People (with exceptions)' },
+  { value: 'none', label: 'No human approval needed' },
+];
+
+// All backend-supported conditions a task can meet to leave (`backend/task_requirements.py` KINDS).
+// What a stage does as a task arrives is apart from them (ARRIVE_ACTIONS).
+const MOVE_ON_GATES: readonly {
   key: string;
   label: string;
   sub: string;
-  has: (reqs: readonly Req[]) => boolean;
+  blocksSkip?: boolean;
+  has?: (reqs: readonly Req[]) => boolean;
 }[] = [
-  { key: 'ok', label: 'Human approval', sub: ASKS_FALLS_TO, has: (reqs) => reqs.some((q) => str(q.kind) === 'ok' && peopleOnly(q)) },
-  { key: 'pr_merged', label: 'PR merged', sub: 'Every linked PR is merged', has: (reqs) => reqs.some((q) => conditionOf(q) === 'pr_merged') },
-  { key: 'in_release', label: 'In a release', sub: 'Every linked PR shipped in a release', has: (reqs) => reqs.some((q) => conditionOf(q) === 'in_release') },
+  { key: 'ok', label: 'Human approval', sub: ASKS_FALLS_TO, blocksSkip: true, has: (reqs) => reqs.some((q) => str(q.kind) === 'ok' && peopleOnly(q)) },
+  { key: 'page', label: 'Page approval', sub: 'Requires an approved page (e.g. QA report, Spec)', blocksSkip: true },
+  { key: 'owner_done', label: 'Owner says done', sub: 'Stage owner marks this stage done', has: (reqs) => reqs.some((q) => str(q.kind) === 'owner_done') },
+  { key: 'pr_open', label: 'PR open', sub: 'At least one linked PR is open', has: (reqs) => reqs.some((q) => conditionOf(q) === 'pr_open') },
+  { key: 'checks_pass', label: 'Checks pass', sub: 'Required CI checks pass on linked PRs', has: (reqs) => reqs.some((q) => conditionOf(q) === 'checks_pass') },
+  { key: 'pr_merged', label: 'PR merged', sub: 'Every linked PR is merged', blocksSkip: true, has: (reqs) => reqs.some((q) => conditionOf(q) === 'pr_merged') },
+  { key: 'in_release', label: 'In a release', sub: 'Every linked PR shipped in a release', blocksSkip: true, has: (reqs) => reqs.some((q) => conditionOf(q) === 'in_release') },
+  { key: 'linked_done', label: 'Linked work done', sub: 'Every task filed from this stage is done', has: (reqs) => reqs.some((q) => str(q.kind) === 'linked_done') },
+  { key: 'related_input', label: 'Related input', sub: 'Asks relevant teammates for one round of comments', has: (reqs) => reqs.some((q) => str(q.kind) === 'related_input') },
+  { key: 'check', label: 'Decision model check', sub: 'Plain-English check evaluated before leaving', has: (reqs) => reqs.some((q) => isCheck(q) && !!rubricOf(q).trim()) },
 ];
+
+const EDITABLE_REQ_KINDS = new Set(['page', 'ok', 'related_input']);
+const isEditableReq = (q: Req) => EDITABLE_REQ_KINDS.has(str(q.kind)) || conditionOf(q) === 'in_release';
+
+function reqSummary(q: Req, actorName: (id: string) => string): string {
+  const kind = str(q.kind);
+  const s = settingsOf(q);
+  const parts: string[] = [];
+  if (kind === 'page') {
+    const who = str(q.who_oks);
+    if (who === 'people_only') parts.push('People only');
+    else if (who === 'people_with_exceptions') parts.push('People (exceptions ok)');
+    else parts.push('No human approval');
+    if (Array.isArray(q.person_ids) && q.person_ids.length > 0) {
+      parts.push(q.person_ids.map((id) => actorName(String(id))).join(', '));
+    } else if (str(q.person_id)) {
+      parts.push(actorName(str(q.person_id)));
+    }
+    if (s.at_head) parts.push('Newest commit');
+    if (s.with_release) parts.push('With release');
+    if (str(s.rubric)) parts.push('Checked by model');
+  } else if (kind === 'ok') {
+    if (Array.isArray(q.person_ids) && q.person_ids.length > 0) {
+      parts.push(q.person_ids.map((id) => actorName(String(id))).join(', '));
+    } else if (str(q.person_id)) {
+      parts.push(actorName(str(q.person_id)));
+    }
+    const who = str(q.who_oks);
+    if (who === 'people_only') parts.push('People only');
+    else if (who === 'people_with_exceptions') parts.push('People (exceptions ok)');
+  } else if (kind === 'related_input') {
+    if (typeof s.most === 'number') parts.push(`Up to ${s.most}`);
+    if (typeof s.wait_hours === 'number') parts.push(`${s.wait_hours}h wait`);
+  } else if (conditionOf(q) === 'in_release') {
+    if (str(s.release_repo)) parts.push(str(s.release_repo));
+    if (s.prereleases === false) parts.push('Full releases only');
+  }
+  return parts.join(' · ');
+}
 
 // What a stage does as a task arrives: one at most.
 const ARRIVE_ACTIONS: readonly { key: 'queue' | 'file'; label: string; sub: string }[] = [
@@ -113,10 +177,6 @@ function pickOf(stage: object): Record<string, unknown> {
 function groupOf(stage: object): string[] {
   const bots = pickOf(stage).bots;
   return Array.isArray(bots) ? bots.filter((b): b is string => typeof b === 'string') : [];
-}
-
-function mayChangeLine(manager: string): string {
-  return manager ? `Only ${manager} (Manager) and Admins can change this board.` : 'Only Admins can change this board.';
 }
 
 /** Rebase stage requirements and on_enter edits onto someone else's newer pipeline record (Save mine). */
@@ -284,6 +344,14 @@ function pipeDraftOf(rec: PipelineSettingsRecord): PipeDraft {
   };
 }
 
+const noData = () => null;
+
+/** Whether a pipeline's settings are still on their way: false where there is no such pipeline, whose are never read. */
+function useReading(p: Pipeline | undefined, isPending: boolean): boolean {
+  const { isPending: listing } = useQuery({ ...pipelinesQuery, select: noData });
+  return isPending && (listing || !!p);
+}
+
 function PipelineEditorPanel({
   p,
   fresh,
@@ -298,6 +366,7 @@ function PipelineEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
+  const reading = useReading(p, rec.isPending);
   const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
@@ -478,7 +547,7 @@ function PipelineEditorPanel({
   } else if (!fresh && !rec.data) {
     body = (
       <section className="rail-sec">
-        {rec.isError ? <ReadFault what="Pipeline" reads={[rec]} inline /> : <p className="sf-none" role="status">Loading…</p>}
+        {rec.isError ? <ReadFault what="Pipeline" reads={[rec]} inline /> : <SkeletonRows />}
       </section>
     );
   } else if (shown) {
@@ -719,11 +788,11 @@ function PipelineEditorPanel({
           <Button variant="quiet" onClick={() => guard(onClose)} disabled={busy}>
             Cancel
           </Button>
-          {mayEdit && (
+          {(mayEdit || reading) && (
             <Button
               variant="primary"
               onClick={() => void send()}
-              disabled={!ready || busy}
+              disabled={!mayEdit || !ready || busy}
               busy={busy}
               data-target="pipeline:save"
             >
@@ -760,7 +829,9 @@ function PipelineEditorPanel({
               <Icon name="chevron" className="flip" />
             </button>
           )}
-          <b data-target="pipeline:title">{title}</b>
+          <b data-target="pipeline:title" title={title}>
+            {title}
+          </b>
           <span className="sp-code">Pipeline</span>
         </>
       }
@@ -803,6 +874,7 @@ function StageEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(pipeline), enabled: !!p });
+  const reading = useReading(p, rec.isPending);
   const skipRulesQ = useQuery({ ...stageRulesQuery('active'), enabled: !!p });
   const monitorsQ = useQuery({ ...monitorsQuery(`stage:${stageId}`), enabled: !!p });
   const actors = useIdentities()?.actors ?? [];
@@ -811,6 +883,12 @@ function StageEditorPanel({
   const cards = useCards();
 
   const savedStage = rec.data?.stages?.find((s) => s.id === stageId);
+  const stageRules = useInlineStageRule({
+    p,
+    stageId,
+    stageName: savedStage?.name ?? '',
+    onClose,
+  });
   const allSkipRules = skipRulesQ.data?.items ?? [];
   const savedSkipRule = skipRuleOn(allSkipRules, pipeline, stageId);
 
@@ -832,6 +910,7 @@ function StageEditorPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [savingExtra, setSavingExtra] = useState(false);
   const [skipEditing, setSkipEditing] = useState(false);
+  const [editingReqIdx, setEditingReqIdx] = useState<number | null>(null);
   const [fileEditing, setFileEditing] = useState(false);
   // The File into picker takes focus when its pencil opens it, and gives it back to the pencil once a pipeline is chosen.
   const filePickRef = useRef<HTMLSpanElement>(null);
@@ -933,10 +1012,49 @@ function StageEditorPanel({
       skip: { ...shown.skip, text },
     });
 
+  const rubricBoxRef = useRef<HTMLDivElement>(null);
   const addGate = (key: string) => {
     if (!shown) return;
-    if (key === 'ok') return change({ requirements: [...reqs, { kind: 'ok', who_oks: 'people_only' }] });
+    if (key === 'check') {
+      window.setTimeout(() => {
+        const area = rubricBoxRef.current?.querySelector('textarea');
+        if (area) {
+          area.focus();
+          area.scrollIntoView?.({ block: 'nearest' });
+        }
+      }, 0);
+      return;
+    }
+    const nextIdx = reqs.length;
+    if (key === 'ok') {
+      change({ requirements: [...reqs, { kind: 'ok', who_oks: 'people_only' }] });
+      return;
+    }
+    if (key === 'page') {
+      change({ requirements: [...reqs, { kind: 'page', who_oks: 'people_only', settings: {} }] });
+      setEditingReqIdx(nextIdx);
+      return;
+    }
+    if (key === 'owner_done' || key === 'linked_done') {
+      change({ requirements: [...reqs, { kind: key }] });
+      return;
+    }
+    if (key === 'related_input') {
+      change({ requirements: [...reqs, { kind: 'related_input', settings: {} }] });
+      setEditingReqIdx(nextIdx);
+      return;
+    }
     change({ requirements: [...reqs, { kind: 'item', source: 'github', condition: key }] });
+    if (key === 'in_release') setEditingReqIdx(nextIdx);
+  };
+
+  const updateReq = (idx: number, updater: (q: Req) => Req) => {
+    change({ requirements: reqs.map((x, j) => (j === idx ? updater(x) : x)) });
+  };
+
+  const removeReq = (idx: number) => {
+    change({ requirements: reqs.filter((_, j) => j !== idx) });
+    setEditingReqIdx((cur) => (cur === null ? null : cur === idx ? null : cur > idx ? cur - 1 : cur));
   };
   const addAction = (key: 'queue' | 'file') => {
     if (!shown) return;
@@ -962,6 +1080,12 @@ function StageEditorPanel({
     const all = [...lead, ...rest];
     return on && !all.some((o) => o.value === on) ? [...all, { value: on, label: on }] : all;
   };
+
+  const actorName = (id: string) => actors.find((a) => a.id === id)?.name ?? id;
+  const approverChoices: SelectOption[] = [
+    { value: '', label: 'Whoever the task falls to' },
+    ...people.map((a) => ({ value: a.id, label: a.name })),
+  ];
 
   const ownerActor = actors.find((a) => a.id === shown?.owner);
   const managerActor = actors.find((a) => a.id === (rec.data?.manager_id ?? p?.manager));
@@ -1171,7 +1295,7 @@ function StageEditorPanel({
   const keepsLinked = (x: Req) => !!filing && str(x.kind) === 'linked_done' && linkedCount === 1;
   const skipSet = !blocked && !!effectiveSkip.trim();
 
-  const exitTitle = shown?.side ? 'Goes back when…' : isLast ? 'Done when…' : 'Move on when…';
+  const exitTitle = shown?.side ? 'Goes back when' : isLast ? 'Done when' : 'Move on when';
   // A Skip if the stage acts on, and one it keeps but cannot carry (a gate forbids skipping): that one shows, off, to remove.
   const skipShown = !!shown && !shown.side && !isFirst && !blocked && shown.skipOn;
   const skipKept = !!shown && !shown.side && !isFirst && !!blocked && shown.skipOn && !!shown.skip.text.trim();
@@ -1204,7 +1328,7 @@ function StageEditorPanel({
   if (!rec.data) {
     body = (
       <section className="rail-sec">
-        {rec.isError ? <ReadFault what="Stage" reads={[rec]} inline /> : <p className="sf-none" role="status">Loading…</p>}
+        {rec.isError ? <ReadFault what="Stage" reads={[rec]} inline /> : <SkeletonRows />}
       </section>
     );
   } else if (!shown || !savedStage) {
@@ -1472,6 +1596,15 @@ function StageEditorPanel({
                   </StageLine>
                 ))}
             </div>
+            {p && (
+              <MoreStageRules
+                p={p}
+                stageId={stageId}
+                group="entering"
+                onEdit={!busy ? stageRules.edit : undefined}
+                onRemove={!busy ? stageRules.drop : undefined}
+              />
+            )}
             {skipKept && (
               <p className="sp-tnote" data-target={`skip:${stageId}:locked`}>
                 {blocked}
@@ -1480,6 +1613,17 @@ function StageEditorPanel({
           </section>
 
           <MonitorList
+            extra={
+              p && (
+                <MoreStageRules
+                  p={p}
+                  stageId={stageId}
+                  group="here"
+                  onEdit={!busy ? stageRules.edit : undefined}
+                  onRemove={!busy ? stageRules.drop : undefined}
+                />
+              )
+            }
             saved={savedStageWatches}
             edits={watchEdits}
             loading={monitorsQ.isPending}
@@ -1501,8 +1645,8 @@ function StageEditorPanel({
                   align="end"
                   trigger={<IconButton icon="plus" label={`Add to ${exitTitle}`} size="sm" quiet className="sp-tb" data-target={`gate:${stageId}:add`} />}
                 >
-                  {HARD_GATES.map((g) => {
-                    const why = g.has(reqs) ? 'Already on this stage' : skipSet ? 'Remove Skip if first' : '';
+                  {MOVE_ON_GATES.map((g) => {
+                    const why = g.has?.(reqs) ? 'Already on this stage' : g.blocksSkip && skipSet ? 'Remove Skip if first' : '';
                     const sub = g.key === 'ok' ? asks : g.sub;
                     return <MenuItem key={g.key} label={g.label} sub={why || sub} disabled={!!why} onSelect={() => addGate(g.key)} />;
                   })}
@@ -1510,7 +1654,7 @@ function StageEditorPanel({
               )}
             </BlockHead>
             <div className="sp-box">
-              <div className="sp-box-txt">
+              <div className="sp-box-txt" ref={rubricBoxRef}>
                 <Field
                   label={exitTitle}
                   labelHidden
@@ -1523,25 +1667,303 @@ function StageEditorPanel({
                   onValueChange={setRubric}
                 />
               </div>
-              {reqs.map((x, i) =>
-                isCheck(x) ? null : (
+              {reqs.map((x, i) => {
+                if (isCheck(x)) return null;
+                const kind = str(x.kind);
+                const editable = mayEdit && !busy && isEditableReq(x);
+                const isEditing = editable && editingReqIdx === i;
+                const s = settingsOf(x);
+                const summary = reqSummary(x, actorName);
+                if (isEditing && kind === 'page') {
+                  const doc = str(s.document);
+                  const whoOks = str(x.who_oks) || 'none';
+                  const personId = str(x.person_id);
+                  const personIds = Array.isArray(x.person_ids)
+                    ? x.person_ids.map((id) => String(id)).filter(Boolean)
+                    : [];
+                  return (
+                    <div key={str(x.id) || `edit-page:${i}`} className="sp-ml-edit" data-target={`gate:${stageId}:edit:${i}`}>
+                      <span className="sp-ml-lab">Document</span>
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Document"
+                        placeholder="Any page (agent chooses label)"
+                        value={doc}
+                        onChange={(e) => updateReq(i, (q) => withSetting(q, 'document', e.target.value.trim() ? e.target.value : undefined))}
+                      />
+                      <span className="sp-ml-lab">Label</span>
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Page requirement label"
+                        placeholder={doc || 'Page name'}
+                        value={typeof x.line === 'string' ? x.line : ''}
+                        onChange={(e) => updateReq(i, (q) => ({ ...q, line: e.target.value }))}
+                      />
+                      <span className="sp-ml-lab">Approval</span>
+                      <Select
+                        label="Approval"
+                        labelHidden
+                        options={WHO_OKS_OPTIONS}
+                        value={whoOks}
+                        onValueChange={(nextWho) =>
+                          updateReq(i, (q) => ({
+                            ...q,
+                            who_oks: nextWho,
+                            ...(nextWho === 'none' ? { person_id: null, person_ids: null } : {}),
+                          }))
+                        }
+                      />
+                      {whoOks !== 'none' && (
+                        <>
+                          <span className="sp-ml-lab">Approver</span>
+                          {personIds.length > 0 ? (
+                            <div className="sp-ml-row">
+                              {personIds.map((pid) => (
+                                <button
+                                  key={pid}
+                                  type="button"
+                                  className="sp-mini"
+                                  aria-label={`Remove approver ${actorName(pid)}`}
+                                  onClick={() =>
+                                    updateReq(i, (q) => {
+                                      const rest = (Array.isArray(q.person_ids) ? q.person_ids.map(String) : []).filter(
+                                        (id) => id !== pid,
+                                      );
+                                      return { ...q, person_ids: rest.length > 0 ? rest : null };
+                                    })
+                                  }
+                                >
+                                  {actorName(pid)} ×
+                                </button>
+                              ))}
+                              <Select
+                                label="Add approver"
+                                labelHidden
+                                options={[
+                                  { value: '', label: 'Add approver…' },
+                                  ...approverChoices.filter((o) => o.value && !personIds.includes(o.value)),
+                                ]}
+                                value=""
+                                onValueChange={(nextPerson) => {
+                                  if (!nextPerson) return;
+                                  updateReq(i, (q) => {
+                                    const cur = Array.isArray(q.person_ids) ? q.person_ids.map(String) : [];
+                                    return {
+                                      ...q,
+                                      person_ids: cur.includes(nextPerson) ? cur : [...cur, nextPerson],
+                                    };
+                                  });
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <Select
+                              label="Approver"
+                              labelHidden
+                              options={
+                                personId && !approverChoices.some((o) => o.value === personId)
+                                  ? [...approverChoices, { value: personId, label: actorName(personId) }]
+                                  : approverChoices
+                              }
+                              value={personId}
+                              onValueChange={(nextPerson) =>
+                                updateReq(i, (q) => ({ ...q, person_id: nextPerson || null }))
+                              }
+                            />
+                          )}
+                        </>
+                      )}
+                      <span className="sp-ml-lab">Check</span>
+                      <textarea
+                        className="sp-inl-area"
+                        aria-label="Page check rubric"
+                        rows={2}
+                        placeholder="What the decision model checks on this page (optional)"
+                        value={typeof s.rubric === 'string' ? s.rubric : ''}
+                        onChange={(e) => updateReq(i, (q) => withSetting(q, 'rubric', e.target.value || undefined))}
+                      />
+                      <span className="sp-ml-lab">Options</span>
+                      <div className="sp-ml-row">
+                        <Checkbox
+                          label="Newest commit"
+                          checked={!!s.at_head}
+                          onCheckedChange={(on) => updateReq(i, (q) => withSetting(q, 'at_head', on || undefined))}
+                        />
+                        <Checkbox
+                          label="With release"
+                          checked={!!s.with_release}
+                          onCheckedChange={(on) => updateReq(i, (q) => withSetting(q, 'with_release', on || undefined))}
+                        />
+                      </div>
+                      <div className="sp-ml-acts">
+                        <button type="button" className="sp-mini danger" onClick={() => removeReq(i)}>
+                          Remove
+                        </button>
+                        <span className="grow" />
+                        <button type="button" className="sp-mini" onClick={() => setEditingReqIdx(null)}>
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (isEditing && kind === 'ok') {
+                  const whoOks = str(x.who_oks) || 'people_only';
+                  const personId = str(x.person_id);
+                  const okWhoOptions: SelectOption[] = personId
+                    ? [
+                        { value: 'people_only', label: 'People only' },
+                        { value: 'people_with_exceptions', label: 'People (with exceptions)' },
+                        { value: 'none', label: 'Named approver only' },
+                      ]
+                    : [{ value: 'people_only', label: 'People only' }];
+                  return (
+                    <div key={str(x.id) || `edit-ok:${i}`} className="sp-ml-edit" data-target={`gate:${stageId}:edit:${i}`}>
+                      <span className="sp-ml-lab">Label</span>
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Approval label"
+                        placeholder="Human approval"
+                        value={typeof x.line === 'string' ? x.line : ''}
+                        onChange={(e) => updateReq(i, (q) => ({ ...q, line: e.target.value }))}
+                      />
+                      <span className="sp-ml-lab">Approver</span>
+                      <Select
+                        label="Approver"
+                        labelHidden
+                        options={
+                          personId && !approverChoices.some((o) => o.value === personId)
+                            ? [...approverChoices, { value: personId, label: actorName(personId) }]
+                            : approverChoices
+                        }
+                        value={personId}
+                        onValueChange={(nextPerson) =>
+                          updateReq(i, (q) => ({
+                            ...q,
+                            person_id: nextPerson || null,
+                            who_oks: !nextPerson && str(q.who_oks) !== 'people_only' ? 'people_only' : q.who_oks,
+                          }))
+                        }
+                      />
+                      <span className="sp-ml-lab">Approval</span>
+                      <Select
+                        label="Approval"
+                        labelHidden
+                        options={okWhoOptions}
+                        value={whoOks}
+                        onValueChange={(nextWho) => updateReq(i, (q) => ({ ...q, who_oks: nextWho }))}
+                      />
+                      <div className="sp-ml-acts">
+                        <button type="button" className="sp-mini danger" onClick={() => removeReq(i)}>
+                          Remove
+                        </button>
+                        <span className="grow" />
+                        <button type="button" className="sp-mini" onClick={() => setEditingReqIdx(null)}>
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (isEditing && conditionOf(x) === 'in_release') {
+                  return (
+                    <div key={str(x.id) || `edit-rel:${i}`} className="sp-ml-edit" data-target={`gate:${stageId}:edit:${i}`}>
+                      <span className="sp-ml-lab">Release repo</span>
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Release repository"
+                        placeholder="Same as PR (owner/repo)"
+                        value={typeof s.release_repo === 'string' ? s.release_repo : ''}
+                        onChange={(e) => updateReq(i, (q) => withSetting(q, 'release_repo', e.target.value.trim() || undefined))}
+                      />
+                      <span className="sp-ml-lab">Pre-releases</span>
+                      <div className="sp-ml-row">
+                        <Checkbox
+                          label="Include pre-releases"
+                          checked={s.prereleases !== false}
+                          onCheckedChange={(on) => updateReq(i, (q) => withSetting(q, 'prereleases', on ? undefined : false))}
+                        />
+                      </div>
+                      <div className="sp-ml-acts">
+                        <button type="button" className="sp-mini danger" onClick={() => removeReq(i)}>
+                          Remove
+                        </button>
+                        <span className="grow" />
+                        <button type="button" className="sp-mini" onClick={() => setEditingReqIdx(null)}>
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (isEditing && kind === 'related_input') {
+                  return (
+                    <div key={str(x.id) || `edit-ri:${i}`} className="sp-ml-edit" data-target={`gate:${stageId}:edit:${i}`}>
+                      <span className="sp-ml-lab">Label</span>
+                      <input
+                        className="sp-inl-input"
+                        aria-label="Related input label"
+                        placeholder="Related input"
+                        value={typeof x.line === 'string' ? x.line : ''}
+                        onChange={(e) => updateReq(i, (q) => ({ ...q, line: e.target.value }))}
+                      />
+                      <span className="sp-ml-lab">Limits</span>
+                      <div className="sp-ml-row">
+                        <span className="sp-ml-lab">Max teammates</span>
+                        <InlineNumber
+                          label="Max teammates"
+                          min={1}
+                          max={5}
+                          step={1}
+                          placeholder="2"
+                          value={typeof s.most === 'number' ? s.most : undefined}
+                          onChange={(most) => updateReq(i, (q) => withSetting(q, 'most', most))}
+                        />
+                        <span className="sp-ml-lab">Wait (h)</span>
+                        <InlineNumber
+                          label="Wait hours"
+                          min={0.5}
+                          max={72}
+                          step={0.5}
+                          placeholder="4"
+                          value={typeof s.wait_hours === 'number' ? s.wait_hours : undefined}
+                          onChange={(hours) => updateReq(i, (q) => withSetting(q, 'wait_hours', hours))}
+                        />
+                      </div>
+                      <div className="sp-ml-acts">
+                        <button type="button" className="sp-mini danger" onClick={() => removeReq(i)}>
+                          Remove
+                        </button>
+                        <span className="grow" />
+                        <button type="button" className="sp-mini" onClick={() => setEditingReqIdx(null)}>
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
                   <StageLine
                     key={str(x.id) || `${i}:${leaveWords(x)}`}
                     what={leaveWords(x)}
                     title={
                       lockedReq(x)
-                        ? `${leaveWords(x)}: nobody moves a task past it`
-                        : str(x.kind) === 'ok' && peopleOnly(x)
+                        ? `${leaveWords(x)} requires an Owner or Admin to move past it`
+                        : kind === 'ok' && peopleOnly(x)
                           ? asks
-                          : leaveWords(x)
+                          : summary
+                            ? `${leaveWords(x)} (${summary})`
+                            : leaveWords(x)
                     }
                     locked={mayEdit && keepsLinked(x)}
-                    onRemove={mayEdit && !busy ? () => change({ requirements: reqs.filter((_, j) => j !== i) }) : undefined}
+                    onEdit={editable ? () => setEditingReqIdx(i) : undefined}
+                    onRemove={mayEdit && !busy ? () => removeReq(i) : undefined}
                   >
                     <span className="sp-ln-w">and</span> {leaveWords(x)}
+                    {summary && <span className="sp-ln-sub"> · {summary}</span>}
                   </StageLine>
-                ),
-              )}
+                );
+              })}
               {savedStage.by_hand && !shown.side && (
                 <StageLine what="Moves on by hand">Moves on by hand</StageLine>
               )}
@@ -1607,11 +2029,11 @@ function StageEditorPanel({
             <Button variant="quiet" onClick={handleClose} disabled={busy}>
               Cancel
             </Button>
-            {mayEdit && (
+            {(mayEdit || reading) && (
               <Button
                 variant="primary"
                 onClick={() => void send()}
-                disabled={!ready || busy}
+                disabled={!mayEdit || !ready || busy}
                 busy={busy}
                 data-target="stage:save"
               >
@@ -1623,6 +2045,8 @@ function StageEditorPanel({
       </div>
     </div>
   );
+
+  if (stageRules.editor) return stageRules.editor;
 
   return (
     <Panel
@@ -1680,6 +2104,7 @@ function StageEditorPanel({
       }
     >
       {body}
+      {stageRules.confirmNode}
     </Panel>
   );
 }

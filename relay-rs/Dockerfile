@@ -6,7 +6,7 @@ COPY relay-rs/Cargo.toml relay-rs/Cargo.lock relay-rs/build.rs ./
 COPY relay-rs/src ./src
 RUN cargo build --release --locked
 
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 COPY --from=build /build/target/release/tico-screen-relay /usr/local/bin/tico-screen-relay
 COPY LICENSE NOTICE /usr/share/doc/tico/
 USER 10001:10001

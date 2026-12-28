@@ -37,6 +37,10 @@ const HOSTS: &[&str] = &["antigravity", "claude", "codex", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
 const RETRY_AFTER_S: f64 = 30.0 * 60.0;
+/// A failed install is tried again this soon, doubling at each failure in a row up to RETRY_AFTER_S: npm can publish a
+/// launcher minutes before the native package it needs (Codex 0.175.0, 0.177.3), and a computer with no copy of its
+/// own has nothing to run until the complete release lands.
+const INSTALL_RETRY_FIRST_S: f64 = 60.0;
 const INSTALL_TIMEOUT_S: u64 = 900;
 /// A daily update waits until no turn has used its host for this long: the 1-hour prompt cache of every session on it
 /// has expired, so the new version's changed system prompt and tools cost nothing extra.
@@ -65,6 +69,9 @@ fn re(p: &str) -> Regex {
 #[derive(Clone, Debug)]
 pub struct Login {
     pub command: Vec<String>,
+    /// Preferred unified sign-in command (e.g. `agy login --no-browser` on agy 1.5.30+); falls back to `command` /
+    /// `connect` when an older CLI rejects it before printing a link.
+    pub unified: Vec<String>,
     pub terminal: bool,
     /// The CLI's own sign-out (`codex logout`), run by Sign out in Settings > Computers. Empty: not offered.
     pub logout: Vec<String>,
@@ -76,7 +83,7 @@ pub struct Login {
     /// Platforms (runner::platform, e.g. "darwin") where the CLI keeps this login in the system keychain rather than in
     /// `files`: a switch cannot sign in on the side there, so it is not offered.
     pub keychain: Vec<String>,
-    /// Connect (Settings > Models): the command that signs a plan in for a company subscription. Empty: not offered.
+    /// Connect (Settings > Providers): the command that signs a plan in for a company subscription. Empty: not offered.
     pub connect: Vec<String>,
     /// How Connect's result comes out: the command prints a token starting with this...
     pub connect_token: String,
@@ -148,6 +155,9 @@ pub struct Capabilities {
     /// "" | host | command
     pub model_list: String,
     pub model_list_args: Vec<String>,
+    /// "" | initialize: the runner reads the account's models from the CLI's stream-json `initialize` answer and
+    /// reports them as readiness `listed_models` (hosts::claude::listed).
+    pub model_report: String,
     pub readiness: bool,
     pub repo_permission_lint: bool,
     pub repo_commands: bool,
@@ -186,6 +196,7 @@ impl Default for Capabilities {
             resume_command: String::new(),
             model_list: String::new(),
             model_list_args: vec![],
+            model_report: String::new(),
             readiness: true,
             repo_permission_lint: false,
             repo_commands: false,
@@ -579,6 +590,7 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             ));
         }
         let flag = |k: &str| raw.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        let unified = strings(raw.get("unified"), "login.unified", &at, None, 0, &[])?;
         let logout = strings(raw.get("logout"), "login.logout", &at, None, 0, &[])?;
         // Paths inside the runtime's home: never absolute (a leading / leaves an empty part), never climbing out of it.
         let inside = |k: &str| -> Result<Vec<String>, String> {
@@ -625,6 +637,7 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         }
         Some(Login {
             command,
+            unified,
             terminal: flag("terminal"),
             logout,
             files,
@@ -753,6 +766,7 @@ fn parse_capabilities(raw: Option<&toml::Value>, at: &str) -> Result<Capabilitie
             "resume_command" => c.resume_command = text(k, v)?,
             "model_list" => c.model_list = choice(k, v, &["host", "command"])?,
             "model_list_args" => c.model_list_args = list(k, v)?,
+            "model_report" => c.model_report = choice(k, v, &["initialize"])?,
             "readiness" => c.readiness = flag(k, v)?,
             "repo_permission_lint" => c.repo_permission_lint = flag(k, v)?,
             "repo_commands" => c.repo_commands = flag(k, v)?,
@@ -1537,13 +1551,24 @@ impl Harnesses {
                     slot.clone(),
                 );
                 let job2 = job.clone();
+                // A daily update takes the release the last check found; an owner's Update asks for the newest there is.
+                let known = if daily(&job) {
+                    text_of(&self.read("latest", &job.harness))
+                } else {
+                    String::new()
+                };
+                let waiting = self
+                    .staged
+                    .get(&job.harness)
+                    .and_then(|j| j.staged.as_ref())
+                    .map(|(dir, _)| dir.clone());
                 let work = move || {
                     let result = if job2.kind == "check" {
                         newest(&m).map(Value::String)
                     } else if job2.version.is_empty() {
-                        target(&m).and_then(|v| stage(&m, &v, &tools))
+                        target(&m).and_then(|v| stage(&m, &v, &known, waiting.as_deref(), &tools))
                     } else {
-                        stage(&m, &job2.version, &tools)
+                        stage(&m, &job2.version, "", waiting.as_deref(), &tools)
                     };
                     *into.lock().unwrap() = Some(result);
                 };
@@ -1643,8 +1668,21 @@ impl Harnesses {
             };
             self.section("checked").insert(m.id.clone(), json!(at));
         } else {
-            self.section("failed")
-                .insert(m.id.clone(), json!({"at": epoch_s(), "error": message}));
+            let before = self.read("failed", &m.id);
+            let tries = if job.kind == "install" && text_of(&before["kind"]) == "install" {
+                before["tries"].as_u64().unwrap_or(0) + 1
+            } else {
+                1
+            };
+            let retry_after = if job.kind == "install" {
+                (INSTALL_RETRY_FIRST_S * 2f64.powi(tries.min(16) as i32 - 1)).min(RETRY_AFTER_S)
+            } else {
+                RETRY_AFTER_S
+            };
+            self.section("failed").insert(
+                m.id.clone(),
+                json!({"at": epoch_s(), "error": message, "kind": job.kind, "tries": tries, "retry_after": retry_after}),
+            );
         }
         self.save();
         log(&format!(
@@ -1659,7 +1697,8 @@ impl Harnesses {
 
     fn backing_off(&self, m: &Manifest) -> bool {
         let f = self.read("failed", &m.id);
-        f.is_object() && epoch_s() - f["at"].as_f64().unwrap_or(0.0) < RETRY_AFTER_S
+        let wait = f["retry_after"].as_f64().unwrap_or(RETRY_AFTER_S);
+        f.is_object() && epoch_s() - f["at"].as_f64().unwrap_or(0.0) < wait
     }
 
     fn next(&mut self) -> Option<Job> {
@@ -2079,10 +2118,53 @@ fn target(m: &Manifest) -> Result<String, String> {
     Ok(pick)
 }
 
-/// Install one complete copy beside whatever is there and prove it answers `--version`.
-fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
+/// In a copy that installed whole and answered `--version`: the version it answered.
+const CHECKED: &str = ".tico-checked";
+
+/// The copy of `version` an earlier runner process downloaded and never put in use (it restarted while the update
+/// waited for its turns), if there is one. Every other copy left that way is removed: only the one in use (`current`)
+/// and the one waiting for its switch (`waiting`) are kept.
+fn left_over(m: &Manifest, version: &str, waiting: Option<&Path>, root: &Path) -> Option<PathBuf> {
+    let current = std::fs::read_link(root.join("current"))
+        .ok()
+        .map(|l| root.join(l));
+    let mut found = None;
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir())
+            || Some(&dir) == current.as_ref()
+            || Some(dir.as_path()) == waiting
+        {
+            continue;
+        }
+        let whole = found.is_none()
+            && !version.is_empty()
+            && std::fs::read_to_string(dir.join(CHECKED)).is_ok_and(|v| v == version)
+            && version_of(m, &dir.join(m.bin_relative()), VERSION_TIMEOUT_S) == version;
+        if whole {
+            found = Some(dir);
+        } else {
+            remove_install(&dir);
+        }
+    }
+    found
+}
+
+/// Install one complete copy beside whatever is there and prove it answers `--version`, or take the one an earlier
+/// runner process left ready. `known` is the release an empty `version` (the newest) is expected to be, if known.
+fn stage(
+    m: &Manifest,
+    version: &str,
+    known: &str,
+    waiting: Option<&Path>,
+    tools: &Path,
+) -> Result<Value, String> {
     let root = tools.join(&m.id);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let wanted = if version.is_empty() { known } else { version };
+    if let Some(dir) = left_over(m, wanted, waiting, &root) {
+        return Ok(json!({"dir": dir.display().to_string(), "version": wanted}));
+    }
     let dest = root.join(&uuid::Uuid::new_v4().simple().to_string()[..10]);
     std::fs::create_dir(&dest).map_err(|e| e.to_string())?;
     let result = (|| {
@@ -2099,6 +2181,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
                 m.version_args.join(" ")
             ));
         }
+        std::fs::write(dest.join(CHECKED), &found).map_err(|e| e.to_string())?;
         Ok(json!({"dir": dest.display().to_string(), "version": found}))
     })();
     if result.is_err() {
@@ -2705,6 +2788,7 @@ mod tests {
             [
                 crate::model_subscriptions::FILE_STORAGE,
                 ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                crate::model_subscriptions::CLI_FILE_STORAGE,
                 crate::model_subscriptions::OVER_SSH,
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -3255,6 +3339,69 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_install_is_tried_again_in_a_minute_then_backs_off_to_half_an_hour() {
+        // npm can publish a CLI's launcher minutes before its native package (Codex 0.175.0 on Dec 9, 0.177.3 on
+        // Dec 11): `npm install` succeeds and the copy does not answer --version. The complete release is usually there
+        // minutes later, so the computer with no copy of its own asks again soon, backing off while it keeps failing.
+        let mut m = Machine::new(true);
+        for wait in [
+            60.0,
+            120.0,
+            240.0,
+            480.0,
+            960.0,
+            RETRY_AFTER_S,
+            RETRY_AFTER_S,
+        ] {
+            let job =
+                m.h.next()
+                    .expect("an install is due once the back-off is over");
+            assert_eq!(job.kind, "install");
+            m.h.job = Some((
+                job,
+                Arc::new(Mutex::new(Some(Err(
+                    "claude does not answer --version".to_string()
+                )))),
+            ));
+            m.h.step(HashSet::new);
+            let failure = m.h.read("failed", "claude-code");
+            let ago = |m: &mut Machine, s: f64| {
+                let mut f = failure.clone();
+                f["at"] = json!(epoch_s() - s);
+                m.h.section("failed").insert("claude-code".into(), f);
+            };
+            ago(&mut m, wait - 5.0);
+            assert!(
+                m.h.next().is_none(),
+                "nothing is tried again during the back-off"
+            );
+            assert_eq!(m.row()["state"], "failed");
+            ago(&mut m, wait + 1.0);
+        }
+
+        // The complete release is published: the next try installs it and the failures are forgotten.
+        m.stage("2.1.300");
+        m.h.step(HashSet::new);
+        assert_eq!(m.turn_runs(), m.managed());
+        assert!(m.h.read("failed", "claude-code").is_null());
+
+        // A daily update that fails leaves a working copy in place, so it waits the full half hour.
+        let job = Job {
+            kind: "update".into(),
+            harness: "claude-code".into(),
+            version: String::new(),
+            request: String::new(),
+            staged: None,
+        };
+        m.h.job = Some((job, Arc::new(Mutex::new(Some(Err("x".to_string()))))));
+        m.h.step(HashSet::new);
+        let mut failure = m.h.read("failed", "claude-code");
+        failure["at"] = json!(epoch_s() - RETRY_AFTER_S + 5.0);
+        m.h.section("failed").insert("claude-code".into(), failure);
+        assert!(m.h.backing_off(&m.h.manifests["claude-code"].clone()));
+    }
+
+    #[test]
     fn a_daily_claude_code_update_waits_until_no_session_has_had_a_turn_for_an_hour() {
         let mut m = Machine::new(true);
         m.h.check_every = f64::INFINITY; // no `step` here starts a real check
@@ -3304,6 +3451,48 @@ mod tests {
             m.h.read("cold_wait", "claude-code").is_null(),
             "the wait is over"
         );
+    }
+
+    #[test]
+    fn an_update_downloaded_before_a_restart_is_used_and_other_leftovers_go() {
+        let mut m = Machine::new(true);
+        m.h.check_every = f64::INFINITY; // no `step` here starts a real check
+        m.stage("2.1.300");
+        m.h.step(HashSet::new);
+        let root = m.h.tools.join("claude-code");
+        let copy = |name: &str, version: &str, checked: bool| {
+            let dir = root.join(name);
+            fake_cli(&dir.join("node_modules/.bin/claude"), version);
+            if checked {
+                std::fs::write(dir.join(CHECKED), version).unwrap();
+            }
+            dir
+        };
+        // What restarts leave while an update waits: whole copies, one cut off part-way, and an older release.
+        let ready = copy("aaaa", "2.1.316", true);
+        let older = copy("bbbb", "2.1.310", true);
+        let cut_off = copy("cccc", "2.1.316", false);
+        let waiting = copy("dddd", "2.1.305", true);
+        let manifest = m.h.manifests["claude-code"].clone();
+
+        // The daily update knows the release it is after: nothing is downloaded.
+        let staged = stage(&manifest, "", "2.1.316", Some(&waiting), &m.h.tools).unwrap();
+        assert_eq!(
+            staged,
+            json!({"dir": ready.display().to_string(), "version": "2.1.316"})
+        );
+        assert!(!older.exists() && !cut_off.exists());
+        assert!(ready.exists() && waiting.exists());
+        assert_eq!(m.h.detect(&manifest, &m.managed(), 15), "2.1.300");
+        // So does a pin's exact version.
+        assert_eq!(
+            stage(&manifest, "2.1.316", "", Some(&waiting), &m.h.tools).unwrap(),
+            staged
+        );
+        // An owner's Update wants the newest there is, so no copy is taken for it.
+        assert_eq!(left_over(&manifest, "", Some(&waiting), &root), None);
+        assert!(!ready.exists() && waiting.exists());
+        assert!(m.managed().exists());
     }
 
     #[test]

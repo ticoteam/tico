@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { useAction } from '@/actions';
+import { thenClose, useAction } from '@/actions';
 import { useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Ago } from '@/kit/Ago';
@@ -11,10 +11,11 @@ import { Dialog } from '@/kit/Dialog';
 import { Field, Search } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
+import { useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
-import { Table, Td, Th } from '@/kit/Table';
+import { Table, Td, Th, Tr } from '@/kit/Table';
 import { FilterRow, List, PageMore, Section, type FilterChip } from '@/pagekinds';
-import { Capped, LIST_CAP, LIST_SHOW, RowMore, ROW_H } from './capped';
+import { AllRows, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { NewTask } from './NewTask';
 import { useNeedsYou } from './needs';
 import { Face, markOf, taskHref } from './parts';
@@ -92,22 +93,23 @@ export function TagsPage() {
               <tr>
                 <Th>Tag</Th>
                 <Th num sorted="descending">
-                  Last used
+                  Changed
                 </Th>
               </tr>
             </thead>
             <tbody>
               {list.map((t) => (
-                <tr key={t.id}>
+                <Tr key={t.id} linked>
                   <Td>
                     <Link to="/tags/$tag" params={{ tag: t.id }} data-target={`tag:${t.id}`}>
                       {nameOf(t)}
                     </Link>
                   </Td>
                   <Td num>
-                    <Ago at={t.updated_at} />
+                    {/* a tag that came with Tico is dated 2000: nobody has changed it */}
+                    {!t.updated_at.startsWith('2000-') && <Ago at={t.updated_at} />}
                   </Td>
-                </tr>
+                </Tr>
               ))}
             </tbody>
           </Table>
@@ -125,11 +127,7 @@ function NewTagDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
   const [key, setKey] = useState('');
   // Drawn only while open, so each opening starts empty.
   const madeKey = tagKeyOf(key) || tagKeyOf(name);
-  const send = () => {
-    if (!madeKey) return;
-    onOpenChange(false);
-    void make.run({ name: name.trim(), key: madeKey });
-  };
+  const send = () => thenClose(make.run({ name: name.trim(), key: madeKey }), onOpenChange);
   return (
     <Dialog
       open={open}
@@ -164,6 +162,7 @@ export function TagPage({ tag }: { tag: string }) {
   const detail = useSuspenseQuery(tagQuery(tag)).data;
   const pipes = useSuspenseQuery(pipelinesQuery).data;
   const needs = useNeedsYou();
+  const cards = useCards();
   const narrow = useNarrow();
   const filter = useAction('tags.filter');
   const more = useAction('tags.moreTasks');
@@ -230,20 +229,15 @@ export function TagPage({ tag }: { tag: string }) {
           <>
             {groups.map((g) => (
               <Section key={g.pipe?.id ?? 'none'} name={g.pipe?.name ?? 'Tasks'} count={g.rows.length}>
-                <Capped list={g.rows} cap={LIST_CAP} show={LIST_SHOW} height={ROW_H} more={undefined} draw={row} moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />} />
+                <AllRows list={g.rows} height={cards ? PHONE_ROW_H : ROW_H} measure={cards} draw={row} />
               </Section>
             ))}
             {done.length > 0 && (
               <Section name="Done" count={done.length} defaultOpen={false}>
-                <Capped list={done} cap={LIST_CAP} show={LIST_SHOW} height={ROW_H} more={undefined} draw={row} moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />} />
+                <AllRows list={done} height={cards ? PHONE_ROW_H : ROW_H} measure={cards} draw={row} />
               </Section>
             )}
-            {detail.next_offset != null && (
-              <button className="row task row-more" type="button" disabled={more.pending} onClick={() => void more.run({ tag })}>
-                <span className="row-mark" />
-                <span className="row-title">More tasks</span>
-              </button>
-            )}
+            <ReadOn of={tag} more={detail.next_offset != null ? () => more.run({ tag }).then((r) => r.ok) : undefined} />
           </>
         }
       />
@@ -299,10 +293,7 @@ function EditTagDialog({ open, onOpenChange, tag }: { open: boolean; onOpenChang
   const start = () => ({ name: nameOf(tag), notes: tag.markdown, metadata: JSON.stringify(tag.metadata ?? {}, null, 2) });
   // Drawn only while open, so each opening starts from the tag as it is now.
   const [draft, setDraft] = useState(start);
-  const send = () => {
-    onOpenChange(false);
-    void save.run({ tag: tag.id, name: draft.name.trim(), notes: draft.notes, metadata: draft.metadata });
-  };
+  const send = () => thenClose(save.run({ tag: tag.id, name: draft.name.trim(), notes: draft.notes, metadata: draft.metadata }), onOpenChange);
   return (
     <Dialog
       open={open}

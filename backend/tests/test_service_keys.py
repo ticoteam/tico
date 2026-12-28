@@ -1,5 +1,8 @@
 """Service keys: another system files, updates, closes and reopens its tasks with one, and reaches nothing else."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)
 
@@ -50,22 +53,66 @@ def test_one_task_per_piece_of_work_whatever_order_the_calls_come_in(api):
     assert used == 8  # every call that was answered, including the ones that changed nothing
 
 
+def test_create_only_files_once_and_never_touches_what_people_did_since(api):
+    secret = post(api, "service-keys", {"label": "Billing backend"})["key"]
+    work = {"owner": "human:ben", "title": "Review the weekly report for Acme", "body": "The report is ready."}
+    inbound(api, secret, 422, key="report-50", create_only=True, close=True)
+    inbound(api, secret, 422, key="report-50", create_only=True)  # nothing to file it from
+
+    line = threading.Barrier(2)
+
+    def send(_):
+        line.wait(10)
+        return inbound(api, secret, key="report-50", create_only=True, **work)
+
+    with ThreadPoolExecutor(2) as pool:
+        lost, won = sorted(pool.map(send, range(2)), key=lambda answer: answer["created"])
+    task_id = won["task"]["id"]
+    untouched = {"task": {"id": task_id}, "created": False, "changed": False}
+    assert won == {"task": {"id": task_id}, "created": True, "changed": True} and lost == untouched
+
+    def saved():
+        with api.app.state.store.read() as c:
+            history = c.execute("SELECT COUNT(*) FROM history_events WHERE subject_id=?", (task_id,)).fetchone()[0]
+            return dict(H.task(c, task_id)), H.task_words(c, task_id), H.task_links(c, task_id), history
+
+    other = {
+        **work,
+        "title": "Another title",
+        "body": "Other words.",
+        "labels": ["late"],
+        "due": "2027-01-01T00:00:00Z",
+    }
+    other["links"] = ["https://app.acme.example/reports/50"]
+    for change, *to in ((H.task_reassign, "human:cara"), (H.task_close,)):  # given to someone else, then closed too
+        with api.app.state.store.transaction() as c:
+            change(c, H.TICO_ACTOR, task_id, *to, "Handled.")
+        before = saved()
+        assert inbound(api, secret, key="report-50", create_only=True, **other) == untouched
+        assert saved() == before
+    assert (before[0]["owner_id"], before[0]["status"]) == ("human:cara", "closed")
+    # Without it a call still makes the task match, as ever.
+    assert inbound(api, secret, key="report-50", **work)["changed"]
+    after = saved()[0]
+    assert (after["owner_id"], after["status"]) == ("human:ben", "open")
+
+
 def test_a_service_key_reaches_nothing_else_and_a_revoked_one_nothing_at_all(api):
     post(api, "service-keys", {"label": "Mine"}, token="cara-test", expected=403)  # a member
     made = post(api, "service-keys", {"label": "Billing backend"}, token="ben-test")  # an admin
     listed = get(api, "service-keys")["keys"]
     assert [k["id"] for k in listed] == [made["id"]] and made["key"] not in str(listed)
     sk = {"Authorization": "Bearer " + made["key"]}
-    for method, path in (("get", "/api/v2/tasks"), ("post", "/api/v2/sql")):
-        r = api.request(method.upper(), path, headers=sk, json={} if method == "post" else None)
+    from backend.tests.helpers.sql import query as sql_query
+
+    for method, path in (("get", "/api/v2/tasks"), ("get", "/api/v2/history")):
+        r = api.request(method.upper(), path, headers=sk)
         assert r.status_code == 403, path
-    # A person's session or personal token is not a service key, and SQL never shows a key's hash.
+    # A person's session or personal token is not a service key, and guarded SQL never shows a key's hash.
     token = post(api, "me/tokens", {"label": "script"})["token"]
     for person in (headers(), headers(token)):
         assert api.post("/api/v2/inbound/tasks", json={"key": "x", "close": True}, headers=person).status_code == 403
-    assert (
-        api.post("/api/v2/sql", json={"sql": "SELECT key_hash FROM service_keys"}, headers=headers()).status_code == 422
-    )
+    sql_query(api, "SELECT key_hash FROM service_keys", expected=422)
     post(api, "service-keys/" + made["id"] + "/revoke", {})
     assert api.post("/api/v2/inbound/tasks", json={"key": "x", "close": True}, headers=sk).status_code == 401
 
@@ -81,9 +128,13 @@ def test_private_work_is_neither_returned_nor_changed_by_its_service_key(api):
             c.execute("ALTER TABLE tasks ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (task["id"],))
         before = dict(c.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone())
-    for body in ({}, {"body": "Overwrite", "owner": "human:cara"}, {"close": True}, {"due": "2027-01-01T00:00:00Z"}):
+    changes = ({"body": "Overwrite", "owner": "human:cara"}, {"close": True}, {"due": "2027-01-01T00:00:00Z"})
+    for body in ({}, *changes):
         refused = inbound(api, secret, 403, key="report", **body)
         assert "Please review" not in str(refused)
+    # A retry that changes nothing is told the id it already has, and no more.
+    retried = inbound(api, secret, key="report", create_only=True, owner="human:cara", body="Overwrite")
+    assert retried == {"task": {"id": task["id"]}, "created": False, "changed": False}
     with api.app.state.store.read() as c:
         assert dict(c.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()) == before
 
@@ -197,9 +248,9 @@ def test_an_update_key_reads_each_routes_speed_since_the_release_and_no_other_me
         history = [{"version": "0.1.0", "since": "2026-01-01T00:00:00Z"}, {"version": "0.2.0", "since": stamp}]
         c.execute("INSERT OR REPLACE INTO registry_metadata VALUES('release-history',?)", (json.dumps(history),))
     with flight.tables(api.app.state.store, write=True) as c:
-        # Before the release (in its last hour), the minute it started in (part old, part new: in neither window), in its
-        # warm-up (left out), and after it.
-        for at, ms in ((since - 600, 100.0), (since, 7000.0), (since + 60, 9000.0), (since + 600, 400.0)):
+        # Before the release (hours before, as when its last hour was quiet), the minute it started in (part old, part
+        # new: in neither window), in its warm-up (left out), and after it.
+        for at, ms in ((since - 5 * 3600, 100.0), (since, 7000.0), (since + 60, 9000.0), (since + 600, 400.0)):
             hist = {}
             for _ in range(40):
                 flight._add(hist, ms)
@@ -216,10 +267,11 @@ def test_an_update_key_reads_each_routes_speed_since_the_release_and_no_other_me
     (row,) = body["routes"]
     assert row == {
         "route": "GET /api/v2/tasks",  # route templates and timings, never who asked
-        "before": {"n": 40, "p95": row["before"]["p95"]},
-        "after": {"n": 40, "p95": row["after"]["p95"]},
+        "before": {"n": 40, "p50": row["before"]["p50"], "p95": row["before"]["p95"]},
+        "after": {"n": 40, "p50": row["after"]["p50"], "p95": row["after"]["p95"]},
     }
-    assert 100 <= row["before"]["p95"] < 130 and 400 <= row["after"]["p95"] < 500
+    for mark in ("p50", "p95"):
+        assert 100 <= row["before"][mark] < 130 and 400 <= row["after"][mark] < 500
     assert api.get(flight.SPEED_PATH + "?base=v0.1.0", headers=key).json()["base"] == "0.1.0"
     unknown = api.get(flight.SPEED_PATH + "?base=0.0.9", headers=key).json()
     # One response, compared with its own clock: a second request may land in the next second.

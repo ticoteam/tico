@@ -1,15 +1,20 @@
 import { Link, useLocation, useRouter, type LinkProps } from '@tanstack/react-router';
 import { use, useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { useCards } from '@/kit/Popover';
 import { InViewer } from '@/kit/Viewer';
 import { stepBackIs, watchSteps } from '@/lib';
-import { upOf, useSheet, useTrail, type TrailPart } from '@/shell';
+import { upOf, useSheet, useStripSlot, useTrail, type TrailPart } from '@/shell';
 import { showPageName } from '@/tico/pageName';
 import type { HeadProps } from '@/pagekinds/types';
 import { EditableTitle } from './EditableTitle';
 
-export type PageHeadProps = HeadProps;
+export type PageHeadProps = HeadProps & {
+  /** Page class carried onto controls when portaled into a desktop SectionStrip, keeping feature-scoped rules intact. */
+  scopeClass?: string;
+};
 
 const to = (path: string) => path as LinkProps['to'];
 
@@ -31,8 +36,10 @@ function closeArtifact(router: AppRouter, up: string | undefined) {
  * controls, "⋯" last, then a button for each sheet the frame tucked behind the page, then ✕ when the page was opened
  * from a thread (`close`) or the frame can put it away (the desk's panel, a page in Tico's place). On a phone, Back goes one step up the trail, or where the page says (`onBack`).
  */
-export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close, crumb, crumbUp }: PageHeadProps) {
+export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close, crumb, crumbUp, keepHead, scopeClass }: PageHeadProps) {
   const sheet = useSheet();
+  const strip = useStripSlot();
+  const cards = useCards();
   const router = useRouter();
   // a page over another (a task open over it) leaves that page's name, and its ✕: the layer's Close is the way out
   const over = use(InViewer);
@@ -49,6 +56,43 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
   // a name that arrives after the route drew (its data came later, a rename) reaches the tab title and the page a message to Tico names
   useEffect(() => (over ? undefined : showPageName(title)), [title, over]);
   useEffect(() => watchSteps(router), [router]);
+
+  // On desktop inside a matching SectionStrip, collapse the duplicate h1 row and place controls at the strip's right end.
+  const collapse = !cards && !over && !keepHead && !!strip?.host && !lead && !sub && !onRename && !crumb && strip.openLabel === title;
+  const controls = (
+    <>
+      {after}
+      {(search || actions) && (
+        <div className="pk-acts">
+          {search}
+          {actions}
+        </div>
+      )}
+      {typeof more === 'function' ? <IconButton icon="more" label="More" onClick={more} /> : more}
+      {sheet.tucked.map((t) => (
+        <IconButton key={t.id} icon="panel" label={t.label} quiet onClick={t.open} />
+      ))}
+      {closes ? (
+        <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />
+      ) : (
+        <FrameButtons />
+      )}
+    </>
+  );
+  const hasControls = !!(after || search || actions || more || sheet.tucked.length > 0 || closes || sheet.close);
+  if (collapse && strip?.host) {
+    return (
+      <>
+        <h1 className="sr-only" data-target={`page:${path}`}>
+          {title}
+        </h1>
+        {hasControls
+          ? createPortal(<div className={scopeClass ? `desk-kids-acts ${scopeClass}` : 'desk-kids-acts'}>{controls}</div>, strip.host)
+          : null}
+      </>
+    );
+  }
+
   return (
     <header className="page-head pk-head">
       {/* a phone's back: the page's own way back, else to the thread the page was opened from, else up the trail */}

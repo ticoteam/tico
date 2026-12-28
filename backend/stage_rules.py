@@ -145,8 +145,8 @@ DEFAULTS: list[dict[str, Any]] = [
 BUILT_IN: list[dict[str, str]] = [
     {
         "name": "Snooze limits",
-        "what": "A bot's snooze ends within 30 days (7 when it gives no end), and a task is snoozed at most 6 times a "
-        "day and 15 a week: past either it is refused, and the bot depends on the task it waits for or asks a person.",
+        "what": "A bot's snooze ends within 30 days (7 when it gives no end). For longer reminders, use the "
+        "calendar. The default task snooze rate limit is 20 per day and 60 per week.",
         "where": "backend/task_engine.py snooze (snooze_limit, task.snooze)",
     },
     {
@@ -191,7 +191,7 @@ def _problem(code: str, detail: str, status: int = 422) -> Exception:
 
 
 def has_table(conn: Any) -> bool:
-    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_rules'").fetchone())
+    return bool(_h()._has_table(conn, "stage_rules"))
 
 
 # ----------------------------------------------------------------------------- reading
@@ -451,13 +451,16 @@ def _line(rule: Any, said: str) -> str:
 
 
 # ----------------------------------------------------------------------------- owner: enters, owner changes
-def owner_check(conn: Any, task_row: Any, stage_row: Any, owner: Any, event: str) -> tuple[dict[str, Any], str] | None:
+def owner_check(
+    conn: Any, task_row: Any, stage_row: Any, owner: Any, event: str, *, condition: str | None = None
+) -> tuple[dict[str, Any], str] | None:
     """The first Block rule on `event` (`enters` or `owner_changes`) that refuses `owner` for the task in `stage_row`,
-    with the history line naming it; None when no rule refuses. A rule with a decision model question never holds."""
+    with the history line naming it; None when no rule refuses. `condition` limits the check to rules with that key.
+    A rule with a decision model question never holds."""
     if not owner or stage_row.get("kind") != "work" or from_rule():
         return None
     for rule in applying(conn, task_row.get("pipeline_id"), stage_row["id"], event):
-        if rule["then"] != "block":
+        if rule["then"] != "block" or (condition and condition not in rule["cond"]):
             continue
         held, said = matches(conn, rule, {**task_row, "stage_id": stage_row["id"]}, owner=owner)
         if held:

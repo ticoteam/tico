@@ -12,36 +12,26 @@ denied outright. Nothing here depends on prompt text.
 import base64
 from collections import OrderedDict
 from collections.abc import Callable
-from contextvars import copy_context
-from dataclasses import dataclass
-import hashlib
 import json
-import math
 from pathlib import Path
 import re
 import secrets
 import sqlite3
 import threading
 import time
-from typing import Any, cast
+from typing import Any
 import weakref
 
-from fastapi import Request
-from pydantic import Field
-
-from . import api_routing
 from . import outcome_stats
 from . import run_triggers as RT
 from . import task_privacy as privacy
 from . import teammate_access as TA
 from .privacy_index import ReadIndex
 from .bot_access import q, qlist
-from .deps import Injected
-from .models import Contract
 from .store import H, Problem
 
 # Rows and seconds per query; `max_rows` in the request may only lower the cap.
-LIMITS = {"owner": (5000, 20.0), "human": (500, 5.0), "bot": (500, 5.0)}
+LIMITS = {"owner": (5000, 20.0), "human": (5000, 30.0), "bot": (5000, 30.0)}
 # The most one answer's rows may take as JSON, base64 included, whatever the row cap: wide values stop it sooner.
 ANSWER_BYTES = 16 << 20
 FETCH_ROWS = 100  # rows read and converted at a time
@@ -258,32 +248,28 @@ def bot_settings_masks(people, bare, groups):
     }
 
 
-def unsettled_watched(c, inner):
-    """The ids of the live runs of bots org rules apply to, as a subquery over the inner attempts view, or "" when no
+def watched_live(c, row=""):
+    """Whether an attempts row is a live run of a bot org rules apply to, as SQL over `row`'s own columns, or "" when no
     rule watches a bot: their reply text stays out until it is checked and delivered, as their room, steps, log, events
     and capture keep it (backend/org_rule_check.py hides_run). A late result filed against an expired run included."""
     from .org_rule_check import UNSETTLED, watched_bots
 
     watched = watched_bots(c)
-    return (
-        f"SELECT id FROM {inner('attempts')} WHERE bot_id IN {qlist(watched)} AND state IN {qlist(UNSETTLED)}"
-        if watched
-        else ""
-    )
+    return f"{row}bot_id IN {qlist(watched)} AND {row}state IN {qlist(UNSETTLED)}" if watched else ""
 
 
-def live_masks(unsettled):
+def live_masks(live):
     """MASKED for one request: a watched live run's reply-bearing columns read NULL (its result's `text` alone is
-    removed, so the rest of the result stays readable); every other column of the run reads as it is."""
-    if not unsettled:
+    removed, so the rest of the result stays readable); every other column of the run reads as it is. `live` is
+    watched_live over the row itself: a list of such runs would read every attempt once per masked column."""
+    if not live:
         return {}
-    hidden = lambda column: f"CASE WHEN source.id IN ({unsettled}) THEN NULL ELSE source.{column} END"
+    hidden = lambda column: f"CASE WHEN {live} THEN NULL ELSE source.{column} END"
     return {
         "attempts": {
             "final_text": hidden("final_text"),
-            "result": f"CASE WHEN source.id NOT IN ({unsettled}) THEN source.result "
-            "WHEN json_valid(source.result) THEN json_remove(source.result,'$.text') "
-            "ELSE NULL END",
+            "result": f"CASE WHEN {live} THEN CASE WHEN json_valid(source.result) "
+            "THEN json_remove(source.result,'$.text') END ELSE source.result END",
             "summary": hidden("summary"),
         }
     }
@@ -512,6 +498,17 @@ DERIVED = {
         "ON g.task_id = s.task_id AND g.requirement = s.requirement AND g.created_at < f.answered "
         "GROUP BY s.task_id, s.requirement))) GROUP BY week",
     ),
+    # Bots' refused snoozes per day (UTC) and bot: a snooze past a bot's limits, refused as `task_snooze_limit`
+    # (task_engine._refuse_over), which store.refused keeps in `refusals` after the write is undone, apart from the task's
+    # history. Only the refusals the reader may read one by one (the `refusals` rule: the owner's all, anyone else's
+    # their own, each through the event check), and a count only, never a refusal's words, task or scope.
+    "snooze_refusal_daily": (
+        ("refusals",),
+        """
+        SELECT date(created_at) AS day, substr(actor, 5) AS bot, count(*) AS refusals
+        FROM {refusals} WHERE rule = 'task_snooze_limit' AND actor >= 'bot:' AND actor < 'bot;'
+        GROUP BY 1, 2""",
+    ),
 }
 # Totals over rows the reader may not read one by one, built only for the owner and a bot the owner granted them
 # (backend/outcome_stats.py). Each groups by week and fixed names (status, proposer, bot, tool) and carries no text, no
@@ -559,7 +556,8 @@ GRANTED_SOURCES = {
 }
 # FTS5 reads these as main.<virtual>_* with no view context; they are not a public API.
 FTS_SHADOWS = ("_data", "_idx", "_content", "_docsize", "_config")
-STATEMENT = re.compile(r"^\s*(?:(?:--[^\n]*\n?|/\*.*?\*/)\s*)*(select|with|explain\s+query\s+plan)\b", re.I | re.S)
+# Possessive and atomic: a comment is read one way only. Without them a line of 60 dashes had 2^30 readings to try.
+STATEMENT = re.compile(r"^\s*+(?:(?>--[^\n]*\n?|/\*.*?\*/)\s*+)*+(select|with|explain\s+query\s+plan)\b", re.I | re.S)
 _SQL_TOKEN = re.compile(
     r"""
       --[^\n]*
@@ -573,10 +571,7 @@ _SQL_TOKEN = re.compile(
     re.S | re.X,
 )
 
-# Per-person burst-tolerant rate limit for POST /api/v2/sql (120 burst, 2/s refill -> 72-query burst passes freely).
-SQL_RATE_BURST = 120.0
-SQL_RATE_REFILL = 2.0
-SQL_POOL_IDLE = 16  # read-only connections kept open between POST /api/v2/sql calls
+SQL_POOL_IDLE = 16  # read-only connections kept open between internal guarded-view reads
 
 # Guarded tables whose row predicates or masks read other guarded views (transitive closure built per query).
 _TABLE_DEPS: dict[str, tuple[str, ...]] = {
@@ -589,6 +584,7 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "task_tags": ("tasks",),
     "task_delegations": ("tasks",),
     "task_requesters": ("tasks",),
+    "task_notify_done": ("tasks",),
     "task_reminders": ("tasks",),
     "task_assets": ("tasks",),
     "task_documents": ("tasks", "bot_files"),
@@ -596,7 +592,6 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "task_roles": ("tasks",),
     "task_relations": ("tasks",),
     "task_wait_spans": ("tasks",),
-    "goal_asks": ("tasks",),
     "message_assets": (READABLE_MESSAGES,),
     "bot_control": ("tasks",),
     "bot_status": ("tasks",),
@@ -612,9 +607,6 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "attempt_conversations": ("attempts",),
     "attempt_notes": ("attempts",),
     "bot_transition_checkpoints": ("conversations",),
-    "kpi_readings": ("kpis",),
-    "kpi_definitions": ("kpis",),
-    "goal_kpis": ("goals",),
     "goal_checkins": ("goals",),
     "goal_proposals": ("goals",),
     "history_events": ("tasks", "goals", "entities", "entity_links"),
@@ -651,6 +643,7 @@ GUARDED_TABLES = frozenset(
         "task_tags",
         "task_delegations",
         "task_requesters",
+        "task_notify_done",
         "task_reminders",
         "task_assets",
         "task_documents",
@@ -682,28 +675,12 @@ GUARDED_TABLES = frozenset(
         "humans",
         "seats",
         "goals",
-        "kpis",
-        "kpi_readings",
-        "kpi_definitions",
-        "goal_kpis",
         "goal_checkins",
         "goal_proposals",
-        "goal_asks",
         "company_profile",
-        "strategy_versions",
-        "strategy_bets",
-        "lens_runs",
         "entities",
         "entity_links",
-        "market_evidence",
-        "market_citations",
-        "market_insights",
-        "entity_watches",
-        "market_briefings",
         "history_events",
-        "market_sizes",
-        "market_figures",
-        "market_sources",
         "listening_sources",
         "listening_items",
         "registry_metadata",
@@ -718,8 +695,6 @@ GUARDED_TABLES = frozenset(
         "meeting_brain",
         "meeting_comments",
         "import_refs",
-        "market_pages",
-        "market_docs",
         "docs",
         "doc_versions",
         "linked_docs",
@@ -768,7 +743,6 @@ _BOT_VISIBILITY_TABLES = frozenset(
         "jobs",
         "attempts",
         "goals",
-        "kpis",
         "bot_files",
     }
 )
@@ -823,39 +797,6 @@ def _expand_tables(seeds: set[str], role: str) -> set[str]:
     return needed
 
 
-class TokenBucket:
-    """Per-actor burst-tolerant token bucket for POST /api/v2/sql."""
-
-    def __init__(self, burst: float = SQL_RATE_BURST, refill: float = SQL_RATE_REFILL):
-        self.burst = float(burst)
-        self.refill = float(refill)
-        self.lock = threading.Lock()
-        self.buckets: dict[str, tuple[float, float]] = {}
-
-    def take(self, actor: str) -> None:
-        if self.burst <= 0 or self.refill <= 0:
-            return
-        with self.lock:
-            now = time.monotonic()
-            tokens, last = self.buckets.get(actor, (self.burst, now))
-            tokens = min(self.burst, tokens + max(0.0, now - last) * self.refill)
-            if tokens < 1.0:
-                wait = max(1, math.ceil((1.0 - tokens) / self.refill))
-                self.buckets[actor] = (tokens, now)
-                raise Problem(
-                    "rate_limited",
-                    f"Too many SQL queries; retry in {wait} s.",
-                    429,
-                    retryable=True,
-                    extra={"retry_after": wait},
-                )
-            self.buckets[actor] = (tokens - 1.0, now)
-            if len(self.buckets) > 256:
-                full_after = self.burst / self.refill
-                for key in [k for k, (_, ts) in self.buckets.items() if now - ts >= full_after]:
-                    del self.buckets[key]
-
-
 _SCHEMAS = OrderedDict()
 _SCHEMA_LOCK = threading.Lock()
 
@@ -892,45 +833,6 @@ def schema_columns(conn, path):
     return Columns()
 
 
-class Audit:
-    """Share a commit among callers queued behind the current audit writer.
-
-    Each request waits for its own durable event. There is no background worker,
-    fire-and-forget audit or lock held during query evaluation.
-    """
-
-    def __init__(self, store):
-        self.store, self.pending = store, []
-        self.condition, self.writing = threading.Condition(), False
-
-    def record(self, actor, detail):
-        entry = {"actor": actor, "detail": detail, "context": copy_context(), "done": False, "error": None}
-        with self.condition:
-            self.pending.append(entry)
-            self.condition.notify_all()
-            while not entry["done"]:
-                if self.writing:
-                    self.condition.wait()
-                    continue
-                batch, self.pending, self.writing = self.pending, [], True
-                self.condition.release()
-                error = None
-                try:
-                    with self.store.transaction() as c:
-                        for item in batch:
-                            item["context"].run(H.event, c, item["actor"], "sql.query", "", item["detail"])
-                except BaseException as exc:
-                    error = exc
-                finally:
-                    self.condition.acquire()
-                    for item in batch:
-                        item.update(done=True, error=error)
-                    self.writing = False
-                    self.condition.notify_all()
-            if entry["error"] is not None:
-                raise entry["error"]
-
-
 class ReadConnection(sqlite3.Connection):
     # Empties the request's provenance caches (ReadIndex.release) when the connection closes or returns to its pool.
     release: Callable[[], None] | None = None
@@ -961,7 +863,7 @@ class ReadConnection(sqlite3.Connection):
 
 
 class SqlPool:
-    """Small pool of read-only SQLite connections for POST /api/v2/sql so repeated queries reuse the parsed schema."""
+    """Small pool of read-only SQLite connections for internal guarded-view reads so repeated queries reuse the parsed schema."""
 
     def __init__(self, max_idle: int = SQL_POOL_IDLE):
         self.max_idle = max_idle
@@ -1075,12 +977,6 @@ def _open_ro(path) -> ReadConnection:
     for fn in sorted(TABLE_FUNCTIONS):
         conn.execute(f"SELECT value FROM {fn}('[]')").fetchall()
     return conn
-
-
-class Query(Contract):
-    sql: str = Field(min_length=1, max_length=20_000)
-    params: list | dict = Field(default_factory=list)
-    max_rows: int | None = Field(default=None, ge=1, le=5000)
 
 
 def _entities_sql(c, who, inner):
@@ -1217,14 +1113,14 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
     by_meeting = "meeting_id IN (SELECT id FROM meetings)"
     # A live run of a bot org rules apply to keeps its reply text out until it is checked and delivered (live_masks
     # hides its reply columns): its tool steps stay readable.
-    unsettled = unsettled_watched(c, inner) if (want("deltas") or want("attempt_events")) else ""
+    live = watched_live(c) if (want("deltas") or want("attempt_events")) else ""
+    unsettled = f"SELECT id FROM {inner('attempts')} WHERE {live}" if live else ""
     mine = f"actor={me}" if bot else "1"
     # Meetings unify onto company vs private (`guest:<email>` scoped strictly to Meetings only).
     from . import visibility
 
     meetings_view_sql = visibility.meeting_sql(visibility.viewer_for(c, auth, who), inner=inner)
     goals = f"owner_id NOT IN {qlist(['bot:' + slug for slug in hidden])}" if hidden else "id IS NOT NULL"
-    kpis = goals  # a KPI is owned like a goal: a bot's own are read by whoever may read the bot
     admin = who.role == "owner" or auth.bot_admin(who)
     # What happened is for whoever it involved: their own actions and what they may read. The rest is the
     # company's audit trail, which the owner reads whole.
@@ -1317,6 +1213,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "task_tags": by_task,
         "task_delegations": by_task,
         "task_requesters": by_task,
+        "task_notify_done": by_task,
         "task_reminders": by_task,
         "task_assets": by_task,
         "task_documents": by_task,
@@ -1364,65 +1261,32 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # Goals are the company's, except a bot's own: a caller reads those of bots they may read. Never a
         # bare "1" (the same reason as listening_items below).
         "goals": goals,
-        "kpis": kpis,
-        "kpi_readings": "kpi_id IN (SELECT id FROM kpis)",
-        "kpi_definitions": "kpi_id IN (SELECT id FROM kpis)",
-        "goal_kpis": "goal_id IN (SELECT id FROM goals)",
         "goal_checkins": "goal_id IN (SELECT id FROM goals)",
-        # A strategy proposal carries the unpublished draft or every affected goal's title (goal_routes.strategy_visible):
-        # the owner's, and the bot's that proposed it.
-        "goal_proposals": "(goal_id IS NULL OR goal_id IN (SELECT id FROM goals)) AND "
-        + ("1" if owner else f"(kind NOT IN ('strategy_draft','strategy_realign','brand_draft') OR proposed_by={me})"),
-        "goal_asks": "task_id IN (SELECT id FROM tasks)",
+        "goal_proposals": "goal_id IS NULL OR goal_id IN (SELECT id FROM goals)",
         # The company's Vision and Description and their history: everyone's to read, like the company's goals.
         "company_profile": "id IS NOT NULL",
-        # The team's strategy (backend/strategy.py): the versions are everyone's, like the goals. The draft (the same as
-        # the newest version), the bets with the retired ones and the history of both are the owner's.
-        "strategy_versions": "id IS NOT NULL" if owner else "status='published'",
-        "strategy_bets": "id IS NOT NULL" if owner else "id IS NULL",
-        # An older lens run on the draft carries the unpublished strategy's words: the owner's. Every other run only
-        # discusses what is published.
-        "lens_runs": "id IS NOT NULL" if owner else "on_draft=0",
         # Directory entities and links follow backend/entities/visible.py (one read rule across Directory, threads, SQL).
         "entities": _entities_sql(c, who, inner) if want("entities") else "0",
         "entity_links": "from_entity_id IN (SELECT id FROM entities) AND to_entity_id IN (SELECT id FROM entities)",
-        "market_evidence": "1",
-        "market_citations": "1",
-        "market_insights": "1",
-        # Page monitors and the weekly briefings (backend/modules/market/market_watch.py, backend/modules/market/market_briefing.py): public pages the
-        # team watches and what the Librarian wrote about them, the market's to read.
-        "entity_watches": "1",
-        "market_briefings": "1",
         # One history table (backend/migrations/baseline.sql), each row read as its subject is: a task's
-        # with the task (and its words through the content gate), a goal's with the goal, the company's and the
-        # market's by everyone, the strategy's by the owner (its draft's words may be unpublished).
+        # with the task (and its words through the content gate), a goal's with the goal, the company's by everyone.
         "history_events": (
             "CASE subject_type WHEN 'task' THEN subject_id IN (SELECT id FROM tasks) AND "
             + content_gate(("old", "new", "note", "data"))
             + " WHEN 'goal' THEN subject_id IN (SELECT id FROM goals)"
-            + " WHEN 'strategy' THEN "
-            + ("1" if owner else "0")
-            + " WHEN 'company' THEN 1"
-            + " WHEN 'market_entity' THEN subject_id IN (SELECT id FROM entities)"
-            + " WHEN 'market_edge' THEN subject_id IN (SELECT id FROM entity_links)"
-            + " ELSE subject_type IN ('market_evidence','market_document') END"
+            + " WHEN 'company' THEN 1 ELSE 0 END"
         ),
-        "market_sizes": "1",
-        "market_figures": "1",
-        "market_sources": "1",
         # A listening's sources and saved posts (backend/listening.py) carry third parties' names and handles, and a
         # push source's token hash: the owner's and the admins'. Never a bare "1" or "0": SQLite would answer
         # count(*) from the base table, which the authorizer rightly refuses.
         "listening_sources": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         "listening_items": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         # The roster, the sign-in lists and roles, onboarding: for the owner and the Admins.
-        # The setup research job (backend/strategy_setup.py) holds the owner's words and an unpublished draft, and a
-        # company file an older release imported (`onboarding.company_file`) its unpublished strategy: the owner's.
+        # A company file an older release imported (`onboarding.company_file`) holds the owner's words: the owner's.
         # Nor the never-stuck reading's tasks and break sentences (health.NEVER_STUCK_TASKS_KEY): they name tasks an
         # Admin may not read. Its numbers (health:never_stuck) are readable.
         "registry_metadata": (
-            "key NOT IN ('health:never_stuck:tasks')"
-            + ("" if owner else " AND key NOT IN ('strategy.draft_from','onboarding.company_file')")
+            "key NOT IN ('health:never_stuck:tasks')" + ("" if owner else " AND key NOT IN ('onboarding.company_file')")
         )
         if admin and not bot
         else "0",
@@ -1441,10 +1305,9 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "meeting_brain": by_meeting,
         "meeting_comments": by_meeting,
         "import_refs": by_meeting,
-        "market_pages": "1",
-        "market_docs": "1",
         "docs": "id IS NOT NULL",
-        "doc_versions": "doc_id IN (SELECT id FROM docs)",
+        # A version asks about its own doc: a list of every doc the reader sees checks every doc's text for one page.
+        "doc_versions": "EXISTS (SELECT 1 FROM docs WHERE docs.id=doc_id)",
         "linked_docs": "id IS NOT NULL",
         "bot_files": (
             f"CASE WHEN id IN ({own_pages_sql}) THEN " + function("file") + "(id) ELSE ("
@@ -1497,7 +1360,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
             + " t WHERE (t.owner_id='bot:'||bot OR t.requester_id='bot:'||bot) "
             "AND (t.private IS NULL OR t.private<>0) AND NOT " + function("task") + "(t.id))"
         )
-    for table in ("docs", "doc_versions", "linked_docs", "market_pages"):
+    for table in ("docs", "doc_versions", "linked_docs"):
         if not want(table):
             continue
         cols = (
@@ -1753,11 +1616,7 @@ def materialize(conn, index, tables, inner, function, private):
     # A run on a denied task (its `attempts.task_id`) is never a fast yes.
     create(
         "run_carriers",
-        sorted(
-            aid
-            for aid, tid in conn.execute("SELECT id,task_id FROM main.attempts WHERE task_id IS NOT NULL")
-            if tid in index.denied
-        ),
+        f"SELECT id FROM main.attempts WHERE task_id IN (SELECT id FROM \"{private('denied_tasks')}\")",
     )
     # Settled history rows that touched one of the caller's denied tasks (backend/read_deps.py). It grows with the
     # rows those tasks reach, a busy private room included: about 35 ms per 100,000 rows here, once per request.
@@ -1786,9 +1645,10 @@ def materialize(conn, index, tables, inner, function, private):
         """A settled row that touched no denied task is read at once; any other row keeps the gate and its walk. A row
         whose walk read a message naming a file is never settled (read_deps.names_file): its file refusals are per
         reader, so ReadIndex reads it."""
+        # Looked up by key: `IN (SELECT key ...)` reads the whole settled list again for every statement.
         key = f"'{prefix}:'||source.id"
         indexed = (
-            f"{key} IN (SELECT key FROM {inner('read_index')}) AND {key} NOT IN "
+            f"EXISTS (SELECT 1 FROM {inner('read_index')} settled WHERE settled.key={key}) AND {key} NOT IN "
             f'(SELECT id FROM "{private("denied_reads")}")'
         )
         if prefix == "m":
@@ -1936,7 +1796,7 @@ def connect(
         readable = tables.pop(READABLE_MESSAGES, None)
         masks = {table: dict(MASKED[table]) for table in tables if table in MASKED}
         if "attempts" in tables:
-            for table, cols_masked in live_masks(unsettled_watched(conn, inner)).items():
+            for table, cols_masked in live_masks(watched_live(conn, "source.")).items():
                 if table in tables:
                     masks[table] = {**masks.get(table, {}), **cols_masked}
         if "messages" in tables:
@@ -1982,6 +1842,7 @@ def connect(
             "entity_sources",
             "pages",
             "page_identities",
+            "page_links",
             "mail_items",
             "postal_mail_grants",
             "rule_reads",
@@ -2360,19 +2221,6 @@ def connect(
                 return sqlite3.SQLITE_OK
             if table in OPEN or table in TABLE_FUNCTIONS:
                 return sqlite3.SQLITE_OK
-            # These are visible in full (predicate 1). SQLite answers count(*) by reading
-            # the base table with no view context; that read is the same rows as the view.
-            if table in {
-                "market_evidence",
-                "market_citations",
-                "market_insights",
-                "entity_watches",
-                "market_briefings",
-                "market_sizes",
-                "market_figures",
-                "market_sources",
-            }:
-                return sqlite3.SQLITE_OK
             # A base table is read only by its own inner view, whose name is this connection's secret.
             if table in inner_base and context == prefix + table:
                 return sqlite3.SQLITE_OK
@@ -2496,156 +2344,9 @@ def run(conn, sql, params, cap, seconds):
     return result
 
 
-@dataclass(frozen=True)
-class Services:
-    audit: Audit
-    pool: SqlPool
-    limiter: TokenBucket
-
-
 def wire(app, *, store) -> None:
-    """The app's audit, connection pool and rate limiter for `POST /api/v2/sql`, built once where the routes go in."""
-    audit = Audit(store)
+    """The app's read-only SQLite connection pool for internal derived reads (history log and weekly stats)."""
     pool = SqlPool()
-    limiter = TokenBucket()
     store._sql_pool = pool
     weakref.finalize(store, pool.close)
     app.state.sql_pool = pool
-    app.state.sql_rate_limiter = limiter
-    app.state.sql_services = Services(audit=audit, pool=pool, limiter=limiter)
-
-
-router = api_routing.router()
-
-
-@router.post("/api/v2/sql")
-def query(request: Request, body: Query, deps: Injected):
-    store = deps.store
-    auth = deps.auth
-    services: Services = request.app.state.sql_services
-    audit = services.audit
-    pool = services.pool
-    limiter = services.limiter
-    who = request.state.identity
-    if not STATEMENT.match(body.sql):
-        raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
-    if who.role != "runner":
-        limiter.take(who.actor)
-    # Audit metadata cannot copy literals or SQL error excerpts from private work.
-    detail = {
-        "query_hash": hashlib.sha256(body.sql.encode()).hexdigest(),
-        "query_bytes": len(body.sql.encode()),
-        "rows": 0,
-        "ms": 0,
-        "error": None,
-    }
-    audited = True
-    try:
-        with store.read() as c:
-            principal = who
-            if who.role == "runner":
-                # Only a personal Mac reads SQL with its registering person's rights.
-                row = cast(
-                    sqlite3.Row,
-                    c.execute("SELECT owner_id,platform FROM runners WHERE id=?", (who.runner_id,)).fetchone(),
-                )
-                if not str(row["platform"] or "").startswith("darwin"):
-                    raise Problem(
-                        "forbidden",
-                        "Only a Mac's runner credential reads as its operator; use a personal API token",
-                        403,
-                    )
-                principal = auth.identity_for_actor(c, "human:" + row["owner_id"])
-                try:
-                    limiter.take(principal.actor)
-                except Problem:
-                    audited = False
-                    raise
-                detail["as"] = principal.actor
-            cap, seconds = LIMITS[principal.role]
-            if body.max_rows:
-                cap = min(cap, body.max_rows)
-            has_attempt = bool(getattr(who, "attempt_id", "") or getattr(principal, "attempt_id", ""))
-            tracker: dict[str, Any] = {
-                "track_granola": has_attempt,
-                "granola": False,
-                "tasks": set(),
-                "threads": set(),
-            }
-            conn = connect(
-                store.settings.db_path,
-                c,
-                auth,
-                principal,
-                seconds=seconds,
-                statement=body.sql,
-                pool=pool,
-                pool_age=store.pool_age,
-                assistant_bot=store.settings.assistant_bot,
-                tracker=tracker,
-            )
-            try:
-                result = run(conn, body.sql, body.params, cap, seconds)
-                detail.update(rows=result["row_count"], ms=result["ms"])
-            finally:
-                conn.close()
-            if result["row_count"] > 0:
-                if tracker["granola"] and has_attempt:
-                    from . import visibility
-
-                    turn_who = who if getattr(who, "attempt_id", "") else principal
-                    if visibility.is_assistant_turn(c, turn_who):
-                        # Non-interference check (CR #10): taint ONLY if excluding Granola rows changes the query result.
-                        ng_conn = connect(
-                            store.settings.db_path,
-                            c,
-                            auth,
-                            principal,
-                            seconds=seconds,
-                            statement=body.sql,
-                            pool=pool,
-                            pool_age=store.pool_age,
-                            assistant_bot=store.settings.assistant_bot,
-                            tracker={"exclude_granola": True, "granola": False, "tasks": set(), "threads": set()},
-                        )
-                        try:
-                            ng_result = run(ng_conn, body.sql, body.params, cap, seconds)
-                        finally:
-                            ng_conn.close()
-                        if ng_result["rows"] != result["rows"]:
-                            visibility.taint_assistant_turn(store, turn_who, source="granola")
-                if principal.direct_human and (tracker["tasks"] or tracker["threads"]):
-                    from dataclasses import replace as _replace
-                    from . import visibility
-
-                    # Non-interference check (CR #12): audit ONLY if org-chain / Owner / Admin access actually
-                    # changed the query output (prevents false-positive audits on e.g. `WHERE private = 0`).
-                    no_chain_principal = _replace(principal, direct_human=False)
-                    nc_conn = connect(
-                        store.settings.db_path,
-                        c,
-                        auth,
-                        no_chain_principal,
-                        seconds=seconds,
-                        statement=body.sql,
-                        pool=pool,
-                        pool_age=store.pool_age,
-                        assistant_bot=store.settings.assistant_bot,
-                    )
-                    try:
-                        nc_result = run(nc_conn, body.sql, body.params, cap, seconds)
-                    finally:
-                        nc_conn.close()
-                    if nc_result["rows"] != result["rows"]:
-                        entries = [
-                            *[("task:" + tid, owner) for tid, owner in tracker["tasks"]],
-                            *[("thread:" + cid, owner) for cid, owner in tracker["threads"]],
-                        ]
-                        visibility.record_chain_reads(store, c, visibility.viewer_for(c, auth, principal), entries)
-            return result
-    except Problem as exc:
-        detail["error"] = exc.code
-        raise
-    finally:
-        if audited:
-            audit.record(who.actor, detail)

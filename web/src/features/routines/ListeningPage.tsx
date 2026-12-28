@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, type InfiniteData, type UseInfiniteQueryResult } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useSuspenseQuery, type InfiniteData, type UseInfiniteQueryResult } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -9,13 +9,13 @@ import { LabelValue } from '@/kit/LabelValue';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { MenuItem } from '@/kit/Menu';
-import { SkeletonRows } from '@/kit/Skeleton';
-import { fmtDate } from '@/lib';
-import { PageMore, ReadFault, Record as RecordPage, Section, type PageTab } from '@/pagekinds';
+import { dayOffset, fmtDate } from '@/lib';
+import { List, PageMore, Record as RecordPage, Section, type PageTab } from '@/pagekinds';
 import { LISTENING } from './actions';
 import { Ends, Face, Find, HeadSwitch, press, pressOut, RemoveItem, Rows, RuleRow, useConfirmRemove, Verb, Word } from './parts';
 import { matchesQuery, type MatchPage, runsQuery, sourcesQuery, useEndRefresh, watchesQuery, watchQuery } from './queries';
@@ -23,9 +23,8 @@ import type { ListenSource, Match, Routine, WatchSource } from './types';
 import { agentWords, cap, endedWords, isOn, limitsWords, runLink } from './words';
 import './routines.css';
 
-/* Listening (rules.js listeningScreen, watchScreen): the watches as a section on Market; one watch as a Record with two
-   tabs, its matches by day and its sources with what it keeps. A match opens in place (`&match=`). Both live at
-   Market's address: `?watch=` opens one watch there in place of the market. */
+/* Listening (rules.js listeningScreen, watchScreen): the watches as a List; one watch as a Record with two tabs, its
+   matches by day and its sources with what it keeps. A match opens in place (`&match=`). */
 
 export interface ListeningSearch {
   watch?: string;
@@ -39,12 +38,11 @@ const q = (search: Record<string, string | undefined>) => {
   const s = new URLSearchParams(Object.entries(search).filter((e): e is [string, string] => !!e[1])).toString();
   return s ? `${LISTENING}?${s}` : LISTENING;
 };
-/** `/company/market?watch=…`: the address a row opens. */
+/** `/company/listening?…`: the address a row opens. */
 export const listeningHref = (search: ListeningSearch) => q({ ...search });
 
-/** One watch, as its own page; without `?watch=` the watches are Market's section (`WatchesSection`). */
 export function ListeningPage({ search }: { search: ListeningSearch }) {
-  return search.watch ? <WatchPage key={search.watch} id={search.watch} tab={search.tab} match={search.match} /> : null;
+  return search.watch ? <WatchPage key={search.watch} id={search.watch} tab={search.tab} match={search.match} /> : <Watches q={search.q} />;
 }
 
 const sourceCount = (n: number) => `${n} ${n === 1 ? 'source' : 'sources'}`;
@@ -54,40 +52,36 @@ const sourceCount = (n: number) => `${n} ${n === 1 ? 'source' : 'sources'}`;
 /** What a watch is found by: its name, its limits, and each source's site and words (listening.ts lstListHTML). */
 const watchWords = (w: Routine) => [w.name, limitsWords(w.trigger.limits), ...(w.trigger.sources ?? []).flatMap((x) => [x.site, x.target])].join(' ').toLowerCase();
 
-/** The watches, a section of Market with its own states, so a slow or failed read never blanks the market; Add watch
-    in its head. Past five, a search box finds one (`?q=`). */
-export function WatchesSection({ q }: { q?: string }) {
-  const read = useQuery(watchesQuery);
+function Watches({ q }: { q?: string }) {
+  const all = useSuspenseQuery(watchesQuery).data;
   const [adding, setAdding] = useState(false);
-  const all = read.data ?? [];
   const watches = q ? all.filter((w) => watchWords(w).includes(q.toLowerCase())) : all;
+  const add = (
+    <Button variant="primary" onClick={() => setAdding(true)}>
+      Add watch
+    </Button>
+  );
   return (
-    <div className="rr">
-      <Section
-        name="Watches"
-        count={read.isSuccess ? watches.length : undefined}
-        target="section:watches"
-        actions={
-          <>
-            {(all.length > 5 || !!q) && <Find label="Search watches" value={q} onFind={(words) => void press('listening.list', { q: words })} />}
-            <IconButton icon="plus" label="Add watch" size="sm" quiet onClick={() => setAdding(true)} />
-          </>
-        }
-      >
-        {read.isError ? (
-          <p className="row-sub rr-none">
-            <ReadFault what="Watches" reads={[read]} inline />
-          </p>
-        ) : read.isPending ? (
-          <SkeletonRows rows={3} />
-        ) : watches.length ? (
-          watches.map((w) => <WatchRow key={w.id} w={w} />)
-        ) : (
-          <p className="row-sub rr-none">{all.length ? 'No matches' : 'No watches yet'}</p>
-        )}
-      </Section>
-      <AddWatch open={adding} onOpenChange={setAdding} />
-    </div>
+    <List
+      title="Listening"
+      path={LISTENING}
+      className="rr"
+      state={all.length ? 'ready' : 'empty'}
+      empty={{ title: 'No watches yet', action: add }}
+      // With none yet, the head keeps only the owner: the empty state holds the one Add watch.
+      search={all.length > 0 && <Find label="Search watches" value={q} onFind={(words) => void press('listening.list', { q: words })} />}
+      actions={
+        <>
+          {all.length > 0 && add}
+          <AddWatch open={adding} onOpenChange={setAdding} />
+        </>
+      }
+      sections={
+        <Section name="Watches" count={watches.length} target="section:watches">
+          {watches.length ? watches.map((w) => <WatchRow key={w.id} w={w} />) : <p className="row-sub rr-none">No matches</p>}
+        </Section>
+      }
+    />
   );
 }
 
@@ -137,7 +131,7 @@ function AddWatch({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boo
       title="Add watch"
       actions={
         <>
-          <Button variant="quiet" onClick={() => onOpenChange(false)}>
+          <Button onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!name.trim()} onClick={() => save()}>
@@ -165,6 +159,7 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
     if (unread && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
   }, [unread, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   const w = one.data ?? listed;
+  const phone = useCards();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
   const remove = useConfirmRemove();
@@ -197,9 +192,13 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
           <span className="rr-phone" data-phone>
             <HeadSwitch label={w.ended ? endedWords(w) : on ? 'On' : 'Paused'} checked={on} disabled={tmp || !!w.ended} onChange={(next) => void press(next ? 'listening.resume' : 'listening.pause', { watch: id })} />
           </span>
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            Add source
-          </Button>
+          {phone ? (
+            <IconButton icon="plus" label="Add source" onClick={() => setAdding(true)} data-phone />
+          ) : (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              Add source
+            </Button>
+          )}
           <AddSource watch={id} open={adding} onOpenChange={setAdding} />
           {editing && <WatchSettings w={w} onClose={() => setEditing(false)} />}
           {remove.node}
@@ -216,12 +215,9 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
   );
 }
 
-const DAY = 86_400_000;
 function dayOf(iso: string): 'Today' | 'Yesterday' | 'Earlier' {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const t = Date.parse(iso);
-  return t >= start.getTime() ? 'Today' : t >= start.getTime() - DAY ? 'Yesterday' : 'Earlier';
+  const off = dayOffset(new Date(iso), new Date());
+  return off >= 0 ? 'Today' : off === -1 ? 'Yesterday' : 'Earlier';
 }
 
 type MatchesRead = Pick<UseInfiniteQueryResult<InfiniteData<MatchPage>>, 'data' | 'hasNextPage' | 'isFetching' | 'isFetchingNextPage' | 'isFetchNextPageError' | 'fetchNextPage'>;
@@ -385,7 +381,7 @@ function AddSource({ watch, open, onOpenChange }: { watch: string; open: boolean
         title="Add source"
         actions={
           <>
-            <Button variant="quiet" onClick={() => onOpenChange(false)}>
+            <Button onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>
@@ -473,7 +469,7 @@ function WatchSettings({ w, onClose }: { w: Routine; onClose: () => void }) {
       title="Edit watch"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>

@@ -16,7 +16,7 @@ metadata:
 ## Steps
 
 1. Read the list from the record: `tico needs-you show` for the asks and tasks waiting on them (with ids), and `tico task list` or `tico task list --all` for their tasks, each row with its version. Work from what is there, not from memory.
-2. Drop what you should not propose. Leave out anything on the NEVER list (outside messages, spending, deletions, sign-ins, tokens), anything that needs their judgement, and every OK to send, spend or publish: that is their own tap on its preview. Say why in the reply.
+2. Drop what you should not propose. Leave out sends outside the team and spends (each gets its own warning and card), what is finished on their page (deletions, sign-ins, tokens), anything that needs their judgement, and every OK: an OK is their tap on its preview. Say why in the reply.
 3. Group the rest by kind and age: "6 questions from one bot", "20 tasks with no activity for 60 days".
 4. Build one batch of up to 100 steps, each a path and a body, for the changes that need the click, for example:
    - `{"path": "/api/v2/tasks/<id>/move", "body": {"to": "closed", "why": "<reason>", "version": <N>}}`

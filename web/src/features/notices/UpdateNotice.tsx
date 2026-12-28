@@ -23,7 +23,7 @@ function ReleaseNote({ latest, storageKey }: { latest: string; storageKey: strin
   };
   return (
     <NavNote icon="refresh" title={`Tico v${latest} is out`} onDismiss={dismiss}>
-      <Link className="btn" href="/settings/general?open=tico-version">
+      <Link className="btn" href="/settings/general?open=setting:version">
         View update
       </Link>
     </NavNote>

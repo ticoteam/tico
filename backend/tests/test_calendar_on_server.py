@@ -580,7 +580,7 @@ def test_no_google_token_reaches_an_answer_an_event_or_a_row(api, google):
         for table in tables:
             try:
                 rows = c.execute(f'SELECT * FROM "{table}"').fetchall()
-            except Exception:  # noqa: BLE001 - a virtual table this build cannot read holds nothing of ours
+            except Exception:  # noqa: BLE001, S112 - a virtual table this build cannot read holds nothing of ours
                 continue
             assert SECRET not in json.dumps([[str(v) for v in row] for row in rows]), table
 

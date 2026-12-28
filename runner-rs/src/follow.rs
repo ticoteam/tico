@@ -166,6 +166,7 @@ fn git(root: &Path, args: &[&str]) -> String {
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .output();
     match out {
@@ -201,11 +202,74 @@ fn disk_error_message(error: &str) -> String {
     }
 }
 
+const LOCK_NOTE_MARKER: &str = "Check no Git is running, then run: rm -- ";
+
+fn unquote_shell_path(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut ended = false;
+    for ch in raw.chars() {
+        if ended {
+            if !ch.is_whitespace() {
+                return None;
+            }
+            continue;
+        }
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                out.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escaped = true,
+                _ => out.push(ch),
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => escaped = true,
+            c if c.is_whitespace() => ended = true,
+            _ => out.push(ch),
+        }
+    }
+    if in_single || in_double || escaped || out.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+fn reported_lock_path(status: &Value, error: &str) -> Option<PathBuf> {
+    if let Some(path) = status["lock_path"].as_str().filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let (_, tail) = error.split_once(LOCK_NOTE_MARKER)?;
+    unquote_shell_path(tail).map(PathBuf::from)
+}
+
 /// `git -C root <args>` with the runner's whole environment and no prompt (service.py self_update's git):
 /// (exit code, stdout), or None when it did not run or ran past `timeout_s`.
 async fn git_in(root: &Path, args: &[&str], timeout_s: u64) -> Option<(i32, String)> {
     let mut env: crate::env::Env = std::env::vars().collect();
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+    env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
     let mut argv = vec![
         "git".to_string(),
         "-C".into(),
@@ -940,11 +1004,27 @@ pub fn init(config: &Map<String, Value>, directory: &Path) {
 }
 
 pub fn shared() -> Option<&'static Follower> {
+    #[cfg(test)]
+    if let Some(own) = OWN.with(|own| own.get()) {
+        return Some(own);
+    }
     SHARED.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A feature one test's server takes. The shared follower is every test's, and any of them may poll it.
+    pub static FEATURE_ON: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The follower one test's loops ask in place of the shared one, for an update only that test sees.
+    pub static OWN: std::cell::Cell<Option<&'static Follower>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the server said it takes `name` (`runners/desired` features); false before it answered.
 pub fn feature(name: &str) -> bool {
+    #[cfg(test)]
+    if FEATURE_ON.with(|on| on.get()) == Some(name) {
+        return true;
+    }
     shared().is_some_and(|f| f.inner.lock().unwrap().features[name] == true)
 }
 
@@ -1000,6 +1080,46 @@ impl Follower {
             });
         s.disk_failure = Some((marker, baseline));
         free > baseline
+    }
+
+    /// After a failure caused by an old Git lock (`git_locks.py` / `gitlocks.rs`): whether that lock file is
+    /// gone now, so the update retries at once instead of waiting RETRY_AFTER_S.
+    fn lock_cleared(&self, status: &Value, error: &str) -> bool {
+        let Some(lock_path) = reported_lock_path(status, error) else {
+            return false;
+        };
+        if !lock_path.is_absolute()
+            || lock_path.extension().and_then(|e| e.to_str()) != Some("lock")
+            || lock_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        let Some(roots) = crate::gitlocks::checkout_metadata(&self.root) else {
+            return false;
+        };
+        let mut ancestor = lock_path.parent();
+        let in_meta = loop {
+            let Some(dir) = ancestor else {
+                break false;
+            };
+            match std::fs::symlink_metadata(dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => ancestor = dir.parent(),
+                Ok(_) => match dir.canonicalize() {
+                    Ok(real) => break roots.iter().any(|meta| real.starts_with(meta)),
+                    Err(_) => break false,
+                },
+                Err(_) => break false,
+            }
+        };
+        if !in_meta {
+            return false;
+        }
+        matches!(
+            std::fs::symlink_metadata(&lock_path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        )
     }
 
     /// (state, error) of the last update to `want` when it should not be tried again yet.
@@ -1135,16 +1255,18 @@ impl Follower {
                     }
                 }
                 // Checkout file names are not disk errors.
-                (!self.space_freed(&status, &error)).then(|| {
-                    (
-                        s.into(),
-                        if s == "blocked" {
-                            error
-                        } else {
-                            disk_error_message(&error)
-                        },
-                    )
-                })
+                (!self.space_freed(&status, &error) && !self.lock_cleared(&status, &error)).then(
+                    || {
+                        (
+                            s.into(),
+                            if s == "blocked" {
+                                error
+                            } else {
+                                disk_error_message(&error)
+                            },
+                        )
+                    },
+                )
             }
             _ => None,
         }
@@ -1335,6 +1457,25 @@ impl Follower {
     pub fn draining(&self) -> bool {
         let s = self.inner.lock().unwrap();
         s.pending.is_some() || s.running || s.restart_due
+    }
+
+    /// Whether claims stay closed for an update now, with `jobs` closed while it is decided: an update starts the moment
+    /// nothing runs, and no job may begin under it. With none due they are left open, not even closed for a moment: the
+    /// heartbeat would tell the hub so, and it takes back every job that has not begun.
+    pub async fn holds_claims(
+        &self,
+        jobs: &crate::jobs::Jobs,
+        active: bool,
+        restarting: bool,
+    ) -> bool {
+        if !self.draining() {
+            self.inner.lock().unwrap().active = active;
+            jobs.close(restarting);
+            return false;
+        }
+        let blocked = !jobs.close(true) && self.blocks_claims(active).await;
+        jobs.close(restarting || self.draining());
+        blocked
     }
 
     /// True while an update is due or under way; starts it once every claim has settled.
@@ -1821,7 +1962,7 @@ impl Follower {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     thread_local! {
@@ -1885,6 +2026,27 @@ mod tests {
         );
         assert!(f.blocks_claims(false).await && f.blocks_claims(true).await);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tick with no update due never says that jobs are about to be cut off.
+    #[tokio::test]
+    async fn jobs_are_closed_only_while_an_update_is_due() {
+        let (f, jobs) = (checkout_follower(), crate::jobs::Jobs::default());
+        for active in [true, false] {
+            assert!(!f.holds_claims(&jobs, active, false).await);
+            assert_eq!((jobs.closed(), f.inner.lock().unwrap().active), (0, active));
+        }
+        {
+            let mut s = f.inner.lock().unwrap();
+            s.pending = Some("0.3.45".into());
+            s.pending_since = Some(Instant::now());
+            s.features = json!({"runner_drain": true});
+        }
+        assert!(f.holds_claims(&jobs, true, false).await);
+        assert_eq!(jobs.closed(), 2, "before it is decided, and after");
+        f.inner.lock().unwrap().pending = None;
+        assert!(!f.holds_claims(&jobs, true, false).await && jobs.closed() == 2);
+        assert!(!f.holds_claims(&jobs, true, true).await && jobs.closed() == 3);
     }
 
     /// A drain timeout gives claims back only for the update it deferred: a check that put a newer target in its
@@ -3051,6 +3213,16 @@ scope['main'](sys.argv[1:])
         format!("http://127.0.0.1:{port}")
     }
 
+    /// The loops on this thread follow a Docker runner at `release`, whose updater is at `url` and whose computer sets
+    /// no `drain_timeout_seconds` (OWN; the test clears it).
+    pub(crate) fn follow_here(dir: &Path, url: &str, release: &str) -> &'static Follower {
+        let mut follower = docker_follower(dir, url, release);
+        follower.drain_timeout = None;
+        let follower: &'static Follower = Box::leak(Box::new(follower));
+        OWN.with(|own| own.set(Some(follower)));
+        follower
+    }
+
     fn docker_follower(dir: &Path, url: &str, release: &str) -> Follower {
         Follower {
             directory: dir.to_path_buf(),
@@ -3349,5 +3521,67 @@ scope['main'](sys.argv[1:])
         f.decide().await;
         assert!(!holds(&f) && !f.blocks_claims(false).await); // no hold at all: a missing updater still claims
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_cleared_git_lock_retries_immediately_without_waiting_six_hours() {
+        let base =
+            std::env::temp_dir().join(format!("tico-lock-clear-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join("repo with 'quotes' and spaces");
+        let git_dir = root.join(".git");
+        let state = base.join("state");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let lock = git_dir.join("index.lock");
+        std::fs::write(&lock, "stale").unwrap();
+        let mut f = checkout_follower();
+        std::fs::remove_dir_all(&f.directory).unwrap();
+        f.directory = state.clone();
+        f.root = root.clone();
+
+        // 1. Legacy error-only status (no lock_path field), with shell-quoted spaces and apostrophes.
+        let quoted = format!("'{}'", lock.to_string_lossy().replace('\'', "'\"'\"'"));
+        let error = format!(
+            "repository copy needs attention: Git lock is 60 minutes old. Check no Git is running, then run: rm -- {quoted}"
+        );
+        write_status(
+            &state,
+            json!({"state": "failed", "target": "0.3.45", "error": error, "at": epoch_s()}),
+        );
+        assert_eq!(f.outcome("0.3.45").await.unwrap().0, "failed");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(f.outcome("0.3.45").await.is_none());
+
+        // 2. Structured lock_path field (works even if the error message was truncated at 300 chars).
+        std::fs::write(&lock, "stale").unwrap();
+        write_status(
+            &state,
+            json!({
+                "state": "failed",
+                "target": "0.3.45",
+                "error": "repository copy needs attention: Git lock is 60 minutes old...",
+                "lock_path": lock.to_string_lossy(),
+                "at": epoch_s(),
+            }),
+        );
+        assert_eq!(f.outcome("0.3.45").await.unwrap().0, "failed");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(f.outcome("0.3.45").await.is_none());
+
+        // 3. A missing lock path outside this checkout's Git metadata never triggers an early retry.
+        let outside = base.join("outside.lock");
+        write_status(
+            &state,
+            json!({
+                "state": "failed",
+                "target": "0.3.45",
+                "error": "repository copy needs attention: Git lock is 60 minutes old.",
+                "lock_path": outside.to_string_lossy(),
+                "at": epoch_s(),
+            }),
+        );
+        assert_eq!(f.outcome("0.3.45").await.unwrap().0, "failed");
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

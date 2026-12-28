@@ -1,3 +1,4 @@
+import { poolsQuery, pooledIds } from '@/features/settings/routing';
 import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
@@ -12,17 +13,20 @@ import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Markdown } from '@/kit/Markdown';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
-import { fmtMoney } from '@/lib';
+import { fmtMoney, fmtStamp } from '@/lib';
 import { PageMore, Record as RecordPage, Section } from '@/pagekinds';
+import { nodePlanQuery, PlanChip } from '@/features/alignment/exports';
 import { questionLine } from '@/features/task/exports';
 import { flowQuery, pipelinesQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
 import type { Tab } from './actions';
 import { ComputerPage } from './ComputerPage';
 import { bareId, historyOf, managedPipelines, modelLine, ownedStages, ownedThings, runFigures, startOfWeek, teamOf, type HistLine } from './model';
 import { ModelPicker } from './ModelPicker';
+import { FallbackModel } from './FallbackModel';
 import { OwnsRow } from './Owns';
 import { PaidBy } from './PaidBy';
 import { ReposSection } from './Repos';
@@ -43,6 +47,7 @@ import {
   agentWakeRulesQuery,
   changesQuery,
   computersQuery,
+  machineLabel,
   doneTasksQuery,
   dreamQuery,
   groupsQuery,
@@ -53,7 +58,6 @@ import {
   openTasksQuery,
   othersPage,
   othersQuery,
-  pauseQuery,
   removeAgentWakeRule,
   rulesQuery,
   runsQuery,
@@ -87,14 +91,13 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
   const roster = useQuery(agentsQuery);
   const row = roster.data?.find((r) => r.slug === slug);
   const { data: models } = useQuery(modelsQuery);
-  const { data: paused } = useQuery(pauseQuery(slug));
 
   if (tab === 'computer' || tab === 'screen') return <ComputerPage agent={row} actor={actor} base={path} tab={tab} />;
 
   const settings = tab === 'settings' || tab === 'instructions' || tab === 'model';
   const sub = row ? modelLine(row, models?.models) : '';
   return (
-    <AgentHead actor={actor} slug={slug} path={path} row={row} sub={sub} settings={settings} paused={paused?.state === 'paused'}>
+    <AgentHead actor={actor} slug={slug} path={path} row={row} sub={sub} settings={settings} paused={row?.state === 'paused'}>
       {(head) =>
         tab === 'instructions' ? (
           <Instructions slug={slug} path={path} head={head} manage={row?.can_manage !== false} />
@@ -107,10 +110,6 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
     </AgentHead>
   );
 }
-
-/** "Tue, Nov 17, 4:20 PM" (rules.md dates). */
-const stamp = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 /** A Waits on you row's title from Needs you: its specific `about` (e.g. "Email to Dana Price" or "Send email: …") or ask
     line in place of a generic inbox task title; undefined keeps the task's own title. A row is its title and date. */
@@ -168,6 +167,8 @@ function AgentHead({
   const canCopy = useCanMakeCopy(slug);
   const { data: stop } = useQuery(lastStopQuery(slug));
   const { data: pipelines } = useQuery(pipelinesQuery);
+  const planTarget = row?.id ? `bot:${row.id}` : actor.id;
+  const { data: plan } = useQuery(nodePlanQuery(planTarget));
   const owned = ownedThings(pipelines ?? [], actor.id, slug);
   const head: Head = {
     title: actor.name,
@@ -183,6 +184,7 @@ function AgentHead({
           <CopyPick slug={slug} botId={row?.id ?? bareId(actor.id)} making={copying} onMaking={setCopying} />
           {paused && <Pill flag>Paused</Pill>}
           <LastRun slug={slug} actor={actor} manage={row?.can_manage !== false} open={stopOpen} onOpenChange={setStopOpen} />
+          <PlanChip target={planTarget} plan={plan} />
         </span>
         {sub && <p className="col-sub">{sub}</p>}
         <OwnsRow things={owned} />
@@ -282,8 +284,8 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
   const fileN = (files.data?.pages[0]?.files?.length ?? 0) + (made.data?.files?.length ?? 0);
   const toolN = toolRows(readable(useInfiniteQuery(agentToolsQuery(slug)))).length;
   const manage = useQuery(agentsQuery).data?.find((r) => r.slug === slug)?.can_manage !== false;
-  // Its sidebar in the order it keeps (the loader reads it with its tasks); its pages and cards only when it has some.
-  const layout = useQuery(taskTabsQuery(slug)); // the loader starts it, never waits for it
+  // Its sidebar in the order it keeps (the loader reads it with its tasks); its pages only when it has some.
+  const layout = useQuery(taskTabsQuery(slug)); // the loader waits a moment for it
   const widgets = sidebarOf(readable(layout)?.widgets); // refused: the defaults
   const pinned = showsPins(widgets);
   const pins = useQuery({ ...sidebarPinsQuery(slug), enabled: pinned });
@@ -343,7 +345,8 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
               </Fold>
             )}
           </Section>
-          {othersN > 0 && <OthersSection slug={slug} needs={needs} />}
+          {/* under Done's line: drawn before that is read, the line would push it down */}
+          {othersN > 0 && !done.isPending && <OthersSection slug={slug} needs={needs} />}
         </>
       );
     if (id === 'files') return fileN > 0 ? <FilesSection slug={slug} list={actor.id} /> : null;
@@ -373,7 +376,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
       after={
         <>
           {head.after}
-          <p className="col-runs">{`${turns} ${turns === 1 ? 'turn' : 'turns'} today · ${fmtMoney(spend, { cents: true })} this month`}</p>
+          <p className="col-runs">{runs.isPending ? '\u00a0' : `${turns} ${turns === 1 ? 'turn' : 'turns'} today · ${fmtMoney(spend, { cents: true })} this month`}</p>
         </>
       }
       state={quiet ? (pinsFailed ? 'fault' : 'empty') : 'ready'}
@@ -464,6 +467,16 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
   const bossName = detail.data?.reports_to_name;
   const boss = reportsTo ? actors.find((a) => bareId(a.id) === bareId(reportsTo)) : bossName ? actors.find((a) => a.name === bossName) : undefined;
   const computer = computers.data?.find((c) => c.id === row?.machine?.runner_id) ?? computers.data?.find((c) => c.bots?.includes(botId));
+  const { data: pools } = useQuery(poolsQuery);
+  const pool = pools?.find((p) => p.bots.includes(slug));
+  const taken = pooledIds(pools ?? []);
+  const machine = machineLabel(computer?.label ?? row?.machine?.label ?? '');
+  const destinations = [
+    ...(pools ?? []).map((p) => ({
+      value: `pool:${p.id}`, label: `Pool · ${p.name}${pool === p && machine ? ` (on ${machine})` : ''}`,
+    })),
+    ...(computers.data ?? []).filter((c) => !c.overflow && !taken.has(c.id)).map((c) => ({ value: c.id, label: machineLabel(c.label || c.id) })),
+  ];
   const role = row?.description ?? detail.data?.description ?? '';
   const manage = row?.can_manage !== false;
   const users = row?.users ?? [];
@@ -536,17 +549,18 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
               <LabelValue label="Model" onEdit={manage ? () => setEditing('model') : undefined}>
                 {row ? modelLine(row, models?.models) : ''}
               </LabelValue>
+              {!row?.agent && <FallbackModel key={slug} agent={row} detail={detail.data} models={models} />}
               {!row?.agent && <PaidBy bot={botId} />}
-              <LabelValue label="Limits">
-                <Link href={`/limits?scope=${encodeURIComponent(`bot:${slug}`)}`}>Open in Limits</Link>
+              <LabelValue label="Budgets">
+                <Link href={`/permissions?tab=caps&scope=${encodeURIComponent(`bot:${slug}`)}`}>Open in Access & Budgets</Link>
               </LabelValue>
               <PickLine
                 label="Computer"
-                options={(computers.data ?? []).map((c) => ({ value: c.id, label: c.label }))}
-                value={row?.machine?.runner_id ?? computer?.id ?? ''}
-                shown={row?.machine?.label ?? (row?.cloud_machine?.shared ? 'Shared' : 'None')}
-                action={manage && computers.data?.length ? 'agents.move' : undefined}
-                input={(c) => ({ slug, computer: c })}
+                options={destinations}
+                value={pool ? `pool:${pool.id}` : row?.machine?.runner_id ?? computer?.id ?? ''}
+                shown={machine || (row?.cloud_machine?.shared ? 'Tico machine' : 'None')}
+                action={manage && pools && destinations.length ? 'agents.place' : undefined}
+                input={(c) => c.startsWith('pool:') ? { slug, pool: c.slice(5) } : { slug, computer: c }}
                 trail={
                   <Link className="ib ib-sm" href={`${path}?tab=computer`} aria-label="Open the computer" title="Open the computer">
                     <Icon name="arrow" />
@@ -555,7 +569,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
               />
               <PagesLine agent={actor.id} />
             </Facts>
-            {instructions.data && (
+            {(instructions.data || instructions.isPending) && (
               <div className="ins">
                 <div className="ins-head">
                   <span>Instructions</span>
@@ -568,12 +582,16 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
                     onClick={() => setEditing('instructions')}
                   />
                 </div>
-                <Link className="ins-text" href={`${path}?tab=instructions`} title="Open the instructions">
-                  {lead.map((p, i) => (
-                    <p key={i}>{p}</p>
-                  ))}
-                </Link>
-                {instructions.data.updated_at && <p className="ins-by">{stamp(instructions.data.updated_at)}</p>}
+                {instructions.data ? (
+                  <Link className="ins-text" href={`${path}?tab=instructions`} title="Open the instructions">
+                    {lead.map((p, i) => (
+                      <p key={i}>{p}</p>
+                    ))}
+                  </Link>
+                ) : (
+                  <div className="ins-text is-coming" />
+                )}
+                {instructions.data?.updated_at && <p className="ins-by">{fmtStamp(instructions.data.updated_at)}</p>}
               </div>
             )}
             {row?.agent && manage && (
@@ -771,7 +789,7 @@ function WakeRulesSection({ slug, name, manage }: { slug: string; name: string; 
             <div key={r.id} className={r.enabled ? 'wake-card' : 'wake-card is-off'}>
               <div className="wake-main">
                 <span className="wake-top">{`${wakeEventLine(r.event)} → ${wakeOutcomeLine(r.outcome, name)}`}</span>
-                <span className={r.ask ? 'wake-if' : 'wake-if is-free'}>{r.ask || 'Always runs'}</span>
+                <span className="wake-if">{r.ask || 'Always runs'}</span>
               </div>
               {manage && r.canEdit && (
                 <span className="wake-tools">
@@ -842,7 +860,7 @@ function TriggersSection({ name, triggers }: { name: string; triggers: readonly 
   );
 }
 
-/** The pages this agent owns (backend/page_owners.py), its face in their Agent bar: given or taken back here, as in
+/** The pages this agent owns (backend/page_owners.py): given or taken back here, as in
     Settings › Page owners. A page it owns by default stays its own until another agent is given it. */
 function PagesLine({ agent }: { agent: string }) {
   const owners = useQuery(pageOwnersQuery).data;
@@ -926,15 +944,14 @@ function HistRow({ h }: { h: HistLine }) {
 
 /* ---------------------------------------------------------------- the instructions */
 
-/** The whole instructions, read at a measure (mates.js insPage). Headings, lists and paragraphs; nothing else. */
+/** The whole instructions, read at a measure (mates.js insPage). */
 function Instructions({ slug, path, head, manage }: { slug: string; path: string; head: Head; manage: boolean }) {
   const { data } = useSuspenseQuery(instructionsQuery(slug));
   const [editing, setEditing] = useState(false);
-  const blocks = data.content.split(/\n\s*\n/).filter((b) => b.trim());
   return (
     <RecordPage
       {...head}
-      state={blocks.length ? 'ready' : 'empty'}
+      state={data.content.trim() ? 'ready' : 'empty'}
       empty={{ title: 'No instructions yet' }}
       sections={
         <>
@@ -948,20 +965,7 @@ function Instructions({ slug, path, head, manage }: { slug: string; path: string
           </div>
           {editing && <InstructionsDialog open onOpenChange={setEditing} slug={slug} manage={manage} content={data.content} />}
           <article className="read">
-            {blocks.map((b, i) => {
-              const t = b.trim();
-              if (/^#+\s/.test(t)) return <h2 key={i} className="t-head">{t.replace(/^#+\s*/, '')}</h2>;
-              const items = t.split('\n');
-              if (items.every((l) => /^\s*[-*]\s/.test(l)))
-                return (
-                  <ul key={i}>
-                    {items.map((l, j) => (
-                      <li key={j} className="t-read">{l.replace(/^\s*[-*]\s+/, '')}</li>
-                    ))}
-                  </ul>
-                );
-              return <p key={i} className="t-read">{t}</p>;
-            })}
+            <Markdown text={data.content} />
           </article>
         </>
       }

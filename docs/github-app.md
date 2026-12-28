@@ -115,7 +115,7 @@ puts one **Connect GitHub** row in the company owner's Needs you, linked to this
 the same row: its bot shows Paused on "Connect GitHub", and no bot is woken or asked to snooze it meanwhile. Once the
 app is installed the row goes by itself, and each task's bot is woken once to carry on. Installed with no product
 repository In use is no row for a person: the task's bot is woken and told there is nowhere to build yet, and Health's
-GitHub line (**Choose a repository**, linked to Settings > General › Repositories) files it for Agent Ops.
+GitHub line (**Choose a repository**, linked to Settings > General > Repositories) files it for Agent Ops.
 
 1. As the owner, open Tools, GitHub. Under **Create the app in**, choose where GitHub makes the app:
    - **My GitHub account** (the default): nothing to type. GitHub makes the app for whoever is signed in to GitHub
@@ -132,7 +132,7 @@ GitHub line (**Choose a repository**, linked to Settings > General › Repositor
 3. On the install page, choose **All repositories** (recommended). Bots then get new repositories
    automatically, with nothing to add each time a bot is created. Each bot's token names its own repository
    plus its repository access (below), and nothing else. Then put the repositories the team works on In use in
-   Settings > General › Repositories; a product repository created after connecting starts In use.
+   Settings > General > Repositories; a product repository created after connecting starts In use.
    Choosing selected repositories works too, and the product repositories you pick there are put In use for
    you. Tico then makes no bot repositories (GitHub would not let the App reach them): bots work from their
    computers as usual, their history is not backed up to GitHub, and Health says so in one line. Settings
@@ -404,7 +404,7 @@ With administration allowed, the owner can create `<org>/bot-<slug>` privately f
 
 The Agent Ops bot (`bot:botops`) may make the same call when the connected app permits repository creation.
 To delegate this to an engineering bot or another selected bot, an Owner or admin enables
-**Create bot repositories** in that bot’s **Settings → Repositories**. Other bots default to off;
+**Create bot repositories** on that bot’s page, in its settings under **Repositories**. Other bots default to off;
 Agent Ops keeps its built-in access. The grant can be revoked there and does not grant deletion or
 broaden the bot’s normal repository access. A bot without it should ask Agent Ops to create the
 repository, rather than changing its own permissions. It is limited to the name `bot-<slug>` for a bot that exists (planned or
@@ -418,7 +418,7 @@ either way. Tico makes and uses one only when it is this company's to use:
 - **App on chosen repositories only.** Nothing is made (`github_selected_repos`; `tico bot create`
   still succeeds and keeps the bot on the computer that built it). A bot whose repository the App
   does not reach gets no token, fetch or push for it, and its turns run as usual. Health shows one
-  info line, *Bot history is not backed up to GitHub: the App is installed on chosen repositories
+  info line, *Agent history is not backed up to GitHub: the App is installed on chosen repositories
   only*, and nobody gets a task. To turn the backup on, install the App on all repositories, or make
   the repository and add it to the App's repositories.
 - **Name already taken.** If `<org>/bot-<slug>` already exists and this company's App did not make it
@@ -426,7 +426,7 @@ either way. Tico makes and uses one only when it is this company's to use:
   (`github_repo_taken`); a repository GitHub made well before the bot existed is treated the same.
   The bot keeps working from its computer. If the repository is this company's after all, tap **Claim**
   on Health's Bot history line (`tico repo claim`, `POST /api/v2/repositories/claim`), or point the
-  bot at it in Settings → Bots (or `manage set-repo`): a person's choice is always used.
+  bot at it in Settings → Agents (or `manage set-repo`): a person's choice is always used.
 - **A bot moved from another server.** A bot recreated here is younger than the repository it had
   there. Create it with `moved_from` (`POST /api/v2/bots`, the old server's address) and its
   repository is this company's from the start, whatever its name (audited as `bot.moved_in`); pause
@@ -518,14 +518,14 @@ organization at write time.
 Before confirmation, Tico reads the connected GitHub App installation's live permissions. It reports whether
 Administration: write is available, missing, or could not be verified; a stored setup choice alone is not
 treated as proof. If the installation uses selected repositories, the result says when the new repository is
-not yet accessible. An Owner must add it in GitHub App installation settings and then refresh **Settings →
-Repositories**. Tico never changes the installation's repository selection or bot access grants.
+not yet accessible. An Owner must add it in GitHub App installation settings and then refresh **Settings >
+General > Repositories**. Tico never changes the installation's repository selection or bot access grants.
 
 ### Bots that create product repositories
 
 A bot creates a product repository the same way, with the same preview, exact confirmation, request key and
 name rules. Every bot has **Create product repositories** by default, Agent Ops and bots made later included. The
-Owner or an admin switches it off in that bot's **Settings → Repositories**
+Owner or an admin switches it off on that bot's page, in its settings under **Repositories**
 (`PUT /api/v2/bots/<bot>/repositories {"create_product_repositories": false}`), and only the Owner's own request
 switches it back on (`true`). An off is kept as that bot's choice, so a later default, migration or template never
 turns it back on. A bot switched off is refused `403` on the preview and the create, naming the right: *Creating a
@@ -573,7 +573,7 @@ cannot push another bot's history. Instead the runner does it in the bot's own r
 and again after a completed run: when the checkout has commits but no upstream, it sets `origin` to
 the resolved https URL and runs `git push -u origin <branch>` with that bot's token. It never forces.
 If the repository already has history the checkout does not contain, or `origin` points somewhere
-else, nothing is pushed and Health shows "Bot history" with the reason (the bot's warning in
+else, nothing is pushed and Health shows "Agent history" with the reason (the bot's warning in
 Settings, Bots says the same); fix the cause and the next run publishes.
 
 ## Where the key lives
@@ -648,7 +648,7 @@ Tico's bots as that new bot. A CI workflow that filters on the old bot's login, 
 old App ID (as above), or a bypass list naming it, keeps naming the old one: workflows skip agents' pull requests and
 rules block them, with nothing failing loudly. The Disconnect question says so before it happens.
 
-Tools > GitHub and `tico github status` show the bot always (login, App ID, and user id when GitHub gave it at connect).
+Library > Apps > GitHub and `tico github status` show the bot always (login, App ID, and user id when GitHub gave it at connect).
 For 30 days after a connect whose App ID differs from the previous connect's, both also name the old bot and the new
 one and say to update CI workflows, rulesets and branch rules. The previous app is read from the last
 `github.app_connected` event, which now records the bot and, on a change, the previous App ID, slug and bot; a connect

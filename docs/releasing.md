@@ -49,7 +49,7 @@ a new line's first release ([A new line](#a-new-line)); urgent fixes use `hotfix
   release that ships closes the issue.
 - **Main is red.** A red Release validation run on main reviews, once per break, each merged pull request that changed
   a file a failing test uses (a review, so Tico routes it to the pull request's owner). With more than three such
-  pull requests and only pytest tests failing, the bisect job on RunsOn runs the failing tests at the commits between
+  pull requests and only pytest tests failing, the bisect job runs the failing tests at the commits between
   the last green run and the red one, twice each, and reviews only the merge where they first fail. A mix of results is
   flaky: nothing is reviewed, and the test is fixed at its root cause the same day or deleted (see Flaky tests). One open `main-red` issue lists
   the suspects, the verdict and the likely flaky tests. The next green run on main closes it. See
@@ -62,6 +62,9 @@ a new line's first release ([A new line](#a-new-line)); urgent fixes use `hotfix
 - **By hand.** `gh workflow run train.yml --ref main` runs one step now (promote, then ship or validate, validating a
   red or cancelled head again), even with `RELEASE_TRAINS` off. `python3 scripts/release_train.py status` (with
   `GITHUB_TOKEN`, and the install variables to see them) shows the next step, the approvals and what each install runs.
+- **Open tabs.** A tab opened before a release keeps working for 2 days after it: the server image carries the page
+  files of the releases before it (`scripts/carry_web_assets.py`, given the previous release by `ci.yml`), and Release
+  validation checks that the previous release's own files are in it. Nothing needs doing by hand.
 
 ### A new line
 
@@ -176,14 +179,15 @@ risk is what the notes call it (`scripts/release_notes.py`): a pull request whos
   healthy. Stable's update closes the issue, and the issue says who approved it, or that it was approved automatically.
 - **Speed check.** Before stable takes a release, the train reads the canary's
   `GET /api/v2/system/update/speed?base=<stable's release>`. It waits until the canary has run the release 6 minutes,
-  then re-reads the canary's status, the approval and the holds. That route gives each route's request count and p95
-  in two windows: since the canary took the release (its first 2 minutes left out), and the last hour it ran the
-  release stable runs. Comparing with stable's release means a slower release held on the canary is never the
-  baseline for the next one.
+  then re-reads the canary's status, the approval and the holds. That route gives each route's request count, p50 and p95
+  in two windows: since the canary took the release (its first 2 minutes left out), and the day up to when it
+  last ran the release stable runs (an hour can be too quiet to compare with). Comparing with stable's release means a
+  slower release held on the canary is never the baseline for the next one.
 
   A route counts as slower when, with at least 30 requests in both windows, the lower edge of its p95 bucket is at
-  least twice the old p95 and the p95 is at least 200 ms more. The recorder's buckets are 1.25x wide, so this rule
-  never rounds 1.96x up to 2x. A slower route holds stable: the step fails and names it, and the next train step
+  least twice the old p95 and the p95 is at least 200 ms more. With under 100 requests in either window the same rule
+  compares the medians (p50): the p95 of 36 requests is its two slowest. The recorder's buckets are 1.25x wide, so
+  this rule never rounds 1.96x up to 2x. A slower route holds stable: the step fails and names it, and the next train step
   reads the canary again, so stable goes ahead once the route recovers. The repository variable
   `RELEASE_SPEED_HOLD=off` lets stable through anyway. After stable takes a release, the train waits the same
   6 minutes at the end of its step and lists stable's comparison with the release it ran before; that never holds
@@ -408,7 +412,7 @@ them first on your computer is optional and never waited for: when a heavy slot 
 recent queue timings and diffs from the merge base, so the files kept can differ when the time cap applies), prints a receipt line
 naming the full head sha and the result for the task's review, and marks the draft ready after a pass; without
 `--ready` it only runs and prints. It names what only CI runs (Rust conformance). A change that reaches most of
-the suite (a catalog template, a shared module) selects most of it: with `TICO_HEAVY_REMOTE=1` each part runs on a RunsOn
+the suite (a catalog template, a shared module) selects most of it: with `TICO_HEAVY_REMOTE=1` each part runs on a remote
 VM against the pushed head instead. Mark a pull request ready once:
 each later push runs its checks again. A push to a ready pull request runs the cheap checks on free GitHub-hosted runners:
 lint, the generated UI types, the runner wire contract, the migration names, and shell scripts and workflows. A ready pull request from this repository also runs the tests its plan selects, on GitHub-hosted runners; the required check `checks` aggregates them all. A fork's pull request runs the cheap checks
@@ -434,7 +438,7 @@ ready-for-review run's `checks` must show passing, not skipped. Main has no chec
 change on the merged result, and Release validation runs the whole gate on each candidate. A daily cache run
 (`pr-cache.yml`) keeps the main-branch GitHub caches that PR and queue runs restore from fresh. The repository's caches share 10 GB, and an entry unused for seven days is evicted. A pull request's superseded run is canceled; a queue group is never canceled.
 
-**Runner switch.** The repository variable `TICO_CI_HOSTED=true` moves every RunsOn job in `ci.yml` (release validation) and `remote-run.yml` to a GitHub-hosted runner (`ubuntu-24.04`, or `ubuntu-24.04-arm` for arm64). Flip it only when RunsOn cannot launch machines. Unset or any other value keeps RunsOn, which stays the default there. Without it, every validation's critical path (candidate, the Linux binaries, the images) and its product and desktop parts run on RunsOn; only an incremental validation's python and browser parts run on GitHub-hosted runners. `pr-checks.yml` and `pr-cache.yml` always run on GitHub-hosted runners and never read the variable. Hosted runners have about 14 GB free, so a hosted job first removes the preinstalled .NET, Android and GHC toolchains. Its cache is GitHub's own (10 GB per repository, entries unused for 7 days are evicted), and the timeouts stay as they are, so a slow hosted run can time out where RunsOn would not. `remote-run.yml` takes only `cpus=4` while the variable is set.
+**Runners.** The repository is public, so its Linux jobs run on GitHub-hosted runners first: they are free, start in seconds and have 4 vCPUs. Two things run on VMs in Tico's AWS account instead (the CI pool's of `ci-runner/deploy/README.md` while the repository variable `TICO_CI_POOL` is `true`, RunsOn's otherwise): a remote run that asks for `cpus=8`, and, while the repository variable `TICO_CI_HOSTED` is `false`, the heavy jobs: those in `ci.yml` (release validation) that build or test, `remote-run.yml` and `main-red.yml`. The pool takes these three files on `main` only. Two moves happen without the variable. A release validation whose first job (the daily ceiling) waited more than two minutes for a GitHub runner runs the rest of its jobs on our own machines, and `scripts/remote.py` moves a 4-vCPU remote run that GitHub did not start in two minutes to an 8-vCPU pool machine. Set the variable to `false` to move everything at once, and delete it afterwards. Neither helps when GitHub's runners are down: short jobs that others wait for, such as that ceiling, always run on them. `pr-checks.yml`, `pr-cache.yml` and anything else a pull request starts always run on GitHub-hosted runners and never read the variable. A hosted job that builds removes the preinstalled .NET, Android and GHC toolchains only when less than 30 GB is free. Its cache is GitHub's own (10 GB per repository, entries unused for 7 days are evicted).
 
 Python jobs install no npm packages, browsers or apt packages. The browser job caches Playwright's browser binaries
 (`~/.cache/ms-playwright`, keyed on `package-lock.json`). Its system packages come from `apt-get update` and
@@ -562,8 +566,8 @@ secrets (a fork, a copy of the repository) nothing is sent.
 A validation run is full or [incremental](#incremental-validation); its jobs and their checks are the same gate either way.
 
 Prefer the manual **Release validation** workflow for the full gate so builds and tests do not compete with bots or
-interactive work. Its gate jobs run in parallel on ephemeral RunsOn Linux VMs in Tico's own AWS account (4-vCPU for every
-part), with read-only repository permissions and no production,
+interactive work. Its gate jobs run in parallel on fresh Linux VMs (4-vCPU for every
+part; see [Runners](#tests-on-a-pr)), with read-only repository permissions and no production,
 AWS or provider credentials. It cannot tag, publish or deploy. The one exception is the live git check's GitHub App
 (repository secrets `TICO_GIT_CHECK_APP_ID`, `TICO_GIT_CHECK_PRIVATE_KEY`, `TICO_GIT_CHECK_REPOSITORY`, optional
 `TICO_GIT_CHECK_INSTALLATION_ID`; Contents, Pull requests and Issues: write, as a bot's turn token asks), installed
@@ -574,6 +578,15 @@ Without the secrets that check skips and names them.
 ```sh
 gh workflow run ci.yml --ref main -f candidate_sha=<full-40-character-commit-SHA> -f previous_release=v0.6.263 -f version=v0.6.264
 ```
+
+When the Security Owner marks a fix task as a browser-code security fix, the Release Owner adds a new line with the
+task reference to `.browser-security-release` at the repository root in the **fix PR before it merges**. The train and
+hotfix paths select a full validation without inherited page files for that commit and its successors until the fix ships.
+For a manual **Release validation**, set `omit_previous_page_assets=true`, leave `anchor` empty, and pass the published
+previous release in `previous_release` for install, upgrade and rollback checks. The release uses the successful
+validation titled `Validate <sha> as <version> from <previous> (no previous page files)`, and both architecture jobs
+record the verified server digests and page-file counts in their summaries. Tabs already open may need to reload once.
+For validation without a release, dispatch from the fix branch and use that run's ID for the publication dry run below.
 
 The run is titled `Validate <sha> as <version> from <previous>`, which is how the Release workflow finds it. It builds
 once: the Linux (static, musl) runner and relay binaries, then the server, runner and updater images for
@@ -762,7 +775,7 @@ The workflow then:
   `docker/runner.compose.yaml` and the `setup/` wizard) and `SHA256SUMS` over all three. `install.sh` checks the bundle against `SHA256SUMS` before it unpacks anything;
 - attaches the validated Rust runner for checkouts, `tico-runner-{linux-x86_64,linux-arm64}.gz` (static, musl), with
   the relay's, and `tico-runner-SHA256SUMS` over them. A Mac or Linux checkout on the tag downloads its one
-  ([updates](updates.md#the-runner-engine));
+  ([updates](updates.md#the-runner));
 - attaches the Mac runner and relay, `tico-runner-{macos-arm64,macos-x86_64}.gz`. No gate part runs on a Mac, so they
   are not built by validation: when `runner-rs` (its harness manifests included) and `relay-rs` did not change since the previous
   release, its Mac binaries are published with this one (a checkout checks a binary's `--build-id`, the source
@@ -807,8 +820,9 @@ and then downloads only the changed parts of the update, or the whole file when 
 reaches no one; while the latest release has no feed yet, the app shows no update rather than an error. The Mac app is
 signed when `DESKTOP_MAC_CERT` (a base64 `.p12`) and `DESKTOP_MAC_CERT_PASSWORD` are set, and notarized when
 `DESKTOP_NOTARY_KEY` (the App Store Connect API key's `.p8` contents), `DESKTOP_NOTARY_KEY_ID` and
-`DESKTOP_NOTARY_ISSUER` are set too. Without them it is unsigned, and an unsigned Mac app cannot install its own
-updates. The Windows installer is unsigned for now.
+`DESKTOP_NOTARY_ISSUER` are set too (falling back to `IOS_ASC_KEY_P8`, `IOS_ASC_KEY_ID` and `IOS_ASC_ISSUER_ID` when
+all three dedicated notary secrets are unset). Without them it is unsigned, and an unsigned Mac app cannot install its
+own updates. The Windows installer is unsigned for now.
 
 A server offers the installers of its running version's GitHub release (`backend/downloads.py`):
 `Tico-<version>-arm64.dmg`, else `-universal.dmg`; `-setup.exe`; `-x86_64.AppImage`, never marked signed or notarized
@@ -844,7 +858,7 @@ Setup, once:
   same command; `--chosen` replaces them), or the same in the bot's settings ([Repositories](repositories.md)).
 - **An update key per install.** The owner of each install, the team's own included, runs
   `tico service-key create --label "<team> Release Owner" --scope update` there ([Service keys](service-keys.md#update-keys)).
-  Each key is stored as a key in Tools (Tools → Add → Key) on the Release Owner's install, granted to the bot, with the variable
+  Each key is stored as a key (`tico credential add`) on the Release Owner's install, granted to the bot, with the variable
   named in its config.
 - **The list of installs.** `knowledge/rollout.json` in the bot's repository: the repository, and each install's
   `name`, `url`, `key_env` and whether it is the `canary` (see `knowledge/rollout.example.json`).
@@ -889,6 +903,6 @@ use the latest-release installer and `latest` demo image by default, with versio
 on Mac. Keep the local install command visible on the home page and continue through model sign-in and a first bot result.
 
 Validate the published copy against this release: server Decision calls and HQ suggestion disclosures, 25 active member bots by default,
-and the complete KPI colour example in
-[Goals and KPIs](goals-and-kpis.md#the-colours). Run `npm run screenshots` when local dependencies and browsers are available and publish
+and the goal colour rules in
+[Goals](goals-and-kpis.md#the-colours). Run `npm run screenshots` when local dependencies and browsers are available and publish
 images from the same release as the UI. Preserve inbound links when moving pages; the transcript and old docs-sync pages link to their successors.

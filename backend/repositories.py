@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import api_routing
 from . import hubdb as H
+from . import outbound_lane
 from . import read_cache
 from .auth import validate_identity
 from .store import Problem
@@ -134,15 +135,19 @@ def reachable(c, names):
 
 def mark_reachable(store, names):
     """Persist only a changed reachability state; routine token minting often finds no change."""
+    names = list(names)
+    if not names:
+        return False
     with store.read() as c:
         marks = metadata(c, 'repositories-confirmed-missing')
         needs_write = any(name.lower() in marks for name in names)
         if not needs_write:
-            for name in names:
-                row = c.execute(
-                    'SELECT reachable FROM repositories WHERE full_name=? COLLATE NOCASE', (name,)
-                ).fetchone()
-                if row is not None and row['reachable'] != 1:
+            for part in H.chunks(names, 500):
+                placeholders = ','.join('?' * len(part))
+                if c.execute(
+                    f'SELECT 1 FROM repositories WHERE full_name IN ({placeholders}) AND reachable IS NOT 1 LIMIT 1',
+                    part,
+                ).fetchone():
                     needs_write = True
                     break
     if not needs_write:
@@ -164,8 +169,8 @@ ASKED = 'bot-repositories-asked'  # {owner/name lowercased: epoch seconds}: when
 # Why a bot's repository is not used: the App is on chosen repositories only and not this one; or another company has it.
 CHOSEN_ONLY, NOT_OURS = 'chosen_only', 'not_ours'
 HOME_WORDS = {
-    CHOSEN_ONLY: 'Bot history is not backed up to GitHub: the App is installed on chosen repositories only',
-    NOT_OURS: "Bot history is not backed up to GitHub: a repository with the bot's name was already there, "
+    CHOSEN_ONLY: 'Agent history is not backed up to GitHub: the App is installed on chosen repositories only',
+    NOT_OURS: "Agent history is not backed up to GitHub: a repository with the agent's name was already there, "
     'made by someone else, so Tico leaves it alone',
 }
 # GitHub's clock and ours may differ a little, and a person may make a repository just before the bot.
@@ -218,7 +223,7 @@ def note_chosen(c, repo, default_owner=''):
 
 def note_named(c, repo, defaults, default_owner=''):
     """A bot is made with `repo`. When it is not one of the names Tico gives a bot unasked (`defaults`, such as
-    `bot-<slug>`, which a form fills in by itself), someone named it, so it is chosen, as Settings > Bots records a
+    `bot-<slug>`, which a form fills in by itself), someone named it, so it is chosen, as Settings > Agents records a
     repository a person sets there. A default name is not: one GitHub had before the bot may be another company's
     (Homes)."""
     from .github_app import repo_of
@@ -386,8 +391,8 @@ def heal(c, org, listed):
 
 
 def claim(c, org, actor, bots=None):
-    """A person says the repositories Homes leaves out as another company's are this company's (Health's Bot history
-    line, `tico repo claim`): each becomes chosen, as pointing the bot at it in Settings > Bots would. `bots` (ids)
+    """A person says the repositories Homes leaves out as another company's are this company's (Health's Agent history
+    line, `tico repo claim`): each becomes chosen, as pointing the bot at it in Settings > Agents would. `bots` (ids)
     limits it to those. A repository two bots here have as their own is left alone (both would push to it): point one
     elsewhere first. {"claimed": [{bot, repository}], "left": [{bot, repository, why}]}."""
     homes = Homes(c)
@@ -460,15 +465,12 @@ class Reads:
 
         self.c = c
         bots = list(dict.fromkeys(bots))
-        self.configs = self._rows(
-            f'SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN} WHERE bot IN (', bots
-        )
+        all_configs = {row['bot']: row for row in read_cache.configs(c)}
+        self.configs = {bot: all_configs[bot] for bot in bots if bot in all_configs}
         sources = {source_of(_json(row['config'])) for row in self.configs.values()} - {''} - set(self.configs)
-        self.configs.update(
-            self._rows(
-                f'SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN} WHERE bot IN (', sorted(sources)
-            )
-        )
+        for src in sorted(sources):
+            if src in all_configs:
+                self.configs[src] = all_configs[src]
         self.chosen = {bot: [] for bot in bots}
         for part in H.chunks(bots):
             for r in c.execute(
@@ -490,7 +492,9 @@ class Reads:
         self.creation = metadata(c, REPO_CREATION_GRANTS)
         self.flags = {flag: metadata(c, key) for flag, key, *_ in FLAGS}
         self.all_flags = {flag: metadata(c, key) for flag, key in ALL_STORED.items()}
+        self._all_configs = all_configs
         self._enabled = self._bot_repos = self._all = None
+        self._ticked = {}
 
     def _rows(self, sql, keys):
         """`sql` ends where the key list goes: the marks for `keys` are added after it (no str.format, since the
@@ -515,23 +519,25 @@ class Reads:
         """Every bot's own repository, and the enabled shared ones, for a bot granted all of them."""
         if self._all is None:
             self._all = (
-                [r[0] for r in self.c.execute('SELECT repo FROM bot_config')],
+                [row['repo'] for row in self._all_configs.values()],
                 [r[0] for r in self.c.execute('SELECT full_name FROM repositories WHERE enabled=1 AND bot_repo=0')],
             )
         return self._all
 
     def all_ticked(self, org):
         """{lowercase name: owner/name} of the shared repositories All ticked repos reaches: the enabled ones, less
-        bot repositories."""
+        bot repositories. The same for every bot, so it is worked out once and shared: a caller must not change it."""
         from .github_app import repo_of
 
-        repos, shared = self.all_mode()
-        bot_repos = {str(repo_of(repo, org) or '').lower() for repo in repos}
-        return {
-            name.lower(): name
-            for name in shared
-            if name.lower() not in bot_repos and not name.split('/')[1].lower().startswith('bot-')
-        }
+        if org not in self._ticked:
+            repos, shared = self.all_mode()
+            bot_repos = {str(repo_of(repo, org) or '').lower() for repo in repos}
+            self._ticked[org] = {
+                name.lower(): name
+                for name in shared
+                if name.lower() not in bot_repos and not name.split('/')[1].lower().startswith('bot-')
+            }
+        return self._ticked[org]
 
 
 def access(c, bot, org, reads=None):
@@ -626,7 +632,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             raise Problem('github_repo', 'Choose a repository in the connected account or organization', 422)
         existing = c.execute('SELECT enabled,bot_repo FROM repositories WHERE full_name=?', (name,)).fetchone()
         if legacy and not team_list and (not existing or not existing['enabled']):
-            raise Problem('github_repo', 'Ask an Owner or admin to tick it in Settings > General › Repositories', 422)
+            raise Problem('github_repo', 'Ask an Owner or admin to tick it in Settings > General > Repositories', 422)
         previous = {r['full_name'].lower(): r['access'] for r in before['chosen']}
         bot_repo = name.split('/')[1].lower().startswith('bot-') or any(
             str(repo_of(r[0], org) or '').lower() == name.lower() for r in c.execute('SELECT repo FROM bot_config')
@@ -657,7 +663,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             ):
                 raise Problem(
                     'forbidden',
-                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General › Repositories',
+                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General > Repositories',
                     403,
                 )
             # Left out, a grant keeps its setting while it stays write.
@@ -688,10 +694,10 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             ):
                 raise Problem(
                     'forbidden',
-                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General › Repositories',
+                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General > Repositories',
                     403,
                 )
-            # One since unticked in Settings > General › Repositories may keep its tick or lose it, never gain one.
+            # One since unticked in Settings > General > Repositories may keep its tick or lose it, never gain one.
             if value and name.lower() not in reach and name.lower() not in all_was[flag]:
                 raise Problem(
                     'github_repo', name + ' is not one of the ticked repositories All ticked repos reaches', 422
@@ -754,7 +760,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
         ):
             raise Problem(
                 'forbidden',
-                'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General › Repositories',
+                'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General > Repositories',
                 403,
             )
     save_extra_repos(
@@ -1374,7 +1380,7 @@ def repository_health(service):
     note_github_token(
         service.store,
         '; '.join(missing) or None,
-        'Refresh Settings > General › Repositories or check the GitHub App installation.',
+        'Refresh Settings > General > Repositories or check the GitHub App installation.',
     )
 
 
@@ -1396,10 +1402,10 @@ def workflow_health(service, accepted, refused=False, flag='run_workflows'):
 
 
 def _workflow_grants(c, flag):
-    """`bot: owner/name` for each grant with `flag`, a chosen grant's or an All ticked repos tick."""
+    """`Agent: owner/name` for each grant with `flag`, a chosen grant's or an All ticked repos tick."""
     return sorted(
         {
-            bot + ': ' + name
+            f'{H.actor_name(c, H.bot_actor(bot))}: {name}'
             for key in (STORED[flag], ALL_STORED[flag])
             for bot, names in metadata(c, key).items()
             for name in names or ()
@@ -1408,7 +1414,7 @@ def _workflow_grants(c, flag):
 
 
 def workflows_waiting(c, flag='run_workflows'):
-    """The `bot: owner/name` grants with `flag` that cannot use it yet, because the installation last said it lacks
+    """The `Agent: owner/name` grants with `flag` that cannot use it yet, because the installation last said it lacks
     the permission; empty when it has it, nothing is flagged, or no token was asked for since."""
     if metadata(c, STORED[flag] + ':accepted').get('accepted') is not False:
         return []
@@ -1557,10 +1563,15 @@ class RepoClaim(Contract):
 
 
 def _human(request, store, change=False):
+    with store.read() as c:
+        validate_identity(c, request.state.identity)
+    return _teammate(request, change)
+
+
+def _teammate(request, change=False):
+    """The person asking, whose sign-in the caller has checked (`validate_identity`)."""
     auth: Auth = request.app.state.auth
     who = request.state.identity
-    with store.read() as c:
-        validate_identity(c, who)
     if who.role not in ('human', 'owner') or (change and who.role != 'owner' and not auth.bot_admin(who)):
         raise Problem(
             'forbidden',
@@ -1570,27 +1581,27 @@ def _human(request, store, change=False):
     return who
 
 
-def _listing(store, service):
-    with store.read() as c:
-        repos = [
-            dict(r)
-            for r in c.execute(
-                'SELECT full_name,enabled,bot_repo,default_branch,setup_command,setup_source,reachable,last_seen_at FROM repositories ORDER BY full_name'
-            )
-        ]
-        archived = metadata(c, 'repositories-archived')
-        for r in repos:
-            r['archived'] = archived.get(r['full_name'].lower())
-            for key in ('enabled', 'bot_repo', 'reachable'):
-                r[key] = bool(r[key])
-        github_row = service.row(c)
-        return {
-            'repositories': repos,
-            'new_bot_default': new_bot_default(c),
-            'github_connected': bool(github_row),
-            # An App that was created but never installed cannot reach any repository.
-            'github_installed': bool(github_row and github_row['installation_id']),
-        }
+def _listing(c, service):
+    read_cache.prime_metadata(c, ('repositories-archived', SETTINGS))
+    repos = [
+        dict(r)
+        for r in c.execute(
+            'SELECT full_name,enabled,bot_repo,default_branch,setup_command,setup_source,reachable,last_seen_at FROM repositories ORDER BY full_name'
+        )
+    ]
+    archived = metadata(c, 'repositories-archived')
+    for r in repos:
+        r['archived'] = archived.get(r['full_name'].lower())
+        for key in ('enabled', 'bot_repo', 'reachable'):
+            r[key] = bool(r[key])
+    github_row = service.row(c)
+    return {
+        'repositories': repos,
+        'new_bot_default': new_bot_default(c),
+        'github_connected': bool(github_row),
+        # An App that was created but never installed cannot reach any repository.
+        'github_installed': bool(github_row and github_row['installation_id']),
+    }
 
 
 router = api_routing.router()
@@ -1611,8 +1622,10 @@ router = api_routing.router()
 def repo_list(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
-    _human(request, store)
-    return _listing(store, service)
+    with store.read_transaction() as c:
+        validate_identity(c, request.state.identity)
+        _teammate(request)
+        return _listing(c, service)
 
 
 @router.post(
@@ -1628,12 +1641,14 @@ def repo_list(request: Request, deps: Injected):
         },
     ),
 )
+@outbound_lane.on(outbound_lane.GITHUB)
 def refresh(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
     _human(request, store, True)
     sync(service)
-    return _listing(store, service)
+    with store.read_transaction() as c:
+        return _listing(c, service)
 
 
 @router.post(
@@ -1644,8 +1659,8 @@ def refresh(request: Request, deps: Injected):
         "Claim bot repositories made elsewhere",
         "RepositoryClaim",
         description="The Owner or an admin says the bot repositories Tico leaves alone as made by someone else "
-        "(Health's Bot history line) are this company's: each is used from now on, as pointing the bot at it in "
-        "Settings > Bots would. `bots` limits it to those bots. A repository two bots have as their own is left "
+        "(Health's Agent history line) are this company's: each is used from now on, as pointing the bot at it in "
+        "Settings > Agents would. `bots` limits it to those bots. A repository two bots have as their own is left "
         "(`why: shared`).",
         idempotency=KEYLESS,
     ),
@@ -1731,32 +1746,20 @@ def update(request: Request, owner: str, repo: str, body: RepoUpdate, deps: Inje
     return after
 
 
-def _by_agent_ops(request, store, bot):
-    """Agent Ops in its own run manages every bot's repositories (`Auth.agent_ops_manages`); None for anyone else."""
-    auth: Auth = request.app.state.auth
-    who = request.state.identity
-    with store.read() as c:
-        validate_identity(c, who)
-        return who if auth.agent_ops_manages(c, who, bot) else None
-
-
-def _itself(request, store, bot):
-    """A bot reading its own repository access (`tico bot repos <itself>`): which repositories it can use."""
-    who = request.state.identity
-    with store.read() as c:
-        validate_identity(c, who)
-    return who if who.role == 'bot' and who.actor == 'bot:' + bot else None
-
-
-def _may_change(request, store, bot):
+def _may_change(c, request, bot):
     """(who, may change `bot`'s repositories, why not): Agent Ops in its own run, the owner, or an admin, and a
-    built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this."""
+    built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this. A bot may read its own
+    (`tico bot repos <itself>`): which repositories it can use."""
     auth: Auth = request.app.state.auth
-    by_agent_ops = _by_agent_ops(request, store, bot)
-    who = by_agent_ops or _itself(request, store, bot) or _human(request, store)
+    who = request.state.identity
+    validate_identity(c, who)
+    # Agent Ops in its own run manages every bot's repositories (`Auth.agent_ops_manages`).
+    by_agent_ops = auth.agent_ops_manages(c, who, bot)
+    if not by_agent_ops and not (who.role == 'bot' and who.actor == 'bot:' + bot):
+        _teammate(request)
     if auth.system_bot(bot) and who.role != 'owner':
         return who, False, 'Only the Owner changes Built-in bots'
-    ok = by_agent_ops is not None or who.role == 'owner' or (who.role == 'human' and bool(auth.bot_admin(who)))
+    ok = by_agent_ops or who.role == 'owner' or (who.role == 'human' and bool(auth.bot_admin(who)))
     return who, ok, 'Only the owner or an admin changes repository access'
 
 
@@ -1768,10 +1771,9 @@ def bot_get(request: Request, bot: str, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
     auth: Auth = request.app.state.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-    who, can_change, _why = _may_change(request, store, bot)
-    with store.read() as c:
+        who, can_change, _why = _may_change(c, request, bot)
         if who.role != 'bot' and not auth.bot_access(c, who, bot)['see']:
             raise Problem('forbidden', 'This bot is not visible to you', 403)
         row = service.row(c)
@@ -1787,9 +1789,9 @@ def bot_get(request: Request, bot: str, deps: Injected):
 def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-    who, ok, why = _may_change(request, store, bot)
+        who, ok, why = _may_change(c, request, bot)
     if not ok:
         raise Problem('forbidden', why, 403)
     with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
@@ -1854,20 +1856,20 @@ def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
             raise Problem(
                 'confirm_required',
                 'That lets a bot run workflows, edit workflow files or create product '
-                'repositories: the person confirms it in Settings > General › Repositories',
+                'repositories: the person confirms it in Settings > General > Repositories',
                 403,
             )
         if gains:
             raise Problem(
                 'forbidden',
                 'Only an Owner or admin lets a bot run workflows, edit workflow files or '
-                'create product repositories, themselves in Settings > General › Repositories',
+                'create product repositories, themselves in Settings > General > Repositories',
                 403,
             )
         raise Problem(
             'forbidden',
             'This takes ' + describe_stopped(result) + ' away from ' + name + '; a person '
-            'who manages it makes that change in Settings > General › Repositories',
+            'who manages it makes that change in Settings > General > Repositories',
             403,
         )
 
@@ -1875,7 +1877,7 @@ def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
 def _computer(request, store, service):
     execution: Execution = request.app.state.execution
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         validate_identity(c, who)
         if not execution.runner(c, who):
             raise Problem("forbidden", "This computer is no longer registered", 403)
@@ -1892,17 +1894,21 @@ def computer_get(request: Request, deps: Injected):
     actor = who.actor if who.role == 'bot' else who.task_actor if str(who.task_actor).startswith('bot:') else ''
     if not actor:
         return _computer(request, store, service)
-    with store.read() as c:
+    with store.read_transaction() as c:
         validate_identity(c, who)
         row = service.row(c)
         bot = H.actor_id(actor)
-        grants = access(c, bot, row['org'] if row else store.settings.github_owner)['effective']
+        reads = Reads(c, [bot])
+        grants = access(c, bot, row['org'] if row else store.settings.github_owner, reads)['effective']
+        # Any repository row, ticked or not: a bot's own may not be. The IN compares as the NOCASE column does.
+        found = reads._rows(
+            'SELECT full_name,default_branch,setup_command FROM repositories WHERE full_name IN (',
+            [grant['full_name'] for grant in grants],
+        )
+        repos = {nocase(name): repo for name, repo in found.items()}
         result = []
         for grant in grants:
-            repo = c.execute(
-                'SELECT full_name,default_branch,setup_command FROM repositories WHERE full_name=?',
-                (grant['full_name'],),
-            ).fetchone()
+            repo = repos.get(nocase(grant['full_name']))
             result.append(
                 {
                     **(
@@ -1917,6 +1923,7 @@ def computer_get(request: Request, deps: Injected):
 
 
 @router.post('/api/v2/runners/me/repositories/token')
+@outbound_lane.on(outbound_lane.GITHUB)
 def computer_token(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app

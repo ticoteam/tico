@@ -48,6 +48,7 @@ const tico: TicoDesktop = {
   signingOut: () => ipcRenderer.invoke('session:signing-out') as Promise<void>,
   app: {
     updateState: () => ipcRenderer.invoke('app:update-state') as Promise<UpdateState>,
+    onUpdateState: listen<UpdateState>('update:state'),
     restartToUpdate: () => ipcRenderer.invoke('app:restart') as Promise<void>,
     checkForUpdates: () => ipcRenderer.invoke('app:check') as Promise<void>,
     showLog: () => ipcRenderer.invoke('app:show-log') as Promise<void>,
@@ -87,4 +88,21 @@ document.addEventListener('DOMContentLoaded', markFrame);
 ipcRenderer.on('frame:fullscreen', (_event, on: unknown) => {
   fullscreen = on === true;
   markFrame();
+});
+ipcRenderer.on('app:wake', (_event, force: unknown) => {
+  window.dispatchEvent(new Event(force === true ? 'tico:wake-force' : 'tico:wake'));
+});
+let switchAnimation: Animation | null = null;
+ipcRenderer.on('app:shown', () => {
+  const target = document.getElementById('root') ?? document.body;
+  if (!target || typeof target.animate !== 'function') return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  switchAnimation?.cancel();
+  switchAnimation = target.animate([{ opacity: 0.55 }, { opacity: 1 }], {
+    duration: 100,
+    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  });
+  switchAnimation.onfinish = () => {
+    switchAnimation = null;
+  };
 });

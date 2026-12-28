@@ -16,12 +16,17 @@ def _reader_merges_edits_and_send_applies_final_fields_once(api):
     assert items(api, rid, 'cara-test')['can_send']
     change(api, rid, item, {'detail': {'body': 'The details'}}, 'ben-test')
     edited = change(api, rid, item, {'detail': {'due': '2026-12-01T00:00:00Z', 'priority': None}}, 'cara-test')['item']
-    assert edited['detail'] == {'owner': 'human:ben', 'body': 'The details', 'due': '2026-12-01T00:00:00Z'}
+    assert edited['detail'] == {
+        'owner': 'human:ben',
+        'owner_name': 'Ben',
+        'body': 'The details',
+        'due': '2026-12-01T00:00:00Z',
+    }
     final = {'version': edited['version'], 'text': 'Final words', 'detail': {'body': 'Final details'}}
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(
             pool.map(
-                lambda token: api.post(f'/api/meetings/{rid}/items/{item}/push', json=final, headers=headers(token)),
+                lambda token: api.post(f'/api/v2/meetings/{rid}/items/{item}/push', json=final, headers=headers(token)),
                 ['ben-test', 'cara-test'],
             )
         )
@@ -295,6 +300,7 @@ def _stale_save_and_send_return_current_without_overwriting_or_creating(api):
     newer = change(api, rid, item['id'], {'version': item['version'], 'detail': {'body': 'B details'}}, 'ben-test')[
         'item'
     ]
+    newer['detail'].pop('owner_name')  # named on an answer, not on a refusal
     stale = {'version': item['version'], 'text': 'A unsent title', 'detail': item['detail']}
     with api.app.state.store.read() as c:
         before = c.execute('SELECT count(*) FROM tasks').fetchone()[0]

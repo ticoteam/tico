@@ -24,10 +24,32 @@ import {
 } from "./model";
 import { Mark } from "./parts";
 import { retiredStagesQuery, type TaskData } from "./queries";
+import { SNOOZES } from "./snoozes";
 import { TaskRulesPanel } from "./TaskRulesPanel";
 
 /* The head's controls: moves between stages (the stage sheet's, StageSheet.tsx) with their "Move anyway" and
    "Reopen it?", the owner menu, and "⋯" with the rest. */
+
+/** Whether this open task finishes quietly by default, so "Notify me when done" changes what reaches Inbox. */
+export const supportsNotifyDone = (t: Pick<TaskData, "status" | "pipeline_id" | "routine">): boolean =>
+  t.status === "open" && ((!!t.pipeline_id && t.pipeline_id !== "general") || !!t.routine);
+
+/** Toggle "Notify me when done" with a confirmation toast and Undo. */
+export async function toggleNotifyDone(t: Pick<TaskData, "id" | "notify_done">) {
+  const next = !t.notify_done;
+  const r = await run("task.notifyDone", { task: t.id, on: next }, { via: "click" });
+  if (!r.ok) return failed(r);
+  toast({
+    text: next ? "You'll hear when this is done" : "Done notifications off",
+    action: {
+      label: "Undo",
+      run: () =>
+        void run("task.notifyDone", { task: t.id, on: !next }, { via: "click" }).then((u) =>
+          u.ok ? undefined : failed(u),
+        ),
+    },
+  });
+}
 
 const failed = (r: Result, action?: { label: string; run: () => void }) =>
   toast({ ...failedToast(r), ...(action && { action }) });
@@ -292,7 +314,7 @@ export function ActorItems({
       key={a.id}
       label={a.name}
       lead={
-        <Avatar decorative kind={a.kind} name={a.name} hue={a.hue} size={16} />
+        <Avatar decorative kind={a.kind} name={a.name} hue={a.hue} />
       }
       on={a.id === current}
       onSelect={() => onPick(a.id)}
@@ -325,7 +347,7 @@ export function OwnerMenu({
 
 type Asking = "move" | "reopen" | "delete" | "rules" | null;
 
-/** "⋯": snooze, done (the due date and tags edit in Details). Then the rest:
+/** "⋯": snooze, done, close (the due date and tags edit in Details). Then the rest:
     watch the agent's session, copy the link, move to another pipeline, reopen with a reason, delete. Reopen and Delete
     ask first. */
 export function MoreMenu({
@@ -357,7 +379,22 @@ export function MoreMenu({
     const r = await run(id, { task: t.id, ...input }, { via: "click" });
     setBusy(false);
     if (r.ok) setAsking(null);
-    else setError(reasonOf(r.error));
+    else setError(r.why ?? reasonOf(r.error)); // the server's own reason (it has work, who may) over "Not saved"
+  };
+  /** Close it as it stands, with Undo: Mark done says the work is finished, Close that it ends without it. */
+  const closeIt = async () => {
+    const r = await run("task.move", { task: t.id, to: "closed" }, { via: "click" });
+    if (!r.ok) return failed(r);
+    toast({
+      text: "Closed",
+      action: {
+        label: "Undo",
+        run: () =>
+          void run("task.move", { task: t.id, to: "reopen", why: "Undid the close", undo: true }, { via: "click" }).then(
+            (u) => (u.ok ? undefined : failed(u)),
+          ),
+      },
+    });
   };
   const snooze = async (until: string | null) => {
     const r = await run("task.snooze", { task: t.id, until }, { via: "click" });
@@ -399,14 +436,22 @@ export function MoreMenu({
               />
             ) : (
               <MenuSub label="Snooze" icon="clock">
-                {snoozeChoices().map(([label, at]) => (
+                {SNOOZES.map(({ label, until }) => (
                   <MenuItem
                     key={label}
                     label={label}
-                    onSelect={() => void snooze(at.toISOString())}
+                    onSelect={() => void snooze(until())}
                   />
                 ))}
               </MenuSub>
+            )}
+            {supportsNotifyDone(t) && (
+              <MenuItem
+                label="Notify me when done"
+                icon={t.notify_done ? "bellon" : "bell"}
+                on={!!t.notify_done}
+                onSelect={() => void toggleNotifyDone(t)}
+              />
             )}
             <MenuRule />
             <MenuItem
@@ -418,6 +463,7 @@ export function MoreMenu({
                 )
               }
             />
+            <MenuItem label="Close" icon="archive" onSelect={() => void closeIt()} />
           </>
         )}
         <MenuRule />
@@ -504,23 +550,6 @@ export function MoreMenu({
       </Dialog>
     </>
   );
-}
-
-/** Snooze's choices: the start of that day, local time (ui/app/task-props.ts snoozeItems). */
-export function snoozeChoices(now = new Date()): [string, Date][] {
-  const day = (n: number) => {
-    const at = new Date(now);
-    at.setHours(0, 0, 0, 0);
-    at.setDate(at.getDate() + n);
-    return at;
-  };
-  const monday = (8 - now.getDay()) % 7 || 7;
-  return [
-    ["Tomorrow", day(1)],
-    ["Next week", day(monday)],
-    ["In two weeks", day(14)],
-    ["In a month", day(30)],
-  ];
 }
 
 /** "bug, checkout" to its tags, once each. */

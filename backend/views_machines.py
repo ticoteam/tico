@@ -15,6 +15,7 @@ import os
 from clients import gateway
 from collections.abc import Mapping
 from datetime import datetime
+from functools import cache
 from typing import Any, cast
 
 from . import (
@@ -48,7 +49,10 @@ __all__ = [
     "free_turn",
     "cloud_machine_wait",
     "queued_label",
+    "SHORT_QUEUE",
+    "queue_is_long",
     "TASK_WAIT_SQL",
+    "TASK_WAIT_LONG_QUEUE_SQL",
     "task_wait",
     "CHECKOUT_BEHIND_HOURS",
     "runner_busy",
@@ -97,15 +101,27 @@ def prime_machines(c: Any, slugs: Any):
 
     if read_cache.cache(c) is None:
         return
+    all_configs = {row["bot"]: row for row in read_cache.configs(c)}
     for part in H.chunks(sorted(set(slugs))):
         marks = ",".join("?" * len(part))
         declared = {
             row["bot_id"]: row for row in c.execute(f"SELECT * FROM bot_settings WHERE bot_id IN ({marks})", part)
         }
         read_cache.prime(c, BS.ROW_SQL_ONE, {(s,): declared.get(s) for s in part})
+        read_cache.prime(
+            c,
+            CONFIG_SQL,
+            {(s,): BS.OneRow((all_configs[s]["config"],)) if s in all_configs else None for s in part},
+        )
+        read_cache.prime(
+            c,
+            OPERATOR_SQL,
+            {
+                (s,): read_cache.one_col("owner_id", all_configs[s]["owner_id"]) if s in all_configs else None
+                for s in part
+            },
+        )
         for statement, query in (
-            (CONFIG_SQL, f"SELECT {BS.CONFIG} AS config,bot FROM bot_config bc {BS.JOIN} WHERE bot IN ({marks})"),
-            (OPERATOR_SQL, f"SELECT bot,owner_id FROM bot_config WHERE bot IN ({marks})"),
             (ROW_SQL, f"SELECT * FROM agents WHERE bot IN ({marks})"),
             ("SELECT * FROM bot_status WHERE bot=?", f"SELECT * FROM bot_status WHERE bot IN ({marks})"),
         ):
@@ -151,7 +167,6 @@ def _assigned_rows(c: Any, slugs: Any) -> dict[tuple[Any], dict[str, Any] | None
                 "runner_id": row["runner_id"],
                 "generation": row["generation"],
                 **{k: computer[k] for k in V.RUNNER_FIELDS},
-                "bot": row["bot"],
             }
     return {(s,): found.get(s) for s in slugs}
 
@@ -173,14 +188,15 @@ def machine(c: Any, bot: Any) -> dict[str, Any]:
     # Online is contact; awake is contact that has lasted. A machine waking for a few seconds
     # is online and takes no work, so say which of the two a queued request is waiting for.
     awake = online and Execution.awake(row["awake_since"], now, row["platform"])
-    # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py). A missing
+    # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py), and its slash
+    # commands are the chat's (backend/chat_goals.py). A missing
     # subscription sign-in the Gateway covers meanwhile is no problem (backend/models_preset.py as_served).
     from .models_preset import as_served  # pyright: ignore[reportUnknownVariableType] - models_preset is partly untyped: as_served
 
     # /api/employees and Health check each bot against the same report for its computer.
     document = read_cache.readiness(c, row["runner_id"], row["readiness"])
     detail: dict[str, Any] = {
-        k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k != "tools"
+        k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k not in ("tools", "commands")
     }
     detail = cast("dict[str, Any]", as_served(c, bot, document, V._lapsed_plan(c, bot, row, document, detail)))  # pyright: ignore[reportPrivateUsage] - views' own _lapsed_plan, read through V so a patch of views reaches it
     return {
@@ -254,7 +270,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
     """Human-facing failures derived from durable state; no external alarm service.
 
     Every issue says whether a person has to act (`needs_person`); only those light the account's status dot.
-    Stopped runs and quarantined bots are Agent Ops's to review, so they say no, and Settings > Health lists them.
+    Stopped runs and quarantined bots are Agent Ops's to review, so they say no, and Settings > Status > Health lists them.
     """
     V = _V()
     from . import cloud_machines
@@ -349,7 +365,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     bot=slug,
                     severity="warning",
                     needs_person=bool(auth.bot_manager(c, who, slug)),
-                    action="Restore it, or revoke its credential, in Settings → Bots.",
+                    action="Restore it, or revoke its credential, in Settings → Agents.",
                 )
             continue
         location = V.machine(c, slug)
@@ -449,7 +465,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         bot=slug,
                         needs_person=False,
                         **({} if streak >= LIMIT_STRIKES else {"severity": "warning"}),
-                        action="Check the API key's plan and billing, or set a fallback harness in Settings → Bots.",
+                        action="Check the API key's plan and billing, or set a fallback harness in Settings → Agents.",
                     )
                 elif cooldown > LIMIT_COOLDOWN_LONG:
                     retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
@@ -461,7 +477,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         bot=slug,
                         severity="warning",
                         needs_person=False,
-                        action="Wait for the subscription reset, or set a fallback harness in Settings → Bots.",
+                        action="Wait for the subscription reset, or set a fallback harness in Settings → Agents.",
                     )
                 # A reported reset says when the limit lifts, so a streak is no reason to check the subscription.
                 elif streak >= LIMIT_STRIKES and not reset:
@@ -473,7 +489,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         "check the subscription or the API-key fallback on its Mac",
                         bot=slug,
                         needs_person=False,
-                        action="Check the subscription or set a fallback harness in Settings → Bots.",
+                        action="Check the subscription or set a fallback harness in Settings → Agents.",
                     )
                 else:
                     retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
@@ -530,7 +546,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     f"{bot['display_name']} can't run on its computer",
                     gateway.run_status(gateway.NOT_ISOLATED) + f".{held_note} Its other work waits behind this run.",  # pyright: ignore[reportUnknownMemberType] - untyped gateway.run_status
                     bot=slug,
-                    action="Pick another model in Settings → Bots, or move the bot to a computer with "
+                    action="Pick another model in Settings → Agents, or move the bot to a computer with "
                     "Tico's Docker runner, then review its stopped run.",
                 )
             elif waiting or left:
@@ -630,7 +646,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
             add(
                 "agent",
                 bot["display_name"] + " has no agent credential",
-                "Create one in Settings → Bots and install it in the " + agent["harness"] + " profile.",
+                "Create one in Settings → Agents and install it in the " + agent["harness"] + " profile.",
                 bot=slug,
                 needs_person=False,
             )
@@ -694,7 +710,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 bot=slug,
                 needs_person=False,
                 severity="error" if queued else "warning",
-                action="Assign a registered computer in Settings → Bots." if queued else None,
+                action="Assign a registered computer in Settings → Agents." if queued else None,
             )
         elif bot["state"] == "active" and location["machine"] and not location["online"]:
             # One issue per machine, not one per bot: the person can only do one thing about it.
@@ -856,7 +872,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 "The Google Workspace key is failing",
                 key["last_error"] or "Google has refused the Workspace key for too long.",
                 needs_person=True,
-                action="Check the key in Tools > Settings > Email.",
+                action="Check the key in Library > Apps > More > Email settings.",
             )
         # A backup that stops running never writes an error, so age is checked here with
         # the same limits as the CloudWatch alarms; the hub is the notification channel.
@@ -872,7 +888,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     "Backups need attention",
                     check["summary"],
                     severity="error" if check["status"] == "bad" else "warning",
-                    action="Review Backups in Settings → Health.",
+                    action="Review Backups in Settings → Status → Health.",
                 )
         for service, label, limit in (
             ()
@@ -911,14 +927,17 @@ def own_sign_in(c: Any, bot: Any, settings: Any = None) -> str:
 
 def free_turn(c: Any, bot: Any, location: Any, human: Any = False) -> str:
     """The computer where no turn can start now, or '': its start places are all taken by running and starting turns
-    (start_places.held), or it already holds as many claimed turns as it may lease (start_places.live_limit)."""
+    (start_places.held), or it already holds as many claimed turns as it may lease (start_places.live_limit). Work no
+    person asked for (not `human`) finds it full one place sooner (start_places.routine_limit)."""
     machine: dict[str, Any] = location.get("machine") or {}
     row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (machine.get("runner_id"),)).fetchone()
     if not row:
         return ""
-    from .start_places import held, live, live_limit, turn_limit  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: held, live, live_limit, turn_limit
+    from .start_places import held, live, live_limit, routine_full, turn_limit  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: held, live, live_limit, routine_full, turn_limit
 
     rid = machine["runner_id"]
+    if not human:
+        return (machine.get("label") or "its computer") if routine_full(c, row) else ""
     full = sum(cast("Mapping[Any, int]", held(c, rid)).values()) >= cast("int", turn_limit(row)) or sum(
         cast("Mapping[Any, int]", live(c, rid)).values()
     ) >= cast("int", live_limit(row))
@@ -955,6 +974,17 @@ def queued_label(
     asleep = cast("dict[str, Any]", location.get("machine") or {}).get("runner_id") in resting(c)
     bot_state = H.bot(c, bot)["state"]
     label, readiness_reason = "Saved — queued", ""
+    asks = job is not None and settings is not None  # else the label is about new work, not one queued run
+
+    @cache
+    def refusal(login_held: bool) -> dict[str, Any]:
+        """What the claim passes over this very run for, {} when it does not; for new work, the bot's recorded refusal.
+        `login_held`: the bot's own login is at its limit, which a run queued since the claim's last look can wait on."""
+        found = queue_refusals.state(c, bot)
+        if asks and login_held and found.get("job") != job["id"]:
+            return cast("dict[str, Any]", queue_refusals.ask_job(c, settings, bot, job["id"], found))
+        return cast("dict[str, Any]", queue_refusals.of_job(c, settings, bot, job["id"], found) if asks else found)
+
     draining = c.execute("SELECT 1 FROM bot_control WHERE bot=? AND draining=1", (bot,)).fetchone()
     from . import company_pause
 
@@ -986,24 +1016,35 @@ def queued_label(
             + (cast("dict[str, Any]", location["machine"] or {}).get("label") or "a registered computer")
             + " to stay awake"
         )
-    elif kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,)):
+    elif (kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,))) and not asks:
         # Its login waits out a usage limit (the claim's cooling_off), which holds.SAVED leaves out.
         label = "Saved — waiting: " + holds.words(c, bot, kind, job)
-    elif (seen := queue_refusals.state(c, bot)).get("reason") == "payer_wait":
-        # The claim's last look found its Paid by plan unable to take the turn now. The refused job can be other,
-        # private work of this bot: its plan, reset and turns are said only on that job's own label.
-        own = job is not None and seen.get("job") == job["id"]
+    elif (wait := refusal(bool(kind))).get("reason") == "payer_wait" or (
+        asks and wait.get("reason") == holds.USAGE_LIMIT
+    ):
+        # Its Paid by plan, or the login it signs in with, can't take this very turn now. The recorded refusal can be
+        # about other, private work of this bot: its plan, reset and turns are said only on that job's own label.
+        own = job is not None and wait.get("job") == job["id"]
         label = "Saved — waiting: " + (
-            (own and str(queue_refusals.limit_words(seen.get("payer")))) or wait_reasons.say("payer_wait")[0]  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.limit_words
+            (own and str(queue_refusals.limit_words(wait.get("payer")))) or wait_reasons.say(wait["reason"])[0]  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.limit_words
         )
     elif settings and org_turns.admission(c)['at_stop']:  # pyright: ignore[reportUnknownMemberType] - untyped org_turns.admission
         # Admission only: queued labels must not classify every bot's readiness and spend on each chat/status poll.
         label = 'Saved — ' + org_turns.REASON
+    elif c.execute(
+        "SELECT 1 FROM runners WHERE id=? AND turns_at_once=0",
+        (cast("dict[str, Any]", location.get("machine") or {}).get("runner_id"),),
+    ).fetchone():
+        computer = cast("dict[str, Any]", location["machine"] or {}).get("label") or "its computer"
+        label = f"Saved — {computer} is paused; this starts when it's resumed"
     elif cast("dict[str, Any]", location.get("machine") or {}).get("runner_id") and (
         hold := computer_hold(c, location["machine"]["runner_id"], person=human)
     ):
         # On Linux, a person's priority cannot make memory available for another process.
         label = "Saved — waiting: " + hold[1]
+    elif start_places.disk_full(c, cast("dict[str, Any]", location["machine"] or {}).get("runner_id")):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.disk_full
+        computer = cast("dict[str, Any]", location["machine"] or {}).get("label") or ""
+        label = "Saved — " + wait_reasons.say("disk_full", computer=computer)[0]
     elif not location["ready"]:
         problems: list[Any] = cast("dict[str, Any]", location.get("readiness") or {}).get("problems") or []
         if any(str(p).startswith("No AI provider is chosen") for p in problems):
@@ -1032,28 +1073,57 @@ def queued_label(
             c, cast("dict[str, Any]", location.get("machine") or {}).get("runner_id")
         )
         label = "Saved — waiting for the computer to update" + (f": {progress}" if progress else "")
-    elif start_places.at_turn_limit(c, bot):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.at_turn_limit
+    elif start_places.at_turn_limit(c, bot, person=human):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.at_turn_limit
         label = "Saved — at its turn limit"
     elif computer := V.free_turn(c, bot, location, human):
         label = "Saved — waiting for a free turn on " + computer
     return label, readiness_reason
 
 
-# The queued job of a task. INDEXED BY jobs_queued: the expression on the message cannot use an index, and with the
-# stale sqlite_stat1 row for messages the planner scanned all of them (40-44 ms a call on TIDY v0.5.1, 545 an hour).
+# Up to this many waiting jobs, a read that wants one task's checks each of them; past it, it starts from the task's own
+# messages. Either way neither a long queue nor a long thread alone makes a task slow to open.
+SHORT_QUEUE = 64
+
+
+def queue_is_long(c: Any) -> bool:
+    """Whether more than SHORT_QUEUE jobs wait on this server, reading at most one past that many index entries."""
+    sql = f"SELECT 1 FROM jobs INDEXED BY jobs_queued WHERE state='queued' LIMIT 1 OFFSET {SHORT_QUEUE}"
+    return c.execute(sql).fetchone() is not None
+
+
+_WAIT_COLUMNS = f"SELECT j.id,j.bot_id,j.message_id,j.state,{H.in_person_name_sql()} AS person_sent "
+# The queued job of a task, read from the queue. INDEXED BY jobs_queued: the expression on the message cannot use an
+# index, and with a stale sqlite_stat1 row for messages the planner scans all of them.
 TASK_WAIT_SQL = (
-    f"SELECT j.id,j.bot_id,j.message_id,j.state,{H.in_person_name_sql()} AS person_sent "
-    "FROM jobs j INDEXED BY jobs_queued "
+    _WAIT_COLUMNS + "FROM jobs j INDEXED BY jobs_queued "
     "JOIN messages m ON m.id=j.message_id "
     "JOIN conversations cv ON cv.id=m.conversation_id "
-    f"WHERE j.state='queued' AND {H.MESSAGE_TASK_SQL}=? ORDER BY j.created_at LIMIT 1"
+    f"WHERE j.state='queued' AND {H.MESSAGE_TASK_SQL}=?1 ORDER BY j.created_at, j.id LIMIT 1"
+)
+_REF_TASK_ID = (
+    "CASE WHEN json_valid(refs,6) THEN CASE WHEN json_type(refs,'$.task_id')='array' "
+    "THEN json_extract(refs,'$.task_id[0]') ELSE json_extract(refs,'$.task_id') END END"
+)
+# The same job when the queue is long, found from the messages that can be the task's: those whose refs name it
+# (`$.task`, or `$.task_id`) and those in its own room, each once (UNION: a wake there is both). Each one's job is read
+# by its message (UNIQUE), then MESSAGE_TASK_SQL decides as everywhere. CROSS JOIN, and the `+` that keeps jobs_queued
+# out, hold that order whatever sqlite_stat1 says.
+TASK_WAIT_LONG_QUEUE_SQL = (
+    "WITH near(id) AS (SELECT id FROM message_refs WHERE ref_task_id=?1 "
+    f"UNION SELECT id FROM messages INDEXED BY messages_ref_task_id_key WHERE {_REF_TASK_ID}=?1 "
+    "UNION SELECT r.id FROM conversations room CROSS JOIN messages r ON r.conversation_id=room.id "
+    "WHERE room.task_id=?1) " + _WAIT_COLUMNS + "FROM near CROSS JOIN jobs j ON j.message_id=near.id "
+    "CROSS JOIN messages m ON m.id=j.message_id "
+    "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+    f"WHERE +j.state='queued' AND {H.MESSAGE_TASK_SQL}=?1 ORDER BY j.created_at, j.id LIMIT 1"
 )
 
 
 def task_wait(c: Any, task_id: Any, settings: Any = None) -> str:
     """What this task's queued run waits for ("Waiting for a free turn on Studio Mac"), or '' when none is queued."""
     V = _V()
-    job = c.execute(V.TASK_WAIT_SQL, (task_id,)).fetchone()
+    sql = V.TASK_WAIT_LONG_QUEUE_SQL if V.queue_is_long(c) else V.TASK_WAIT_SQL
+    job = c.execute(sql, (task_id,)).fetchone()
     if not job:
         return ""
     label = V.queued_label(

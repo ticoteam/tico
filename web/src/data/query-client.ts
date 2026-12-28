@@ -49,10 +49,18 @@ class ReadQueryClient extends QueryClient {
   }) as QueryClient['setQueryData'];
 }
 
+/** One retry, for a failure that may pass: a server error, a gateway's (502, 504) with it. A restart's 503, a drop and a
+    429 are not tried again at once. For a read that fetches a file's bytes itself: api/client.ts never sent it again. */
+export const retryOnce = (n: number, e: Error): boolean =>
+  n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 429 && e.status !== 0));
+
+/** A gateway error api/client.ts already sent again for RETRY_FOR_MS before giving up (a read is a GET there). */
+const resentByClient = (e: Error): boolean => e instanceof ApiError && (e.status === 502 || e.status === 504) && e.retryable;
+
 // staleTime Infinity on purpose: the live stream keeps the cache current, so nothing refetches on a timer or on focus.
 // gcTime an hour: a page seen before draws from the cache with no spinner, not only for the ten minutes after.
-// One retry, and only when trying again could help: a server error, never a refusal (4xx). A restart's 503 and a drop
-// are not tried again here: the client already sent them again for a minute (api/client.ts).
+// One retry, and only when trying again could help: a server error, never a refusal (4xx). A restart's 503, a drop, a
+// retryable 502/504 and a 429 are not tried again here: the client already sent them again for a minute (api/client.ts).
 // Offline, writes pause (networkMode 'online') and resume on reconnect. Reads try once anyway ('offlineFirst'): a page
 // whose loader waits on its read then shows its fault with Try again, not loading bars until the network returns.
 // Under vitest the retry comes at once: the same retries, without the library's second between them in every test.
@@ -63,7 +71,7 @@ export const queryClient = new ReadQueryClient({
       staleTime: Infinity,
       gcTime: 60 * 60_000,
       refetchOnWindowFocus: false,
-      retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 0)),
+      retry: (n, e) => retryOnce(n, e) && !resentByClient(e),
       ...(import.meta.env.MODE === 'test' && { retryDelay: 0 }),
       networkMode: 'offlineFirst',
     },

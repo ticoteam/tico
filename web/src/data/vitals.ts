@@ -11,7 +11,7 @@ export interface Reading {
 }
 
 // The app's screens the server knows (backend/flight.py WEB_SCREENS), by a route's first part; '/' is home.
-const SCREENS = new Set(['calendar', 'call', 'company', 'flow', 'home', 'learned', 'library', 'needs-you', 'roadmap', 'settings', 'tags', 'task', 'tasks', 'team', 'threads', 'updates']);
+const SCREENS = new Set(['calendar', 'call', 'company', 'flow', 'home', 'learned', 'library', 'needs-you', 'settings', 'tags', 'task', 'tasks', 'team', 'threads', 'updates']);
 // What stands for a page's own part there (backend/flight.py _PLACEHOLDERS); ':sub' for any other.
 const PLACEHOLDERS: Record<string, string> = { task: ':task', thread: ':thread' };
 const BATCH = 20; // backend/flight.py WEB_BATCH

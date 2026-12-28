@@ -9,24 +9,30 @@ is sent and kept.
 
 **Help**, the **?** beside Search (on a computer, in the sidebar's foot after Search; on a phone, beside Search in the More
 drawer) opens a chat with **Tico support**. It is its own conversation, apart from the Assistant: on a computer a panel
-over the bottom left of the page, on a phone the whole screen above the tab bar. The **?** carries a dot when the team
+over the bottom left of the page, on a phone the whole screen. The **?** again, the panel's **×** or Esc closes it; the
+page, the Assistant, a teammate's view or another chat under it stay as they were. The **?** carries a dot when the team
 has replied to one of your requests and you haven't seen it.
 
 - It is one ongoing conversation, oldest at the top, opening at the newest message; when messages arrive while you are
   reading further up, it doesn't move you. Your messages are dark bubbles on the right, the team's are on the left, with
   a small name above them when the sender changes (the person who wrote it, else **Tico support**). Lines with the day
   (Today, Yesterday, a date) sit where the day changes. Each message's time shows on hover.
-- With nothing sent yet, the chat is just the box: "Message Tico support".
+- With nothing sent yet, the chat offers a few ways to start over the box, "Message Tico support". On a server you run
+  yourself it also says that setup and configuration help is free.
 - **Enter** sends and **Shift+Enter** adds a new line; the round arrow button (labelled Send) does the same. While a
   message is sending the box is locked. If it fails, **Not sent** and the reason appear under the box and the message
-  stays in it; nothing has reached Tico support. A sent message appears in the chat at once.
+  stays in it; nothing has reached Tico support. A sent message appears in the chat at once. Once it has reached Tico
+  support, and until a reply comes, a line under the chat says so and that replies usually take under 10 minutes,
+  here and by email when your account has one. It is only on screen: it is not a message and adds nothing unread.
+- Each reply says who wrote it: **Tico AI** (drawn as an agent) when Tico support's AI answered, **Tico team** when a
+  person did. A reply from before HQ recorded that reads **Tico support** and is never shown as a person's. The staff
+  member's email stays at HQ.
 - Your email, the version and the install ID go with each message on their own; there is no form.
 - The trash icon in the header, left of Close, is **Delete chat history**. It asks first, inside the chat ("Delete chat
   history?", Delete or Cancel); Delete removes every one of your tickets and their attachments at HQ and the local
   ticket records, and leaves the empty chat.
-- When support is off on the server (demo, rehearsal or `TICO_SUPPORT=off`) **Help** stays: it, and a `#/support` link,
-  say messages to Tico support are off and offer the help Tico has without the team: Ask the Assistant, Take the tour and
-  Read the docs.
+- When support is off on the server (demo, rehearsal or `TICO_SUPPORT=off`) there is no **Help** in the sidebar, the menu or
+  search, and Settings leaves out **Reports to Tico support**. An old link to the chat says support is off on this server.
 
 Behind the chat, messages are still tickets at HQ, so the team can work them: a message goes to your newest ticket that is
 not closed or removed, and starts a new one when there is none. The chat shows every ticket's messages together in time
@@ -39,10 +45,14 @@ order.
 | Diagnostics | Off by default. The paperclip (Attach diagnostics) opens **Review and edit**; once attached, a **Diagnostics** line above the box has **Review** and **×** to remove it. Report this attaches them on its own. |
 | Computer performance | In Review and edit: how much of each computer's performance history goes with the diagnostics: None, 1 day (the default), 7 days or 14 days. Computers and bots are relabelled as everywhere else in the bundle. |
 | Review and edit | Inspect the exact JSON, remove sections, or edit fields. **Check edits** validates and redacts again; **Use diagnostics** attaches the reviewed result. |
+| Images | Paste, drop or pick (the paperclip in the box) up to 4 images a message: PNG, JPEG, WebP or GIF, at most 5 MB each (HQ holds a ticket to 20). Anything else stays out, with "Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each" over the box. A new conversation goes in two steps: its words first (images alone say "Image attached"), then its images at once as a message of their own; if only they fail, the conversation stands and they wait as not sent, with a Retry that sends just them. On an open conversation words and images are one message, and images alone are a message of thumbnails. A send with images that fails keeps them, and your words, in the box with the reason. Images show as thumbnails, yours and the team's; a delivered one opens full size, and one still sending shows from your own copy. Your Tico checks the type, the bytes and the size again before anything goes. Only you attach images, signed in at your own browser: not a personal API token, your Assistant or Agent Ops. |
 
 Nothing leaves for HQ until Send. If a capture
 expires, the message stays intact and sending fails visibly; use Review and edit → Refresh capture to explicitly replace it.
-If HQ refuses an attachment, remove it yourself to send just the message; it is never silently omitted. Each message can carry
+If HQ refuses an attachment, remove it yourself to send just the message; it is never silently omitted. Images too: HQ
+refusing them (too large, not what their type says, a conversation it holds as spam, or an HQ from before them) is "Tico support could not take
+those images", never a message sent without them; HQ busy, or its hourly share of images used up, is "Try again later". A send
+under the same key again (a lost answer) goes to HQ once: your Tico keeps each message's key and answer for two days. Each message can carry
 its own fresh, edited diagnostics without replacing an earlier one.
 
 Diagnostics contain redacted versions, health, computer readiness and last heartbeat, capped server/runner/updater failures,
@@ -72,11 +82,11 @@ exception's message and anything a provider answered are never kept.
 
 A computer's own failures are events too: `runner.harness.failed` (the request's id, a category, and the computer's last
 error lines as it last reported them, scrubbed on the computer and again on the server), `runner.login.failed`,
-`cloud_machine.refused`, `cloud_machine.list_refused`, `cloud_machine.restart_failed`, `bot.go_live_failed`,
-`subscription.rejected` and `attempt.auth_rejected`. A computer's log file itself never leaves it: the server has only
+`cloud_machine.refused`, `cloud_machine.list_refused`, `cloud_machine.restart_failed`, `cloud_machine.wedged` (restarted,
+and it still starts no turn), `bot.go_live_failed`, `subscription.rejected` and `attempt.auth_rejected`. A computer's log file itself never leaves it: the server has only
 the last 50 error lines of its latest heartbeat (`runners[].log`).
 
-**Where to read them.** The owner reads the rows in the `events` table (`POST /api/v2/sql`). Support reads the last
+**Where to read them.** The owner reads recent history in `GET /api/v2/history` (Settings > Status > History > Log). Support reads the last
 week's, at most 30, in the diagnostics bundle's `failures` list, on a ticket or through a support session
 (`GET /api/v2/support/diagnostics`), with people, bots and computers as labels.
 
@@ -101,9 +111,9 @@ Background refresh preserves your draft, focus and scroll position.
 ### Reach us from anywhere
 
 - **The Tico support chat** opens from the **?** and from any link to `#/support` (an Assistant reply's "Message Tico
-  support", an old `#/help` link); a `#/support/manage` link opens it with a message asking for full management in the box.
+  support", an old `#/help` link). `#/support/manage` and `#/support?manage` open it too.
   The Assistant's DM never goes to Tico support ([The Assistant](assistant.md)).
-- **Report this** appears on every error message (toast), on a failed run (a task's Runs section and Settings → History → Runs), on a red
+- **Report this** appears on every error message (toast), on a failed run (a task's Runs section and Settings → Status → History → Runs), on a red
   Health line and on a stuck bot. It opens the chat with what failed named in the box and attached as
   diagnostics in a `report` section: its kind (`toast`, `run`, `health`, `stuck`, `setup_check`), the words on screen,
   the run, check or bot it is about, and a `group` that names the same problem the same way each time (numbers and quoted
@@ -118,9 +128,10 @@ Background refresh preserves your draft, focus and scroll position.
   send" instead of asking questions. The check itself works with support off (`POST /api/v2/support/setup-check`, any
   signed-in person, once every 30 seconds each).
 - When the installer or `tico-setup doctor` fails at a terminal, it asks **Send this to Tico support? [y/N]**. Only a
-  `y` sends; with no terminal it never asks. Before asking it prints exactly what would be sent. On yes it asks for an optional email, then sends the failing checks and
+  `y` sends; with no terminal it never asks, and on an install made with `--local` `TICO_SUPPORT=off` in its `.env` turns
+  the question off too. Before asking it prints exactly what would be sent. On yes it asks for an optional email, then sends the failing checks and
   their fixes, the OS, architecture and Tico version as a request of kind `setup`, redacted with the diagnostics rules
-  (`backend/redaction.py`) plus the install's own domain, owner, team name, runner and ssh hosts, and the account name in home folders and ssh
+  (`backend/redaction.py`) plus the install's own domain, owner, team name, agent and computer names a local doctor lists, runner and ssh hosts, and the account name in home folders and ssh
   logins. It prints the
   request's number and a link, `https://updates.tico.team/support/TK-XXXXXXXX#s=...`, where replies show up and where you
   can answer or delete the request. The secret is after the `#`, so it never reaches a server log. `--no-support` or
@@ -150,7 +161,9 @@ the usual way (step 4 below) and shows on the visitor's request page. HQ emails 
 
 A bot that hits a Tico bug (or a person's token, through MCP) reports it to Tico support without handing the person a
 copy-and-paste task. Whether a person says yes first is the team's rule **Bots send reports to Tico support without
-asking** (`bot_reports_direct`, Settings > General > Team, owner only; on by default).
+asking** (`bot_reports_direct`, owner only). It is off by default on a self-hosted server, so a report waits in Needs you, and
+on by default where the Tico team runs the server (`TICO_HOSTED` or a Tico Cloud cell). **Reports to Tico support** in
+Settings > General, under Agents, turns it and [Health Monitor's reports](health-monitor.md) on or off together.
 
 **On.** `tico support report --message "..."` (or `--file report.md`; MCP `tico_support_report`) is checked as below and
 then sent at once: no ask is made, and the command prints the ticket. The ticket is filed as the install's default
@@ -172,7 +185,7 @@ yes, as below.
    report to Tico support?", and prints the OK's id. Nothing is sent, and the draft is refused while support is off
    (demo, rehearsal, `TICO_SUPPORT=off`).
 2. The person asked sees the ask in [Needs you](tasks.md#needs-you), with the whole message, what goes with it and the
-   host it goes to, and OKs it with their own click in Tico. Their Assistant and a token cannot give this OK. Saying
+   host it goes to, and gives their own OK. A personal API token can give this OK when Personal API approvals is on. Saying
    no sends nothing. The ask goes to the person whose token or Assistant drafted the report, else the owner of its task
    when that is a person, else the install's default person.
 3. After the OK, `tico support send --ok <id>` (MCP `tico_support_send`,
@@ -277,17 +290,20 @@ server cannot tell one is connected. One list in `backend/beta.py` drives all of
 ## What is sent and kept
 
 The request is `POST <TICO_HQ_URL>/v1/support` with `message`, and, only if present, `email`, `version`, `install_id`, `app_version` (the
-desktop app's, when sent from it) and `diagnostics` (up to 256 KB). The answer is a ticket ID and a **secret for that ticket alone**. Your Tico keeps the ticket, the ID and the secret; the secret
-never reaches a browser. HQ keeps the message, the email, the version and install ID and diagnostics if sent, a hash of the secret, the status,
+desktop app's, when sent from it) and `diagnostics` (up to 256 KB); never images. The answer is a ticket ID and a **secret for that ticket alone**. Your Tico keeps the ticket, the ID and the secret; the secret
+never reaches a browser. HQ keeps the message, the email, the version and install ID, diagnostics and images if sent, a hash of the secret, the status,
 the times, and the thread. It keeps no IP address and no log of a request. Tickets are **kept until someone deletes them**: you,
 with **Delete chat history**, or the team when you ask (say so in the chat, or open an issue). The 13 month rule is for
-the anonymous install rows only. The reference for HQ's routes is in [telemetry.md](telemetry.md#support-tickets).
+the anonymous install rows only. A message on the ticket is `POST <TICO_HQ_URL>/v1/support/{id}/messages` with the ticket's
+secret, `message` (empty when it is only images), and, only if present, `diagnostics` and `images` (up to 4, each `{name, type,
+data}` in base64). The reference for HQ's routes is in [telemetry.md](telemetry.md#support-tickets).
 
 Your Tico asks HQ about your tickets only when the app asks: when you open Help, when the app regains focus or comes back
-into view, and every 30 seconds while the support rail is open, or about every 5 minutes elsewhere while the app is open
-and you have a ticket that is not closed. It has no timer of its own. Each time, it asks about a ticket at most once every
-30 seconds when it was written on in the last hour or is the one you have open, every 5 minutes when it is open or
-answered but quiet, and every 6 hours when it is closed, the most recent first.
+into view, and while the chat is open every 15 seconds when your newest message waits for a reply and every minute
+otherwise, or about every 5 minutes elsewhere while the app is open and you have a ticket that is not closed. It has no
+timer of its own. Each time, it asks about a ticket at most once every 30 seconds when it was written on in the last
+hour or is the one you have open, every 5 minutes when it is open or answered but quiet, and every 6 hours when it is
+closed, the most recent first, four at a time.
 
 ## How the project team works tickets
 
@@ -370,7 +386,7 @@ injection check above, which holds spam at HQ before the watcher sees it.
 
 ### Set it up
 
-HQ's hosting is in ticoteam/tico-services. In **Tools → Add → Key**, grant the Support Agent the HQ address as `HQ_URL`.
+HQ's hosting is in ticoteam/tico-services. With `tico credential add`, store the HQ address as `HQ_URL` and grant it to the Support Agent.
 For ticket reads, the watcher prefers `HQ_STAFF_READ_KEY` when granted and falls back to `HQ_STAFF_KEY`. For GitHub,
 keep the full `HQ_STAFF_KEY` grant for the spam and injection judge. Store and grant `GITHUB_TOKEN` (read access,
 required for Discussions) and optionally
@@ -378,7 +394,7 @@ required for Discussions) and optionally
 Legacy files can be imported for migration; a new watcher does not load `secrets/support.env`.
 
 Without an HQ read or staff key the ticket watcher does nothing. To watch GitHub, list the repositories in `config/github.yaml` or
-`GH_SUPPORT_REPOS`. Check Settings > General > Health > Details for a "Watchers" line: it appears only when a watcher fails or has stopped.
+`GH_SUPPORT_REPOS`. Check Settings > Status > Health > Details for a "Watchers" line: it appears only when a watcher fails or has stopped.
 
 The Support Agent's reply commands queue through [Outbound actions](outbound-actions.md#help-tickets).
 For queued replies, set `TICO_HQ_STAFF_KEY` to HQ's full staff key in the Support server's `.env`. Set
@@ -406,6 +422,7 @@ spam check held, `POST /v1/staff/tickets/{id}/verdict` to correct it.
 ## Compatibility
 
 An HQ from before `app_version` refuses it as an unknown field; the server then sends the ticket again without it, so a
-request from the app never fails for it. Deploy the HQ update before the client update to enable follow-up attachments. Older HQs reject that optional field; the app
+request from the app never fails for it. An HQ from before images refuses `images` as unknown; the app says so and sends
+nothing without them. A new ticket never carries images: HQ takes them only on a message, so a ticket goes first and its images after. Deploy the HQ update before the client update to enable follow-up attachments. Older HQs reject that optional field; the app
 shows the failure and keeps the draft, allowing an explicit message-only retry. The attachment limit remains 256 KiB. There is
 no new continuous export, persistent log journal, or verbose logging mode.

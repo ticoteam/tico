@@ -32,11 +32,12 @@ public enum CallEndReason: String, Equatable, Sendable {
     public var byServer: Bool { self == .roomDeleted }
 
     /// What the page is told (web/src/desktop NativeCallPatch.ended). The server's own reasons (the room closed, me
-    /// joined elsewhere, taken out, the server gone) it already knows; anything else is "dropped": the server still
-    /// lists me until the page leaves.
+    /// joined elsewhere, taken out, the server gone) it already knows; local system hang-ups (.left, .replaced) tell
+    /// the page to end cleanly and notify /leave; anything else is "dropped": the server still lists me until I leave.
     public var ended: (reason: String, byServer: Bool) {
         switch self {
         case .roomDeleted, .duplicateIdentity, .removed, .serverShutdown: (rawValue, byServer)
+        case .left, .replaced: (rawValue, false)
         default: ("dropped", false)
         }
     }

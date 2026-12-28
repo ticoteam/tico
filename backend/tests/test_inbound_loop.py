@@ -138,7 +138,7 @@ def test_with_timers_on_each_pass_is_a_run_of_inbound_mail(tmp_path, monkeypatch
     periodic.rest = Script([], stop_at=1)
     run(periodic)
     assert (periodic.passes, periodic.failures) == (1, 1)
-    assert failed_runs(app.state.store) == ["inbound_mail"], "the failed pass is its run in Settings > Routines"
+    assert failed_runs(app.state.store) == ["inbound_mail"], "the failed pass is its run in Automations > Routines"
 
 
 def test_the_lifespan_stop_ends_a_rest_at_once(app):

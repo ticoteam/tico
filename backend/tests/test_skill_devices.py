@@ -70,7 +70,9 @@ def test_the_token_reaches_only_its_routes_and_a_revoked_one_nothing(api):
     assert api.get("/api/v2/skills/marketplace.json", headers=device).status_code == 200
     for method, path in (
         ("GET", "/api/v2/tasks"),
-        ("POST", "/api/v2/sql"),
+        ("GET", "/api/v2/assistant/feed"),
+        ("GET", "/api/v2/me/assistant"),
+        ("GET", "/api/v2/history"),
         ("GET", "/api/v2/skills/devices"),
         ("POST", "/api/v2/me/tokens"),
         ("PATCH", "/api/v2/skills/devices/" + mine["device_id"]),
@@ -88,10 +90,9 @@ def test_the_token_reaches_only_its_routes_and_a_revoked_one_nothing(api):
     assert api.get("/api/v2/skills/marketplace.json", headers=bearer(other["token"])).status_code == 401
     assert api.delete("/api/v2/skills/devices/" + mine["device_id"], headers=device).status_code == 200
     assert api.get("/api/v2/skills/marketplace.json", headers=device).status_code == 401
-    assert (
-        api.post("/api/v2/sql", json={"sql": "SELECT token_hash FROM skill_devices"}, headers=headers()).status_code
-        == 422
-    )
+    from backend.tests.helpers.sql import query as sql_query
+
+    sql_query(api, "SELECT token_hash FROM skill_devices", expected=422)
 
 
 def test_a_member_cannot_revoke_someone_elses_device(api):

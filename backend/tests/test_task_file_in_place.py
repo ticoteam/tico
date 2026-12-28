@@ -10,7 +10,7 @@ from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.automation_cli import Client
-from backend.tests.helpers.cards import legacy_pin
+from backend.tests.helpers.pins import legacy_pin
 from clients import cli_spec, hubcli, hubtools, remotecli
 from clients.tico import MultipartBody
 

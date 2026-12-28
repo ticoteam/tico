@@ -15,11 +15,12 @@ reader's view takes in, before any suppression):
   team they lead).
 - Counts (queues, "Other · n" folds) are built from the reader's slice, so they agree with the totals.
 
-Nothing here reads a table directly: the store layer (store/ap.py, store/attribution.py) does, and the lint test
-(backend/tests/test_finance_visible_lint.py) keeps every other read off the contact tables.
+The store layer (store/ap.py, store/attribution.py) reads the tables, except the two reads named_all_time makes for a
+whole contact list at once (_keys_of, _slices_of).
 """
 
-from collections.abc import Iterable, Sequence
+import json
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +30,7 @@ from .context import Ctx
 from .core import attribution as CA
 from .core import view as VW
 from .core.errors import invalid
+from .core.merchant import merchant_key
 from .core.org import manager_of
 from .store import ap as SAP
 from .store import attribution as SATT
@@ -65,43 +67,102 @@ def _keys(ctx: Ctx, kind: str, record_id: str) -> Sequence[str]:
     return ()
 
 
-def _attributed(ctx: Ctx, viewer: str, keys: Sequence[str]) -> bool:
-    """Whether a live, enabled attribution rule on one of `keys` names the viewer, a teammate under them, or a team they
-    lead. A rule's own shares are what it names; the lines it puts on the record show through the viewer's slices."""
-    if not keys:
-        return False
+def _attributed_vendors(ctx: Ctx, viewer: str) -> frozenset[str]:
+    """The vendor keys a live, enabled attribution rule ties to the viewer, a teammate under them, or a team they lead.
+    A rule's own shares are what it names; the lines it puts on the record show through the viewer's slices."""
     under = ctx.org.reports(viewer)
     led = ctx.org.led_by(viewer)
+    out: set[str] = set()
     for rule in SATT.rules(ctx.c, ctx.book.id):
-        if str(rule["match_kind"]) != "vendor" or str(rule["match_id"]) not in keys or not int(rule["enabled"]):
+        if str(rule["match_kind"]) != "vendor" or not int(rule["enabled"]):
             continue
         for share in SATT.rule_splits(rule):
-            if share.teammate and (share.teammate == viewer or share.teammate in under):
-                return True
-            if share.team and share.team in led:
-                return True
-    return False
+            if (share.teammate and (share.teammate == viewer or share.teammate in under)) or (
+                share.team and share.team in led
+            ):
+                out.add(str(rule["match_id"]))
+                break
+    return frozenset(out)
+
+
+def _keys_of(ctx: Ctx, contact_ids: Sequence[str]) -> dict[str, list[str]]:
+    """store/ap.vendor_keys for many contacts at once: {contact: every key its lines carry}."""
+    resolved = SAP.vendors_resolved(ctx.c, ctx.book.id, contact_ids)
+    vendors = json.dumps(sorted(set(resolved.values())))
+    names: dict[str, list[str]] = {
+        str(r[0]): []
+        for r in ctx.c.execute("SELECT id FROM fin_contacts WHERE id IN (SELECT value FROM json_each(?))", (vendors,))
+    }
+    for row in ctx.c.execute(
+        "SELECT contact_id, name_key FROM fin_vendor_aliases WHERE contact_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY name_key",
+        (vendors,),
+    ):
+        if str(row[0]) in names:
+            names[str(row[0])].append(str(row[1]))
+    out: dict[str, list[str]] = {}
+    for contact in contact_ids:
+        vendor = resolved.get(contact, contact)
+        # A plain name carries its merchant key instead of aliases, as in store/ap.vendor_keys.
+        more = names[vendor] if vendor in names else [merchant_key(vendor)]
+        out[contact] = list(dict.fromkeys([vendor, *more])) if vendor else []
+    return out
+
+
+def _slices_of(ctx: Ctx, keys: Iterable[str]) -> dict[str, list[tuple[str, str, str]]]:
+    """store/ledger.vendor_slices for many vendor keys at once: {key: its (account, team, teammate) slices}."""
+    out: dict[str, list[tuple[str, str, str]]] = {}
+    # CROSS JOIN and the unary plus keep the read on fin_rollups' vendor index: a long key list otherwise makes a scan of
+    # the whole book look cheaper.
+    for row in ctx.c.execute(
+        "SELECT DISTINCT r.vendor, r.account_id, r.team, r.teammate FROM json_each(?) k "
+        "CROSS JOIN fin_rollups r ON r.vendor = k.value WHERE +r.book_id = ?",
+        (json.dumps(sorted(set(keys))), ctx.book.id),
+    ):
+        out.setdefault(str(row[0]), []).append((str(row[1]), str(row[2]), str(row[3])))
+    return out
+
+
+def _seen_lost(
+    ctx: Ctx,
+    view: VW.View,
+    cut: frozenset[str],
+    keys: Sequence[str],
+    slices: Mapping[str, Sequence[tuple[str, str, str]]],
+) -> tuple[bool, bool]:
+    """Whether the reader sees a line of this vendor, and whether a private line they have no detail for is one of them."""
+    lost = False
+    for key in keys:
+        for account_id, team, teammate in slices.get(key, ()):
+            account = ctx.accounts.get(account_id)
+            if account is None or not view.sees(account, {"team": team, "teammate": teammate}):
+                continue
+            if account_id not in cut:
+                return True, lost
+            lost = True
+    return False, lost
 
 
 def named_all_time(ctx: Ctx, view: VW.View, contact_ids: Iterable[str]) -> dict[str, bool]:
     """Whether each vendor's name shows, from every line the book holds for it (a contact list has no period): a line the
     reader sees names it; with none seen, a private line it holds names nothing, and otherwise the viewer's full
-    detail or an attribution rule naming them does."""
+    detail or an attribution rule naming them does. The list is read in a fixed number of statements."""
+    contacts = list(dict.fromkeys(contact_ids))
+    if not contacts:
+        return {}
     cut = private_accounts(ctx, view)
+    keys_of = _keys_of(ctx, contacts)
+    slices = _slices_of(ctx, (key for keys in keys_of.values() for key in keys))
+    attributed: frozenset[str] | None = None
     out: dict[str, bool] = {}
-    for contact in contact_ids:
-        keys = SAP.vendor_keys(ctx.c, ctx.book.id, contact)
-        seen = lost = False
-        for account_id, team, teammate in SL.vendor_slices(ctx.c, ctx.book.id, keys):
-            account = ctx.accounts.get(account_id)
-            if account is None or not view.sees(account, {"team": team, "teammate": teammate}):
-                continue
-            if account_id in cut:
-                lost = True
-            else:
-                seen = True
-                break
-        out[contact] = seen or (not lost and (view.everything or _attributed(ctx, view.viewer, keys)))
+    for contact in contacts:
+        keys = keys_of[contact]
+        seen, lost = _seen_lost(ctx, view, cut, keys, slices)
+        if not seen and not lost and not view.everything:
+            if attributed is None:
+                attributed = _attributed_vendors(ctx, view.viewer)
+            seen = not attributed.isdisjoint(keys)
+        out[contact] = seen or (not lost and view.everything)
     return out
 
 
@@ -138,6 +199,7 @@ def records_visible(
             shown.setdefault(record, []).append(cell)
         else:
             lost.add(record)
+    attributed: frozenset[str] | None = None
     out: dict[str, Visibility] = {}
     for record in dict.fromkeys([*shown, *sorted(lost), *record_ids]):
         if not record:
@@ -148,7 +210,11 @@ def records_visible(
         elif record in lost:
             named = False  # private lines win: nothing of this record is in view, so its name is not either
         else:
-            named = all_contacts or view.everything or _attributed(ctx, view.viewer, _keys(ctx, kind, record))
+            named = all_contacts or view.everything
+            if not named:
+                if attributed is None:
+                    attributed = _attributed_vendors(ctx, view.viewer)
+                named = not attributed.isdisjoint(_keys(ctx, kind, record))
         out[record] = Visibility(
             kind=kind,
             record_id=record,

@@ -6,12 +6,12 @@ of the entity tables goes through it (backend/entities/store.py), and a lint tes
 An entity shows to a reader when the reader can see at least one thing it is known from:
 
 - an entity with no source rows shows to everyone (an organization typed in by hand, and self);
-- a source with visibility company shows to everyone (a sync, a Market seed, a mail sender at company level);
-- a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a mailbox the reader
-  holds a level on (backend/modules/channels/mail/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
-  for (Finance's `reader`, backend/area_hooks.py; backend/modules/finance/finance/visible.py named_all_time), or the reader's own
-  `me` note. A mailbox switched off stops counting, so what came only from it hides from everyone, its owner included,
-  until it is switched back on.
+- a source with visibility company shows to everyone (a sync, a meeting, a Directory-feeding mailbox sender);
+- a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a Finance book contact
+  the reader sees a name for (Finance's `reader`, backend/area_hooks.py; backend/modules/finance/finance/visible.py
+  named_all_time), or the reader's own `me` note. Email messages and threads stay private to mailbox readers; Directory
+  contacts synced from feeding mailboxes are company-visible (turning a mailbox's feed off or stopping it flips its
+  mailbox sources to `restricted`, hiding contacts known only from that mailbox).
 
 Sensitive attributes (tax, payment) show to Finance's owner and to the system only. A note with audience `me` shows to its
 author only. The system (jobs that run without a reader) sees everything; no other reader does.
@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from backend import area_hooks, channel_hooks
+from backend import area_hooks, channel_hooks, read_cache
 from backend.hubdb_core import TICO_ACTOR
 
 SYSTEM = "system"
@@ -62,20 +62,11 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
 def _finance(c: sqlite3.Connection, actor: str) -> area_hooks.FinanceReader | None:
     """What this reader sees of Finance's book when Finance is set up, else None. None too where the company runs
     Finance off (backend/area_hooks.py `FinanceOff`): `_finance_book` then grants nothing, so a contact a reader saw
-    only through Finance's book is hidden while Finance's records stay kept."""
-    return area_hooks.finance().reader(c, actor)
-
-
-def _feeds(c: sqlite3.Connection, mailbox_id: str) -> bool:
-    mail = channel_hooks.mail()
-    return mail.feeds_directory(c, mail.row_by_id(c, mailbox_id))
-
-
-def _mailboxes(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str] | None) -> tuple[str, ...]:
-    if ids is not None:
-        return tuple(channel_hooks.mail().directory_mailboxes(c, r.actor, ids)) if ids else ()
-    feeding = [str(m["id"]) for m in _mailbox_rows(c, r.actor) if m.get("id") and _feeds(c, str(m["id"]))]
-    return tuple(sorted(feeding))
+    only through Finance's book is hidden while Finance's records stay kept. Read once a snapshot for each reader: a card
+    asks for it twice (who sees the entity, then the attributes)."""
+    return read_cache.value(
+        c, ("entity_finance_reader", actor), lambda: area_hooks.finance().reader(c, actor), shared=True
+    )
 
 
 def _finance_book(
@@ -88,7 +79,10 @@ def _finance_book(
     if ids is None:
         ids = [
             row[0]
-            for row in c.execute("SELECT DISTINCT source_id FROM entity_sources WHERE source_type = 'finance_book'")
+            for row in c.execute(
+                "SELECT DISTINCT source_id FROM entity_sources WHERE source_type = 'finance_book' "
+                "AND visibility = 'restricted'"
+            )
         ]
     if not ids:
         return ()
@@ -102,7 +96,6 @@ def _note_me(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str] |
 
 # A restricted source type, and who may read it. A type added here needs a checker and a clause the lint test expects.
 CHECKERS: dict[str, Callable[..., tuple[str, ...] | None]] = {
-    "mailbox": _mailboxes,
     "finance_book": _finance_book,
     "note_me": _note_me,
 }
@@ -120,16 +113,43 @@ def _restricted_sources(c: sqlite3.Connection, entity_ids: Sequence[str]) -> dic
     return out
 
 
-def reader(c: sqlite3.Connection, who: str, *, entity_ids: Sequence[str] | None = None) -> Reader:
-    """Build current grants, optionally for a read limited to these entity IDs."""
+def _finance_restricts(c: sqlite3.Connection) -> bool:
+    """Whether any entity is known from Finance's book through a restricted source. A grant only ever opens a restricted
+    source (clause), so with none what a reader sees of Finance changes no entity they see."""
+    return (
+        c.execute(
+            "SELECT 1 FROM entity_sources WHERE source_type = 'finance_book' AND visibility = 'restricted' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def reader(
+    c: sqlite3.Connection, who: str, *, entity_ids: Sequence[str] | None = None, need_sensitive: bool = True
+) -> Reader:
+    """Build current grants, optionally for a read limited to these entity IDs. A read that shows no attribute passes
+    `need_sensitive=False`: its reader answers which entities show, and claims no sensitive attribute, so Finance is read
+    only when a restricted source of its book exists."""
     actor = str(who or "").strip()
+    if entity_ids is not None:
+        return _reader(c, actor, _restricted_sources(c, entity_ids), need_sensitive)
+    # One request asks for the same reader several times (a lookup, then its card); within a snapshot it is built once.
+    return read_cache.value(
+        c, ("entity_reader", actor, need_sensitive), lambda: _reader(c, actor, None, need_sensitive), shared=True
+    )
+
+
+def _reader(c: sqlite3.Connection, actor: str, sources: dict[str, list[str]] | None, need_sensitive: bool) -> Reader:
     key = actor_key(c, actor)
     # Tico is the system writing for no one (ingest, Heartbeat steps): it reads as the system does.
     if actor in (SYSTEM, TICO_ACTOR):
         return Reader(actor, key, system=True, sensitive=True, grants={t: None for t in CHECKERS})
-    sources = _restricted_sources(c, entity_ids) if entity_ids is not None else None
-    fin = _finance(c, actor) if sources is None or sources.get("finance_book") else None
-    sensitive = bool(fin and fin.everything)
+    if sources is not None:
+        asks_finance = bool(sources.get("finance_book"))
+    else:
+        asks_finance = need_sensitive or _finance_restricts(c)
+    fin = _finance(c, actor) if asks_finance else None
+    sensitive = need_sensitive and bool(fin and fin.everything)
     subject = Reader(actor, key, False, sensitive, {})
     grants = {
         source_type: check(c, subject, fin, None if sources is None else sources.get(source_type, ()))
@@ -168,7 +188,7 @@ def clause(
 
 def visible(c: sqlite3.Connection, who: str | Reader, entity_id: str) -> bool:
     """Whether one entity shows to `who` (an actor string, SYSTEM, or a reader from reader())."""
-    r = who if isinstance(who, Reader) else reader(c, who)
+    r = who if isinstance(who, Reader) else reader(c, who, need_sensitive=False)
     cl, params = clause(r)
     return c.execute(f"SELECT 1 FROM entities e WHERE e.id = ? AND {cl}", [entity_id, *params]).fetchone() is not None
 

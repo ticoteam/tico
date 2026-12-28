@@ -21,6 +21,12 @@
         "lineCount": 1
       },
       {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 70,
+        "endColumn": 76,
+        "lineCount": 1
+      },
+      {
         "rule": "not-subscriptable",
         "startColumn": 32,
         "endColumn": 50,

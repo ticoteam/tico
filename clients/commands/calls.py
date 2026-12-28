@@ -6,7 +6,6 @@ import json
 import sys
 from urllib.parse import quote
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from clients.cli_spec import Arg, Command, Group
@@ -133,6 +132,7 @@ def granola_sync(api, args):
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         "offset": {"type": "integer", "minimum": 0},
     },
+    pack='core',
 )
 def meetings_search(api, args):
     return api.get("meetings/search", **args)
@@ -286,12 +286,12 @@ def _clean(fields):
 @tool(
     "tico_calendar_events",
     "Events, bot runs, due dates and time away on the calendars in `who` (default: yours), in a "
-    "window of up to 62 days. Everyone in the company reads a Tico calendar; a Google calendar "
+    "window of up to 365 days. Everyone in the company reads a Tico calendar; a Google calendar "
     "shows what Google's sharing allows. A busy-only event shows as Busy. Returns occurrences.",
     {
         "who": CALENDAR_WHO,
         "from": _s("Window start: ISO-8601 with zone, or YYYY-MM-DD. Default: today"),
-        "to": _s("Window end, exclusive; at most 62 days after from"),
+        "to": _s("Window end, exclusive; at most 365 days after from"),
         "kinds": _s("Comma-separated: event, run, due, away. Default: all"),
     },
 )
@@ -750,6 +750,8 @@ def calendar_names(value, *, text=False):
 
 def _zone(name):
     """The IANA zone a time is shown in, or None when there is none to use."""
+    from zoneinfo import ZoneInfo  # here, not with the tool table every CLI line loads
+
     try:
         return ZoneInfo(name) if name else None
     except (KeyError, ValueError):

@@ -12,7 +12,7 @@ unchanged. This module imports nothing from hubdb at load, so hubdb can import i
 from typing import Any
 
 from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
+from .hubdb_core import TICO_ACTOR, hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 actor_id = _core.actor_id
@@ -30,12 +30,6 @@ __all__ = [
     "_recount",
     "recount",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def status_set(
@@ -60,11 +54,11 @@ def status_set(
     found: dict[str, Any] = H.bot(conn, slug) or {}
     quarantined = found.get("state") == "quarantined"
     if quarantined and state == "active" and not is_human(actor):
-        # A quarantine for too many refusals lifts without a person (the cooldown,
-        # or Agent Ops); only an escape (secrets, another bot's repo, reaching outside) waits for one.
-        lifter = actor in (TICO_ACTOR, bot_actor(H.FLEET_MAINTAINER)) and actor != bot_actor(slug)
-        if not lifter or H.quarantine_is_escape(conn, slug):
-            H.refuse(conn, actor, "quarantined", f"only a person takes {slug} out of this quarantine")
+        maintainer = actor == bot_actor(H.FLEET_MAINTAINER) and actor != bot_actor(slug)
+        until = (H.quarantine_hold(conn, slug) or {}).get("until_at")
+        expired = actor == TICO_ACTOR and until and until <= H.now()
+        if not expired and not (maintainer and not H.quarantine_is_escape(conn, slug)):
+            H.refuse(conn, actor, "quarantined", f"only a person can clear {slug}'s quarantine early")
     if quarantined and state == "active":
         from . import holds
 
@@ -75,7 +69,7 @@ def status_set(
         from . import task_quarantine
 
         quarantines: Any = task_quarantine  # untyped: read through Any, as strict modules read it
-        quarantines.release(conn, actor, bot=slug)
+        quarantines.release(conn, actor, bot=slug, due=actor == TICO_ACTOR)
     if state == "quarantined" and not H.quarantine_hold(conn, slug):
         from . import holds
 

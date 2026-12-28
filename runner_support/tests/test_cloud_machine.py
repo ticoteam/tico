@@ -4,8 +4,10 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -86,6 +88,8 @@ def machine(tmp_path):
             say=said.append,
             sleep=lambda s: None,
             etc=etc,
+            which=lambda name: None,  # no Docker, whatever the computer running the tests has
+            cgroups=home.parent / "cgroup",
         )
         return m, fake
 
@@ -189,20 +193,24 @@ def test_tools_get_google_chrome_on_x86_64_and_chromium_elsewhere(tmp_path):
     install_arm = next(argv for _, argv in arm if "xvfb" in argv)
     assert "google-chrome-stable" in install_x86 and "chromium" not in install_x86
     assert "chromium" in install_arm and "google-chrome-stable" not in install_arm
-    shared = {*cm.DISPLAY_PACKAGES, *cm.FONT_PACKAGES, "nodejs"}
+    shared = {*cm.DISPLAY_PACKAGES, *cm.FONT_PACKAGES, *cm.CLI_PACKAGES, "nodejs"}
     assert shared <= set(install_x86) and shared <= set(install_arm)
-    assert "ffmpeg" not in install_x86 and "ffmpeg" not in install_arm
     assert any("google-chrome.asc" in " ".join(argv) for _, argv in x86)
     assert not any("google-chrome.asc" in " ".join(argv) for _, argv in arm)
+    assert any("githubcli-archive-keyring.gpg" in " ".join(argv) for _, argv in x86)
+    assert any("githubcli-archive-keyring.gpg" in " ".join(argv) for _, argv in arm)
+    assert any(what == "the fd symlink" for what, _ in x86)
 
 
 def test_tool_sources_add_google_only_on_x86_64(tmp_path):
     chrome = tmp_path / "sources.list.d" / "google-chrome.sources"
     node = tmp_path / "sources.list.d" / "nodesource.sources"
+    gh = tmp_path / "sources.list.d" / "github-cli.sources"
     x86, arm = cm.tool_files("x86_64", tmp_path), cm.tool_files("aarch64", tmp_path)
     assert "Architectures: amd64" in x86[chrome] and "https://dl.google.com/linux/chrome/deb/" in x86[chrome]
     assert chrome not in arm
     assert "node_22.x" in x86[node] and "node_22.x" in arm[node]
+    assert "https://cli.github.com/packages" in x86[gh] and "https://cli.github.com/packages" in arm[gh]
 
 
 @pytest.mark.parametrize("version, ok", [("24.21.0", True), ("22.0.0", True), ("21.7.3", False)])
@@ -254,14 +262,15 @@ def test_the_sources_are_written_only_once_their_keys_are_on_disk(machine, tmp_p
 
     m.run = run
     cm.tools(m, arch="x86_64", apt=apt)
-    both = ["google-chrome.sources", "nodesource.sources"]
-    assert seen == [("update", []), ("key", []), ("key", []), ("update", both)]
+    all_sources = ["github-cli.sources", "google-chrome.sources", "nodesource.sources"]
+    assert seen == [("update", []), ("key", []), ("key", []), ("key", []), ("update", all_sources)]
     steps = [what for what, _ in cm.tool_commands("x86_64", apt)]
     assert (
         steps.index("curl and ca-certificates")
         < steps.index("the apt keyring directory")
         < steps.index("NodeSource's signing key")
-        < steps.index("the apt sources of NodeSource and Google")
+        < steps.index("GitHub CLI's signing key")
+        < steps.index("the apt sources of NodeSource, GitHub CLI and Google")
         < steps.index("the package lists with the new repositories")
     )
 
@@ -272,9 +281,38 @@ def test_base_installs_the_tools_as_root_before_the_marker(machine, tmp_path):
     cm.base(m, release="0.5.7", sudoers=tmp_path / "sudoers", unit_dir=tmp_path / "units", apt=apt, arch="aarch64")
     installs = [i for i, c in enumerate(fake.calls) if "chromium" in c and "install" in c]
     assert installs and max(installs) < fake.calls.index(["loginctl", "enable-linger", "user"])
-    assert not fake.named("playwright") and not fake.named("ffmpeg") and not fake.named("google-chrome-stable")
+    assert not fake.named("playwright") and not fake.named("google-chrome-stable")
     assert (apt / "sources.list.d" / "nodesource.sources").exists()
+    assert (apt / "sources.list.d" / "github-cli.sources").exists()
     assert not (apt / "sources.list.d" / "google-chrome.sources").exists()
+    sysctl_file = cm.sysctl_path(machine.etc)
+    sysctl = sysctl_file.read_text()
+    assert oct(sysctl_file.stat().st_mode & 0o777) == "0o644"
+    assert "fs.inotify.max_user_watches = 524288" in sysctl
+    assert "vm.max_map_count = 1048576" in sysctl
+    assert "kernel.apparmor_restrict_unprivileged_userns = 0" in sysctl
+    assert ["sysctl", "-e", "-p", str(sysctl_file)] in fake.calls
+
+
+def test_a_failed_sysctl_refuses_the_base_and_writes_no_marker(machine, tmp_path):
+    m, fake = machine()
+
+    def run(command, **kw):
+        if command[:1] == ["sysctl"]:
+            return subprocess.CompletedProcess(command, 1, "", "sysctl: permission denied")
+        return fake(command, **kw)
+
+    m.run = run
+    with pytest.raises(cm.Refused, match="sysctl -e -p"):
+        cm.base(
+            m,
+            release="0.5.7",
+            sudoers=tmp_path / "sudoers",
+            unit_dir=tmp_path / "units",
+            apt=tmp_path / "apt",
+            arch="x86_64",
+        )
+    assert not cm.marker_path(machine.etc).exists() and not fake.named("loginctl")
 
 
 def test_a_failed_tool_step_refuses_the_base_and_writes_no_marker(machine, tmp_path):
@@ -724,3 +762,360 @@ def test_a_failed_move_is_in_the_runner_log_even_when_the_runner_execs_at_once(t
             timeout=60,
         )
     assert "could not move the boot unit" in log.read_text()
+
+
+class Docker:
+    """systemd and Docker, as `ensure_docker_slice` asks them: `ps` is what `docker ps -q` answers (None: no answer)."""
+
+    def __init__(self, driver="systemd", ps="", restarts=(0,)):
+        self.calls, self.driver, self.ps, self.restarts, self.active = [], driver, ps, list(restarts), False
+        self.started = 0
+
+    def __call__(self, command, **kw):
+        self.calls.append(command)
+        out, code = "", 0
+        if command[:2] == ["docker", "info"]:
+            out, code = (f"{self.driver}\n", 0) if self.driver else ("", 1)
+        elif command[:2] == ["docker", "ps"]:
+            out, code = (self.ps, 0) if self.ps is not None else ("", 1)
+        elif command == ["systemctl", "is-active", cm.DOCKER_SLICE]:
+            code = 0 if self.active else 3
+        elif command == ["systemctl", "start", cm.DOCKER_SLICE]:
+            self.active = True
+        elif command == STOP:
+            self.active = False
+        elif command[0] == "busctl":
+            out = f"t {self.started}\n"
+        elif command == RESTART:
+            code = self.restarts.pop(0)
+            self.started = time.time_ns() // 1000
+        return subprocess.CompletedProcess(command, code, out, "")
+
+
+RESTART = ["systemctl", "restart", "docker.service"]
+STOP = ["systemctl", "stop", "tico-docker.slice"]
+
+
+def docker_machine(machine, settings=None, **kw):
+    """(machine, its commands, its daemon.json) with Docker installed."""
+    m, _ = machine()
+    m.run, m.which = Docker(**kw), lambda name: f"/usr/bin/{name}"
+    daemon = machine.etc / "docker" / "daemon.json"
+    daemon.parent.mkdir()
+    if settings is not None:
+        daemon.write_text(settings)
+    return m, m.run, daemon
+
+
+def test_docker_gets_its_slice_and_keeps_its_other_settings(machine):
+    kept = {"log-driver": "local", "registry-mirrors": ["https://mirror.acme.example"]}
+    m, run, daemon = docker_machine(machine, json.dumps(kept))
+    assert cm.ensure_docker_slice(m)
+    unit = machine.etc / "systemd" / "system" / "tico-docker.slice"
+    assert {"MemoryMax=28%", "MemorySwapMax=0", "TasksMax=8192"} <= set(unit.read_text().splitlines())
+    assert json.loads(daemon.read_text()) == {**kept, "cgroup-parent": "tico-docker.slice"}
+    assert oct(daemon.stat().st_mode & 0o777) == "0o644"
+    # The slice is up before Docker comes back and puts containers in it.
+    start = ["systemctl", "start", "tico-docker.slice"]
+    assert run.calls.index(["systemctl", "daemon-reload"]) < run.calls.index(start) < run.calls.index(RESTART)
+    run.calls.clear()
+    assert cm.ensure_docker_slice(m)  # again: nothing to write, start or restart
+    assert [command[:2] for command in run.calls] == [
+        ["systemctl", "is-active"],
+        ["docker", "info"],
+        ["busctl", "get-property"],
+    ]
+    assert run.active
+
+
+@pytest.mark.parametrize("ps", ["4f1c2d3e\n", None])
+def test_docker_is_never_restarted_unless_it_says_it_runs_no_container(machine, ps):
+    m, run, daemon = docker_machine(machine, ps=ps)
+    for _ in range(2):  # the second time the settings are there, and Docker still has not read them
+        assert not cm.ensure_docker_slice(m)
+        assert json.loads(daemon.read_text()) == {"cgroup-parent": "tico-docker.slice"}  # for its next start
+        assert RESTART not in run.calls
+        assert not run.active, "turns and jobs keep the memory Docker does not use the slice for"
+    assert any("not restarted" in line for line in machine.said)
+    run.ps = ""
+    assert cm.ensure_docker_slice(m)  # idle at a later start: now it reads them
+    assert run.calls.count(RESTART) == 1 and run.active
+
+
+def test_a_slice_that_holds_a_container_is_never_stopped(machine):
+    # systemd stops everything in a slice along with it.
+    m, run, _ = docker_machine(machine, ps="4f1c2d3e\n")
+    cgroup = m.cgroups / "tico.slice" / "tico-docker.slice"
+    cgroup.mkdir(parents=True)
+    (cgroup / "cgroup.events").write_text("populated 1\nfrozen 0\n")
+    cm.ensure_docker_slice(m)
+    assert STOP not in run.calls
+    (cgroup / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+    cm.ensure_docker_slice(m)
+    assert STOP in run.calls
+
+
+@pytest.mark.parametrize("settings", ['{"log-driver": "local",', '["local"]'])
+def test_docker_settings_that_are_not_an_object_are_left_alone(machine, settings):
+    m, run, daemon = docker_machine(machine, settings)
+    assert not cm.ensure_docker_slice(m)
+    assert daemon.read_text() == settings
+    assert run.calls == []  # and no slice takes memory from turns for a Docker that is not in it
+
+
+@pytest.mark.parametrize(
+    "driver, settings, parent",
+    [
+        ("systemd", None, "tico-docker.slice"),
+        ("cgroupfs", None, "/tico.slice/tico-docker.slice"),
+        (None, None, "tico-docker.slice"),
+        (None, '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}', "/tico.slice/tico-docker.slice"),
+    ],
+)
+def test_the_slice_is_named_the_way_dockers_cgroup_driver_takes_it(machine, driver, settings, parent):
+    m, _, daemon = docker_machine(machine, settings, driver=driver)
+    assert cm.ensure_docker_slice(m)
+    assert json.loads(daemon.read_text())["cgroup-parent"] == parent
+
+
+@pytest.mark.parametrize("settings", [None, '{"log-driver":"local"}'])
+def test_a_docker_that_does_not_come_back_gets_its_old_settings_again(machine, settings):
+    m, run, daemon = docker_machine(machine, settings, restarts=(1, 0))
+    assert not cm.ensure_docker_slice(m)
+    assert (daemon.read_text() if daemon.exists() else None) == settings
+    assert run.calls.count(RESTART) == 2 and not run.active
+
+
+def test_a_slice_that_does_not_start_leaves_docker_as_it_is(machine):
+    m, run, daemon = docker_machine(machine)
+    m.run = lambda command, **kw: subprocess.CompletedProcess(command, int(command[0] == "systemctl"), "", "")
+    assert not cm.ensure_docker_slice(m)
+    assert not daemon.exists()
+
+
+def test_a_boot_and_a_base_set_up_dockers_slice_and_a_failure_stops_neither(machine, tmp_path):
+    m, fake = machine()
+    m.which = lambda name: f"/usr/bin/{name}"
+    (machine.etc / "docker").mkdir()
+    daemon = machine.etc / "docker" / "daemon.json"
+    cm.base(
+        m,
+        release="0.5.7",
+        sudoers=tmp_path / "sudoers",
+        unit_dir=tmp_path / "units",
+        apt=tmp_path / "apt",
+        arch="x86_64",
+    )
+    assert json.loads(daemon.read_text())["cgroup-parent"] == "tico-docker.slice"
+    daemon.write_text("not json")
+    boat_bashrc(machine.home)
+    assert cm.boot(m, {}, unit_dir=tmp_path / "units") == 0
+    assert daemon.read_text() == "not json" and fake.named("enroll")
+
+
+def docker_etc(tmp_path):
+    """A cloud machine's etc and cgroups with Docker's limit fully in place."""
+    etc, cgroups = cloud_etc(tmp_path, "runner_support.cloud_machine", "runner_support\n"), tmp_path / "cgroup"
+    (etc / "docker").mkdir()
+    (etc / "docker" / "daemon.json").write_text('{"cgroup-parent": "tico-docker.slice"}')
+    (etc / "systemd" / "system" / "tico-docker.slice").write_text(cm.DOCKER_SLICE_TEXT)
+    limit = cgroups / "tico.slice" / "tico-docker.slice" / "memory.max"
+    limit.parent.mkdir(parents=True)
+    limit.write_text("5872025600\n")
+    return etc, cgroups, limit
+
+
+def slice_at_start(tmp_path, etc, cgroups, run, env=UNIT_ENV, which=lambda name: f"/usr/bin/{name}", say=print):
+    cm.ensure_docker_slice_if_needed(
+        env, etc=etc, cgroups=cgroups, run=run, which=which, python="/py", root=tmp_path, say=say
+    )
+
+
+def test_a_runner_start_asks_root_for_dockers_slice_only_where_it_is_missing(tmp_path):
+    etc, cgroups, limit = docker_etc(tmp_path)
+    run = Sudo()
+    slice_at_start(tmp_path, etc, cgroups, run)  # all in place
+    limit.unlink()
+    slice_at_start(tmp_path, etc, cgroups, run, env={})  # started by hand or by a test
+    slice_at_start(tmp_path, etc, cgroups, run, which=lambda name: None)  # no Docker
+    assert run.calls == []
+    slice_at_start(tmp_path, etc, cgroups, run)  # not started since the reboot
+    limit.write_text("max\n")
+    slice_at_start(tmp_path, etc, cgroups, run)  # a cgroup Docker made itself, with no limit
+    limit.write_text("5872025600\n")
+    (etc / "docker" / "daemon.json").write_text("{}")
+    slice_at_start(tmp_path, etc, cgroups, run)  # Docker does not use it
+    command = ["sudo", "-n", "/py", "-m", "runner_support.cloud_machine", "docker-slice"]
+    assert [call for call, _ in run.calls] == [command] * 3
+    cm.marker_path(etc).unlink()
+    slice_at_start(tmp_path, etc, cgroups, run)  # not a cloud machine
+    assert len(run.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "run", [Sudo(code=1), Sudo(raises=subprocess.TimeoutExpired("sudo", 60)), Sudo(raises=FileNotFoundError("sudo"))]
+)
+def test_a_runner_starts_when_dockers_slice_cannot_be_set_up(tmp_path, run):
+    etc, cgroups, limit = docker_etc(tmp_path)
+    limit.unlink()
+    said = []
+    slice_at_start(tmp_path, etc, cgroups, run, say=said.append)  # never raises
+    assert any("memory limit is not set up" in line for line in said)
+
+
+def marked(etc, release):
+    (etc / "tico").mkdir(exist_ok=True)
+    cm.marker_path(etc).write_text(json.dumps({"user": "user", "root": "/home/user/tico", "release": release}))
+
+
+def boat_release(home, release):
+    with (home / ".bashrc").open("a") as handle:
+        handle.write(f"export TICO_RUNNER_RELEASE={release}\n")
+
+
+def test_the_release_hq_was_asked_for_moves_an_older_image_before_it_enrolls_without_asking_the_hub(
+    machine, monkeypatch
+):
+    hub = Healthz({"release": "0.6.64"})
+    monkeypatch.setattr("urllib.request.urlopen", hub)
+    marked(machine.etc, "0.6.470")
+    m, fake = machine()
+    boat_bashrc(machine.home)
+    boat_release(machine.home, "0.6.490")
+    assert cm.boot(m, {}) == 0
+    (update,) = fake.named("--state-dir")
+    assert update[update.index("--version") + 1] == "0.6.490" and hub.urls == []
+    names = [" ".join(c) for c in fake.calls]
+    assert names.index(" ".join(update)) < next(i for i, c in enumerate(names) if " enroll " in f" {c} ")
+    assert any("on release 0.6.490" in line for line in machine.said)
+
+
+@pytest.mark.parametrize("asked", ["0.6.470", "0.6.469", "0.5.999"])
+def test_an_image_already_on_or_past_the_asked_release_is_not_moved(machine, monkeypatch, asked):
+    hub = Healthz({"release": "0.6.490"})
+    monkeypatch.setattr("urllib.request.urlopen", hub)
+    marked(machine.etc, "0.6.470")
+    m, fake = machine()
+    boat_bashrc(machine.home)
+    boat_release(machine.home, asked)
+    assert cm.boot(m, {}) == 0
+    assert not fake.named("--state-dir") and hub.urls == [] and fake.named("enroll") and fake.named("install")
+
+
+@pytest.mark.parametrize("asked", ["0.6.490-rc.1", "v0.6.490", "main", "0.6.490;reboot", ""])
+def test_an_asked_release_that_is_not_plain_falls_back_to_the_hubs(machine, monkeypatch, asked):
+    monkeypatch.setattr("urllib.request.urlopen", Healthz({"release": "0.6.64"}))
+    marked(machine.etc, "0.6.10")
+    m, fake = machine()
+    boat_bashrc(machine.home)
+    boat_release(machine.home, asked)
+    assert cm.boot(m, {}) == 0
+    (update,) = fake.named("--state-dir")
+    assert update[update.index("--version") + 1] == "0.6.64"
+
+
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired(["git"], 600), OSError("no network")])
+def test_an_update_that_cannot_run_still_enrolls_on_the_images_release(machine, failure):
+    marked(machine.etc, "0.6.470")
+    m, fake = machine()
+
+    def run(command, **kw):
+        if "runner_support.release_update" in command:
+            raise failure
+        return fake(command, **kw)
+
+    m.run = run
+    boat_bashrc(machine.home)
+    boat_release(machine.home, "0.6.490")
+    assert cm.boot(m, {}) == 0
+    assert fake.named("enroll") and fake.named("install")
+    assert any("could not move to release 0.6.490" in line for line in machine.said)
+
+
+def test_the_asked_release_is_read_from_the_service_environment_first():
+    assert cm.boot_release({cm.RELEASE: " 0.7.1 "}, []) == "0.7.1"
+    assert cm.boot_release({}, []) == ""
+
+
+# -- a sandbox without systemd ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sandbox(machine):
+    m, fake = machine()
+    return cm.Sandbox(**vars(m)), fake
+
+
+class Runners:
+    """Stands in for the runner's starts: each runs for `seconds` and ends with its code, or is told to stop."""
+
+    def __init__(self, *ends, stop_in=None):
+        self.ends, self.stop_in, self.now, self.envs, self.signals = list(ends), stop_in, 0.0, [], []
+
+    def __call__(self, command, cwd, env):
+        assert command[1:] == ["-m", "runner_support", "run"]
+        self.envs.append(env)
+        return self
+
+    def poll(self):
+        return None
+
+    def send_signal(self, number):
+        self.signals.append(number)
+
+    def wait(self):
+        if self.stop_in == len(self.envs):
+            os.kill(os.getpid(), signal.SIGTERM)
+        code, seconds = self.ends.pop(0)
+        self.now += seconds
+        return code
+
+    def clock(self):
+        return self.now
+
+
+def test_a_sandbox_enrolls_as_its_own_user_and_never_hands_the_code_to_the_runner(sandbox, machine):
+    m, fake = sandbox
+    boat_bashrc(machine.home)
+    given = []
+    environ = {"TICO_ENROLL_TOKEN": CODE, "TICO_HUB_URL": HUB, "TICO_IDLE_EXIT_SECS": "300", "PATH": "/usr/bin"}
+    assert cm.sandbox(m, environ, run=lambda m, env: given.append(env) or 0) == 0
+    assert m.config.exists() and len(fake.named("enroll")) == 1
+    assert not fake.named("runuser") and not fake.named("systemctl") and not fake.named("install")
+    assert not any(CODE in " ".join(c) for c in fake.calls)
+    assert CODE not in (machine.home / ".bashrc").read_text()
+    (env,) = given
+    assert CODE not in env.values() and env["TICO_IDLE_EXIT_SECS"] == "300"
+    assert env["TICO_SUPERVISED"] == "1" and env["TICO_RESTART_EXIT_CODE"] == str(cm.RESTART_CODE)
+    # Awake again with the same disk: no second enroll.
+    assert cm.sandbox(m, environ, run=lambda m, env: 0) == 0
+    assert len(fake.named("enroll")) == 1
+
+
+def test_a_sandbox_that_cannot_enroll_never_starts_a_runner(sandbox):
+    m, _ = sandbox
+
+    def never(m, env):
+        raise AssertionError("the runner started")
+
+    assert cm.sandbox(m, {}, run=never) == 1
+
+
+def test_the_supervisor_restarts_an_updated_runner_and_ends_with_an_idle_one(sandbox):
+    m, _ = sandbox
+    runners = Runners((cm.RESTART_CODE, 600), (-9, 600), (0, 600))
+    waited = []
+    m.say = waited.append
+    assert cm.supervise(m, {"TICO_IDLE_EXIT_SECS": "300"}, start=runners, clock=runners.clock) == 0
+    assert len(runners.envs) == 3
+    assert [line for line in waited if "again" in line] == ["the runner ended (-9); starting it again in 1 s"]
+
+
+def test_stopping_the_supervisor_stops_the_runner_and_starts_no_other(sandbox):
+    m, _ = sandbox
+    before = signal.getsignal(signal.SIGTERM)
+    # Without an idle time a clean exit is not a sleep: the runner starts again, and the second one is stopped.
+    runners = Runners((0, 600), (cm.RESTART_CODE, 600), stop_in=2)
+    assert cm.supervise(m, {}, start=runners, clock=runners.clock) == 0
+    assert len(runners.envs) == 2 and runners.signals == [signal.SIGTERM]
+    assert signal.getsignal(signal.SIGTERM) is before

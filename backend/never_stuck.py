@@ -14,10 +14,10 @@ are on it:
 - Everything is met and there is room: the task moves.
 - A bot's turn: nothing while the bot has a live run or a wake queued for the task. A wake that was lost is written
   again once per change (`_recover`), and a run that was cut off (a crash, a limit) starts again once, 2 minutes after
-  it stopped (`_cut_off`). Nothing more: whether a stalled task needs its owner woken, its manager told or a person
-  asked is its Monitors' to judge (its stage's When stuck rules, backend/stage_rule_timers.py). Under every Monitor is
-  the Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours is put to a person who
-  reads it, once a week at most; with nobody who reads it, it is held for Health.
+  it stopped (`_cut_off`). Nothing more: any optional When stuck Monitor on the stage (`backend/stage_rule_timers.py`)
+  handles custom stall checks, and underneath is the Quiet floor (`quiet_floor`): a bot's task with no activity and no
+  Monitor action for 72 hours nudges its manager bot once a stall (General Manager by default; General Manager's own
+  task nudges itself). A stall never asks a person: left quiet after that, the task stays where it is on its board.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
@@ -767,7 +767,7 @@ def _keep(
 ) -> None:
     """What the pass does for an open task that did not move: a change nothing announced is noted (`E.changed`), every
     bot with a turn gets back a wake it lost (`_recover`), a run that was cut off starts again once (`_cut_off`), and
-    a bot's task quiet for QUIET_FLOOR_S is put to a person once (`quiet_floor`). Whether a stalled task needs more is
+    a bot's task quiet for QUIET_FLOOR_S nudges its manager bot once (`quiet_floor`; never a person). Whether a stalled task needs more is
     its Monitors' to judge (the Stuck check, backend/stage_rule_timers.py), never a count of tries here."""
     visit = row["visit"]
     kept = visit.get("progress_mark")
@@ -804,9 +804,9 @@ def _recover(
 ) -> set[str]:
     """Write again the lost wake of every bot that has a turn and is not on it: no live run, no queued wake, no wake
     unread in its own inbox. The same words, once per bot and change (the key holds the change): when that one is lost
-    too, nothing more is written until the task changes, and its Monitors and the Quiet floor see it stall. A bot named
-    on an ask that was never woken for it (the ask came while a person had the task) gets that wake now. Returns the
-    bots woken.
+    too, nothing more is written until the task changes, and the Quiet floor (plus any optional Monitor) sees it stall.
+    A bot named on an ask that was never woken for it (the ask came while a person had the task) gets that wake now.
+    Returns the bots woken.
 
     For the bot whose turn it is (`target`) a wake is lost only since the last change: after a change the change's own
     wake is the one that counts. Any other bot (one named on an OK or an answer) is woken by nothing else, so its newest
@@ -916,7 +916,7 @@ def _settling(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str
     target = W.turn(conn, row, waits)
     if not target:
         return False
-    if task_wakes.live_run(conn, row, target, at, live):
+    if task_wakes.live_run(conn, row, target, at, live) or task_wakes.background_pending(conn, row, target, at):
         return True
     stopped = str((task_wakes.last_run(conn, row, target) or {}).get("finished_at") or "")
     return bool(stopped) and at < str(_h().shift(stopped, seconds=E.FIRST_TRY_S))
@@ -928,12 +928,20 @@ def _slug(actor: str) -> str:
 
 
 # ----------------------------------------------------------------------------- the Quiet floor
-# A bot's open task with no activity and no Monitor action for this long is put to a person once (`quiet_floor`).
+# A bot's open task with no activity and no Monitor action for this long nudges its manager bot once (`quiet_floor`).
 QUIET_FLOOR_S = 72 * 3600
-QUIET_FLAG = "quiet.flag"  # the limited action: one Needs-you line a task a week (backend/limits.py)
-QUIET_UNREACHABLE = "quiet.unreachable"  # the event: no person who reads the task can be asked (rules_hold rule 3)
+QUIET_FLAG = "quiet.flag"  # the limited action: one quiet-floor escalation a task a week (backend/limits.py)
+QUIET_UNREACHABLE = (
+    "quiet.unreachable"  # the event: a quiet private task no person who can act reads (rules_hold rule 3)
+)
 MONITOR_UNREACHABLE = "monitor.unreachable"  # the same, found by a Monitor's ask (monitor_actions.UNREACHABLE)
-QUIET_ASK = "Quiet for {days} days on {stage}: {what}. Can you look at it or tell me what to do?"
+QUIET_MANAGER_ASK = (
+    "Quiet for {days} days on {stage}: {name} stopped without finishing it. "
+    "Can you look at it, nudge the owner, or reassign it?"
+)
+QUIET_SELF_ASK = (
+    "Quiet for {days} days on {stage}: this task stopped without finishing it. Can you pick it back up or reassign it?"
+)
 QUIET_WHY = "Nothing has happened on this task for three days and no Monitor acted on it."
 # A task's last activity besides its visit's own marks: someone other than Tico wrote in its room (not a Monitor's own
 # note: `refs.monitor`), or a snooze of this visit ended.
@@ -947,14 +955,38 @@ _LAST_ACTIVE = (
 _MONITOR_ACTED = "SELECT 1 FROM monitor_checks WHERE target_id=? AND last_acted_at > ? LIMIT 1"
 
 
+def _quiet_manager_bot(conn: "sqlite3.Connection", row: Row, bot: str | None) -> str | None:
+    """First usable manager bot (distinct from `bot`) that can read `row` and handle a stalled task: the bot's own
+    org-chart manager when that is a bot, else the pipeline's manager bot, else General Manager. Every bot has one
+    (a bot that reports to a person, or to nobody, gets General Manager); one hop only, so a manager chain's loop never
+    matters here."""
+    if not bot or not is_bot(bot):
+        return None
+    from . import general_manager
+
+    direct, _ = person_asks.manager_of(conn, bot)
+    pipe_mgr = (row.get("pipeline") or {}).get("manager_id")
+    seen: set[str] = {bot}
+    for cand in (direct, pipe_mgr, f"bot:{general_manager.SLUG}"):
+        if not cand or not is_bot(cand):
+            continue
+        actor = str(cand)
+        if actor in seen:
+            continue
+        seen.add(actor)
+        if _usable(conn, actor, {}) and _reads(conn, actor, row):
+            return actor
+    return None
+
+
 def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, done: dict[str, int]) -> bool:
     """The floor under every Monitor: a task whose turn is a bot's (its first wait is BOT or PAUSED; never a snoozed
     or blocked one, which the pass does not read), with no activity for QUIET_FLOOR_S and no Monitor action other than
-    leaving it alone in that time, is put to a person who reads it (`waiting_on.person_for`) with one @mention of them
-    on its chat (person_asks.mention), at most once a week a task (limits `quiet.flag`). A Monitor's repeated "leave it
-    alone" never hides a task for ever. With nobody who reads it, it is held for Health (`QUIET_UNREACHABLE`, rules_hold
-    rule 3). A task already asking a person (person_asks.open_on_task) is not asked again, nor is one held on a cause a person fixes first (`Wait.fix`,
-    Connect GitHub): that person has its row in Needs you already. Returns whether it asked."""
+    leaving it alone in that time, nudges one bot once a stall (until the task next changes; at most once a week): its
+    manager bot (`_quiet_manager_bot`; General Manager when the bot has no manager bot), else the bot itself (General
+    Manager's own tasks). A stall never asks a person: left quiet after that nudge, or with no bot that can run and
+    read it, the task stays where it is on its board. A task already asking a person (person_asks.open_on_task) is not
+    nudged, nor is one held on a cause a person fixes first (`Wait.fix`, Connect GitHub). Returns whether it nudged."""
     H = _h()
     if not waits or waits[0].state not in (W.BOT, W.PAUSED) or waits[0].fix:
         return False
@@ -969,39 +1001,45 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         return False
     if person_asks.open_on_task(conn, str(row["id"])):
         return False
-    person = W.person_for(conn, row)
-    if not person:
+    if conn.execute(
+        "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? "
+        "AND kind='quiet_floor' AND json_extract(data, '$.visit')=? AND created_at >= ? LIMIT 1",
+        (row["id"], visit["id"], str(visit.get("last_change_at") or visit.get("entered_at") or "")),
+    ).fetchone():
+        return False  # nudged once this stall (a change since starts a new one); what follows is never a person's
+    owner = row.get("owner_id")
+    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
+    target_bot = _quiet_manager_bot(conn, row, bot)
+    if target_bot is None and bot and _usable(conn, bot, {}) and _reads(conn, bot, row):
+        target_bot = bot  # General Manager's own task (or a bot whose managers cannot take it): it nudges itself
+    if H.task_private(conn, row) and not W.person_for(conn, row):
+        # No person who can act reads it: held for that cause on Health (rules_hold rule 3), never shown to anyone.
         if not conn.execute(
             "SELECT 1 FROM events WHERE action=? AND target=? AND json_extract(detail, '$.visit')=? LIMIT 1",
             (QUIET_UNREACHABLE, row["id"], visit["id"]),
         ).fetchone():
             H.event(conn, H.TICO_ACTOR, QUIET_UNREACHABLE, row["id"], {"visit": visit["id"]})
+    if target_bot is None or task_wakes.queued(conn, row["id"], target_bot):
         return False
-    owner = row.get("owner_id")
-    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
-    author = bot if bot and _usable(conn, bot, {}) else _agent_ops(conn) or bot
-    if not author:
-        return False  # nobody to ask for it: the week's flag is not used up
     from . import limits
 
     stamp = limits.ms(at)
     week = stamp // (limits.WINDOWS["wk"] * 1000)
     key = f"quiet:{row['id']}:{visit['id']}:{week}"
+    days = QUIET_FLOOR_S // 86_400
     taken = limits.take(conn, key, {f"task:{row['id']}": QUIET_FLAG}, now_ms=stamp)
     if not isinstance(taken, limits.Admit) or taken.already:
         return False
-    days = QUIET_FLOOR_S // 86_400
-    what = "I stopped without finishing it" if author == bot else f"{_name(conn, bot)} stopped without finishing it"
-    line = QUIET_ASK.format(days=days, stage=row["stage"]["name"], what=what)
-    try:
-        # Never let a person into a private task here: `person_for` picked one who reads it already.
-        person_asks.mention(
-            conn, author, str(row["id"]), person, f"{line}\n\n{QUIET_WHY}", let_in=False, refs={"monitor": "quiet"}
-        )
-    except H.Refused:
-        limits.release_action(conn, key)  # nobody was asked, so the week's flag is not used up
-        return False  # they left, or the chat is not theirs to read: what they see there is the way in
-    _event(conn, row["id"], "quiet_floor", None, person, {"days": days})
+    if target_bot == bot:
+        line = QUIET_SELF_ASK.format(days=days, stage=row["stage"]["name"])
+    else:
+        line = QUIET_MANAGER_ASK.format(days=days, stage=row["stage"]["name"], name=_name(conn, bot))
+    body = task_wakes.body(conn, row, f"{line}\n\n{QUIET_WHY}", to=target_bot)
+    wake_key = f"{row['id']}:{visit['id']}:quiet:{week}:{_slug(target_bot)}"
+    if not task_wakes.add(conn, row, target_bot, visit, body, wake_key=wake_key, refs={"monitor": "quiet"}):
+        limits.release_action(conn, key)
+        return False
+    _event(conn, row["id"], "quiet_floor", None, target_bot, {"days": days, "visit": visit["id"]})
     done["flagged"] += 1
     return True
 
@@ -1009,12 +1047,6 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
 def _monitors_ready(conn: "sqlite3.Connection") -> bool:
     """Whether the database has `monitor_checks` (a hub from before the Monitors release does not)."""
     return bool(_h()._has_table(conn, "monitor_checks"))
-
-
-def _agent_ops(conn: "sqlite3.Connection") -> str | None:
-    """Agent Ops, when the company has it and it can run: it asks for a stalled bot that cannot."""
-    bot = "bot:" + str(_h().FLEET_MAINTAINER)
-    return bot if _usable(conn, bot, {}) else None
 
 
 # ----------------------------------------------------------------------------- the rules that hold at all times

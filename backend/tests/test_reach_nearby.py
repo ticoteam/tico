@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from backend import bot_settings as BS
-from backend import reach
+from backend import reach, threads
 from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)
@@ -642,7 +642,7 @@ def test_a_task_for_the_person_goes_through_the_manager_who_passes_it_on_and_the
         r = api.post(f"/api/v2/tasks/{tid}/{verb}", json={**body, "version": version}, headers=headers(token))
         assert r.status_code == 200, r.text
 
-    until = H.shift(H.now(), days=7)  # a bot snoozes 30 days at most
+    until = H.shift(H.now(), days=7)
     post_task(bet["id"], "snooze", "pd-test", until=until, why="Waiting for the sitemap to be applied")
     post_task(filed["id"], "owner", "cpo-test", owner="human:ben", why="Only a person can change the site")
     with api.app.state.store.read() as c:
@@ -744,6 +744,45 @@ def test_the_refusal_for_a_person_who_wrote_lately_says_to_file_for_them_and_nam
     with api.app.state.store.read() as c:
         week_later = (datetime.now(timezone.utc) + timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         assert reach.wrote_lately(c, "bot:ops", "human:ben", before=week_later) is None
+
+
+def test_a_check_inside_a_write_does_not_read_all_the_other_side_ever_wrote(api):
+    """Reach and the daily limit on unasked posts are checked inside the write: what one side wrote to others long ago
+    costs them nothing."""
+    store = api.app.state.store
+    said = message(api, "ben-test", "ops", "Can you draft the launch note?")
+
+    def steps(c):
+        """The database steps each check takes, in tens."""
+        ticks = []
+
+        def tick():
+            ticks[-1] += 1
+
+        def taken(check):
+            ticks.append(0)
+            return check()
+
+        c.set_progress_handler(tick, 10)
+        try:
+            assert taken(lambda: reach.wrote_lately(c, "bot:ops", "human:ben"))[0] == said["id"]
+            assert taken(lambda: reach.solicited(c, "bot:ops", "human:ben")) is True
+            assert taken(lambda: reach.solicited(c, "bot:support", "human:ben")) is False
+            assert taken(lambda: threads.unsolicited_today(c, "human:ben", "human:ana")) == 0
+        finally:
+            c.set_progress_handler(None, 0)
+        return ticks
+
+    with store.transaction() as c:
+        few = steps(c)
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) "
+            "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at) "
+            "SELECT 'old-'||i,?,'human:ben','bot:finance','say','Old',strftime('%Y-%m-%dT%H:%M:%S.000Z','now','-30 days') "
+            "FROM n",
+            (said["conversation_id"],),
+        )
+        assert all(now < before + 20 for now, before in zip(steps(c), few, strict=True))
 
 
 def test_a_mention_in_a_thread_the_bot_cannot_read_is_not_named_in_its_refusal(api):
@@ -850,7 +889,7 @@ def test_a_deleted_newest_message_does_not_hide_an_older_one_and_filing_from_it_
     assert filed["requester_id"] == "human:ben", filed
 
 
-# ---------------------------------------------------------------- a task's person assignee (#3041, the HotMic stall)
+# ---------------------------------------------------------------- a task's person assignee (#3041, a customer's stall)
 def _humaned(api, set_by="human:ana", chart_too=True):
     """ops, two levels down, owns a task Ana asked for; `set_by` makes Ben its assignee (None: he is the one it was
     filed for, with no change in its history). Ben is outside ops's reach and is not the task's requester, so only
@@ -996,9 +1035,7 @@ def test_an_assignee_an_agent_filed_for_opens_nothing(api):
     assert detail.startswith("An agent named this task's assignee"), detail
 
 
-def test_an_actions_approval_keeps_the_plain_reach_and_an_ended_task_says_so_first(api):
-    """Only a question and a stage ask open the assignee: an OK for an action (POST /oks, a grant the bot then uses) is
-    refused as before. A stage ask on an ended task is refused for that, in one sentence, before reach is read."""
+def test_action_approval_and_asks_on_ended_tasks_keep_their_reach_checks(api):
     own = _humaned(api)
     with api.app.state.store.read() as c:
         version = H.task(c, own["id"])["version"]
@@ -1021,9 +1058,12 @@ def test_an_actions_approval_keeps_the_plain_reach_and_an_ended_task_says_so_fir
     )
     assert r.status_code == 200, r.text
     with api.app.state.store.transaction() as c:
-        with pytest.raises(H.Refused) as ended:
-            H.task_ask(c, "bot:ops", own["id"], "human:ben", "OK the launch note?", kind="ok", seen_version=None)
-    assert "The task has ended: a stage ask is for an open task." in str(ended.value), ended.value
+        with pytest.raises(reach.Refused) as refused:
+            H.task_ask(
+                c, "bot:ops", own["id"], "human:ben", "OK the launch note?", seen_version=r.json()["task"]["version"]
+            )
+        assert refused.value.code == "reach_closed"
+        assert H.task(c, own["id"])["status"] == "closed"
 
 
 def test_a_tasks_assignee_is_not_asked_once_it_ends_or_by_another_bot(api):

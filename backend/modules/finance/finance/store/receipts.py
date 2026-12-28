@@ -83,12 +83,20 @@ def open_read(c: sqlite3.Connection, book_id: str, since: str) -> list[Row]:
 
 
 def unread(c: sqlite3.Connection, book_id: str, most: int) -> list[Row]:
-    return _rows(
-        c.execute(
-            "SELECT * FROM fin_receipts WHERE book_id=? AND status='unread' ORDER BY created_at, id LIMIT ?",
-            (book_id, most),
+    """The unread receipts whose Library file has words in the index to read now, oldest first. A scan, or a file the
+    Library has not read yet, has none: it waits for someone to read it without holding the others back."""
+    try:
+        return _rows(
+            c.execute(
+                "SELECT r.* FROM fin_receipts r JOIN bot_files f ON f.id=r.file_id AND f.state<>'deleted' "
+                "JOIN file_text_state s ON s.file_id=f.id AND s.version=f.current_version "
+                "JOIN file_text t ON t.rowid=s.doc "
+                "WHERE r.book_id=? AND r.status='unread' AND t.text<>'' ORDER BY r.created_at, r.id LIMIT ?",
+                (book_id, most),
+            )
         )
-    )
+    except sqlite3.OperationalError:  # no Library, or SQLite without FTS5: no text to read (as library_text)
+        return []
 
 
 def holding(c: sqlite3.Connection, book_id: str, feed_ids: Sequence[str]) -> list[Row]:

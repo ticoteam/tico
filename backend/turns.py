@@ -11,6 +11,7 @@ the reader could not open on its own (a task or a conversation outside their rea
 import json
 import re
 import sqlite3
+from collections import OrderedDict
 from contextlib import AbstractContextManager
 from typing import cast
 
@@ -20,15 +21,18 @@ from .store import H, Problem
 from . import api_routing
 from . import task_privacy as privacy
 from . import bot_settings as BS
+from . import read_cache, row_clock
 from .deps import Injected
 
 SAID_CHARS, THINKING_CHARS, STEP_LIMIT = 280, 2000, 300
 # A tool event that opens a call; the next event for the same call closes it.
 TOOL_START = {"started", "start", "running", "pending", "in_progress", "tool_execution_start"}
 TOOL_QUIET = {"", "completed", "done", "success", "succeeded", "tool_execution_end"}
-# Text deltas are the reply being typed and tokens/status are bookkeeping: none is a step.
+# Text deltas are the reply being typed and tokens/status are bookkeeping: none is a step. SQLite takes the partial index
+# attempt_events_steps only for a query that repeats its WHERE term for term, so the two change together.
 STEP_EVENTS = (
-    "(kind IN ('tool','message','error') OR (kind='delta' AND json_extract(payload,'$.delta_kind')='thought'))"
+    "(kind='tool' OR kind='message' OR kind='error' OR (kind='delta' AND "
+    "CASE WHEN json_valid(payload) THEN json_extract(payload,'$.delta_kind') END='thought'))"
 )
 
 
@@ -63,6 +67,8 @@ def build_steps(rows):
     )
     for kind, p, at in rows:
         if kind == "delta":  # the model's thinking arrives in pieces; one run of them is one step
+            if not thinking and not str(p.get("text") or ""):
+                continue  # an empty thought only says the model is thinking (Claude's runner), for the status line
             if not thinking:
                 thinking = {"kind": "thinking", "tool": "", "text": "", "at": at}
                 steps.append(thinking)
@@ -76,6 +82,14 @@ def build_steps(rows):
             agent = subagent_kind(p)
             if status == TOOL_BACKGROUNDED:
                 if key in calls:
+                    calls[key]["background"] = True
+                continue
+            if p.get("item_id") and key in calls and status in TOOL_START:
+                # The same call again, once its input came (a runner reports a call as the model starts writing it).
+                # Only an id says so: pi names its calls by tool alone, and two of one tool at once are two calls.
+                if calls[key]["kind"] == "tool":
+                    calls[key]["label"] = tool_label(p)
+                if p.get("background"):
                     calls[key]["background"] = True
                 continue
             if key in calls and status not in TOOL_START:
@@ -188,7 +202,6 @@ HUB_PHRASES = {
     "rule": "Working on rules",
     "goal show": "Reading a goal",
     "goal create": "Creating a goal",
-    "kpi update": "Updating a KPI",
     "settings show": "Reading settings",
     "settings set": "Changing a setting",
     "finance": "Working in Finance",
@@ -202,7 +215,6 @@ HUB_PHRASES = {
     "gateway search": "Searching",
     "meeting search": "Searching",
     "thread search": "Searching",
-    "market find": "Searching",
     "settings find": "Searching",
     "tool query search": "Searching",
 }
@@ -454,14 +466,23 @@ def mark_prompts(c, messages):
         return
     bots = sorted({m["sender_id"][4:] for m in loose})
     lo, hi = min(m["created_at"] for m in loose), max(m["created_at"] for m in loose)
-    runs = c.execute(
-        f"SELECT a.bot_id,a.state,coalesce(a.started_at,a.created_at) AS began,a.finished_at,t.sender_id,"
+    marks = ",".join("?" * len(bots))
+    # A run is either finished or live, so each half reads by its own index (attempts_bot_finished, and the few live
+    # runs of attempts_live_lease): an OR of the two reads every run these bots ever had.
+    columns = (
+        "SELECT a.bot_id,a.state,coalesce(a.started_at,a.created_at) AS began,a.finished_at,t.sender_id,"
         " EXISTS(SELECT 1 FROM attempt_inputs i JOIN messages im ON im.id=i.message_id"
         f"  WHERE i.attempt_id=a.id AND {H.in_person_name_sql('im')}) AS person"
-        " FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages t ON t.id=j.message_id"
-        f" WHERE a.bot_id IN ({','.join('?' * len(bots))}) AND coalesce(a.started_at,a.created_at)<=?"
-        " AND ((a.finished_at IS NULL AND a.state IN ('leased','running')) OR a.finished_at>=?)",
-        (*bots, hi, lo),
+        " FROM attempts a"
+    )
+    joined = (
+        " JOIN jobs j ON j.id=a.job_id JOIN messages t ON t.id=j.message_id"
+        f" WHERE a.bot_id IN ({marks}) AND coalesce(a.started_at,a.created_at)<=?"
+    )
+    runs = c.execute(
+        f"{columns}{joined} AND a.finished_at>=? UNION ALL {columns} INDEXED BY attempts_live_lease{joined}"
+        " AND a.finished_at IS NULL AND a.state IN ('leased','running')",
+        (*bots, hi, lo, *bots, hi),
     ).fetchall()
     # A run that failed before it started has no `finished_at`; only a live one is open-ended.
     runs = sorted(runs, key=lambda r: r["began"], reverse=True)
@@ -493,18 +514,131 @@ def mark_prompts(c, messages):
         )
 
 
-def annotate(c, auth, who, messages):
+# Windows per statement: a compound SELECT has at most 500 parts (SQLITE_MAX_COMPOUND_SELECT).
+WINDOWS_AT_ONCE = 100
+
+
+def _run_windows(turns):
+    """What each run did is looked up within its own time, by its bot: one window per bot's runs (overlapping ones
+    joined), never the span from a thread's first run to its last, which on a busy agent's task is weeks of its
+    messages read to find a few (10 s on a task page). Returns `within(c, select, actor, at)`: the rows of `select`
+    (ending in its WHERE) in some window, each window its own seek on an index of (actor, ..., at)."""
+    windows = []
+    for t in sorted(turns.values(), key=lambda t: ("bot:" + t["bot_id"], t["from"])):
+        actor = "bot:" + t["bot_id"]
+        if windows and windows[-1][0] == actor and t["from"] <= windows[-1][2]:
+            windows[-1][2] = max(windows[-1][2], t["to"])
+        else:
+            windows.append([actor, t["from"], t["to"]])
+
+    def within(c, select, actor, at):
+        # one SELECT per window, joined: an OR of the windows lets the planner seek only the actor when the windows
+        # share it, and read every message it ever sent
+        one = f"{select} {actor}=? AND {at} BETWEEN ? AND ?"
+        for n in range(0, len(windows), WINDOWS_AT_ONCE):
+            part = windows[n : n + WINDOWS_AT_ONCE]
+            yield from c.execute(" UNION ALL ".join([one] * len(part)), [v for w in part for v in w])
+
+    return within
+
+
+STEP_COUNTS_KEPT = 4096
+# The states no step is added in or taken from: an `expired` run still gets its late output, and a held late reply
+# takes its text out again (Execution.forget_held_reply).
+SETTLED = ("completed", "failed", "interrupted")
+
+
+def forget_step_counts(c):
+    """Call it in the transaction that rewrites the stored steps of a run that may have ended. The counter commits or
+    rolls back with the rewrite, so a reader still on the steps from before cannot share its counts with a later one."""
+    c.execute("INSERT INTO row_clock VALUES('step_edits',1) ON CONFLICT(name) DO UPDATE SET value=row_clock.value+1")
+
+
+def _step_counts(c, reader, turns):
+    """{run: (steps, tool calls)} of `turns`, from the steps `reader` may read. A settled run's whole counts are shared
+    between requests with the tasks its steps name, and only a reader who may read every one of those now is given them;
+    anyone else's are counted from the rows. A run whose steps name a page or a meeting is never shared. What the steps
+    name moves only with the pages' identities and the tasks that exist (the `refs` counter): a new message or another
+    run moves neither."""
+    from . import files
+
+    cache, values = getattr(c, "row_cache", None), read_cache.cache(c)
+    settled, kept, hits, counts = {}, OrderedDict(), {}, {}  # settled: {run: what its kept counts must match}
+    if cache is not None and values is not None and not row_clock._written(c):
+        clocks = row_clock.counters(c, values)
+        moved = (clocks["page_identities"], clocks["refs"], clocks.get("step_edits", 0))
+        settled = {
+            aid: (*moved, t["state"], t["finished_at"])
+            for aid, t in turns.items()
+            if t["finished_at"] and t["state"] in SETTLED
+        }
+        with cache.lock:
+            kept = cache.values.setdefault("step_counts", kept)
+            for aid, mark in settled.items():
+                if aid in kept and kept[aid][0] == mark:
+                    kept.move_to_end(aid)
+                    hits[aid] = kept[aid]
+    if hits:
+        privacy.prime_references(c, [sorted(set().union(*(tasks for _, _, tasks in hits.values())))])
+        counts = {aid: found for aid, (_, found, tasks) in hits.items() if privacy.readable(c, reader, tasks)}
+    left = [aid for aid in turns if aid not in counts]
+    if not left:
+        return counts
+    step_rows = c.execute(
+        f"SELECT attempt_id,kind,payload,created_at FROM attempt_events WHERE attempt_id IN "
+        f"({','.join('?' * len(left))}) AND {STEP_EVENTS} ORDER BY attempt_id,seq",
+        left,
+    ).fetchall()
+    # Each step names its tool calls by id, a new string per step, and its run by id: look up the tasks they could name
+    # in one pass, not one query per step (or per run).
+    steps = [dict(row) for row in step_rows]
+    decoded = [e | {"payload": json.loads(e["payload"])} for e in steps]
+    privacy.prime_references(c, decoded)
+    meetings = privacy.meeting_sources(c)
+    events, named = {aid: [] for aid in left}, {aid: set() for aid in left}
+    for e, d in zip(steps, decoded, strict=True):
+        aid = e["attempt_id"]
+        # `d`, not `e`: a meeting named inside the payload keeps the run unshared too, though it hides no step.
+        if files.page_references(d, c) or meetings.references(d):
+            settled.pop(aid, None)
+            shown = privacy.content_readable(c, reader, e, d)
+        else:
+            # With no page and no meeting named, the tasks are all that privacy.content_readable checks.
+            tasks = privacy.references(c, d)
+            named[aid] |= tasks
+            shown = privacy.readable(c, reader, tasks)
+            if not shown:
+                settled.pop(aid, None)  # this reader's count leaves a step out
+        if shown:
+            events[aid].append((e["kind"], d["payload"], e["created_at"]))
+    for aid in left:
+        built = build_steps(events[aid])
+        counts[aid] = (len(built), sum(s["kind"] == "tool" for s in built))
+    if cache is not None and (fresh := [aid for aid in left if aid in settled]):
+        with cache.lock:
+            for aid in fresh:
+                kept[aid] = (settled[aid], counts[aid], frozenset(named[aid]))
+                kept.move_to_end(aid)
+            while len(kept) > STEP_COUNTS_KEPT:
+                kept.popitem(last=False)
+    return counts
+
+
+def annotate(c, auth, who, messages, *, filtered=False):
     """Add `run` (which run handled it), `ref_tasks`, `prompted_by` on a bot's loose message to a person,
-    and, on a bot's reply, what the run did to messages this reader may already see."""
-    messages[:] = privacy.readable_messages(c, privacy.actor(who), messages)
+    and, on a bot's reply, what the run did to messages this reader may already see. `filtered`: the caller read
+    `messages` in this snapshot under this reader's own check (privacy.page, H.task_comments with `actor`), so they
+    are not checked again."""
+    if not filtered:
+        messages[:] = privacy.readable_messages(c, privacy.actor(who), messages)
     mark_runs(c, messages)
     mark_delivery(c, messages)
     mark_prompts(c, messages)
     titles = {}
     refs = {v for m in messages for v in task_refs(m)}
-    H.prime_tasks(c, refs)
+    H.prime_tasks(c, refs, with_tags=False)
     for tid in refs:
-        task = H.task(c, tid)
+        task = H.task_untagged(c, tid)
         if task and readable(lambda task=task: auth.task_row(c, who, task)):
             titles[tid] = {"title": task["title"], "owner_id": task["owner_id"], "status": task["status"]}
     for m in messages:
@@ -522,7 +656,8 @@ def annotate(c, auth, who, messages):
     turns = {
         r["id"]: dict(r)
         for r in c.execute(
-            f"SELECT id,bot_id,created_at,started_at,finished_at FROM attempts WHERE id IN ({marks})", tuple(replies)
+            f"SELECT id,bot_id,state,created_at,started_at,finished_at FROM attempts WHERE id IN ({marks})",
+            tuple(replies),
         )
     }
     # What a bot did to answer is its run log: Read. Someone who may only write to it gets the answer.
@@ -537,9 +672,7 @@ def annotate(c, auth, who, messages):
         return messages
     for t in turns.values():
         t["from"], t["to"] = t["started_at"] or t["created_at"], t["finished_at"] or H.now()
-    actors = sorted({"bot:" + t["bot_id"] for t in turns.values()})
-    lo, hi = min(t["from"] for t in turns.values()), max(t["to"] for t in turns.values())
-    who_marks = ",".join("?" * len(actors))
+    within = _run_windows(turns)
 
     def owner_of(actor, at):
         return next(
@@ -547,10 +680,10 @@ def annotate(c, auth, who, messages):
         )
 
     did = {aid: [] for aid in turns}
-    for row in c.execute(
-        f"SELECT * FROM {H.TASKS} tasks WHERE requester_id IN ({who_marks}) AND created_at BETWEEN ? AND ?",
-        (*actors, lo, hi),
-    ):
+    # Each kind of row is checked on its own by the reader's rules; what those checks read (the links' tasks, the rooms,
+    # the messages and what they reply to) is read together first, as a long run files and sends dozens. A filed task
+    # is checked from its own row, which is whole, so nothing is read ahead for it.
+    for row in within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"):
         aid = owner_of(row["requester_id"], row["created_at"])
         if aid and readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
@@ -562,27 +695,39 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
-    for row in c.execute(
-        f"SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id "
-        f"WHERE l.added_by IN ({who_marks}) AND l.created_at BETWEEN ? AND ?",
-        (*actors, lo, hi),
-    ):
+    links = list(
+        within(
+            c,
+            "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
+            "l.added_by",
+            "l.created_at",
+        )
+    )
+    H.prime_tasks(c, {row["tid"] for row in links}, with_tags=False)
+    for row in links:
         aid = owner_of(row["added_by"], row["created_at"])
-        if aid and readable(lambda row=row: auth.task(c, who, row["tid"])):
+        if aid and readable(lambda row=row: auth.task(c, who, row["tid"], tags=False)):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
-    for row in c.execute(
-        f"SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
-        f"WHERE sender_id IN ({who_marks}) AND kind IN ('ask','say') AND created_at BETWEEN ? AND ? "
-        "AND deleted_at IS NULL",
-        (*actors, lo, hi),
+    sent = []
+    for row in within(
+        c,
+        "SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
+        "WHERE kind IN ('ask','say') AND deleted_at IS NULL AND",
+        "sender_id",
+        "created_at",
     ):
         aid = owner_of(row["sender_id"], row["created_at"])
         if not aid or row["conversation_id"] == rooms_of[aid] or row["recipient_id"] == row["sender_id"]:
             continue
-        if readable(lambda row=row: auth.conversation(c, who, row["conversation_id"])) and privacy.message_readable(
-            c, privacy.actor(who), row
-        ):
+        sent.append((aid, row))
+    privacy.prime_rooms(c, {row["conversation_id"] for _, row in sent})
+    sent = [
+        (aid, row) for aid, row in sent if readable(lambda row=row: auth.conversation(c, who, row["conversation_id"]))
+    ]
+    privacy.prime_messages(c, list(H.prime_messages(c, {row["id"] for _, row in sent}).values()))
+    for aid, row in sent:
+        if privacy.message_readable(c, privacy.actor(who), row):
             did[aid].append(
                 {
                     "kind": row["kind"],
@@ -591,35 +736,20 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
-    for row in c.execute(
-        f"SELECT created_at,actor,rule,detail FROM refusals WHERE actor IN ({who_marks}) AND created_at BETWEEN ? AND ?",
-        (*actors, lo, hi),
-    ):
+    for row in within(c, "SELECT created_at,actor,rule,detail FROM refusals WHERE", "actor", "created_at"):
         aid = owner_of(row["actor"], row["created_at"])
         if aid:
             detail = (json.loads(row["detail"] or "{}") or {}).get("detail") or ""
             did[aid].append(
                 {"kind": "refused", "rule": row["rule"], "text": clip(detail, 200), "at": row["created_at"]}
             )
-    events = {aid: [] for aid in turns}
-    step_rows = c.execute(
-        f"SELECT attempt_id,kind,payload,created_at FROM attempt_events WHERE attempt_id IN "
-        f"({','.join('?' * len(turns))}) AND {STEP_EVENTS} ORDER BY attempt_id,seq",
-        tuple(turns),
-    ).fetchall()
-    # Each step names its tool calls by id, a new string per step, and its run by id: look up the tasks they could name
-    # in one pass, not one query per step (or per run).
-    privacy.prime_references(c, [dict(row) for row in step_rows])
-    for row in step_rows:
-        if not privacy.content_readable(c, privacy.actor(who), dict(row)):
-            continue
-        events[row["attempt_id"]].append((row["kind"], json.loads(row["payload"]), row["created_at"]))
+    counts = _step_counts(c, privacy.actor(who), turns)
     for aid, t in turns.items():
-        steps = build_steps(events[aid])
+        steps, tool_calls = counts[aid]
         replies[aid].setdefault("run", {}).update(
             did=sorted(did[aid], key=lambda d: d["at"]),
-            steps=len(steps),
-            tool_calls=sum(s["kind"] == "tool" for s in steps),
+            steps=steps,
+            tool_calls=tool_calls,
             took_s=seconds(t["started_at"], t["finished_at"]),
         )
     return messages

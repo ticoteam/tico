@@ -475,17 +475,19 @@ def run(case: Scenario, seed: int = 1) -> None:
 
 # ----------------------------------------------------------------------------- a bot that stops early
 def _check_stall(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: str) -> None:
-    """Scenario 1's shape: the owner's start is its only run. The pass wakes no bot again for a run that finished:
-    whether it stalled is its Monitors' to judge (none here, with no Decide), and under them the Quiet floor asks a
-    person who reads it after three quiet days, with a comment that @mentions them (never_stuck.quiet_floor): in their
-    Inbox's Threads, in nobody's Needs you."""
-    expect([b for b, _, _ in runs] == [owner], f"who ran: {runs}")
-    expect(r.asked(task) == [(ANA, owner)], f"the Quiet floor asked {r.asked(task)}, not Ana for {owner}")
+    """Scenario 1's shape: after the owner stops, whether it stalled is its Monitors' to judge (none here, with no
+    Decide), and under them the Quiet floor wakes a usable manager bot (`MANAGER`) once after three quiet days. A stall
+    never asks a person (never_stuck.quiet_floor): left quiet again, the task stays where it is, in nobody's Needs you."""
+    expect([b for b, _, _ in runs] == [owner, MANAGER], f"who ran: {runs}")
+    expect(r.asked(task) == [], f"the Quiet floor asked {r.asked(task)} instead of waking manager bot first")
     listed = [p for p in Wd.PEOPLE if any(t == task for _, t in r.needs_tasks(p))]
     expect(listed == [], f"the task is in {listed}'s Needs you")
+    # The manager bot leaves it quiet too: nobody is asked and nobody is woken again.
     before = r.runs(task)
+    r.stall(task, hours=170)
+    expect(r.asked(task) == [], f"the Quiet floor asked {r.asked(task)}: a stall never asks a person")
     r.later(hours=5)
-    expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken after a person was asked")
+    expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken again after its one nudge")
 
 
 @scenario(1, "A bot stops early with nothing changed")
@@ -675,7 +677,7 @@ def s09(r: Rig) -> None:
         t = in_draft[n % 2]
         version = r.row(t)["version"]
         tries: list[Callable[[sqlite3.Connection], Any]] = [
-            lambda c, t=t, version=version: E.move(c, t, E.NEXT, WRITER, None, version),  # not met
+            lambda c, t=t, version=version: E.move(c, t, "Ship", WRITER, None, version),  # not met (skips Review OK)
             lambda c, t=t, version=version: E.move(c, t, E.NEXT, WRITER, "Go", version - 1),  # changed since it looked
             lambda c, t=t, version=version: E.move(
                 c, t, "Ship", WRITER, "Skip ahead", version
@@ -870,7 +872,7 @@ def s16(r: Rig) -> None:
     expect(r.stage_of(task) == "Ship", "a person could not push past")
 
 
-@scenario(17, "Anyone tries to push past a requirement nobody may push past (stand-in for PR merged)")
+@scenario(17, "A bot and a regular teammate try to push past a protected gate")
 def s17(r: Rig) -> None:
     from backend import task_engine as E
 
@@ -878,7 +880,7 @@ def s17(r: Rig) -> None:
     r.to_deck(task)
     r.check()
     r.ok(ANA, lambda c: E.move(c, task, "Ship", ANA, "Already reviewed"), "Ana drags it to Ship")
-    for who in (WRITER, ANA):
+    for who in (WRITER, BEN):
         version = r.row(task)["version"]
         out = r.refused(
             who,
@@ -1225,7 +1227,7 @@ def c_file_into(r: Rig) -> None:
 
 
 # ----------------------------------------------------------------------------- extra checks
-@extra("clock-back", "The clock goes back a little: nothing breaks and the Quiet floor still asks a person")
+@extra("clock-back", "The clock goes back a little: nothing breaks and the Quiet floor still wakes the manager bot")
 def c_clock_back(r: Rig) -> None:
     task = r.task(ANA, "Water the plants", assignee=BUILDER)
     for back in (5, 30, 90):
@@ -1234,8 +1236,10 @@ def c_clock_back(r: Rig) -> None:
         r.w.shift(-back)
         r.check()
     runs = r.stall(task)
-    expect(r.asked(task) == [(ANA, BUILDER)], f"after the clock went back nobody was asked: {runs}")
-    expect(r.runs(task) <= 7, f"{r.runs(task)} runs")
+    expect([b for b, _, _ in runs] == [MANAGER], f"after the clock went back manager bot did not run: {runs}")
+    r.stall(task, hours=170)
+    expect(r.asked(task) == [], f"after the clock went back a person was asked: {r.asked(task)}")
+    expect(r.runs(task) <= 8, f"{r.runs(task)} runs")
 
 
 @extra("held-run", "A run held for a check pauses its task, says so on Needs you, and the task carries on after")

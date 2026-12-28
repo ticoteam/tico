@@ -183,19 +183,15 @@ def test_a_bots_open_ask_counts_as_waiting_on_a_person_until_it_is_answered(c):
     assert H.status_counts(c, BUILDER) == before
 
 
-def test_a_bots_ask_to_a_person_is_plain_words(c):
+def test_a_bots_ask_allows_references_and_refuses_internal_storage_links(c):
     row = _new(c)
-    with _refused("lint"):
-        H.task_ask(
-            c,
-            BUILDER,
-            row["id"],
-            ANA,
-            "Waiting on the owner re db14c907 / reports/2026-10-14-trial.md",
-            seen_version=_version(c, row["id"]),
-        )
-    assert H.task_view(c, row["id"], ANA)["to_leave"][0]["kind"] == "owner_done"
-    assert len(H.task_view(c, row["id"], ANA)["to_leave"]) == 1
+    with _refused("lint") as refusal:
+        _ok(c, row["id"], line="Approve the draft at s3://acme-bucket/draft?")
+    assert "s3://" in str(refusal.value) and "acme-bucket" not in str(refusal.value)
+    assert [r["kind"] for r in H.task_view(c, row["id"], ANA)["to_leave"]] == ["owner_done"]
+
+    asked = _ok(c, row["id"], line="Approve reports/2026-10-14-trial.md at commit db14c907?")
+    assert H.task_view(c, row["id"], ANA)["turn"]["requirement_id"] == asked["requirement_id"]
 
 
 # ----------------------------------------------------------------------------- close and reopen
@@ -249,16 +245,21 @@ def test_a_bot_that_filed_a_sub_task_hears_once_how_it_ended(c, how, heard):
     assert bool(E.task(c, parent["id"]).get("snooze")) == (how == "person_snoozed")
 
 
-def test_a_person_reopens_with_a_reason_and_a_bot_does_not_reopen_what_a_person_closed(c):
+def test_an_explicit_reopen_still_needs_a_reason(c):
     row = _new(c)
     H.task_close(c, ANA, row["id"], "Not now.")
-    with _refused("task_needs_person"):
-        H.task_move(c, BUILDER, row["id"], H.TASK_REOPEN, "I can do it now.", _version(c, row["id"]))
     with _refused("task_why"):
         H.task_move(c, ANA, row["id"], H.TASK_REOPEN)
     back = H.task_move(c, ANA, row["id"], H.TASK_REOPEN, "The date moved up.")
     assert (back["status"], back["stage_id"], back["closed_at"]) == ("open", "general-todo", None)
     assert [w[1] for w in X.wakes(c, row["id"])][-1] == BUILDER
+
+
+def test_moving_a_closed_task_to_a_named_work_stage_reopens_it(c):
+    row = _new(c)
+    H.task_close(c, ANA, row["id"], "Not now.")
+    moved = H.task_move(c, ANA, row["id"], "general-todo")
+    assert (moved["status"], moved["stage_id"], moved["closed_at"]) == ("open", "general-todo", None)
 
 
 def test_a_bot_closes_what_a_bot_asked_for_with_a_reason(c):
@@ -394,6 +395,59 @@ def test_an_edit_changes_fields_raises_the_version_once_and_never_the_status(c):
     assert H.task_update(c, ANA, row["id"], title="Write the launch note today")["version"] == version + 1  # no change
     with pytest.raises(ValueError, match="open, done or closed"):
         H.task_update(c, ANA, row["id"], status="doing")
+
+
+def test_metadata_edits_merge_with_stale_version_and_links_normalize_bare_domains(c):
+    row = _new(c)
+    v0 = _version(c, row["id"])
+    # Bump version with one metadata edit, then apply scalar metadata + label deltas with stale seen_version.
+    H.task_update(c, BUILDER, row["id"], note="First note", seen_version=v0)
+    merged = H.task_update(c, BUILDER, row["id"], due="2026-12-15", rank=2.0, labels_add=["triage"], seen_version=v0)
+    assert (
+        merged["note"] == "First note"
+        and merged["due_at"] == "2026-12-15"
+        and merged["rank"] == 2.0
+        and "triage" in H.task_labels(merged)
+    )
+    # Concurrent label deltas merge atomically without losing either tag; full-list `labels` still enforces seen_version.
+    merged2 = H.task_update(c, BUILDER, row["id"], labels_add=["urgent"], seen_version=v0)
+    assert set(H.task_labels(merged2)) == {"triage", "urgent"}
+    trimmed = H.task_update(c, BUILDER, row["id"], labels_remove=["triage"], seen_version=v0)
+    assert H.task_labels(trimmed) == ["urgent"]
+    # S1: labels_add past the 20-label cap refuses loudly instead of silently dropping the new tag.
+    H.task_update(c, BUILDER, row["id"], labels=[f"tag-{i}" for i in range(20)])
+    with _refused("kind"):
+        H.task_update(c, BUILDER, row["id"], labels_add=["tag-21"])
+    swapped = H.task_update(c, BUILDER, row["id"], labels_remove=["tag-0"], labels_add=["tag-21"])
+    assert "tag-21" in H.task_labels(swapped) and "tag-0" not in H.task_labels(swapped)
+    with pytest.raises(ValueError, match="not both"):
+        H.task_update(c, BUILDER, row["id"], labels=["x"], labels_add=["y"])
+    # Structural, note, full-list labels, and stateful edits still enforce seen_version.
+    for stale_kwargs in (
+        {"title": "Stale title"},
+        {"note": "Stale note"},
+        {"labels": ["wipe"]},
+        {"status": "done", "note": "Done"},
+    ):
+        with _refused("task_changed"):
+            H.task_update(c, BUILDER, row["id"], seen_version=v0, **stale_kwargs)
+    # Bare domain links auto-prepend https:// and keep PR kind inference; unsafe schemes and bare filenames stay refused.
+    pr = H.task_link(c, BUILDER, row["id"], "github.com/acme/app/pull/42")
+    assert pr["url"] == "https://github.com/acme/app/pull/42" and pr["kind"] == "pr"
+    plain = H.task_link(c, BUILDER, row["id"], "app.acme.example/clients/123")
+    assert plain["url"] == "https://app.acme.example/clients/123" and plain["kind"] == "url"
+    sub = H.task_link(c, BUILDER, row["id"], "app.acme.example")
+    assert sub["url"] == "https://app.acme.example" and sub["kind"] == "url"
+    for bad in ("javascript:alert(1)", "ftp://example.com/a", "not a url", "localhost", "README.md", "app.py"):
+        with _refused("kind"):
+            H.task_link(c, BUILDER, row["id"], bad)
+    # Links and notes succeed on ended (Done) tasks.
+    done = H.task_done(c, BUILDER, row["id"], "Shipped", _version(c, row["id"]))
+    assert done["status"] == "done"
+    post_link = H.task_link(c, BUILDER, row["id"], "app.acme.example/homekeepers/99")
+    assert post_link["url"] == "https://app.acme.example/homekeepers/99"
+    noted = H.task_update(c, HELPER, row["id"], note="Post-ship verification note")
+    assert noted["note"] == "Post-ship verification note"
 
 
 def test_the_old_way_of_saying_done_closed_reopen_and_a_new_owner_goes_through_the_engine(c):
@@ -769,7 +823,7 @@ def test_an_ask_on_a_private_task_makes_nobody_a_reader_and_says_how_to_share_it
             and "Who can see" not in refused.value.detail
         )
     task = H.task(c, row["id"])
-    assert H.task_readers(task) == [] and not H.task_private_readable(c, BEN, task)
+    assert H.task_readers(task) == [BUILDER] and not H.task_private_readable(c, BEN, task)
     assert len(H.task_view(c, row["id"], BUILDER)["to_leave"]) == 1
     H.set_task_readers(c, BUILDER, row["id"], add=[ANA])
     with _refused("private") as refused:
@@ -940,7 +994,7 @@ def test_a_private_task_is_not_made_into_a_first_stage_that_asks_someone_who_can
     after = [c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("tasks", "conversations", "messages")]
     assert after == before
     made = E.task(c, _new(c, pipeline="payroll", private=True, title="Salary bands", readers=[BEN])["id"])
-    assert made["stage"]["name"] == "Approve" and H.task_readers(made) == [BEN]
+    assert made["stage"]["name"] == "Approve" and H.task_readers(made) == [BEN, BUILDER]
     assert _new(c, pipeline="payroll", title="Office hours")["status"] == "open"  # a company task: Ben reads it
 
 

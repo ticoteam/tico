@@ -93,7 +93,7 @@ describe('an agent’s page live in a chat', () => {
   it('keeps an open large view when the card falls back (a page whose own policy blocks the height reporter)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     render(page(`${VISUAL}/visuals/tok`, 'kept@1'));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    fireEvent.click(screen.getByText('Report'));
     await act(async () => {});
     const inside = screen.getByRole('dialog', { name: 'Report' }).querySelector('iframe');
     expect(inside).toBeTruthy();
@@ -121,6 +121,14 @@ describe('an agent’s page live in a chat', () => {
     const first = render(page(src, 'again@1'));
     tall(first.container.querySelector('iframe')!.contentWindow, 300);
     first.unmount();
+    const sidebar = render(
+      <QueryClientProvider client={client({ visual_origin: VISUAL })}>
+        <LivePage src={src} title="Pinned" id="again@1" fallback={null} size="small" />
+      </QueryClientProvider>,
+    );
+    tall(sidebar.container.querySelector('iframe')!.contentWindow, 160);
+    expect(height(sidebar.container)).toBe('160px');
+    sidebar.unmount();
     const second = render(page(src, 'again@1'));
     expect(height(second.container)).toBe('300px');
     act(() => {
@@ -135,7 +143,7 @@ describe('an agent’s page live in a chat', () => {
   it('a renewed address never reloads the page or its large view; a new version is a new frame', async () => {
     const view = render(page(`${VISUAL}/visuals/one`, 'doc@1'));
     const card = () => view.container.querySelector('.lpage iframe')!.getAttribute('src');
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Report' }));
     const dialog = await screen.findByRole('dialog', { name: 'Report' });
     view.rerender(page(`${VISUAL}/visuals/two`, 'doc@1'));
     expect(card()).toBe(`${VISUAL}/visuals/one#tico-view=card&tico-size=medium`);
@@ -154,7 +162,7 @@ describe('an agent’s page live in a chat', () => {
         </div>
       </QueryClientProvider>,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Report' }));
     press.mockClear();
     const dialog = await screen.findByRole('dialog', { name: 'Report' });
     const inside = dialog.querySelector('iframe')!;

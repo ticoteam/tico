@@ -2,9 +2,10 @@ import { QueryObserver, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { run } from '@/actions';
 import type { EmailSend, TaskEmailSend } from '@/api/schema';
-import { clock, dayKey, stamp } from '@/conversation';
+import { clock, dayKey } from '@/conversation';
 import { queryClient } from '@/data';
 import { closeToast, toast, updateToast } from '@/kit/Toast';
+import { fmtStamp } from '@/lib';
 import { follow } from '@/live/follow';
 import { failedToast, heldUntil } from './model';
 import { sendStateQuery } from './queries';
@@ -87,7 +88,7 @@ export function toastLine(w: SendWhere, to: string, now: number): string {
 export function markLine(w: SendWhere, now: number): string {
   if (w.kind === 'sent') {
     if (!w.at) return 'Sent';
-    return `Sent ${dayKey(w.at) === dayKey(new Date(now).toISOString()) ? clock(w.at) : stamp(w.at)}`;
+    return `Sent ${dayKey(w.at) === dayKey(new Date(now).toISOString()) ? clock(w.at) : fmtStamp(w.at)}`;
   }
   if (w.kind !== 'sending') return w.kind === 'unsure' ? 'Not confirmed' : 'Not sent';
   const left = countdown(w.until, now);

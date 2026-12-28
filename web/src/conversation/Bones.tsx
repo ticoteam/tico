@@ -25,3 +25,15 @@ export function MessageBones({ label = 'Loading messages', className = 'chat-bod
     </div>
   );
 }
+
+/** A whole chat on its way: its bones, over the room its message box will take, so nothing moves as the chat lands.
+    `page`: in a page's own chat (Conversation's `page` variant), with that chat's margins. */
+export function ChatBones({ page = false, label }: { page?: boolean; label?: string }) {
+  const chat = (
+    <>
+      <MessageBones label={label} />
+      <div className="chat-foot" data-posting aria-hidden="true" />
+    </>
+  );
+  return page ? <div className="tv-col chat-page">{chat}</div> : chat;
+}

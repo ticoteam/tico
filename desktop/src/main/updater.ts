@@ -14,6 +14,7 @@ import { log } from './log';
 import { feedMissing, stateAfterError } from './updateErrors';
 
 const EVERY = 6 * 60 * 60 * 1000;
+const INITIAL_CHECK_DELAY_MS = 15_000;
 const PROBE_TIMEOUT_MS = 8000;
 
 export const GITHUB_RELEASES_ROOT = 'https://github.com/ticoteam/tico/releases';
@@ -39,6 +40,8 @@ export type UpdaterDeps = {
   fetchGithub?: GithubFetch;
   platform?: NodeJS.Platform;
   now?: () => number;
+  /** Delay before the startup update check so cold launch avoids initializing dormant company partitions. */
+  initialDelayMs?: number;
 };
 
 /** Parses strict canonical semver (`^\d+\.\d+\.\d+$`, optional leading `v`). Rejects prereleases and non-semver text. */
@@ -201,9 +204,16 @@ export class Updater {
   state: UpdateState = { state: 'none' };
   /** A check is in flight: direct clicks return; post-sign-in rechecks coalesce via `recheckQueued`. */
   private checking = false;
+  private inFlight: Promise<void> | null = null;
   private recheckQueued = false;
   /** Upper bound enforced on `update-available`; null when 0 companies answered and `latest` is used directly. */
   private activeCap: string | null = null;
+  private errorDetail: string | null = null;
+  /** Last update fully staged and ready to install; restored if a newer download fails. */
+  private readyVersion: string | null = null;
+  /** macOS: zip downloaded by electron-updater, waiting for Squirrel.Mac's nativeUpdater to unzip & verify signature. */
+  private awaitingSquirrelVersion: string | null = null;
+  private initialTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     readonly enabled: boolean,
@@ -224,14 +234,20 @@ export class Updater {
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = null;
     autoUpdater.on('update-available', (info) => {
-      if (this.state.state === 'downloading' || this.state.state === 'ready') return;
-      const installed = this.installedVersion();
-      if (!isVersionEligible(installed, info.version, this.activeCap)) {
-        log('info', `ignoring update ${info.version} (installed ${installed}, cap ${this.activeCap ?? 'latest'})`);
-        if (this.state.state !== 'none') this.set({ state: 'none' });
+      if (this.state.state === 'downloading') return;
+      this.errorDetail = null;
+      const baseline = this.readyVersion ?? this.installedVersion();
+      if (!isVersionEligible(baseline, info.version, this.activeCap)) {
+        log('info', `ignoring update ${info.version} (baseline ${baseline}, cap ${this.activeCap ?? 'latest'})`);
+        if (this.state.state !== 'none' && this.state.state !== 'ready') {
+          this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
+        }
         return;
       }
       autoUpdater.autoInstallOnAppQuit = true;
+      // On Windows/Linux, DownloadedUpdateHelper holds a single pending-update slot: starting a new download clears
+      // or overwrites the previously cached installer, so never restore the old version if this download fails/rejects.
+      if (!this.isMac()) this.readyVersion = null;
       this.set({ state: 'downloading', version: info.version });
       void autoUpdater.downloadUpdate().catch((error: unknown) => {
         if (!feedMissing(error)) log('warn', `update download failed: ${(error as Error).message}`);
@@ -240,31 +256,75 @@ export class Updater {
     // electron-updater emits this on Electron's autoUpdater only when the install goes ahead: after the installer
     // started (Windows, Linux), or from Squirrel.Mac's own quitAndInstall, before any window closes.
     nativeUpdater.on('before-quit-for-update', () => this.quitting());
+    if (this.isMac()) {
+      // On macOS, electron-updater emits 'update-downloaded' before Squirrel.Mac unzips and verifies the signature.
+      // Wait for Electron's nativeUpdater to finish verifying so unsigned/corrupt builds report 'error' instead of
+      // sticking in 'ready', and so restart() never races Squirrel's handoff.
+      nativeUpdater.on('update-downloaded', () => {
+        const version = this.awaitingSquirrelVersion;
+        if (!version) return;
+        this.awaitingSquirrelVersion = null;
+        this.readyVersion = version;
+        this.set({ state: 'ready', version });
+        this.drainQueuedRecheck();
+      });
+    }
     autoUpdater.on('update-downloaded', (info) => {
       if (!this.recheckQueued) {
-        this.set({ state: 'ready', version: info.version });
+        if (this.isMac()) {
+          this.awaitingSquirrelVersion = info.version;
+        } else {
+          this.readyVersion = info.version;
+          this.set({ state: 'ready', version: info.version });
+        }
         return;
       }
+      // On macOS, MacUpdater hands off to Squirrel synchronously after emitting update-downloaded; disable
+      // autoInstallOnAppQuit synchronously until verifyDownloadedAfterSignIn confirms the version is within the
+      // signed-in cap. On Windows/Linux, keep autoInstallOnAppQuit true here so BaseUpdater.addQuitHandler()
+      // registers its quit listener (it checks autoInstallOnAppQuit again at quit time if we later reject).
+      if (this.isMac()) autoUpdater.autoInstallOnAppQuit = false;
       this.recheckQueued = false;
       void this.verifyDownloadedAfterSignIn(info.version);
     });
     // No newer release: an earlier error is over. A download under way or a ready update is kept.
     autoUpdater.on('update-not-available', () => {
-      if (this.state.state === 'error') this.set({ state: 'none' });
+      this.errorDetail = null;
+      if (this.state.state === 'error') this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
     });
     autoUpdater.on('error', (error) => {
-      if (feedMissing(error)) log('info', 'no update feed on the target release yet');
-      else log('warn', `update failed: ${error.message}`);
+      this.awaitingSquirrelVersion = null;
+      if (feedMissing(error)) {
+        log('info', 'no update feed on the target release yet');
+      } else {
+        this.errorDetail = error.message;
+        log('warn', `update failed: ${error.message}`);
+      }
+      if (this.readyVersion && this.state.state === 'downloading') {
+        this.set({ state: 'ready', version: this.readyVersion });
+        this.drainQueuedRecheck();
+        return;
+      }
       const next = stateAfterError(this.state, error);
       if (next !== this.state) this.set(next);
+      this.drainQueuedRecheck();
     });
-    void this.check();
+    const delay = this.deps.initialDelayMs ?? INITIAL_CHECK_DELAY_MS;
+    if (delay <= 0) {
+      void this.check();
+    } else {
+      this.initialTimer = setTimeout(() => {
+        this.initialTimer = null;
+        void this.check();
+      }, delay);
+      this.initialTimer.unref?.();
+    }
     setInterval(() => void this.check(), EVERY).unref();
   }
 
   /** Coalesces post-sign-in rechecks while a check or download is in flight into one follow-up probe. */
   recheckAfterSignIn(): void {
-    if (!this.enabled || this.state.state === 'ready') return;
+    if (!this.enabled) return;
     if (this.checking || this.state.state === 'downloading') {
       this.recheckQueued = true;
       return;
@@ -285,28 +345,116 @@ export class Updater {
   }
 
   private async verifyDownloadedAfterSignIn(version: string): Promise<void> {
-    try {
-      const target = await this.resolveTarget();
-      this.activeCap = target.cap;
-      if (!isVersionEligible(this.installedVersion(), version, target.cap)) {
-        log('info', `holding downloaded update ${version} above signed-in cap ${target.cap ?? 'latest'}`);
-        autoUpdater.autoInstallOnAppQuit = false;
-        this.set({ state: 'none' });
-        void this.check();
-        return;
+    // Re-probe if another company signed in while resolveTarget() was in flight.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      this.recheckQueued = false;
+      try {
+        const target = await this.resolveTarget();
+        this.activeCap = target.cap;
+        const baseline = this.readyVersion ?? this.installedVersion();
+        if (!isVersionEligible(baseline, version, target.cap)) {
+          log('info', `holding downloaded update ${version} above signed-in cap ${target.cap ?? 'latest'}`);
+          autoUpdater.autoInstallOnAppQuit = false;
+          this.awaitingSquirrelVersion = null;
+          this.set(this.readyVersion ? { state: 'ready', version: this.readyVersion } : { state: 'none' });
+          void this.check();
+          return;
+        }
+      } catch {
+        // Fail open to the already-verified download on transient probe error.
       }
-    } catch {
-      // Fail open to the already-verified download on transient probe error.
+      if (!this.recheckQueued) break;
     }
+    autoUpdater.autoInstallOnAppQuit = true;
+    if (this.isMac()) {
+      // Trigger Squirrel.Mac handoff explicitly because MacUpdater skipped nativeUpdater.checkForUpdates() while
+      // autoInstallOnAppQuit was false; nativeUpdater's 'update-downloaded' will move state to 'ready'.
+      this.awaitingSquirrelVersion = version;
+      try {
+        nativeUpdater.checkForUpdates();
+      } catch (error) {
+        this.awaitingSquirrelVersion = null;
+        this.errorDetail = (error as Error).message;
+        log('warn', `native updater handoff failed: ${(error as Error).message}`);
+        if (this.readyVersion) {
+          this.set({ state: 'ready', version: this.readyVersion });
+        } else {
+          const next = stateAfterError(this.state, error);
+          if (next !== this.state) this.set(next);
+        }
+        this.drainQueuedRecheck();
+      }
+      return;
+    }
+    this.readyVersion = version;
     this.set({ state: 'ready', version });
+    this.drainQueuedRecheck();
+  }
+
+  private drainQueuedRecheck(): void {
+    if (this.recheckQueued && !this.checking && !this.isBusyState()) {
+      this.recheckQueued = false;
+      void this.check();
+    }
   }
 
   async check(): Promise<void> {
-    if (!this.enabled || this.checking || this.state.state === 'downloading' || this.state.state === 'ready') return;
+    if (this.initialTimer) {
+      clearTimeout(this.initialTimer);
+      this.initialTimer = null;
+    }
+    if (!this.enabled || this.checking || this.state.state === 'downloading') return;
     this.checking = true;
+    this.errorDetail = null;
+    const run = this.runCheck();
+    this.inFlight = run;
+    try {
+      await run;
+    } finally {
+      this.inFlight = null;
+      this.checking = false;
+      if (this.recheckQueued && !this.isBusyState()) {
+        this.recheckQueued = false;
+        void this.check();
+      }
+    }
+  }
+
+  /** Like `check()`, but waits for an already in-flight check to settle so manual menu clicks report its outcome. */
+  async waitForCheck(): Promise<void> {
+    if (!this.enabled || this.state.state === 'downloading') return;
+    if (this.inFlight) {
+      await this.inFlight;
+      return;
+    }
+    await this.check();
+  }
+
+  get currentVersion(): string {
+    return this.installedVersion();
+  }
+
+  get lastError(): string | null {
+    return this.errorDetail;
+  }
+
+  get cap(): string | null {
+    return this.activeCap;
+  }
+
+  get isCallLive(): boolean {
+    return this.callLive();
+  }
+
+  private async runCheck(): Promise<void> {
     try {
       const target = await this.resolveTarget();
       this.activeCap = target.cap;
+      // Already staged: skip querying GitHub if the probed server target is not newer than the staged version.
+      if (this.state.state === 'ready') {
+        const staged = parseSemver(this.state.version);
+        if (target.kind === 'tag' && staged && compareSemver(target.cap, staged) <= 0) return;
+      }
       autoUpdater.setFeedURL({ provider: 'generic', url: target.feedUrl });
       try {
         await autoUpdater.checkForUpdates();
@@ -321,24 +469,25 @@ export class Updater {
       }
     } catch (error) {
       // The 'error' event has already logged it and set the state.
-      if (!feedMissing(error)) log('warn', `update check failed: ${(error as Error).message}`);
-    } finally {
-      this.checking = false;
-      if (this.recheckQueued && !this.isBusyState()) {
-        this.recheckQueued = false;
-        void this.check();
+      if (!feedMissing(error)) {
+        this.errorDetail = (error as Error).message;
+        log('warn', `update check failed: ${(error as Error).message}`);
       }
     }
   }
 
   private isBusyState(): boolean {
-    return this.state.state === 'downloading' || this.state.state === 'ready';
+    return this.state.state === 'downloading';
   }
 
   restart(): void {
     if (this.state.state !== 'ready') throw new Error('No update is ready.');
     if (this.callLive()) throw new Error('A call is live. Restart after it ends.');
     autoUpdater.quitAndInstall();
+  }
+
+  private isMac(): boolean {
+    return (this.deps.platform ?? process.platform) === 'darwin';
   }
 
   private installedVersion(): string {

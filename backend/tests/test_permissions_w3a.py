@@ -23,7 +23,7 @@ from backend import repositories as R
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.bot_access import EVERYONE
-from backend.tests.helpers.cards import task as make_task
+from backend.tests.helpers.pins import task as make_task
 from backend.tests.helpers.credentials import create as create_cred, setup as setup_vault
 
 MIGRATION = importlib.import_module("backend.migrations.20261204233500_permissions_w3a_vault_reach_requests")
@@ -836,9 +836,28 @@ def test_sol_r1_private_bot_lifecycle_closed_seats_ordering_and_cycles(api):
     assert dict(c.execute("SELECT bot, revision FROM bot_config").fetchall()) == revs_before
 
 
+def test_replies_only_refuses_unsolicited_contact_after_a_bot_shares_its_task(api):
+    from backend.tests.helpers.bot_contact import bot as make_bot, token as bot_token
+
+    make_bot(api, "quiet2", "Quiet2")
+    make_bot(api, "peer2", "Peer2")
+    peer = bot_token(api, "peer2")
+    put(api, "reach/settings/bot:quiet2", {"replies_only": True})
+    task = post(
+        api,
+        "tasks",
+        {"owner": "peer2", "title": "Review the build", "private": True, "readers": ["bot:quiet2"]},
+        token=peer,
+    )
+    refused = post(
+        api, f"tasks/{task['id']}/comments", {"text": "@quiet2 review this please"}, token=peer, expected=409
+    )
+    assert refused["error"]["code"] == "reach_replies_only"
+
+
 def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(api):
     """Blockers 9, 10 & Should-fix 1:
-    - replies_only refuses peer bot on a third-party shared task (on_task=True, solicited=False).
+    - replies_only allows solicited peer chat about shared work and refuses unsolicited contact.
     - task_caps per_day=0 preserves existing positive reach_lines.per_day, synchronously blocks human senders,
       helper bots, and may_book (including helpers), and is fully manageable via GET/PUT/DELETE /api/v2/task-caps.
     """
@@ -856,9 +875,13 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
         peer_id = H.resolve_bot(c, "peer2")["id"]
         c.execute("UPDATE tasks SET readers=? WHERE id=?", (encode(["bot:" + peer_id]), shared["id"]))
         assert reach.on_task(c, shared["id"], "bot:" + peer_id, "bot:" + H.resolve_bot(c, "quiet2")["id"]) is True
-    # Peer2 commenting on third-party shared task MUST be refused by replies_only!
-    refused = post(api, f"tasks/{shared['id']}/comments", {"text": "Hey quiet2"}, token=peer_tok, expected=409)
+    post(api, f"tasks/{shared['id']}/comments", {"text": "@peer2 can you check this?"}, token=bot_token(api, "quiet2"))
+    post(api, f"tasks/{shared['id']}/comments", {"text": "I checked it."}, token=peer_tok)
+    refused = post(api, "chat/quiet2", {"text": "Unrelated note"}, token=peer_tok, expected=409)
     assert refused["error"]["code"] == "reach_replies_only"
+    post(api, "reach/lines", {"sender": "bot:peer2", "receiver": "bot:quiet2", "blocked": True})
+    refused = post(api, f"tasks/{shared['id']}/comments", {"text": "Blocked note"}, token=peer_tok, expected=409)
+    assert refused["error"]["code"] == "reach_line"
 
     # Blocker 10 + Should-fix 1: Existing positive reach line per_day=5 preserved across task_caps 0 -> positive -> delete!
     with api.app.state.store.transaction() as c:
@@ -902,6 +925,8 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
     with api.app.state.store.read() as c:
         rl3 = c.execute("SELECT blocked, task_blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
         assert (rl3["blocked"], rl3["task_blocked"], rl3["per_day"]) == (0, 0, 5)
+    unnamed = api.delete("/api/v2/task-caps?sender=&receiver=human:ana", headers=headers())
+    assert unnamed.status_code == 422
 
 
 def test_sol_r1_website_login_delete_and_tool_key_capability_approvers(api):

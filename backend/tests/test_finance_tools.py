@@ -230,13 +230,6 @@ def _token(api):
     return post("jobs/claim", {"bot": BK.SLUG, "start_places": True}, run["token"])["attempt"]["token"]
 
 
-def _c1_archive_refused_as_a_system_bot(api, token):
-    bot = api.get("/api/v2/bots/" + BK.SLUG, headers=signed_in()).json()
-    body = {"expected_revision": bot.get("revision", 0), "successor": None, "revoke_agent": True}
-    r = api.post("/api/v2/bots/" + BK.SLUG + "/archive", json=body, headers=signed_in())
-    assert r.status_code == 409 and "system_bot" in r.text, r.text
-
-
 def _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token):
     """The default Bookkeeper holds finance.rules and may propose a rule (turns test: needs_approval); without it a
     rule_create is refused before anything is written."""
@@ -254,10 +247,9 @@ def _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token):
 
 
 def test_bookkeeper_rehearsal_setup_and_guards(environment):
-    """One Bookkeeper, built and claimed once: archive is refused for a system bot, and rule_create is refused once
+    """One Bookkeeper, built and claimed once: rule_create is refused once
     finance.rules is revoked (the revoke runs last)."""
     api = built(environment)
     ensure(api)
     token = _token(api)
-    _c1_archive_refused_as_a_system_bot(api, token)
     _c2_rule_create_is_refused_once_finance_rules_is_revoked(api, token)

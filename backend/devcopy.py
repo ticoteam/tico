@@ -32,16 +32,17 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import backup, custody_hooks
+from . import backup, custody_hooks, read_deps
 from .hubdb import now, shift
 
 # Emptied, never pruned: one surviving row is one thing the copy could do.
 EMPTY = (
-    # Customer facts a team loaded into Growth (backend/modules/growth/growth_customers.py): its customers' keys never leave the install.
-    "growth_customers",
-    "growth_customer_loads",
     # A file from before the Pipelines v3 cut-over still has the old OKs; the copy's first start drops the table.
     "approvals",
+    # Decide's kept answers about Inbox items (backend/inbox_cache.py): a copy asks again, under its own rules.
+    "inbox_answers",
+    # Persisted grounded Inbox ask rewrites (backend/inbox_rewrite.py): strip generated text from dev copies.
+    "inbox_rewrites",
     # Provider jobs and send grants never become actionable in a rehearsal copy.
     "letter_sources",
     "letter_proofs",
@@ -101,7 +102,6 @@ EMPTY = (
     "trigger_deliveries",
     "trigger_bodies",
     "trigger_seen",
-    "growth_source_secrets",  # a file source's signing key: the live install's would let a copy post as it
     "rule_events_seen",
     "rule_task_runs",
     "rule_task_state",
@@ -132,11 +132,18 @@ EMPTY = (
     "assignments",
     "assignment_pins",
     "burst_guests",  # an agent borrowed by a Burst worker: placement, like assignments
+    "bot_pools",
+    "compute_pool_members",
+    "compute_jobs",
+    "cloud_machine_pools",
+    "compute_pools",
     "cloud_machines",
     "burst_launches",
+    "cloud_machine_providers",
     "cloud_machine_codes",
     "agent_pairings",
     "bot_sessions",
+    "kept_sessions",
     "session_epochs",
     "bot_session_epochs",
     "session_computers",
@@ -179,6 +186,11 @@ EMPTY = (
     "oauth_clients",
     "service_keys",
     "service_key_tasks",
+    # Booking pages call these with a service key and reach a host's real calendar, and a booking holds an outside
+    # person's address and the means to move it (availability.py): a copy starts with neither.
+    "availability_reminders",
+    "availability_bookings",
+    "availability_endpoints",
     "owner_links",
     "setup_handoffs",
     # credentials
@@ -218,13 +230,16 @@ EMPTY = (
     # mail, Slack, GitHub, Granola, meeting bots, support
     "mailboxes",
     "mailbox_accesses",
+    "mail_setups",  # owner-confirmed setups of a bot on a mailbox: they name the mailboxes dropped above
+    "mail_value_writes",  # who wrote each value of the accesses and setups dropped above
+    "mail_setup_kept_sends",  # the source's sends a setup kept waiting
     "google_connects",
     "slack_credentials",
     "slack_posts",
     "slack_requests",  # bots' Slack reads waiting on the gateway (backend/modules/channels/slack/slack_requests.py): a copy answers none
     "slack_events",
     "slack_threads",
-    # Tools > Settings > Email: the Workspace key (sealed), setup codes and the OAuth client secret (sealed). A copy holds
+    # Library > Apps > More > Email settings: the Workspace key (sealed), setup codes and the OAuth client secret (sealed). A copy holds
     # none of them (google_connects.client_id goes with its table).
     "google_workspaces",
     "google_setup_codes",
@@ -407,14 +422,13 @@ KEEP = frozenset(
         "bot_status",
         "bot_task_tabs",
         "bot_tool_requests",
-        "cards",
+        "cards",  # kept empty so the pending Growth and KPIs migration commutes; dropped in a follow-up migration
         "deferrals",
         "pin_places",
         "pins",
         "bot_transition_checkpoints",
         "bot_transitions",
         "bots",
-        "strategy_actions",
         "changes",
         "chat_goals",
         "schema_migrations",
@@ -441,9 +455,7 @@ KEEP = frozenset(
         "provenance_clock",
         "roster_clock",
         "row_clock",
-        "goal_asks",
         "goal_checkins",
-        "goal_kpis",
         "goal_proposals",
         "goals",
         "health_findings",
@@ -453,18 +465,15 @@ KEEP = frozenset(
         "principals",
         "import_refs",
         "invariant_state",
-        "kpi_definitions",
-        "kpi_readings",
-        "kpis",
         # Threads: the search index (its triggers follow the messages kept), and the digest ledger, which stops the copy
         # emailing again what the source already did.
         "thread_digests",
         # The Tools registry's guides and each agent's list (backend/tool_guides.py): words and names, no key.
         "tool_guides",
         "bot_tool_guides",
-        "lens_runs",
         "learned_entries",
         "improve_items",  # Improve's proposals and what a person decided: words and ids, they reach nothing
+        "improve_briefs",  # the weekly briefs the Loop Agent asked and how they ended: words and ids
         "assistant_shares",  # who a person lets view their Assistant chat: a choice, it sends nothing
         "assistant_share_settings",
         "assistant_ok_settings",  # whether a person lets their Assistant give OKs for them: a choice
@@ -482,7 +491,6 @@ KEEP = frozenset(
         "live_meetings",
         "mail_agent_instructions",
         "main_pushes",
-        "market_citations",
         "entity_links",
         "entities",
         "entity_identifiers",
@@ -500,16 +508,6 @@ KEEP = frozenset(
         "entity_suppressions",
         "entity_sources",
         "entity_merges",
-        "market_evidence",
-        "market_figures",
-        "market_insights",
-        "market_sizes",
-        "market_sources",
-        "entity_watches",
-        "market_briefings",
-        "market_pages",
-        "market_docs",
-        "market_turn_sources",
         "media_assets",
         "media_control",
         "meeting_brain",
@@ -561,8 +559,7 @@ KEEP = frozenset(
         "memory_tidy_cards",
         "memory_tidy_keeps",
         "storage_moves",
-        "strategy_bets",
-        "strategy_versions",
+        "strategy_bets",  # kept empty so pending Market migration commutes; dropped in a follow-up migration
         "system_runs",
         "tags",
         "task_assets",
@@ -573,6 +570,7 @@ KEEP = frozenset(
         "task_documents",
         "task_file_reviews",
         "task_links",
+        "task_notify_done",  # who opted in to a task's Done notification (backend/task_followers.py): kept with its task
         "task_relations",
         "task_roles",
         "task_run_models",
@@ -622,6 +620,8 @@ KEEP = frozenset(
         "monitor_pending",
         # A person's marks on their own Inbox items (backend/inbox_marks.py; a Needs-you snooze is one): kept with them.
         "inbox_marks",
+        # Links between an owner's Inbox item and its delegated Team side chat (backend/inbox_pass.py): kept with them.
+        "inbox_item_threads",
         # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
         "stage_orders",
         # Flow's suggested rules (removed): the old rows, read by nothing, kept with their pipelines.
@@ -647,24 +647,6 @@ KEEP = frozenset(
         "locations",
         "projects",
         "record_aliases",
-        # Growth and brand (backend/modules/growth/growth.py, backend/brand.py)
-        "brand_drafts",
-        "brand_versions",
-        "gtm_sources",
-        "growth_channels",
-        "growth_cohort_rows",  # counts per cohort cell (backend/modules/growth/growth_core.py): no customer keys
-        "growth_cohorts",
-        "growth_costs",  # costs by month, channel, kind and purpose: no customer keys
-        "growth_computed_choices",  # which of a typed and a computed number a channel's owner kept: no customer keys
-        "growth_line_uses",  # who used the Growth line on which day: the measure's counts, no content
-        "growth_origins",
-        "growth_segments",  # who the team sells to and each one's rules: no customer keys
-        "growth_settings",
-        "growth_sync_runs",
-        "growth_setup",  # the first-run dates the activation rate is read from: the team's history, not work
-        "growth_alert_state",  # which line each channel was last on (backend/modules/growth/growth_brief.py): history, no customer keys
-        "growth_crossings",  # each crossing and how its owner was told: history, no customer keys
-        "growth_view_reads",  # how many times agents read a scoped view each day: counts only
         # Native threads (backend/threads.py) and teammate permissions (backend/teammate_access.py). A delivery to an
         # outside destination that has not gone is made moot below, so the copy never sends it.
         "message_deliveries",
@@ -879,7 +861,8 @@ def prune(c, days, keep_automations=False):
                 c.execute("UPDATE task_trash SET rows=? WHERE task_id=?", (json.dumps(snapshot), task_id))
     if "registry_metadata" in present:
         # The Web Push key pair is the live install's; the copy makes its own on first need.
-        c.execute("DELETE FROM registry_metadata WHERE key='web_push_vapid'")
+        # How far history was searched for read dependencies goes with the rows it stands for (read_deps, emptied above).
+        c.execute("DELETE FROM registry_metadata WHERE key IN ('web_push_vapid', ?)", (read_deps.SEARCHED_KEY,))
     # Each module makes its tables inert itself (its custody, backend/custody_hooks.py), whether or not it runs: Finance's
     # pending actions, undrained events, links to emptied holds, and the rows that move money or call a provider (its
     # dev_copy_emptied). Any of a module's tables present means its scrub runs: a copy missing one table still has the

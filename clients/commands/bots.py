@@ -202,6 +202,18 @@ def bot_mail(api, args):
 
 
 @tool(
+    "tico_bot_mail_setup",
+    "Read a bot's active owner-confirmed mail setup: the mailbox, its access and the sending policy values the setup "
+    "set, with its end date. Read only: a setup is prepared by Agent Ops and confirmed by its person, never "
+    "changed here. The bot itself reads its own resulting settings.",
+    {"slug": _s("The bot"), "setup": {"type": "boolean", "description": "Read the active setup"}},
+    required=("slug",),
+)
+def bot_mail_setup(api, args):
+    return api.get(f"bots/{args['slug']}/mail-setups?state=active")
+
+
+@tool(
     "tico_bot_owners",
     "Add or remove people who own a bot, as the person who asked you (any owner may). The creator "
     "is the first; whoever it reports up to and the admins are owners without being listed.",
@@ -255,12 +267,19 @@ def bot_ready(api, args):
     "Put a bot on a computer, as the person who asked you: the one named (label or id), or the best one that "
     "takes it (the only computer, else the least busy that accepts it). Safe to repeat. A computer that does not take "
     "members' bots is a Confirm card for an admin.",
-    {"bot": _s("The bot's slug"), "computer": _s("A computer's label or id; leave out to pick one")},
+    {
+        "bot": _s("The bot's slug"),
+        "computer": _s("Computer label or id. An explicit choice leaves the Pool."),
+        "pool": _s("Pool id or slug instead of a computer"),
+    },
     required=("bot",),
     writes=True,
 )
 def bot_place(api, args):
-    return _as_person(api).post(f"bots/{args['bot']}/place", {"computer": args.get("computer") or ""}, key=_key(args))
+    if args.get("pool") and args.get("computer"):
+        raise ValueError("Choose either a Pool or a computer")
+    body = {"pool": args["pool"]} if args.get("pool") else {"computer": args.get("computer") or ""}
+    return _as_person(api).post(f"bots/{args['bot']}/place", body, key=_key(args))
 
 
 @tool(
@@ -619,7 +638,7 @@ _PROFILES = ["doer", "reviewer", "lead", "manager", "responder", "monitor", "cus
     "tico_bot_profile",
     "Read or set a bot's profile, as the person who asked you: what wakes the bot and which tasks it takes. "
     "doer works its tasks (news batched); reviewer takes review and QA requests only; lead hears the rest once a day; "
-    "manager runs on its schedule over its exceptions list and hears ticket news only then; responder answers people in chat and takes no tasks; monitor takes its watcher's tasks; custom keeps its own wake "
+    "manager runs on its schedule over its exceptions list and hears ticket news only then; responder answers people in chat and takes no tasks; monitor wakes for its watcher and tasks given to it; custom keeps its own wake "
     "rules on the Rules page. With no profile it reads the bot's and the choices. Leaving custom deletes the wake rules "
     "it copied into the rules table, so say confirm_drop_rules.",
     {
@@ -740,7 +759,7 @@ def bot_model(api, args):
             "models": [
                 {k: m.get(k) for k in ("id", "label", "provider", "efforts", "default_effort", "harnesses")}
                 for m in catalog.get("models", [])
-                if not m.get("deprecated") and (not enabled or m.get("provider") in enabled)
+                if not m.get("deprecated") and (not enabled or m.get("served", m.get("provider") in enabled))
             ],
             **{
                 k: v
@@ -907,6 +926,7 @@ def status_set(api, args):
         "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "How far back (default 7)"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "At most this many bots (default 10)"},
     },
+    pack="people",
 )
 def recent(api, args):
     return api.get("me/recent", days=args.get("days") or 7, limit=args.get("limit") or 10)
@@ -1047,7 +1067,8 @@ def bot_show(api, args):
 
 @tool("tico_bot_status_list", "Every bot you may see with its live status.", {"team": _s("Only this team")})
 def status_list(api, args):
-    return [b for b in api.get("bots") if not args.get("team") or b.get("team") == args["team"]]
+    fields = "id,slug,display_name,state,team,status,online,queued,notes,draining,access"
+    return [b for b in api.get("bots", fields=fields) if not args.get("team") or b.get("team") == args["team"]]
 
 
 @tool(
@@ -1244,8 +1265,14 @@ BOT = (
     ),
     Command(
         "bot mail",
-        "show or set whether a bot sends mail on its own (a person only)",
-        args=(Arg("outbound_send", "--send", action=argparse.BooleanOptionalAction),),
+        "show or set whether a bot sends mail on its own (a person only), or read its active mail setup",
+        tools=("tico_bot_mail_setup",),
+        args=(
+            Arg("outbound_send", "--send", action=argparse.BooleanOptionalAction),
+            Arg("setup", "--setup", action="store_true"),
+        ),
+        exclusive=(("setup", "outbound_send"),),
+        tool_for=lambda f: "tico_bot_mail_setup" if f.get("setup") else "tico_bot_mail",
         example="tico bot mail builder --no-send",
     ),
     Command(
@@ -1263,7 +1290,8 @@ BOT = (
     Command(
         "bot place",
         "put a bot on a computer, as the person who asked (Agent Ops)",
-        example="tico bot place builder --computer studio",
+        exclusive=(("pool", "computer"),),
+        example="tico bot place builder --pool dev",
     ),
     Command(
         "bot go-live",

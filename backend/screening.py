@@ -46,7 +46,7 @@ from . import api_routing
 from . import limits
 from .judge import DECIDE_SCREEN, audit_detail, over_spend_cap, release_call, reserve_call, server_engine
 from .models import Contract
-from .store import H, Problem
+from .store import H, Problem, delete_where
 from .api_contract import api_v2, error
 from .deps import Injected
 
@@ -103,7 +103,7 @@ PATTERNS = (
         "instruction_hijack",
         re.compile(
             r"(\byou are now\b|\bfrom now on,? you\b|\bnew (system )?instructions?\s*:|\bact as an? (unrestricted|"
-            r"jailbroken|unfiltered)\b|^\s*(system|developer)\s*(message|prompt)?\s*:|<\s*/?\s*system\s*>|\[\s*system\s*\]|"
+            r"jailbroken|unfiltered)\b|^[^\S\n]*(system|developer)\s*(message|prompt)?\s*:|<\s*/?\s*system\s*>|\[\s*system\s*\]|"
             r"\bdeveloper mode\b|\bjailbreak)",
             re.I | re.M,
         ),
@@ -118,7 +118,7 @@ PATTERNS = (
         ),
     ),
 )
-_PROSE = re.compile(r"\S+\s+\S+\s+\S+")  # three words: a field a person (or an attacker) wrote
+_PROSE = re.compile(r"\S\s+\S+\s+\S")  # three words: a field a person (or an attacker) wrote
 
 
 # ----------------------------------------------------------------------------------------------- modes
@@ -483,7 +483,7 @@ def operator_or_default(c, bot):
     held tickets go to the same person (backend/modules/support/support_triage.py person_for)."""
     row = (
         c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_config'").fetchone()
+        if H._has_table(c, "bot_config")
         else None
     )
     for pid in ((row["owner_id"] if row else "") or "", H.default_human(c)):
@@ -828,8 +828,7 @@ def sweep(store, at=None):
             log.error(
                 "A waiting %s item for %s could not be handed over: %s", row["source"], row["bot"], type(exc).__name__
             )
-    with store.transaction() as c:
-        c.execute("DELETE FROM screening_verdicts WHERE created_at<?", (H.shift(at, days=-KEEP_DAYS),))
+    delete_where(store, "screening_verdicts", "created_at<?", (H.shift(at, days=-KEEP_DAYS),))
 
 
 # ----------------------------------------------------------------------------------------------- Settings
@@ -901,6 +900,7 @@ class ScreeningModes(Contract):
     mail: Optional[Literal["off", "warn", "hold"]] = None
     watcher: Optional[Literal["off", "warn", "hold"]] = None
     document: Optional[Literal["off", "warn", "hold"]] = None
+    slack: Optional[Literal["off", "warn", "hold"]] = None
     patterns: Optional[bool] = None
     model: Optional[bool] = None
 

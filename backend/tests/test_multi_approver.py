@@ -6,7 +6,6 @@ Synthetic rows only (backend/tests/helpers/engine.py). Jev is a recorded verdict
 """
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -15,13 +14,15 @@ from backend import health
 from backend import pipeline_settings as S
 from backend import task_asks as T
 from backend import task_engine as E
+from backend import team_rules
 from backend import task_pages as P
 from backend import task_requirements as R
 from backend import waiting_on as W
+from backend.auth import Identity
 from backend.blobs import Blobs
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import headers
+from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _task
 
 ANA, BEN, CARA = X.ANA, "human:ben", "human:cara"
@@ -75,10 +76,8 @@ def test_either_approver_approves_and_the_first_answer_clears_it_for_both(c, com
     row = _task(c)
     _, version = _submitted(c, company, row)
     assert _asks(c, CARA) == _asks(c, BEN) == [(row["id"], rid)]
-    with pytest.raises(H.Refused, match="page_version"):
-        _answer(c, row, rid, BEN, "ok", None)  # an answer names the version it was given on
     mark = c.execute("SELECT COALESCE(MAX(seq), 0) FROM changes").fetchone()[0]
-    assert _answer(c, row, rid, BEN, "ok", version)["stage"]["name"] == "Done"
+    assert _answer(c, row, rid, BEN, "ok", None)["stage"]["name"] == "Done"
     assert _asks(c, CARA) == _asks(c, BEN) == []
     pushed = {r[0] for r in c.execute("SELECT subject_id FROM changes WHERE seq>? AND topic='needs'", (mark,))}
     assert CARA in pushed, "the other approver's Needs you is told at once"
@@ -172,22 +171,28 @@ def test_a_second_approver_answers_through_the_task_api(api):
         needs = api.get("/api/v2/needs-you", headers=headers(token)).json()
         (item,) = [i for i in needs["items"] if any(w.get("requirement_id") == rid for w in (i.get("children") or [i]))]
         assert item["task"]["turn"]["who"] == me, f"{token}: the ask's card in Needs you is theirs"
-    ok = api.post(
-        f"/api/v2/tasks/{row['id']}/asks/{rid}/answer",
-        json={"value": "ok", "page_version": version, "visit_id": row["visit"]["id"]},
-        headers=headers("ben-test"),
-    )
+    token = post(api, "me/tokens", {"label": "CLI"}, token="ben-test")["token"]
+    path = f"/api/v2/tasks/{row['id']}/asks/{rid}/answer"
+    body = {"value": "ok", "page_version": version, "visit_id": row["visit"]["id"]}
+    with store.transaction() as conn:
+        team_rules.save(conn, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+    refused = api.post(path, json=body, headers=headers(token))
+    assert refused.status_code == 403, refused.text
+    with store.transaction() as conn:
+        team_rules.save(conn, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: True})
+    ok = api.post(path, json=body, headers=headers(token))
     assert ok.status_code == 200, ok.text
     assert ok.json()["task"]["stage"]["name"] == "Spec", "Ben's ordinary OK still waits"
 
 
-def test_a_stage_takes_a_list_of_approvers_for_a_document_approval_only(c, company):
+def test_a_stage_takes_a_list_of_approvers_for_any_page_approval_only(c, company):
     _pipeline(c, person=ANA)
     record = S.read(c, "product")
     record["stages"][0]["requirements"][0]["person_ids"] = [BEN, ANA]
-    with pytest.raises(Problem, match="Only a document approval names a list") as refused:
-        S.save(c, ANA, record)  # a plain page
-    assert refused.value.status == 422
+    saved = S.save(c, ANA, record)  # an unnamed page approval accepts multiple approvers too
+    req = saved["stages"][0]["requirements"][0]
+    assert (req["person_id"], req["person_ids"]) == (BEN, [BEN, ANA])
+    record = S.read(c, "product")
     record["stages"][0]["requirements"][0]["settings"] = {"document": "Spec", "rubric": "States the goal."}
     S.save(c, ANA, record)
     record = S.read(c, "product")
@@ -208,8 +213,9 @@ def test_a_stage_takes_a_list_of_approvers_for_a_document_approval_only(c, compa
     assert {ANA, CARA} <= told, "a stage's approvers edited move their Needs you"
     record = S.read(c, "product")
     record["stages"][0]["requirements"].append({"kind": "ok", "person_ids": [ANA, BEN]})
-    with pytest.raises(Problem, match="Only a document approval names a list"):
+    with pytest.raises(Problem, match="Only a page approval names a list") as refused:
         S.save(c, ANA, record)
+    assert refused.value.status == 422
     record = S.read(c, "product")
     record["stages"][0]["requirements"][0]["person_ids"] = ["bot:writer"]
     with pytest.raises(Problem, match="bot:writer is not"):
@@ -219,15 +225,23 @@ def test_a_stage_takes_a_list_of_approvers_for_a_document_approval_only(c, compa
     assert (req["person_id"], req["person_ids"]) == (None, [])
 
 
-def test_only_an_approvers_own_click_answers_a_shared_page_ok_or_send_back(c, company):
+def test_only_an_approvers_own_credential_answers_a_shared_page_ok_or_send_back(c):
     rid = _shared(c, ANA, BEN)
-    token = SimpleNamespace(actor=BEN, task_actor="", via="", via_token=True)
-    assistant = SimpleNamespace(actor="bot:assistant", task_actor=BEN, via="assistant")
+    token = Identity(BEN, "human", via_token=True)
+    assistant = Identity(BEN, "human", task_actor="bot:assistant", via="assistant")
+    assert T.refuses_ok_by(c, token, rid, "no") is None
+    assert T.refuses_ok_by(c, assistant, rid, "ok") == T.SHARED_OWN
+    team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
     assert T.refuses_ok_by(c, token, rid, "no") == T.SHARED_OWN
     assert T.refuses_ok_by(c, assistant, rid, "ok") == T.SHARED_OWN
-    assert T.refuses_ok_by(c, SimpleNamespace(actor=BEN, task_actor="", via=""), rid, "ok") is None
+    assert T.refuses_ok_by(c, Identity(BEN, "human"), rid, "ok") is None
     c.execute("UPDATE requirements SET person_ids=NULL WHERE id=?", (rid,))
+    assert T.refuses_ok_by(c, token, rid, "ok") == T.OWN_IN_TICO
+    c.execute("UPDATE requirements SET kind='ok' WHERE id=?", (rid,))
     assert T.refuses_ok_by(c, token, rid, "no") is None, "one approver's send back stays theirs to give"
+    assert T.refuses_ok_by(c, token, rid, "ok") == T.OWN_IN_TICO
+    team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: True})
+    assert T.refuses_ok_by(c, token, rid, "ok") is None
 
 
 def test_a_list_of_approvers_names_people_who_can_approve(c, company):

@@ -67,6 +67,24 @@ afterEach(() => {
 });
 
 describe('Company updates', () => {
+  it('keeps owner controls and update requests off until the role is known', () => {
+    const request = vi.fn(async () => json({}));
+    vi.stubGlobal('fetch', request);
+    const row = (owner: boolean | null) => (
+      <QueryClientProvider client={client}>
+        <Version update={{ ...offer, available: false, latest: '' }} owner={owner} />
+      </QueryClientProvider>
+    );
+    const view = render(row(null));
+    expect(screen.queryByText(/Only the owner/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
+    view.rerender(row(false));
+    expect(screen.getByText('Only the owner can check for updates.')).toBeTruthy();
+    expect(request).not.toHaveBeenCalled();
+    view.rerender(row(true));
+    expect(screen.getByRole('button', { name: 'Check now' })).toBeTruthy();
+  });
+
   it('refreshes an empty release offer at 30 seconds and two minutes', async () => {
     vi.useFakeTimers();
     let update = { ...offer, latest: '', available: false };
@@ -212,6 +230,18 @@ describe('Company updates', () => {
     show({ update });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Update now' }).hasAttribute('disabled')).toBe(false));
     expect(screen.queryByText(/Updated to|The update failed|Earlier attempt/)).toBeNull();
+  });
+
+  it.each(['healthy', 'failed'])('reads the config once on opening after an update that ended %s', async (state) => {
+    vi.useFakeTimers();
+    const request = vi.fn(async (path: string) =>
+      json(path === CONFIG ? config(offer) : { state, configured: true, to: `v${offer.current}`, running: offer.current }),
+    );
+    vi.stubGlobal('fetch', request);
+    show();
+    await tick(1_000);
+    expect(request.mock.calls.filter(([path]) => path === UPDATE)).toHaveLength(1);
+    expect(request.mock.calls.filter(([path]) => path === CONFIG)).toHaveLength(1);
   });
 
   it('recovers a lost start without repeating the POST', async () => {

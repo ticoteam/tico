@@ -75,6 +75,8 @@ class RepoAndModels(unittest.TestCase):
     def test_listed_models_parses_cli_output(self):
         out = PF.listed_models([sys.executable, "-c", "print('  * acme-2 (default)\\n  - acme-1')"])
         self.assertEqual(out, {"acme-2", "acme-1"})
+        out = PF.listed_models([sys.executable, "-c", "print('Fetching models...\\nacme-3-high\\tAcme 3 (High)')"])
+        self.assertEqual(out, {"acme-3-high"})
 
 
 if __name__ == "__main__":

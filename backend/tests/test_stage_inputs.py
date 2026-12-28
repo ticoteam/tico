@@ -147,6 +147,17 @@ def test_each_engineering_and_product_stage_is_handed_what_came_before(c):
     assert view["inputs"][-1]["releases"] == ["v1.2.0"]
 
 
+def test_a_stage_said_done_the_same_way_every_round_is_told_once(c):
+    _product, eng = _filed_engineering(c)
+    for note in ("", "", "bbb: fixed the empty cart", "", ""):
+        _move(c, eng, "engineering-fixes-1")
+        _done(c, eng, note)
+        _move(c, eng, "engineering-review-1")
+    said = [line for line in _handed(c, eng) if "was said done" in line]
+    assert said == ["Fixes 1 was said done: bbb: fixed the empty cart", "Fixes 1 was said done, with no note"]
+    assert _wake(c, eng, "bot:rev-a").count("Fixes 1 was said done, with no note") == 1
+
+
 def test_a_page_an_earlier_stage_never_attached_is_named_missing_and_the_bot_is_told_to_send_it_back(c):
     _product, eng = _filed_engineering(c)
     _move(c, eng, "engineering-build")

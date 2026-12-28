@@ -18,12 +18,14 @@ minute per key, so the server asks it gently (backend/gateway_connection.py `che
 """
 
 import datetime
+import email.utils
 import hashlib
 import hmac
 import http.client
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -256,6 +258,87 @@ def letters(key, base, path="", *, body=None, idempotency_key=None, pdf=False):
         return json.loads(answer)
     except ValueError:
         raise LettersError(502, "gateway_unavailable") from None
+
+
+class GatewayError(Exception):
+    """The Gateway's status and a known error code, without its response text."""
+
+    def __init__(self, status: int, code: str, retry_after: float | None = None):
+        self.status, self.code, self.retry_after = status, code, retry_after
+        super().__init__(code)
+
+
+SOCIAL_CODES = frozenset(
+    {
+        "account_not_found",
+        "post_not_found",
+        "profile_not_found",
+        "profile_conflict",
+        "in_progress",
+        "idempotency_conflict",
+        "reconciliation_required",
+        "platform_disabled",
+        "provider_unavailable",
+        "provider_rate_limited",
+        "provider_forbidden",
+        "provider_error",
+        "invalid_request",
+        "invalid_idempotency_key",
+        "unconfigured",
+        "unavailable",
+        "install_required",
+        "invalid",
+        "not_found",
+        RATE_LIMITED,
+        CAP_REACHED,
+        OUT_OF_CREDIT,
+        REVOKED_KEY,
+        UNKNOWN_KEY,
+    }
+)
+SOCIAL_TIMEOUT = 30
+
+
+def _retry_after(value: str) -> float | None:
+    try:
+        if value.isascii() and value.isdecimal():
+            return float(int(value))
+        return max(0.0, email.utils.parsedate_to_datetime(value).timestamp() - time.time())
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def social(key, base, method, path="", *, body=None, idempotency_key=None, timeout=SOCIAL_TIMEOUT, opener=None):
+    """Tico HQ's install-scoped Social API, using the install's Gateway key."""
+    headers = {"Authorization": "Bearer " + key}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+    error_headers = {}
+    status, answer, code = _exchange(
+        method,
+        safe_base(base) + "/social" + ("/" + path.lstrip("/") if path else ""),
+        json.dumps(body).encode() if body is not None else None,
+        limit=4 * 1024 * 1024,
+        headers=headers,
+        timeout=timeout,
+        opener=opener,
+        error_headers=error_headers,
+    )
+    if not status:
+        raise GatewayError(502, "gateway_unavailable")
+    if not 200 <= status < 300:
+        code = code or _code(answer)
+        raise GatewayError(
+            status,
+            code if code in SOCIAL_CODES else "gateway_error",
+            _retry_after(error_headers.get("Retry-After", "")),
+        )
+    if code == "too_large":
+        raise GatewayError(502, "response_too_large")
+    try:
+        return json.loads(answer) if status != 204 else {}
+    except ValueError:
+        raise GatewayError(502, "gateway_unavailable") from None
 
 
 def _send(request, timeout):
@@ -647,7 +730,17 @@ def video_content(url, key, job_id, headers=None, timeout=VIDEO_TIMEOUT, opener=
 
 
 # HQ hands back a job when the lookup is still running. Email check is synchronous and has no job.
-DATA_SERVICES = ("seo", "competitor-ads", "reviews", "places", "email-check")
+DATA_SERVICES = (
+    "seo",
+    "competitor-ads",
+    "reviews",
+    "places",
+    "people",
+    "companies",
+    "social",
+    "listings",
+    "email-check",
+)
 DATA_FIELDS = ("id", "service", "op", "status", "results", "count", "truncated", "cost_usd", "subject")
 DATA_TIMEOUT = 90
 DATA_MAX_BYTES = 2 * 1024 * 1024 + 4096  # HQ caps the rows at 2 MiB, with room for the job envelope
@@ -739,7 +832,16 @@ def _get_bytes(url, headers, timeout, opener, limit):
 
 
 def _exchange(
-    method, url, body=None, accept="application/json", limit=None, *, headers=None, timeout=TIMEOUT, opener=None
+    method,
+    url,
+    body=None,
+    accept="application/json",
+    limit=None,
+    *,
+    headers=None,
+    timeout=TIMEOUT,
+    opener=None,
+    error_headers=None,
 ):
     """(status, body, code): the one transport every Gateway call goes through. A 2xx answer gives its body; over
     `limit` bytes (when given) it gives the first `limit` bytes with code `too_large`. An error answer gives its status
@@ -761,6 +863,8 @@ def _exchange(
             answer = response.read(limit + 1) if limit else response.read()
     except urllib.error.HTTPError as exc:
         with exc:
+            if error_headers is not None and exc.headers is not None:
+                error_headers["Retry-After"] = exc.headers.get("Retry-After", "")
             try:
                 answer = exc.read(limit or 4096)
             except (OSError, http.client.HTTPException, ValueError, AttributeError):

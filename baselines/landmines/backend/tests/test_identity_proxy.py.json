@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_identity_proxy.py": {
+    "or-assert": 1,
+    "unseamed-clock": 7
+  }
+}

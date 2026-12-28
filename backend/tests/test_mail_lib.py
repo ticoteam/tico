@@ -5,7 +5,7 @@ Pure: no network, no Gmail, no store.
 """
 
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 
 import pytest
@@ -58,115 +58,34 @@ def message(
 
 # ---------------------------------------------------------------- lint
 
-NOW = datetime(2026, 9, 2, 10, 0, tzinfo=TZ)  # Wednesday 2026-09-02, 10:00 PT
-CTA = "https://acme.example/rentals?utm_source=influencer&utm_medium=email&utm_campaign=ava-reyes"
-CLEAN = """Hi Ava,
-
-I'm Ana, the founder of Acme. We're the AI property manager: pricing, guest messaging and
-turnovers for 3.9% instead of the 30% a manager charges.
-
-I'd like to work with you. What is your rate for posts/collaborations?
-
-Ana
-Founder, Acme
-"""
-
-
-def lint(body, **kw):
-    kw.setdefault("subject", "Ava, 6 months of Acme on us")
-    kw.setdefault("now", NOW)
-    return ln.run(body, **kw)
-
 
 def ids(res):
     return [x["id"] for x in res["findings"]]
 
 
-def test_the_shipped_outreach_shape_passes():
-    res = lint(CLEAN + f"\nHere's the product: {CTA}\n\nAna\n", to=["ava@creator.example"], slug="influencer")
-    assert res.ok, ids(res)
-    assert res["findings"] == [] and res["errors"] == [] and res["warnings"] == []
-
-
 def test_L030_secret_shapes():
-    for bad in ("xoxb-123", "AKIAIOSFODNN7", "sk-abc123", "ghp_abc", "-----BEGIN KEY"):
-        assert "L030" in ids(lint(CLEAN + f"\n{bad}\n\nAna\n")), bad
-    assert "L030" not in ids(lint(CLEAN))
-
-
-def test_L040_internal_leakage():
     for bad in (
-        "s3://acme-tico-hub/x",
-        "runtime/mail/mail.db",
-        "emp-influencer",
-        "bot-influencer/knowledge/notes.md",
-        "see AGENTS.md",
+        "xoxb-" + "0" * 12,
+        "AKIA" + "0" * 16,
+        "sk-" + "0" * 32,
+        "ghp_" + "0" * 36,
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
     ):
-        assert "L040" in ids(lint(CLEAN + f"\n{bad}\n\nAna\n")), bad
-    assert "L040" not in ids(lint(CLEAN))
-    assert "L040" not in ids(lint(CLEAN + "\nA bot-driven approach.\n\nAna\n"))
+        result = ln.run(f"Hello\n{bad}\n")
+        assert ids(result) == ["L030"]
+        assert bad not in result["errors"][0]["message"]
+    assert ln.run("Task-list, ask-first, risk-free, desk-ready, sk-short and AKIAnswer.").ok
 
 
-def test_L010_only_the_company_domains_may_be_linked():
-    assert "L010" in ids(lint(CLEAN + "\nhttps://elsewhere.example/x\n\nAna\n"))
-    assert "L010" not in ids(lint(CLEAN + "\nhttps://www.tico.example/x\n\nAna\n", internal_domains=("tico.example",)))
-
-
-def test_ordinary_style_passes_and_an_issue_ref_only_warns():
-    """Subject, length, exclamation marks, signature and wording are the team's own rules, never this lint's."""
-    unsigned = "Thanks!!!! The order ships Tuesday!!! Invoice #4471 is attached. We guarantee it."
-    res = lint(unsigned, subject="")
-    assert res.ok and [f["id"] for f in res["warnings"]] == ["L041"]
-    assert lint("Ok.", subject="x" * 200).ok
-
-
-def test_a_named_zone_sets_the_instant_and_meet_is_not_a_zone():
-    utc = zone("UTC")
-    (t,) = ln.parse_times("Can we do Sep 8, 1pm ET?", now=NOW)
-    assert t["start"].astimezone(utc) == datetime(2026, 9, 8, 17, 0, tzinfo=utc)
-    assert t["start"].hour == 10  # the same instant, read in the lint's own zone
-    (t,) = ln.parse_times("Happy to meet Sep 8, 1pm.", now=NOW)
-    assert not t["tz_named"]
-
-
-def test_an_impossible_end_minute_is_a_finding_not_a_crash():
-    assert lint(CLEAN + "\nSep 8, 1pm-2:99pm PT or Sep 9, 1pm PT.\n\nAna\n").ok
-    (t,) = ln.parse_times("Sep 8, 1pm-2:99pm PT", now=NOW)
-    assert t["end"] is None
-
-
-def test_a_word_that_starts_like_a_zone_is_not_one():
-    for text in ("Sep 8, 1pm mtg with Ava", "Sep 8 at 1pm etc", "Sep 8, 1pm CTO sync"):
-        (t,) = ln.parse_times(text, now=NOW)
-        assert (t["start"].hour, t["tz_named"]) == (13, False), text
-    (t,) = ln.parse_times("Can we meet" + " " * 38 + "Sep 8, 1pm?", now=NOW)
-    assert not t["tz_named"]  # the window may begin inside "meet"
-
-
-def test_a_time_in_the_past_or_on_a_busy_calendar_is_refused_and_any_hours_or_zone_pass():
-    """One team's habits (two times, in order, weekdays, 08:00-18:00 Pacific, a named zone) are not core rules: a
-    single evening time on a Saturday in another zone passes. A time already gone, or one the calendar has taken,
-    still fails."""
-    assert lint(CLEAN + "\nDoes Sat Sep 5, 7pm ET work?\n\nAna\n").ok
-    assert lint(CLEAN + "\nDoes Sep 3 at 6:30am work?\n\nAna\n").ok
-    assert "L062" in ids(lint(CLEAN + "\nDoes Sep 1, 1pm PT or Sep 3, 1pm PT work?\n\nAna\n"))
-    busy = [(datetime(2026, 9, 3, 13, 0, tzinfo=TZ), datetime(2026, 9, 3, 14, 0, tzinfo=TZ))]
-    held = lint(CLEAN + "\nDoes Sep 3, 1pm PT or Sep 4, 1pm PT work?\n\nAna\n", busy=busy, check_calendar=True)
-    assert [f["id"] for f in held["errors"]] == ["L066"] and "Sep 3, 1pm PT" in held["errors"][0]["message"]
-
-
-def test_confirming_a_meeting_needs_the_invite_that_books_it():
-    """A message that confirms a meeting with no invite behind it (no --slot: nothing on the calendar) is L067, so a
-    bot never tells someone a meeting is booked that nobody booked. The same words with the invite's slot pass, and a
-    request to confirm details is not a confirmation."""
-    for said in ("See you on Dec 8, 1pm PT.", "You're all set for Sep 3, 1pm PT.", "I've booked us a call."):
-        assert "L067" in ids(lint(CLEAN + f"\n{said}\n\nAna\n")), said
-    assert "L067" not in ids(lint(CLEAN + "\nYou're all set for Sep 3, 1pm PT.\n\nAna\n", slot="2026-09-03T13:00"))
-    assert "L067" not in ids(lint(CLEAN + "\nPlease confirm the conference details.\n\nAna\n"))
-
-
-def test_a_placeholder_is_refused():
-    assert "L020" in ids(lint(CLEAN + "\nHi [NAME], see you soon.\n\nAna\n"))
+def test_external_links_pass_while_presigned_s3_query_keys_still_fail():
+    body = (
+        "https://acme.zoom.us/j/441122\nhttps://calendly.com/acme/demo\n"
+        "https://s3.amazonaws.com/exhibit\nhttps://assets.amazonaws.com/x-amz-signature\n"
+        "https://assets.amazonaws.com/exhibit?ref=x-amz-credential#notes?x-amz-signature=example"
+    )
+    assert ln.run(body).ok
+    for query in ("X-Amz-Signature=example", "response=example&X-Amz-Credential=example"):
+        assert ids(ln.run(f"https://s3.amazonaws.com/exhibit?{query}")) == ["L011"]
 
 
 # ---------------------------------------------------------------- compose
@@ -387,6 +306,36 @@ def test_a_plain_part_wins_over_html_and_a_charset_is_honoured():
     }
     m = gm.normalize(message(parts=[latin, part("text/html", "<p>other</p>")]))
     assert m["body"] == "café"
+
+
+@pytest.mark.parametrize(
+    "charset,data,text",
+    [
+        ("ISO-8859-1", "It’s any café".encode(), "It’s any café"),
+        ("windows-1252", "It’s".encode("cp1252"), "It’s"),
+        ("ISO-2022-JP", "会議".encode("iso2022_jp"), "会議"),
+        ("made-up", "café".encode(), "café"),
+    ],
+)
+def test_a_body_reads_right_when_its_header_names_the_wrong_charset(charset, data, text):
+    assert gm.normalize(message(parts=[part("text/plain", data, charset=charset)]))["body"] == text
+
+
+def test_a_plain_part_that_runs_lines_together_takes_its_line_breaks_from_the_html():
+    page = """<p>Hi Ana,</p><p>Your GitHub plan renews in May.</p><div>Sam V.<br>Plan Advisor - 2165</div>
+    <table><tr><td>Want to chat? Call me.</td><td>Acme | Plans for all</td></tr></table>"""
+    glued = "Hi Ana,\r\n\r\nYour GitHub plan renews in May.\r\n\r\nSam V.Plan Advisor - 2165Want to chat? Call me.Acme | Plans for all"
+    m = gm.normalize(message(parts=[part("text/plain", glued), part("text/html", page)]))
+    assert m["body"].replace("\r", "") == (
+        "Hi Ana,\n\nYour GitHub plan renews in May.\n\n"
+        "Sam V.\nPlan Advisor - 2165\nWant to chat? Call me.\nAcme | Plans for all"
+    )
+
+
+def test_a_plain_part_stays_as_sent_where_the_html_has_no_line_break():
+    text = "Open GitHub at https://acme.example/a.Bc or see v2.Beta.\nBye"
+    page = "<p>Open GitHub at <a href='https://acme.example/a.Bc'>Acme</a> or see v2.Beta.</p><p>Bye</p>"
+    assert gm.normalize(message(parts=[part("text/plain", text), part("text/html", page)]))["body"] == text
 
 
 def test_a_long_body_is_cut_to_the_limit_note_included():

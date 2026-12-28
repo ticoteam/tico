@@ -124,6 +124,7 @@ NOT_PROVEN = {
     "bot.cloud_machine": "tap 409: the fixture company is not on Tico Cloud",
     "bot.cloud_machine.replace": "tap 409: the fixture company is not on Tico Cloud",
     "cloud.shared_machine": "tap 409: the fixture company is not on Tico Cloud",
+    "cloud.cluster": "tap 409: the fixture company is not on Tico Cloud",
     "cloud.shared_machine.replace": "tap 409: the fixture company is not on Tico Cloud",
     "mail.address.order": "422: the body shape (an address order with its Idempotency-Key)",
 }
@@ -192,6 +193,10 @@ def _saved_subscription(api, objects):
             "ana-test",
         )
         objects["model-subscriptions"] = made["id"]
+        # The key starts Ana's agents on it (backend/first_payer.py). Not Agent Ops here: its computer reports no tools,
+        # so a turn with a payer would wait on it, and the entries after this one would never be asked.
+        with api.app.state.store.transaction() as c:
+            c.execute("DELETE FROM agent_subscriptions WHERE bot='botops'")
     return objects["model-subscriptions"]
 
 

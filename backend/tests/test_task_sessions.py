@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from backend import bot_settings, execution, task_privacy
+from backend import bot_settings, execution, hubdb_history, task_privacy
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
@@ -417,13 +417,18 @@ def test_a_human_requester_hears_the_end_once_per_completion(api):
     with api.app.state.store.transaction() as c:
         H.task_move(c, "human:ana", row["id"], H.TASK_REOPEN, "One more account", mover=True)
         H.task_close(c, "human:ana", row["id"], "Moved to June", mover=True)
-    assert [r["body"] for r in told(api, "human:ben")] == ["Done: May is closed.", "Closed: Moved to June"]
+    # Closing writes a quiet audit line on the thread with no delivery, so closed tasks never surface in Inbox.
+    assert [r["body"] for r in told(api, "human:ben")] == ["Done: May is closed."]
+    assert rows(api, "SELECT body FROM messages WHERE wake_key LIKE ? ORDER BY rowid", f"{row['id']}:%:told") == [
+        {"body": "Done: May is closed."},
+        {"body": "Closed: Moved to June"},
+    ]
     assert told(api, "human:ana") == []
-    # A requester who also holds it hears it too, unless they ended it themselves.
+    # A requester who also holds it stays quiet on close as well (no Inbox delivery on Closed).
     with api.app.state.store.transaction() as c:
         own = H.task_create(c, "human:ben", "File the May report", "For the board.", "human:ben", lint=False)
         H.task_close(c, "human:ana", own["id"], "Not needed this month", mover=True)
-    assert told(api, "human:ben")[-1]["body"] == "Closed: Not needed this month"
+    assert [r["body"] for r in told(api, "human:ben")] == ["Done: May is closed."]
     # An agent requester gets only its quiet report, as before.
     with api.app.state.store.transaction() as c:
         filed = H.task_create(c, "bot:cpo", "Check the refunds", "For May.", "bot:ops", lint=False)
@@ -458,16 +463,17 @@ def _finish(api, machine, turn, text):
     return rows(api, "SELECT recipient_id FROM messages WHERE sender_id='bot:ops' AND body=?", text)
 
 
-@pytest.mark.parametrize("mid_turn", ["Uploaded the bank export.", "@ana uploaded the bank export."])
-def test_a_turn_answers_the_person_who_started_it_unless_its_post_already_reached_someone(api, mid_turn):
+@pytest.mark.parametrize("same_run", [True, False])
+def test_a_turn_answers_a_session_message_unless_it_posted_in_the_same_room(api, same_run):
     row = ticket(api)
     machine, turn = _turn_for(api, row, "Please reconcile the bank feed.")
-    agent_says(api, "bot:ops", row["id"], mid_turn)  # a comment with files, say: the turn may post those
-    answered = _finish(api, machine, turn, "Reconciled; two items differ.")
-    if mid_turn == "Uploaded the bank export.":
-        assert answered == [{"recipient_id": "human:ana"}], "a post that reached nobody is no answer"
+    mid_turn = "@ana uploaded the bank export."
+    if same_run:
+        post(api, f"conversations/{row['conversation_id']}/messages", {"text": mid_turn}, turn["token"])
     else:
-        assert answered == [], "its mention already reached ana: the turn does not post twice"
+        agent_says(api, "bot:ops", row["id"], mid_turn)
+    answered = _finish(api, machine, turn, "Reconciled; two items differ.")
+    assert answered == ([] if same_run else [{"recipient_id": "human:ana"}])
 
 
 def test_the_demo_answers_a_session_message_in_that_agents_session(api):
@@ -534,20 +540,47 @@ def test_comments_read_every_session_and_each_message_still_passes_its_own_check
 
 
 def test_a_tasks_moves_say_their_kind_owners_and_stage_kinds(api):
-    """The task read's move rows say what Comments draws of them (R3): how it moved, the owner before and after, and
-    the kind of the stage left and entered, so Done, Closed, Reopened and a handoff are told from a plain stage move."""
+    """The task read's move rows say what Comments draws of them (R3): how it moved, the owner before and after, the
+    stage names and kinds left and entered, and the reasons it moved."""
     row = ticket(api)
     post(api, f"tasks/{row['id']}/move", {"to": "done", "why": "Shipped."})
     post(api, f"tasks/{row['id']}/move", {"to": "reopen", "why": "One more check."})
     moves = [e for e in get(api, "tasks/" + row["id"])["events"] if e["field"] == "move"]
     done = next(e for e in moves if e.get("to_kind") == "done")
     assert done["from_kind"] == "work" and done.get("move")
+    assert done["from_stage"] and done["to_stage"]
     again = moves[-1]
     assert (again["from_kind"], again["to_kind"]) == ("done", "work")
+    assert again["from_stage"] and again["to_stage"]
     assert "data" not in again
     # every row carries the fields the contract types (TaskDetailEvent), null where the history has none
     events = get(api, "tasks/" + row["id"])["events"]
     assert all({"id", "field", "created_at", "actor", "old", "new", "note", "via", "source"} <= set(e) for e in events)
+
+
+def test_an_edited_note_is_in_the_history_once_and_the_task_page_reads_none_of_its_words(api):
+    """A note rewritten many times was sent three times over at each edit (old, new, and new again as the reason):
+    3.4 MB on one task, on every open of a page that draws no note edit."""
+    row = ticket(api)
+    for words in ("First plan.", "Second plan."):
+        with api.app.state.store.transaction() as c:
+            H.task_update(c, "human:ana", row["id"], note=words)
+        with api.app.state.store.read() as c:
+            stored = c.execute(
+                "SELECT new, note FROM history_events WHERE subject_id=? AND kind='note' ORDER BY rowid", (row["id"],)
+            ).fetchall()
+        assert tuple(stored[-1]) == (words, "")
+    with api.app.state.store.transaction() as c:  # as an edit was stored before
+        c.execute("UPDATE history_events SET note=new WHERE subject_id=? AND kind='note'", (row["id"],))
+        hubdb_history.forget_task_history(c)
+
+    def edits(view=""):
+        events = get(api, f"tasks/{row['id']}{view}")["events"]
+        return [(e["actor"], e["old"], e["new"], e["note"]) for e in events if e["field"] == "note"]
+
+    whole = edits()
+    assert [e[2:] for e in whole] == [("First plan.", ""), ("Second plan.", "")] and whole[1][1] == "First plan."
+    assert edits("?view=detail") == [("human:ana", None, None, "")] * 2
 
 
 def test_a_view_of_a_tasks_thread_filters_its_branches_too(api):
@@ -676,11 +709,13 @@ def test_a_persons_mention_in_a_thread_post_needs_write_too(api):
 
 
 def test_a_denied_mention_is_told_on_a_public_comment_an_edit_and_never_doubles_a_reply(api, monkeypatch):
-    from backend import roadmaps
+    from backend import task_publication
 
     row = _cara_on_a_ticket(api, write=False)
     finance = "You can see finance but not send it requests. Ask the person who runs it for Write access."
-    monkeypatch.setattr(roadmaps, "check_public_comment", lambda *_, **__: None)  # its approval is not what is tested
+    monkeypatch.setattr(
+        task_publication, "check_public_comment", lambda *_, **__: None
+    )  # its approval is not what is tested
     with api.app.state.store.transaction() as c:  # a public comment is reloaded for its flag: its warnings stay
         public = H.task_comment(c, "human:cara", row["id"], "@finance the totals are public now.", public=True)
     assert [w["detail"] for w in public.get("warnings") or []] == [finance]

@@ -88,7 +88,7 @@ export function GuideView({ slug: named, origin: asked }: { slug: string; origin
     >
       <Section name="About" target={`tool-about:${origin}:${slug}`} actions={<IconButton icon="edit" label="Edit" size="sm" quiet onClick={() => setEditing(true)} />}>
         {guide?.summary || guide?.instructions ? (
-          <div className="tool-read">
+          <div className="tool-read read">
             {guide.summary && <p className="read-lead">{guide.summary}</p>}
             {guide.instructions && <Markdown text={guide.instructions} />}
           </div>
@@ -193,7 +193,7 @@ function Guidance({ slug, origin, text }: { slug: string; origin: ToolOrigin; te
           </div>
         </div>
       ) : text ? (
-        <div className="tool-read">
+        <div className="tool-read read">
           <Markdown text={text} />
         </div>
       ) : (

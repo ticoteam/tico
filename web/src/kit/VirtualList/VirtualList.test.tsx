@@ -35,6 +35,27 @@ describe('VirtualList', () => {
     expect(screen.queryByText('Task 999')).toBeNull();
     expect(onReachStart).toHaveBeenCalled();
   });
+
+  it('draws every row while the browser prints, and asks for no more of them', () => {
+    const onReachEnd = vi.fn();
+    render(<VirtualList items={items} getKey={(t) => t.id} estimateSize={34} label="Tasks" onReachEnd={onReachEnd} renderItem={(t) => <span>{t.title}</span>} />);
+    const rows = () => within(screen.getByRole('list', { name: 'Tasks' })).getAllByRole('listitem').length;
+    act(() => void window.dispatchEvent(new Event('beforeprint')));
+    expect(rows()).toBe(1000);
+    act(() => void window.dispatchEvent(new Event('afterprint')));
+    expect(rows()).toBeLessThan(30);
+    expect(onReachEnd).not.toHaveBeenCalled();
+  });
+
+  it('names its scroller, a timeline too: a chat left scrolled does not scroll the next page\'s list', () => {
+    const list = (label: string, anchor: 'start' | 'end') => (
+      <VirtualList items={items} getKey={(t) => t.id} estimateSize={34} anchor={anchor} label={label} renderItem={(t) => <span>{t.title}</span>} />
+    );
+    render(<>{list('Chat with Acme', 'end')}{list('Mail', 'start')}</>);
+    const place = (name: string) => screen.getByRole('list', { name }).dataset['scrollRestorationId'];
+    expect(place('Chat with Acme')).toBe('vl:Chat with Acme');
+    expect(place('Mail')).toBe('vl:Mail');
+  });
 });
 
 describe('a timeline', () => {
@@ -61,28 +82,36 @@ describe('a timeline', () => {
     );
     render(<VirtualList items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
     const log = screen.getByRole('log', { name: 'Chat' });
-    const END = 1700;
+    let end = 1700;
     let h = 340;
     let top = 0;
     Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => h });
-    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => END });
-    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, END - h))) });
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => end });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, end - h))) });
     const resize = (to: number) => {
       h = to;
-      top = Math.min(top, END - h);
+      top = Math.min(top, end - h);
       act(() => {
         for (const o of watching) if (o.els.includes(log)) o.cb([], o as unknown as ResizeObserver);
       });
     };
 
-    top = END - 340;
+    top = end - 340;
     resize(300); // the asks over the box come back
-    expect(top).toBe(END - 300);
+    expect(top).toBe(end - 300);
     resize(340); // and go
-    expect(top).toBe(END - 340);
+    expect(top).toBe(end - 340);
+
+    // its rows grow in the same frame as its window, told once: nobody scrolled, so it still follows its end
+    end += 600;
+    resize(380);
+    expect(top).toBe(end - 380);
 
     top = 1000;
     resize(260);
+    expect(top).toBe(1000);
+    end += 600;
+    resize(300);
     expect(top).toBe(1000);
   });
 
@@ -104,7 +133,10 @@ describe('a timeline', () => {
         }
       },
     );
-    render(<VirtualList items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+    // what its owner reads as it scrolls: Jump to latest, and the asks over the box
+    const ref = createRef<VirtualListHandle>();
+    let away = -1;
+    render(<VirtualList ref={ref} onScroll={() => (away = ref.current!.fromEnd())} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
     const log = screen.getByRole('log', { name: 'Chat' });
     const space = log.firstElementChild!;
     let end = 1700;
@@ -127,11 +159,31 @@ describe('a timeline', () => {
     grow(120);
     expect(top).toBe(end - 340);
 
+    // rows above grow and the browser tells the scroll before the resize: nobody left the end, so it still follows
+    end += 600;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    expect(away).toBe(0);
+    grow(200);
+    expect(top).toBe(end - 340);
+
     // scrolled up to read: what comes in leaves the place alone
     top = 900;
     act(() => void log.dispatchEvent(new Event('scroll')));
+    expect(away).toBe(end - 900 - 340);
     grow(300);
     expect(top).toBe(900);
+
+    // back at the end, then scrolled up by hand just as rows grow: the hand wins
+    top = end - 340;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    end += 100;
+    top = 700;
+    act(() => {
+      log.dispatchEvent(new Event('wheel'));
+      log.dispatchEvent(new Event('scroll'));
+    });
+    grow(50);
+    expect(top).toBe(700);
     // back at the end, it follows again
     top = end - 340;
     act(() => void log.dispatchEvent(new Event('scroll')));
@@ -141,7 +193,7 @@ describe('a timeline', () => {
 
   describe('a row opened in place (unpin, then reveal)', () => {
     // a timeline 340px tall at its end; its last row, a folded run, sits 40px above the bottom with a 24px line
-    const setup = () => {
+    const setup = (onResize?: () => void) => {
       const watching: { cb: ResizeObserverCallback; els: Element[] }[] = [];
       vi.stubGlobal(
         'ResizeObserver',
@@ -160,7 +212,7 @@ describe('a timeline', () => {
         },
       );
       const ref = createRef<VirtualListHandle>();
-      render(<VirtualList ref={ref} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+      render(<VirtualList ref={ref} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" onResize={onResize} renderItem={(t) => <span>{t.title}</span>} />);
       const log = screen.getByRole('log', { name: 'Chat' });
       const space = log.firstElementChild!;
       const s = { end: 1700, top: 1700 - 340, rowH: 24 };
@@ -218,6 +270,37 @@ describe('a timeline', () => {
       expect(s.top).toBe(s.end - 340);
     });
 
+    it('a jump to a row already in view at the end still follows the end; one further up does not', () => {
+      const { ref, s, grow } = setup();
+      act(() => void ref.current!.scrollToKey('t49'));
+      expect(s.top).toBe(s.end - 340);
+      grow(120, false);
+      expect(s.top).toBe(s.end - 340);
+      act(() => void ref.current!.scrollToKey('t10'));
+      const there = s.top;
+      expect(there).toBeLessThan(s.end - 1000);
+      grow(120, false);
+      expect(s.top).toBe(there);
+    });
+
+    it('PageUp pressed on the page as rows grow leaves the end; the same key in a text box does not', () => {
+      const { s, grow, scrolled } = setup();
+      const box = document.body.appendChild(document.createElement('textarea'));
+      const key = (on: Element) => on.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+      key(box);
+      s.end += 100;
+      scrolled();
+      grow(50, false);
+      expect(s.top).toBe(s.end - 340);
+      key(document.body);
+      s.end += 100;
+      s.top = 700;
+      scrolled();
+      grow(50, false);
+      expect(s.top).toBe(700);
+      box.remove();
+    });
+
     it('going to the end (a send) after opening goes there and follows again', () => {
       const { ref, s, grow } = setup();
       act(() => ref.current!.unpin());
@@ -226,6 +309,32 @@ describe('a timeline', () => {
       expect(s.top).toBe(s.end - 340);
       grow(120, false);
       expect(s.top).toBe(s.end - 340);
+    });
+
+    it('reveals an inner element inside a row and notifies onResize when height changes', () => {
+      const resized = vi.fn();
+      const { ref, row, s, grow } = setup(resized);
+      const inner = row.querySelector<HTMLElement>('span')!;
+      let innerTop = 360;
+      inner.getBoundingClientRect = () => ({ top: innerTop, bottom: innerTop + 60, height: 60 }) as DOMRect;
+      act(() => ref.current!.unpin());
+      grow(120);
+      expect(resized).toHaveBeenCalled();
+      act(() => ref.current!.reveal(inner));
+      expect(s.top).toBe(1440);
+      innerTop = -40;
+      act(() => ref.current!.reveal(inner));
+      expect(s.top).toBe(1400);
+    });
+
+    it('restores pinning when content shrinks back to the end without a scroll event', () => {
+      const { ref, s, grow } = setup();
+      act(() => ref.current!.unpin());
+      grow(120);
+      expect(s.top).toBe(1360);
+      grow(-120);
+      grow(100, false);
+      expect(s.top).toBe(1460);
     });
   });
 });

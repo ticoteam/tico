@@ -155,6 +155,23 @@ SERVICES = {
     # there is no proxy address or check. Bots use it from their computers; Finance's ad spend import
     # (backend/modules/finance/finance/ad_import.py) exchanges the refresh token itself.
     "google-ads": _s("Google Ads", "", env="GOOGLE_ADS_DEVELOPER_TOKEN", aliases=("adwords",)),
+    # Search Console answers a bad bearer token on /webmasters/v3/sites with 401.
+    "google-search-console": _s(
+        "Google Search Console",
+        "https://searchconsole.googleapis.com",
+        "/webmasters/v3/sites",
+        env="GSC_ACCESS_TOKEN",
+        aliases=("search console", "gsc", "search-console"),
+    ),
+    # Bing Webmaster answers a bad apikey query param with 400 (ErrorCode 3), so no check path.
+    "bing-webmaster": _s(
+        "Bing Webmaster Tools",
+        "https://ssl.bing.com/webmaster/api.svc/json",
+        "",
+        "query:apikey",
+        "BING_WEBMASTER_API_KEY",
+        aliases=("bing webmaster", "bing"),
+    ),
 }
 
 
@@ -356,16 +373,82 @@ def gated(service="", host=""):
     return GATED.get(gated_vendor(service, host), ("", ()))[0]
 
 
-def vendor_read(service, method, path, host=""):
-    """A POST the vendor's API answers as a read (GATED), at exactly this URL path (the whole path) and only at the
-    vendor's own known API host: not a write. Anywhere else the same path is a write."""
+# Exact API hosts (or vendor-owned tenant hostnames) and whole paths for POST-only reads.
+POSTHOG_HOSTS = frozenset({"us.posthog.com", "eu.posthog.com", "app.posthog.com"})
+DATADOG_HOST = r"api\.(?:(?:us3|us5|ap1|ap2|uk1)\.)?datadoghq\.com|api\.datadoghq\.eu|api\.(?:us2\.)?ddog-gov\.com"
+DATADOG_READS = (
+    r"/api/v2/query/(?:timeseries|scalar)",
+    r"/api/v2/(?:(?:logs|rum|spans)/)?events/search",
+    r"/api/v2/(?:logs|rum|spans)/analytics/aggregate",
+    r"/api/v1/logs-queries/list",
+)
+
+
+def _unique_json(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return result
+
+
+def _graphql_read(body: bytes) -> bool:
+    """Only explicit GraphQL queries and their fragments. Parse every operation regardless of operationName."""
+    import json
+
+    from graphql import GraphQLError, OperationType, parse
+    from graphql.language import FragmentDefinitionNode, OperationDefinitionNode
+
+    try:
+        decoded = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_json)
+        requests = decoded if isinstance(decoded, list) else [decoded]
+        if not requests:
+            return False
+        for request in requests:
+            if not isinstance(request, dict) or set(request) - {"query", "operationName", "variables"}:
+                return False
+            query = request.get("query")
+            if not isinstance(query, str):
+                return False
+            operations = [
+                node
+                for node in parse(query, max_tokens=20_000).definitions
+                if not isinstance(node, FragmentDefinitionNode)
+            ]
+            if not operations or not all(
+                isinstance(node, OperationDefinitionNode) and node.operation is OperationType.QUERY
+                for node in operations
+            ):
+                return False
+    except (ValueError, GraphQLError, RecursionError):
+        return False
+    return True
+
+
+def vendor_read(service, method, path, host="", *, graphql_body: bytes | None = None):
+    """Whether a POST is an API read. Host checks preserve the vendor-specific write gates."""
     from urllib.parse import urlsplit
 
-    vendor = gated_vendor(service, host)
-    hostname = urlsplit(host if "//" in str(host) else "//" + str(host or "")).hostname if host else None
-    if not vendor or _gated_hosts().get(hostname) != vendor:
+    if method != "POST" or not host:
         return False
-    return method == "POST" and any(re.fullmatch(pattern, path) for pattern in GATED[vendor][1])
+    target = urlsplit(host if "://" in str(host) else "//" + str(host))
+    hostname = target.hostname or ""
+    if path == "/graphql":
+        return graphql_body is not None and not target.query and _graphql_read(graphql_body)
+    if hostname in POSTHOG_HOSTS:
+        return bool(re.fullmatch(r"/api/(?:projects|environments)/[0-9]+/query/?", path))
+    if hostname == "api.notion.com":
+        return bool(re.fullmatch(r"/v1/(?:search|(?:databases|data_sources)/[0-9a-fA-F-]+/query)", path))
+    if hostname == "api.atlassian.com" or re.fullmatch(r"[a-z0-9-]+\.atlassian\.net", hostname):
+        prefix = r"/ex/jira/[^/]+" if hostname == "api.atlassian.com" else ""
+        return bool(re.fullmatch(prefix + r"/rest/api/[0-9]+/search/jql", path))
+    if re.fullmatch(DATADOG_HOST, hostname):
+        return any(re.fullmatch(pattern, path) for pattern in DATADOG_READS)
+    if canonical(service) == "elasticsearch" and re.fullmatch(r"/(?:[a-zA-Z0-9_*,.-]+/)?_search", path):
+        return True
+    vendor = gated_vendor(service, host)
+    return bool(vendor and _gated_hosts().get(hostname) == vendor) and any(
+        re.fullmatch(pattern, path) for pattern in GATED[vendor][1]
+    )
 
 
 # Vendors' own MCP servers (docs/connect-tools.md): Find or connect offers a sign-in with the vendor on these.
@@ -443,6 +526,7 @@ VENDOR_ALIASES = {
     "gcp": "google",
     "gmail": "google",
     "google-ads": "google",
+    "google-search-console": "google",
     "google-calendar": "google",
     "google-drive": "google",
     "google-workspace": "google",
@@ -487,11 +571,16 @@ def _domain(host):
 
 
 def service_for_host(host):
-    """The vendor a site or an API address belongs to: the known service whose address shares its domain
-    (app.close.com -> close-crm), else the domain's own name (app.raygun.com -> raygun). "" for an IP or a bare host."""
-    domain = _domain(host)
+    """The vendor a site or an API address belongs to: the known service whose address matches its host or shares its
+    domain (app.close.com -> close-crm), else the domain's own name (app.raygun.com -> raygun). "" for an IP or a bare host."""
+    clean = str(host or "").strip().lower().split("//")[-1].split("/")[0].split(":")[0].strip(".")
+    domain = _domain(clean)
     if "." not in domain or domain.replace(".", "").isdigit():
         return ""
+    for key, row in SERVICES.items():
+        base = str(row["base_url"] or "").strip().lower().split("//")[-1].split("/")[0].split(":")[0].strip(".")
+        if base and base == clean:
+            return VENDOR_ALIASES.get(key, key)
     for key, row in SERVICES.items():
         if row["base_url"] and _domain(row["base_url"]) == domain:
             return VENDOR_ALIASES.get(key, key)
@@ -536,6 +625,20 @@ def vendor_name(vendor):
 
     vendor = str(vendor or "").strip().lower()
     return VENDOR_NAMES.get(vendor) or (SERVICES.get(vendor) or {}).get("name") or service_name(vendor)
+
+
+def signs_model_in(service, base_url=""):
+    """Whether the service's key is one a bot's own runs sign their model in with (OpenRouter's, for pi) at the service's
+    own address. The harness sends that key to the vendor itself, so its tool goes to computers: a proxy token in its
+    place is refused there. Another address given is another API, and goes through the proxy as any tool does."""
+    from urllib.parse import urlsplit
+
+    from backend.harnesses import bot_key_runtime
+
+    known = SERVICES.get(canonical(service)) or {}
+    if not known or not bot_key_runtime(known["env"]):
+        return False
+    return not base_url or urlsplit(base_url).hostname == urlsplit(known["base_url"]).hostname
 
 
 def is_tool_key(kind, env, name, source, stored, on_computers):

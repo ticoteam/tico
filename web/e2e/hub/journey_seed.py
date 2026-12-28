@@ -13,18 +13,20 @@ seed() returns the ids a journey needs. It also adds test routes on the server: 
 email queue, as the server's own sender runs it), GET /_e2e/sent (what reached the fake Gmail) and POST /_e2e/made (a task on which the Engineering Lead
 made a video, two pictures and a page; only the journey that looks at them calls it) and POST /_e2e/turn (an agent's
 next run, as the fake runner runs it: `step=start` claims and starts it and writes the first words of its reply,
-`step=done` completes it with the whole reply, or with none when `text` is empty) and POST /_e2e/listening (a
-watch of Dana's that gathered `count` matches; only the Matches journey calls it).
+`step=done` completes it with the whole reply, or with none when `text` is empty), POST /_e2e/listening (a
+watch of Dana's that gathered `count` matches; only the Matches journey calls it) and POST /_e2e/many (a run of
+Dana's tasks in one pipeline, for the journey on long lists).
 """
 
 import base64
 import io
+import sqlite3
 import uuid
 from email.message import EmailMessage
 
 from fastapi.responses import JSONResponse
 
-from evals.redesign.harness import DANA, DANA_ID, LEAD, LEAD_ID, RELEASE_ID
+from evals.redesign.harness import CLAUDE_ID, DANA, DANA_ID, LEAD, LEAD_ID, RELEASE_ID
 from evals.redesign.seeds import SEEDS
 
 BOX = "dana@acme.example"
@@ -299,6 +301,23 @@ def listening(world):
     _route(world, "/_e2e/listening", watch, ["POST"])
 
 
+def many(world):
+    """POST /_e2e/many?n=...&title=...&pipeline=...&label=...: `n` of Dana's tasks in that pipeline's first stage
+    (General's when none is named), titled "<title> 1" to "<title> n" and tagged `label` when one is named, for the
+    journey on long lists."""
+
+    def make(n: int, title: str, pipeline: str = "", label: str = ""):
+        made = []
+        for i in range(1, n + 1):
+            body = {"title": f"{title} {i}", "owner": DANA_ID, "labels": [label] if label else []}
+            body.update({"pipeline": pipeline} if pipeline else {})
+            task = _ok(world.api("post", "/api/v2/tasks", body, who=DANA), body["title"])
+            made.append(task.get("task", task)["id"])
+        return JSONResponse({"ids": made})
+
+    _route(world, "/_e2e/many", make, ["POST"])
+
+
 def providers(world):
     _ok(
         world.api(
@@ -316,9 +335,63 @@ def thread(world):
     return _ok(world.api("get", "/api/v2/threads/dm?with=human:omar", who=DANA), "the thread with Omar")["id"]
 
 
+def mail_setup(world):
+    """POST /_e2e/mail-setup: Agent Ops, asked by Dana, prepares one setup of Builder Claude on her inbox (read and
+    write, replies and new, known addresses, 20 a day, ending 31 Jan 2027). The product posts Dana its Confirm card
+    (mail_setup.post_cards): the fixture never does, so a product that stops posting fails the journey. With
+    `?policy_only=1` the setup only sets its daily cap to 10 and grants no access. Only the mail setup journey calls
+    it; it answers the setup's id. `later` puts that many newer messages from Agent Ops under the card."""
+    from backend.auth import Identity
+    from backend.store import H
+
+    from backend.modules.channels.mail import mail_setup as MS
+
+    agent_ops = Identity("human:" + DANA_ID, "owner", email=BOX, via="botops")
+
+    def prepare(policy_only: bool = False, later: int = 0):
+        from backend.store import Problem
+
+        try:
+            return _prepare(policy_only, later)
+        except (RuntimeError, Problem, sqlite3.Error) as e:  # said to the journey, which prints it with its failure
+            return JSONResponse({"error": repr(e)}, status_code=500)
+
+    def _prepare(policy_only, later):
+        with world.store.transaction() as c:
+            if not c.execute("SELECT 1 FROM bots WHERE id=?", (H.FLEET_MAINTAINER,)).fetchone():
+                c.execute(
+                    "INSERT INTO bots(id,slug,display_name,state) VALUES(?,?,'Agent Ops','active')",
+                    (H.FLEET_MAINTAINER, H.FLEET_MAINTAINER),
+                )
+                c.execute("INSERT INTO bot_config(bot,owner_id) VALUES(?,?)", (H.FLEET_MAINTAINER, DANA_ID))
+        body = {
+            "mailbox": BOX,
+            "access": "read_write",
+            "policy": {"what": "replies_and_new", "to": "known_addresses", "daily_cap": 20},
+            "ends_at": "2027-01-31T00:00:00Z",
+        }
+        if policy_only:
+            body = {"mailbox": BOX, "policy": {"daily_cap": 10}}
+        # Agent Ops acting for Dana, as its turn's own token is (part 1's tests cover that route's way in).
+        with world.store.transaction() as c:
+            setup = MS.prepare(c, world.app.state.auth, agent_ops, CLAUDE_ID, MS.SetupRequest(**body))
+            card = c.execute(
+                "SELECT conversation_id FROM messages WHERE sender_id=? AND json_extract(refs,'$.shows[0]')=?",
+                (H.TICO_ACTOR, "mail_setup:" + setup["id"]),
+            ).fetchone()
+            for n in range(later):
+                text = f"Later note {n + 1}"
+                H.say(c, "bot:" + H.FLEET_MAINTAINER, "human:" + DANA_ID, text, conversation_id=card["conversation_id"])
+        return JSONResponse({"setup": setup["id"]})
+
+    _route(world, "/_e2e/mail-setup", prepare, ["POST"])
+
+
 def seed(world):
     providers(world)
     made(world)
     turns(world)
     listening(world)
+    many(world)
+    mail_setup(world)
     return {"mail": mail(world), "board": board(world), "thread": thread(world)}

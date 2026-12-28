@@ -32,7 +32,7 @@ reconciled
 (`reconcile`, POST /api/v2/tasks/{tid}/shots/reconcile, `tico gateway reconcile`): a `paid_render.reconciled` event. A
 reconciled shot is never sent again; the agent names a new shot to render it again. The refusal names every unknown
 shot of the card (key and name) in its `shots`. The events table holds the keys (its `events_action_target` index finds
-them, `events_action_ts` the unknown ones).
+them, `events_action_created_id` the unknown ones).
 """
 
 import hashlib
@@ -380,9 +380,9 @@ def _rows(found: Iterable[Any]) -> dict[str, list[Row]]:
 
 def unsettled(c: Any, task_id: str) -> list[Row]:
     """One card's shots whose outcome is unknown, each {key, name, since}, oldest first: from the unknown events alone
-    (`events_action_ts`), which only a call with no answer writes. A sent shot left unanswered joins them once it is
-    marked unknown: by the next request for it, or by `sweep` on the next tick, so a read never scans every shot ever
-    sent."""
+    (`events_action_created_id`), which only a call with no answer writes. A sent shot left unanswered joins them once
+    it is marked unknown: by the next request for it, or by `sweep` on the next tick, so a read never scans every shot
+    ever sent."""
     sql = _UNSETTLED % "AND json_extract(s.detail, '$.task')=?"
     return _rows(c.execute(sql, (UNKNOWN, *ACTIONS, task_id))).get(task_id, [])
 
@@ -416,7 +416,7 @@ def reconcile(c: Any, actor: str, task_id: str, keys: Iterable[str]) -> list[Row
 
 # A task write that may move who a card's shots wait on (`holder`): no other write reads them.
 MOVES = frozenset(("owner_id", "assignee_id", "stage_id", "pipeline_id", "private"))
-# Whether any shot of the company is unknown now: one seek of events_action_ts, stopping at the first.
+# Whether any shot of the company is unknown now: one seek of events_action_target, stopping at the first.
 _ANY = f"SELECT 1 FROM events s WHERE s.action=? AND {_LATER} LIMIT 1"
 
 

@@ -44,6 +44,44 @@ pub struct HeartbeatAnswer {
     /// Absent or null is automatic: the machine's own capacity is the limit.
     pub turns_at_once: Option<u64>,
     pub restart: Option<bool>,
+    /// Every job this computer should be running (crate::jobs); absent from a server that has none to give.
+    pub compute_jobs: Option<Vec<ListedJob>>,
+    /// The finished turns whose kept session ends now (crate::keeper `end_ran`); absent when there is none.
+    pub end_kept: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListedJob {
+    pub id: String,
+    pub stop: bool,
+    /// Which assignment of the job this is; absent from a server that does not fence them.
+    pub assigned_at: Option<String>,
+}
+
+/// `GET runners/compute/{id}`.
+#[derive(Debug, Deserialize)]
+pub struct ComputeJob {
+    pub id: String,
+    pub command: String,
+    pub memory_gb: f64,
+    pub hours: f64,
+    pub files_base64: String,
+    /// Absent from a server that does not fence assignments, as is everything below.
+    pub assigned_at: Option<String>,
+    pub docker: Option<bool>,
+    pub disk_gb: Option<f64>,
+    /// The command may run more than once.
+    pub restartable: Option<bool>,
+    /// The repository it starts in, at the commit `revision`.
+    pub repo: Option<String>,
+    #[serde(rename = "ref")]
+    pub revision: Option<String>,
+}
+
+/// `POST runners/compute/{id}`.
+#[derive(Debug, Deserialize)]
+pub struct ComputeAnswer {
+    pub stop: bool,
 }
 
 /// `POST jobs/claim`. The attempt stays JSON: the turn reads it whole (execute.rs, state.rs).

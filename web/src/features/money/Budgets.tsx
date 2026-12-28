@@ -12,10 +12,10 @@ import { EmptyRow, GroupRow, Table } from '@/kit/Table';
 import { fmtMoney } from '@/lib';
 import { List, ReadFault, Section, SidePanel } from '@/pagekinds';
 import { Ask, useAsk, useMay } from './dialogs';
-import { FIN, GROWTH, useFinanceHead } from './head';
+import { FIN, useFinanceHead } from './head';
 import { addMonths, budgetDay, budgetGroups, cash, centsOf, monShort, monthName, monthSpan, paceOf, type BudgetLine, type Period } from './model';
-import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, usePhone, usePress, useViewAs } from './parts';
-import { budgetHistoryQuery, budgetsQuery, growthReadQuery, pnlQuery, type Budget, type BudgetHistory } from './queries';
+import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, useNarrow, usePhone, usePress, useViewAs } from './parts';
+import { budgetHistoryQuery, budgetsQuery, pnlQuery, type Budget, type BudgetHistory } from './queries';
 import { panelOf, type FinanceSearch } from './search';
 
 /** A line's own budget: on the line, for no team, teammate or vendor, under no other (finance-pnl.ts finLineBudget). */
@@ -47,7 +47,7 @@ function inSpan(budgets: readonly Budget[], h: BudgetHistory | undefined): Budge
   const by = new Map((h?.budgets ?? []).map((r) => [r.id, r]));
   return budgets.map((b) => {
     const r = by.get(b.id);
-    return { ...b, state: { amount: r?.budget[i] ?? null, actual: r?.actual?.[i] ?? null } };
+    return { ...b, state: { amount: r?.budget[i] ?? null, actual: r?.actual?.[i] ?? null, spent_from: b.state.spent_from } };
   });
 }
 
@@ -69,7 +69,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const phone = usePhone();
   const per: Period = search.period ?? 'month';
   const now = budgetDay().slice(0, 7);
-  const head = useFinanceHead();
+  const head = useFinanceHead(mine ? 'mine' : 'budgets');
   const me = useQuery(meQuery).data?.id;
   const list = useQuery(budgetsQuery(budgetDay(), search.as));
   const span = per === 'month' ? null : spanOf(per);
@@ -81,13 +81,13 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const held = list.data?.budgets ?? [];
   const budgets = span ? inSpan(held, report.data) : held;
   const who = search.as ?? me;
-  // Growth's channel budgets and the spend limits beside the operating ones. Neither read is view-as aware, so a
-  // teammate's view (My budget, or the owner reading as one) never asks for them: each section owns its read and is not
-  // drawn there, and leaving it for that view cancels a read still under way, its retry included.
+  // The spend limits beside the operating budgets. Their read is not view-as aware, so a teammate's view (My budget,
+  // or the owner reading as one) never asks for it: the section owns its read and is not drawn there, and leaving it
+  // for that view cancels a read still under way, its retry included.
   const others = !mine && !search.as;
 
   const made = budgetGroups(mine ? budgets.filter((b) => b.teammate === who) : budgets, lines, pace.pace);
-  const { spent, amount } = made;
+  const { spent, amount, booked } = made;
   let { groups } = made;
   if (mine) groups = [{ name: '', rows: groups.flatMap((g) => g.rows).sort((a, b) => a.budget.name.localeCompare(b.budget.name)) }];
   const all = groups.flatMap((g) => g.rows);
@@ -113,10 +113,11 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
       </ActLink>
     );
   const titled = (r: BudgetLine) => (
-    <>
-      {name(r)}
+    <span className={phone ? undefined : 'tx-name'}>
+      <span>{name(r)}</span>
+      {r.booked && !phone && <span className="word-booked">booked</span>}
       {r.flag && <Pill flag>{r.flag}</Pill>}
-    </>
+    </span>
   );
 
   return (
@@ -144,13 +145,13 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
                   rows: g.rows.map((r) => ({
                     key: r.budget.id,
                     title: titled(r),
-                    sub: [r.amount != null && `of ${cash(r.amount)}`],
+                    sub: [r.booked && 'booked', r.amount != null && `of ${cash(r.amount)}`],
                     fig: cash(r.spent),
                     cls: [r.depth > 0 && 'is-sub', r.budget.id === id && 'is-selected'].filter(Boolean).join(' '),
                     bar: meter(r),
                   })),
                 })),
-                { rows: all.length ? [{ key: 'total', title: 'Total', sub: [`of ${cash(amount)}`], fig: cash(spent), cls: 'is-total' }] : [] },
+                { rows: all.length ? [{ key: 'total', title: 'Total', sub: [booked && 'booked', amount != null && `of ${cash(amount)}`], fig: cash(spent), cls: 'is-total' }] : [] },
               ]}
             />
           ) : (
@@ -209,7 +210,10 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
                   ])}
                   {all.length > 0 && (
                     <tr className="is-total">
-                      <td className="t-name">Total</td>
+                      <td className="t-name">
+                        Total
+                        {booked && <span className="word-booked">booked</span>}
+                      </td>
                       <td className="num">{cash(spent)}</td>
                       <td className="num">{cash(amount)}</td>
                       {!id && <td className="num">{left({ spent, amount })}</td>}
@@ -220,11 +224,10 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
               </Table>
             </div>
           )}
-          {others && <GrowthBudgets ym={now} phone={phone} narrow={!!id} />}
-          {others && <SpendLimits phone={phone} narrow={!!id} />}
+          {others && <SpendLimits phone={phone} beside={!!id} />}
         </>
       }
-      panel={row && <BudgetPanel line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
+      panel={row && <BudgetPanel key={row.budget.id} line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
     />
   );
 }
@@ -240,23 +243,26 @@ interface Brow {
 }
 
 /** A column between the name and the meter: a figure by default; `words` is text in a wider column that clips; a
-    `spare` one gives way while a budget is open beside, as the operating table's Left does. */
+    `spare` one gives way on a narrow page or while a budget is open beside, as the operating table's Left does. */
 interface Bcol {
   label: string;
-  words?: 't-col' | 't-src';
+  words?: 't-src' | 't-who';
+  /** A figure with its cents: a little wider. */
+  cents?: boolean;
   spare?: boolean;
 }
 
-function Brows({ label, name, cols, bar, rows, phone, narrow }: { label: string; name: string; cols: Bcol[]; bar: ReactNode; rows: Brow[]; phone: boolean; narrow: boolean }) {
+function Brows({ label, name, cols, bar, rows, phone, beside }: { label: string; name: string; cols: Bcol[]; bar: ReactNode; rows: Brow[]; phone: boolean; beside: boolean }) {
+  const { ref, narrow } = useNarrow();
   if (phone) return <PhoneRows label={label} groups={[{ rows: rows.map((r) => ({ key: r.key, title: r.name, sub: r.sub, fig: r.fig, bar: r.bar })) }]} />;
-  const shown = cols.map((c, i) => ({ ...c, i })).filter((c) => !(narrow && c.spare));
+  const shown = cols.map((c, i) => ({ ...c, i })).filter((c) => !((narrow || beside) && c.spare));
   return (
-    <div className="t-scroll">
+    <div className="t-scroll" ref={ref}>
       <Table label={label}>
         <colgroup>
           <col />
           {shown.map((c) => (
-            <col key={c.i} className={c.words ?? 't-col'} />
+            <col key={c.i} className={c.words ?? (c.cents ? 't-sum' : 't-col')} />
           ))}
           <col className="t-meter" />
         </colgroup>
@@ -291,63 +297,13 @@ function Brows({ label, name, cols, bar, rows, phone, narrow }: { label: string;
 
 const usd = (d: number | null | undefined) => (d == null ? '' : fmtMoney(d, { cents: true }));
 
-/** Growth's own channel budgets for this month, whatever the period: the Growth Manager's, never in the Total above. */
-function GrowthBudgets({ ym, phone, narrow }: { ym: string; phone: boolean; narrow: boolean }) {
-  const read = useQuery(growthReadQuery(undefined, ym));
-  const name = `Growth channels, ${monthName(ym)}`;
-  const state = readState(read);
-  if (state === 'fault')
-    return (
-      <Section name={name}>
-        <p className="fold">
-          <ReadFault what="Growth channels" reads={[read]} inline />
-        </p>
-      </Section>
-    );
-  // Hidden while it reads, when refused, and when no channel has a budget.
-  const channels = state === 'ready' ? (read.data?.channels.filter((c) => c.budget != null) ?? []) : [];
-  if (channels.length === 0) return null;
-  const pace = paceOf();
-  const rows = channels.map((c): Brow => {
-    const budget = c.budget ?? 0;
-    const left = c.over_budget ? <span className="word-late">{usd(-c.over_budget)}</span> : usd(budget - (c.cost ?? 0));
-    // Growth's numbers are on Strategy's page: the channel opens there for this month
-    const href = `${GROWTH}?${new URLSearchParams({ month: ym, panel: `channel:${c.slug}` }).toString()}`;
-    return {
-      key: c.slug,
-      name: (
-        <Link href={href} className="t-link">
-          {c.name ?? c.slug}
-        </Link>
-      ),
-      cells: [usd(c.cost), usd(c.budget), left],
-      sub: [`of ${usd(c.budget)}`, left],
-      fig: usd(c.cost),
-      bar: budget > 0 ? <Meter pct={((c.cost ?? 0) / budget) * 100} pace={pace.pace} /> : null,
-    };
-  });
-  return (
-    <Section name={name} count={rows.length}>
-      <Brows
-        label="Growth channels"
-        name="Channel"
-        cols={[{ label: 'Spent' }, { label: 'Budget' }, { label: 'Left', spare: true }]}
-        bar={pace.words}
-        rows={rows}
-        phone={phone}
-        narrow={narrow}
-      />
-    </Section>
-  );
-}
-
 /** The spend limits the viewer may see (AI runs, letters, phone alerts), read only: Limits is where they change. */
-function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
+function SpendLimits({ phone, beside }: { phone: boolean; beside: boolean }) {
   const read = useQuery(limitsCatalogQuery());
   const state = readState(read);
   const change = (
-    <Link href="/limits" className="btn btn-sm btn-quiet">
-      Change in Limits
+    <Link href="/permissions?tab=caps" className="btn btn-sm btn-quiet">
+      Change in Access & Budgets
     </Link>
   );
   if (state === 'fault')
@@ -376,11 +332,11 @@ function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
       <Brows
         label="Spend limits"
         name="Cap"
-        cols={[{ label: 'Limit', words: 't-src' }, { label: 'Spent' }, { label: 'Window', words: 't-col', spare: true }]}
+        cols={[{ label: 'Limit', words: 't-who' }, { label: 'Spent', cents: true }, { label: 'Window', words: 't-src', spare: true }]}
         bar="Used"
         rows={rows}
         phone={phone}
-        narrow={narrow}
+        beside={beside}
       />
     </Section>
   );
@@ -457,7 +413,7 @@ function BudgetPanel({
       }
     >
       <div className="money pbody">
-        <Pfig big={cash(spent)} sub={amount != null ? `of ${cash(amount)} this ${per}` : monthName(now)}>
+        <Pfig big={cash(spent)} sub={`${line.booked ? 'booked ' : ''}${amount != null ? `of ${cash(amount)} this ${per}` : `${line.booked ? 'in ' : ''}${monthName(now)}`}`}>
           {amount ? <Meter pct={((spent ?? 0) / amount) * 100} pace={pace.pace} /> : null}
         </Pfig>
         <Facts label="Budget">

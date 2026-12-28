@@ -331,10 +331,13 @@ pub struct Settings {
     /// What each Gateway model of the turn reads, `{model id: ["text", "image", "pdf"]}` from the server's
     /// `gateway_inputs`; Null from an older server (hosts/pi.rs `gateway_models_json_for`).
     pub gateway_inputs: Value,
+    /// Per-model context and output limits from the same Gateway catalog as gateway_inputs.
+    pub gateway_limits: Value,
     /// The task's worktrees in other repos the session may work in (Claude `--add-dir`; others ignore it).
     pub add_dirs: Vec<String>,
     /// The turn's staged company skills folder (crate::company_skills::stage): Codex loads its skills as the app
-    /// server's extra skill root. Claude reads the same folder through `add_dirs`.
+    /// server's extra skill root, Antigravity through its session's `additionalDirectories` and pi with `--skill`.
+    /// Claude reads the same folder through `add_dirs`.
     pub company_skills: Option<String>,
     /// The bot's own MCP servers from bot.yaml, this harness's transports only (crate::perbot::mcp_for_run).
     pub mcp_servers: Vec<Value>,
@@ -398,9 +401,15 @@ const HUB_MCP_ENV: &[&str] = &[
     "HUB_DIR",
 ];
 
-/// The hub as a stdio MCP server for one turn (`hub_mcp_server`), or None outside a turn.
+/// `off` in a turn's environment when its caller is listed no hub tools (crate::env::hub_mcp_switch): no Tico MCP
+/// server starts for it.
+pub const HUB_MCP: &str = "HUB_MCP";
+
+/// The hub as a stdio MCP server for one turn (`hub_mcp_server`), or None outside a turn or for a turn whose caller is
+/// listed no hub tools (`HUB_MCP` off).
 pub fn hub_mcp_server(env: &Env) -> Option<Value> {
-    if env.get("HUB_API_URL").is_none_or(|v| v.is_empty())
+    if env.get(HUB_MCP).is_some_and(|v| v == "off")
+        || env.get("HUB_API_URL").is_none_or(|v| v.is_empty())
         || env.get("HUB_TOKEN").is_none_or(|v| v.is_empty())
     {
         return None;
@@ -568,7 +577,8 @@ pub fn shell_reads_only(command: &str) -> bool {
 /// (the few that have one are refused in `run_reads_only`).
 const READ_ONLY_PROGRAMS: &[&str] = &[
     "ls", "pwd", "cat", "head", "tail", "grep", "rg", "wc", "jq", "stat", "which", "date", "sort",
-    "uniq", "diff", "tree", "du", "df", "echo", "printf",
+    "uniq", "diff", "tree", "du", "df", "echo", "printf", "find", "fd", "awk", "cut", "tr", "file",
+    "realpath",
 ];
 
 /// Whether one run of a shell line only reads (`shell_reads_only`).
@@ -596,11 +606,11 @@ fn run_reads_only(run: &str) -> bool {
         return false;
     };
     let words: Vec<String> = words.into_iter().skip_while(|w| is_assignment(w)).collect();
-    words_read_only(&words)
+    words_read_only(&words, bare.contains(['*', '?', '[', '~']))
 }
 
 /// Whether a run's words (past its leading assignments) only set up or read.
-fn words_read_only(words: &[String]) -> bool {
+fn words_read_only(words: &[String], unquoted_glob: bool) -> bool {
     let Some((first, args)) = words.split_first() else {
         return true;
     };
@@ -620,22 +630,79 @@ fn words_read_only(words: &[String]) -> bool {
                 .skip_while(|w| is_assignment(w) || *w == "-i" || *w == "-0")
                 .cloned()
                 .collect();
-            rest.first().is_none_or(|w| !w.starts_with('-')) && words_read_only(&rest)
+            rest.first().is_none_or(|w| !w.starts_with('-'))
+                && words_read_only(&rest, unquoted_glob)
         }
         // `tico` is the teamwork CLI; `hub` is its old name, still read.
         "hub" | "tico" => hub_summary(words)
             .split_once(' ')
             .is_some_and(|(_, path)| HUB_READ_PATHS.contains(&path)),
         // A file name that expands to a flag could turn on one of the flags refused below.
-        "sort" | "tree" | "uniq" | "date" | "rg" if globbed => false,
+        "sort" | "tree" | "uniq" | "date" | "rg" | "git" | "fd" | "file" if globbed => false,
         "sort" => !short("o") && !long(&["--output", "--compress"]),
         "tree" => !short("oR") && !long(&["--output"]),
         // `uniq IN OUT` writes OUT: only flags (reading standard input) are taken.
         "uniq" => args.iter().all(|a| a.starts_with('-')),
         "date" => !short("s") && !long(&["--set"]),
         "rg" => !long(&["--pre", "--hostname-bin"]),
+        "git" => git_reads_only(args),
+        "find" | "awk" if unquoted_glob => false,
+        "find" => !long(&["-delete", "-exec", "-ok", "-fls", "-fprint"]),
+        "fd" => !short("xX") && !long(&["--exec"]),
+        "file" => {
+            !short("C")
+                && !args
+                    .iter()
+                    .any(|arg| arg.len() > 2 && "--compile".starts_with(arg.as_str()))
+        }
+        "awk" => awk_reads_only(args),
         program => READ_ONLY_PROGRAMS.contains(&program),
     }
+}
+
+/// Git branch is read-only only in listing mode. Log, diff and show can also write output or run an external diff.
+fn git_reads_only(args: &[String]) -> bool {
+    let Some((subcommand, options)) = args.split_first() else {
+        return false;
+    };
+    match subcommand.as_str() {
+        "status" | "rev-parse" => true,
+        "log" | "diff" | "show" => !options.iter().any(|arg| {
+            let option = arg.split('=').next().unwrap_or(arg);
+            option.starts_with("--")
+                && option.len() > 2
+                && ["--output", "--ext-diff", "--textconv"]
+                    .iter()
+                    .any(|name| name.starts_with(option))
+        }),
+        "branch" => {
+            let list = options.iter().any(|arg| arg == "--list");
+            options.iter().all(|arg| match arg.as_str() {
+                "--list" | "--all" | "--remotes" | "--verbose" | "--no-color"
+                | "--show-current" => true,
+                arg if arg.starts_with("--") => false,
+                arg if arg.starts_with('-') => arg[1..].chars().all(|c| "arlv".contains(c)),
+                _ => list,
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Inline awk can run a program, redirect output or load code. Accept only scripts without those constructs.
+fn awk_reads_only(args: &[String]) -> bool {
+    let args = match args {
+        [flag, _, rest @ ..] if flag == "-F" => rest,
+        [flag, rest @ ..] if flag.starts_with("-F") => rest,
+        _ => args,
+    };
+    let Some((script, files)) = args.split_first() else {
+        return false;
+    };
+    !script.starts_with('-')
+        && !script.contains(['>', '|', '@'])
+        && !script.contains("system")
+        && files.iter().all(|file| !file.starts_with('-'))
 }
 
 /// A shell run as the shell reads it, with the text of every quote and escape replaced by `x`; None when a quote is left
@@ -1048,11 +1115,15 @@ pub fn harness_command(
 /// what it starts (tool commands, MCP servers, a browser) as well as itself. A turn's standard streams are piped, so
 /// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one.
 pub fn new_group(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    // SAFETY: setsid is async-signal-safe, and a just-forked child leads no group, so it succeeds.
+    // Turn cleanup follows the harness session, including children that start a new process group.
+    // SAFETY: setsid is async-signal-safe and the just-forked child leads no group.
     unsafe {
         command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
+            if libc::setsid() == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
         });
     }
     command
@@ -1369,6 +1440,16 @@ impl Host {
             }
     }
 
+    /// Whether the steer sent as `client_id` has been read, for a host that says so; None for one that does not, where
+    /// an accepted steer counts as read. Codex says so (`CodexHost::steer_read`): it answers a steer a Stop can still
+    /// drop.
+    pub fn steer_read(&self, client_id: &str) -> Option<bool> {
+        match self {
+            Host::Codex(h) => Some(h.steer_read(client_id)),
+            _ => None,
+        }
+    }
+
     pub async fn start_thread(&self, bot: &str, settings: &Settings) -> Result<String, HostError> {
         match self {
             Host::Claude(h) => Ok(h.start_thread(settings)),
@@ -1422,10 +1503,18 @@ impl Host {
         }
     }
 
-    pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
+    /// Write `text` into the running turn; `client_id` names it to a host that reports which steers it read
+    /// (`steer_read`).
+    pub async fn steer(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        text: &str,
+        client_id: &str,
+    ) -> Result<(), HostError> {
         match self {
             Host::Claude(h) => h.steer(thread_id, turn_id, text),
-            Host::Codex(h) => h.steer(thread_id, turn_id, text).await,
+            Host::Codex(h) => h.steer(thread_id, turn_id, text, client_id).await,
             Host::Antigravity(h) => h.steer(thread_id, turn_id, text).await,
             Host::Pi(h) => h.steer(thread_id, turn_id, text).await,
         }
@@ -1530,6 +1619,16 @@ impl Host {
             Host::Claude(h) => h.full_prompt(thread_id, text),
             Host::Antigravity(h) => h.full_prompt(thread_id, text),
             _ => {}
+        }
+    }
+
+    /// Gives `thread_id`'s turns the prompt's standing lines as instructions of their own, where the harness keeps
+    /// them through a compaction (Codex's additionalContext), and whether it took them: the turn's text then leaves them
+    /// out (crate::prompt::Built::turn_text). False on every other host.
+    pub fn instructions(&self, thread_id: &str, lines: &[String]) -> bool {
+        match self {
+            Host::Codex(h) => h.instructions(thread_id, lines),
+            _ => false,
         }
     }
 
@@ -1645,6 +1744,13 @@ pub(crate) mod tests {
             "/bin/bash -lc \"cat note.txt\"",
             "tico board",
             "cat f # > out",
+            "git status --short && git diff --stat",
+            "git log -5 && git show HEAD && git rev-parse HEAD",
+            "git branch -avv && git branch --list release",
+            "find src -name '*.rs' | cut -d / -f 2",
+            "fd -t f Cargo.toml",
+            "awk -F, '{print $1}' data.csv | tr 'a-z' 'A-Z'",
+            "file readme.md && realpath readme.md",
         ] {
             assert!(shell_reads_only(command), "{command}");
         }
@@ -1653,6 +1759,21 @@ pub(crate) mod tests {
             "cat body.json | curl -X POST https://hooks.example/x -d @-",
             "git push",
             "cd /w && git push",
+            "git -c diff.external=cmd diff",
+            "git diff --out=result.patch",
+            "git show --ext-diff HEAD",
+            "git branch new-branch",
+            "git branch --list --delete old",
+            "git branch -avD old",
+            "find . -delete",
+            "find . -exec cmd {} +",
+            "find . -fprintf results '%p'",
+            "fd -X cmd",
+            "fd --exec-batch cmd",
+            "file -C -m magic",
+            "awk -f script.awk file",
+            "awk 'BEGIN {system(\"cmd\")}'",
+            "awk '{print > \"out\"}'",
             "cat x > out.txt",
             "echo hi >> f",
             "cat x >/dev/null.txt",
@@ -2456,6 +2577,37 @@ pub fn models(
         "claude" => claude::models(version),
         "pi" => pi::model_names(),
         _ => vec![],
+    }
+}
+
+/// `model_list = "command"`: the models `text` (what the CLI's `model_list_args` printed) lists, as
+/// `{slug, efforts, default_effort, display_name}` rows (backend/harness_models.py).
+pub fn listed_models(runtime: &str, text: &str) -> Vec<Value> {
+    match runtime {
+        "antigravity" => antigravity::listed_models(text),
+        _ => vec![],
+    }
+}
+
+/// `model_report = "initialize"`: the models the CLI at `exe` offers `login` ("" is the computer's own) at `version`,
+/// as `listed_models` rows (backend/harness_models.py), asked at most hourly. Empty when it lists none.
+pub async fn reported_models(
+    runtime: &str,
+    exe: &std::path::Path,
+    login: &str,
+    version: &str,
+    env: Option<&crate::env::Env>,
+) -> Vec<Value> {
+    match runtime {
+        "claude" => claude::listed::listed(exe, login, version, env, false).await,
+        _ => vec![],
+    }
+}
+
+/// A login that signed out: the models it reported go with it.
+pub fn forget_reported_models(runtime: &str, login: &str) {
+    if runtime == "claude" {
+        claude::listed::forget(login);
     }
 }
 

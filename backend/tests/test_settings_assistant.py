@@ -47,16 +47,16 @@ def test_a_person_asks_their_assistant_for_a_direct_setting_and_it_changes(api):
 
 def test_a_member_changes_a_direct_setting_anyone_may_as_themselves(api):
     as_member(api, "cara@acme.example")
-    r, attempt = assistant_turn(api, "cara-test", "Make me an incoming trigger called Orders")
+    r, attempt = assistant_turn(api, "cara-test", "Make a task tag called Orders")
     err, done = mcp(
         api,
         "tico_settings_set",
-        {"key": "webhooks.incoming.create", "value": {"name": "Orders"}, "on_behalf_of": "turn"},
+        {"key": "tasks.tag.create", "value": {"key": "orders", "label": "Orders"}, "on_behalf_of": "turn"},
         attempt["token"],
     )
-    assert not err and done["value"] == {"name": "Orders"}, done
+    assert not err and done["value"] == {"key": "orders", "label": "Orders"}, done
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT created_by FROM triggers WHERE name='Orders'").fetchone()[0] == "human:cara"
+        assert c.execute("SELECT owner FROM tags WHERE key='orders'").fetchone()[0] == "human:cara"
 
 
 def test_a_confirm_setting_is_a_card_in_the_assistant_chat_and_the_tap_changes_it(api):
@@ -122,9 +122,9 @@ def test_a_member_asking_for_an_admin_setting_changes_nothing_and_is_told_who_ca
 def test_the_assistant_never_runs_two_settings_at_once_nor_cards_a_person_only_one(api):
     r, attempt = assistant_turn(api, "ana-test", "Set the release to 09:30 and turn it off")
     token = attempt["token"]
-    # A list or a bare value is no setting's body (New incoming trigger takes any object): never read as `{}`.
+    # A list or a bare value is no setting's body (New task tag takes any object): never read as `{}`.
     for body in ([], [{"times": ["09:30"]}], "09:30"):
-        listed = api.post("/api/v2/triggers", json=body, headers={**headers(token), "X-Tico-On-Behalf-Of": "turn"})
+        listed = api.post("/api/v2/tags", json=body, headers={**headers(token), "X-Tico-On-Behalf-Of": "turn"})
         assert listed.status_code == 403 and listed.json()["error"]["code"] == "confirm_required", listed.text
     both = api.patch(
         "/api/v2/release-schedule",

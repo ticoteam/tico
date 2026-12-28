@@ -74,19 +74,6 @@ export function validateTasksSearch(raw: Record<string, unknown>): TasksSearch {
   return out;
 }
 
-/** What the Roadmap's address holds: the filters, and the task whose requesters are open. */
-export interface RoadmapSearch extends Filters {
-  /** A task's id: its Requesters dialog is open. */
-  requesters?: string;
-}
-
-/** `?owner=…&requesters=<task id>`: the pipeline's filters, without its view or panel. */
-export function validateRoadmapSearch(raw: Record<string, unknown>): RoadmapSearch {
-  const { view: _view, new: _new, pill: _pill, stage: _stage, panel: _panel, ...filters } = validateTasksSearch(raw);
-  const task = text(raw.requesters, 100);
-  return task ? { ...filters, requesters: task } : filters;
-}
-
 /** The sort the list beside an open task keeps in its search (lib changeBoardSearch): Priority, Newest or Oldest; the
     board's order, the default, is none. A board's address never takes one. */
 export const sortOf = (raw: Record<string, unknown>): Sort | undefined =>

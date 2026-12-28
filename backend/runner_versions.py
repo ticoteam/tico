@@ -35,19 +35,19 @@ LABELS = {
     "current": "Up to date",
     "updating": "Updating",
     "needs_update": "Needs update",
-    "incompatible": "Incompatible (bots paused)",
+    "incompatible": "Incompatible (agents paused)",
     "unknown": "Release not reported",
 }
 THROUGH_LABEL = "Updating through {} first"
 # A checkout past the transitional release whose runner does not report starting through runner_support (`held`): its
 # launchd job or unit may still run the deleted `python -m runner`, so it stays on its release until it does.
-HELD_LABEL = "Held on {}: its runner job does not start through runner_support yet"
+HELD_LABEL = "Held on {}: its Tico service may still use an old start command"
 # How a computer's runner starts (its report's `entry`), for deleting the legacy runner/ package (#4343): only a computer
 # online now that said runner_support is clear. One that says nothing (a release from before the report) or is offline
 # is not reported, never clear.
 STARTS = {
-    "old_package": "Starts through the old runner package",
-    "runner_support": "Starts through runner_support",
+    "old_package": "With an old start command",
+    "runner_support": "With the current start command",
     "not_reported": "Not reported",
 }
 
@@ -103,8 +103,14 @@ def held(row, server=None, kind=""):
 
 def desired_for(c, runner_id, kind=""):
     """target() for one runner, from its stored report."""
-    row = _version(c, runner_id)
-    return target(dict(row) if row else None, kind)
+    from . import pool_updates
+
+    stored = _version(c, runner_id)
+    row = dict(stored) if stored else None
+    wanted = target(row, kind)
+    if row and pool_updates.wait(c, runner_id, row, releases.version(), kind):
+        wanted["version"] = row["release"]
+    return wanted
 
 
 def remember_kind(c, runner_id, kind):
@@ -223,6 +229,9 @@ def record(c, runner_id, body):
         )
     else:
         forget_entry(c, runner_id)
+    from . import pool_updates
+
+    pool_updates.heartbeat(c, runner_id, clean(body.release))
     nudge(c, runner_id)
 
 
@@ -289,10 +298,10 @@ def update_since(row, state, now):
 
 
 # Each row carries `entry` (runner_entries), how the runner last said it starts, for `held`.
-VERSION_SQL = (
+VERSION_ROWS = (
     "SELECT v.*, e.entry AS entry FROM runner_versions v LEFT JOIN runner_entries e ON e.runner_id=v.runner_id "
-    "WHERE v.runner_id=?"
 )
+VERSION_SQL = VERSION_ROWS + "WHERE v.runner_id=?"
 
 
 def _version(c, runner_id):
@@ -374,15 +383,20 @@ def drain_progress(c, runner_id):
     return f"{row['update_running']} running, {row['update_handed_back'] or 0} handed back"
 
 
+def new_work_hold(c, runner_id):
+    """A reported drain closes new claims and placements. Existing leases still settle."""
+    if holding_since(c, runner_id):
+        return "Waiting for the computer to update"
+    return paused(c, runner_id)
+
+
 def paused(c, runner_id):
     """Why this computer must not claim work, or "" when it may.
 
     Claim waiter order asks once per candidate computer; reuse the release row for the
     current read snapshot via `read_cache.one`.
     """
-    from .read_cache import one
-
-    row = one(c, "SELECT release FROM runner_versions WHERE runner_id=?", (runner_id,))
+    row = _version(c, runner_id)
     if not row or not incompatible(row["release"]):
         return ""
     return (
@@ -540,7 +554,7 @@ def health_check(computers, server=None):
             "label": "Computer versions",
             "status": "bad",
             "fixes": fixes,
-            "summary": f"{names(bad)} cannot work with {server} and its bots are paused until it updates." + extra,
+            "summary": f"{names(bad)} cannot work with {server} and its agents are paused until it updates." + extra,
         }
     if behind or failed:
         note = f" Last update error: {failed[0]['update']['error']}" if failed else ""

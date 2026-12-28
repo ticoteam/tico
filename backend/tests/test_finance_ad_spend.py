@@ -3,7 +3,7 @@ per campaign through fake platforms (never the network), a restated day overwrit
 again), one import per ad account (two tools may share a platform, never an account), a refused login asks to
 reconnect, and the default key picker takes one whole set of keys.
 
-Slugs and names echo TIDY's (paid-rental-ads, consumer-google-ad-owner) for realism only; nothing depends on them."""
+Slugs and names are illustrative examples only; nothing depends on them."""
 
 import json
 import sqlite3

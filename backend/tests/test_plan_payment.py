@@ -11,16 +11,20 @@ from backend.tests.helpers.model_subscriptions import add, company, machine, on,
 
 
 def refused(api, m, turn):
-    """The turn fails at once with Claude Code's billing refusal, as the runner reports it: an error it did not mark as
-    a limit."""
+    """The provider reports a structured 429 with a billing explanation."""
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-" + turn["id"]}, m["token"])
     post(
         api,
         f"attempts/{turn['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": PAST_DUE}}]},
+        {"events": [{"seq": 1, "kind": "error", "payload": {"error": PAST_DUE, "code": "api_error_429"}}]},
         m["token"],
     )
-    post(api, f"attempts/{turn['id']}/complete", {"outcome": "failed", "last_seq": 1, "text": PAST_DUE}, m["token"])
+    post(
+        api,
+        f"attempts/{turn['id']}/complete",
+        {"outcome": "failed", "last_seq": 1, "text": PAST_DUE, "limited": True},
+        m["token"],
+    )
 
 
 def worked(api, m, turn):
@@ -129,15 +133,13 @@ def past_due_plan(api):
     return sid, m, claim(api, m)
 
 
-def test_a_refusal_said_only_in_the_turns_summary_is_still_the_plans_payment(api):
+def test_billing_words_in_the_turns_summary_do_not_hold_the_plan(api):
     sid, m, turn = past_due_plan(api)
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-summary"}, m["token"])
     post(api, f"attempts/{turn['id']}/complete", {"outcome": "failed", "last_seq": 0, "text": PAST_DUE}, m["token"])
     with api.app.state.store.read() as c:
-        hold = login_holds.get(c, "", login_holds.subscription_login(sid), "claude")
-        assert login_holds.payment(hold["error"]) and run_failures.get(c, "ops") == {}
-        assert H.status(c, "ops")["focus"].startswith("The Claude plan brooke@acme.example can't be used")
-    assert len(items(api)) == 1
+        assert not login_holds.get(c, "", login_holds.subscription_login(sid), "claude")
+    assert items(api) == []
 
 
 def test_removing_a_plan_past_due_closes_its_item(api):

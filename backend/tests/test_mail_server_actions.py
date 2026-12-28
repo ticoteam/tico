@@ -10,11 +10,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend import automation_actions as A, automations as M, egress, gmail_watch
+from backend import automation_actions as A, automations as M, egress, gmail_live, gmail_watch
 from backend.modules.channels.mail import email_sending as S
 from backend.modules.channels.mail import mail_unsubscribe as U
 from backend.modules.channels.mail import mailbox_access as MA
-from backend.store import H
+from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.automation_mail_actions import BOX, automate, later, owned_by_ana
@@ -76,8 +76,8 @@ def lose_the_lease(api, mid):
             "UPDATE automation_mail_actions SET state='claimed',claimed_by=?,claimed_at=? WHERE id=?",
             (M.SERVER_MAIL, H.shift(H.now(), minutes=-M.MAIL_LEASE_MINUTES - 1), mid),
         )
-    with later(M.MAIL_LEASE_MINUTES + 1):
-        M.tick(api.app.state.store, drain=False)
+    with later(M.MAIL_LEASE_MINUTES + 1) as at:
+        M.tick(api.app.state.store, at=at, drain=False)
         M.drain_workspace_mail(api.app.state.store)
 
 
@@ -300,13 +300,91 @@ def test_a_bot_s_run_on_a_private_task_drafts_mail_like_any_run(api, box):
 def test_a_bots_draft_meets_the_lint_first(api, box):
     token = as_bot(api, "ops")
     grant(api, "ops", "read_write")
+    body = {"mailbox": BOX, "to": [SENDER], "subject": "Re: Order #4471", "body": "Hello [NAME], TODO {{total}}."}
     refused = api.post(
         "/api/v2/mail/drafts",
-        json={"mailbox": BOX, "to": [SENDER], "subject": "Hi", "body": "Paid, [NAME]."},
+        json={**body, "body": "-----BEGIN PRIVATE KEY-----"},
         headers=headers(token),
     )
-    assert refused.status_code == 422 and "L020" in refused.json()["error"]["lint"]
+    assert refused.status_code == 422 and refused.json()["error"]["lint"] == ["L030"]
     assert box.drafts(BOX) == {}
+    assert post(api, "mail/lint", body, token)["ok"]
+    assert post(api, "mail/drafts", body, token)["created"]
+
+
+def test_a_mail_read_waits_on_gmail_with_no_database_connection_open(api, box, monkeypatch):
+    """Gmail can take seconds: a read that keeps its connection meanwhile takes it from everyone else."""
+    with_invoice(box)
+    draft = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})["draft"]
+    bot = as_bot(api, "ops")
+    grant(api, "ops", "read")
+    store, lent, waits = api.app.state.store, [], []
+    take, give = store._take, store._give
+
+    def taken():
+        lent.append(take())
+        return lent[-1]
+
+    def given(c):
+        lent[:] = [one for one in lent if one is not c]
+        return give(c)
+
+    def gmail(url, **sent):
+        waits.append(len(lent))
+        return box(url, **sent)
+
+    monkeypatch.setattr(store, "_take", taken)
+    monkeypatch.setattr(store, "_give", given)
+    monkeypatch.setattr(gmail_live, "gmail_call", gmail)
+    held = {}
+    for path in (
+        "messages",
+        "messages/m1",
+        "threads/t1",
+        "drafts",
+        "drafts/" + draft,
+        "messages/m1/attachments",
+        "messages/m1/attachments/a1",
+        "messages/m1/original",
+        "labels",
+    ):
+        waits.clear()
+        answer = api.get("/api/v2/mail/" + path, params={"mailbox": BOX}, headers=headers("ana-test"))
+        assert answer.status_code == 200, answer.text
+        held[path] = max(waits)  # each of them asks Gmail
+    waits.clear()
+    post(api, "mail/messages/m1/attachments/a1/file", {"mailbox": BOX, "scope": "bot"}, bot)
+    held["file"] = max(waits)
+    assert held == dict.fromkeys(held, 0)
+
+
+def test_the_gmail_access_of_a_read_opens_one_mailbox_and_changes_nothing(api, box):
+    with api.app.state.store.read() as c:
+        access = gmail_live.Held(c, BOX)
+    assert gmail_live.message(access, BOX, "m1")["id"] == "m1"
+    for refused in (
+        lambda: gmail_live.message(access, "ben@acme.example", "m1"),
+        lambda: gmail_live._token(access, BOX, write=True),
+    ):
+        with pytest.raises(Problem) as error:
+            refused()
+        assert error.value.code == "scope"
+
+
+def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
+    token = as_bot(api, "ops")
+    grant(api, "ops", "read_write")
+    autonomous(api, ask_lint=True)
+    links = ["https://calendly.com/acme/demo", "https://s3.amazonaws.com/acme/exhibit"]
+    body = {"mailbox": BOX, "to": [SENDER], "subject": "Hearing links", "body": "\n".join(links)}
+
+    lint = post(api, "mail/lint", body, token)
+    assert lint["ok"] and lint["warnings"] == []
+    made = post(api, "mail/drafts", body, token)
+    queued = post(api, "email/sends", {"mailbox": BOX, "draft_id": made["draft"]}, token)["send"]
+    assert queued["state"] == "pending" and queued["classification"]["lint"] == []
+    assert all(link.encode() in box.drafts(BOX)[made["draft"]] for link in links)
+    post(api, "mail/drafts", {**body, "body": links[1] + "?X-Amz-Signature=example"}, token, expected=422)
 
 
 def test_a_draft_is_sent_as_gmail_holds_it_when_queued(api, box):
@@ -351,6 +429,41 @@ def test_the_email_commands_run_against_the_server(api, box, monkeypatch, tmp_pa
         kinds = [json.loads(r[0])["kind"] for r in c.execute("SELECT detail FROM events WHERE action='mail.read'")]
     assert kinds == ["attachments", "attachment"]
     assert base64.b64decode(get(api, f"mail/messages/m1/attachments/a1?mailbox={BOX}")["data"]) == b"%PDF1"
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_cli_downloads_a_gmail_attachment_over_25_mib(api, box, monkeypatch, tmp_path, capsys, inline):
+    from backend import outbound_http
+    from backend.tests.helpers.automation_cli import Client
+    from clients import hubcli, remotecli
+
+    size = 26 * 1024 * 1024 + 2
+    contents = b"%PDF" + b"x" * (size - 4)
+    file = {"size": size}
+    if inline:
+        file["data"] = base64.urlsafe_b64encode(contents).decode().rstrip("=")
+    else:
+        file["attachmentId"] = "att1"
+        box.box(BOX)["attachments"][("m1", "att1")] = contents
+    box.box(BOX)["messages"]["m1"]["payload"]["parts"].append(
+        {"filename": "exhibit.pdf", "mimeType": "application/pdf", "body": file}
+    )
+
+    def transport(request):
+        status, body = box(str(request.url), token="fixture")
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(gmail_live, "gmail_call", gmail_live._ORIGINAL_GMAIL_CALL)
+    monkeypatch.setattr(gmail_live, "_use_mcp", lambda: False)
+    monkeypatch.setattr(outbound_http, "TRANSPORT", httpx.MockTransport(transport))
+    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
+    monkeypatch.setenv("HUB_TOKEN", "ana-test")
+    monkeypatch.setattr(remotecli, "Client", lambda url, token, **kwargs: Client(api, token))
+
+    out = tmp_path / "exhibit.pdf"
+    assert hubcli.main(["email", "attachment", BOX, "m1", "a1", "--out", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["size"] == size
+    assert out.read_bytes() == contents
 
 
 # ------------------------------------------------------------------------------------------------- review findings
@@ -575,7 +688,7 @@ def test_the_cli_attaches_a_path_and_a_file_id(api, box, monkeypatch, tmp_path, 
 
 def test_a_bots_stopped_draft_says_why_to_the_bot_and_keeps_it(api, box, monkeypatch, tmp_path, capsys):
     """The second reviewer's stop reaches the bot in words, over the route and the CLI, and the mail.draft event keeps
-    the verdict and the reason. An email that says files are attached and has none is stopped for exactly that."""
+    the verdict and the reason."""
     from backend.tests.helpers.automation_cli import Client
     from backend.tests.helpers.files import turn
     from backend.tests.helpers.judge import fake
@@ -598,16 +711,10 @@ def test_a_bots_stopped_draft_says_why_to_the_bot_and_keeps_it(api, box, monkeyp
         ]
     assert (kept["review"], kept["review_reason"]) == ("stop", S.STOPPED["commitment"])
     fake(api, legal_or_money="no", review="send", review_reason="none")
-    claim = {**REPLY, "body": "The records you asked for are attached.\n\nOps"}
+    claim = {**REPLY, "body": "I've attached the records you asked for.\n\nOps"}
     unfiled = post(api, "mail/drafts", claim, token)
-    assert (unfiled["review"], unfiled["review_reason"]) == ("stop", S.STOPPED["missing_file"])
-    filed = post(
-        api,
-        "mail/drafts",
-        {**claim, "attachments": [tico_file(api, as_bot(api, "ops"), "records.pdf", b"%PDF-1.4")]},
-        token,
-    )
-    assert (filed["review"], filed["review_reason"]) == ("send", "")
+    assert (unfiled["review"], unfiled["review_reason"]) == ("send", "")
+    fake(api, legal_or_money="no", review="stop", review_reason="missing_file")
     # `tico email draft` prints the route's answer: the reason is in what the bot reads.
     monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
     monkeypatch.setenv("HUB_TOKEN", token)
@@ -697,7 +804,9 @@ def test_a_draft_is_changed_in_place_and_stays_a_reply_with_its_files(api, box):
     )
     before = box.drafts(BOX)[made["draft"]]
     refused = api.patch(
-        f"/api/v2/mail/drafts/{made['draft']}", json={"mailbox": BOX, "body": "Paid, [NAME]."}, headers=headers(token)
+        f"/api/v2/mail/drafts/{made['draft']}",
+        json={"mailbox": BOX, "body": "-----BEGIN PRIVATE KEY-----"},
+        headers=headers(token),
     )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "lint"
     assert box.drafts(BOX)[made["draft"]] == before and len(box.drafts(BOX)) == 1
@@ -714,7 +823,9 @@ def test_the_assistants_draft_change_meets_the_lint_and_the_reviewer_and_a_disca
     _, attempt = assistant_turn(api, "ana-test", "Tidy my reply to the invoice.")
     made = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})
     path = f"/api/v2/mail/drafts/{made['draft']}"
-    refused = api.patch(path, json={"mailbox": BOX, "body": "Paid, [NAME]."}, headers=headers(attempt["token"]))
+    refused = api.patch(
+        path, json={"mailbox": BOX, "body": "-----BEGIN PRIVATE KEY-----"}, headers=headers(attempt["token"])
+    )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "lint"
     assert b"Thanks, paid today." in box.drafts(BOX)[made["draft"]]
     reviewed = []

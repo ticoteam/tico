@@ -145,6 +145,10 @@ def test_it_cannot_be_made_public(c):
     with pytest.raises(H.Refused, match="stays private"):
         H.task_update(c, CARA, made["id"], private=False)
     assert H.task_private(c, H.task(c, made["id"]))
+    bot_request = _file(c, by="bot:ops", title="Review the processor agreement")
+    with pytest.raises(H.Refused, match="stays private"):
+        H.task_update(c, ANA, bot_request["id"], private=False)
+    assert H.task_private(c, H.task(c, bot_request["id"]))
 
 
 def test_a_child_of_a_private_pipeline_task_outside_it_is_private_only_by_its_filers_default(c):

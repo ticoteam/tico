@@ -214,7 +214,7 @@ def test_a_resolve_without_a_job_uses_the_inputs_a_page_primed(api, monkeypatch)
         bots = seed(c)
     reads = []
     read = paid_by.read
-    monkeypatch.setattr(paid_by, "read", lambda c, bots, job=None: reads.append(job) or read(c, bots, job))
+    monkeypatch.setattr(paid_by, "read", lambda c, bots, job=None, **kw: reads.append(job) or read(c, bots, job, **kw))
     with store.read() as c:
         c.execute("BEGIN")
         paid_by.prime(c, bots)
@@ -240,7 +240,7 @@ def test_a_resolve_without_a_job_uses_the_inputs_a_page_primed(api, monkeypatch)
 )
 def test_live_turns_uses_attempts_live_lease_index(tmp_path, stats):
     path = tmp_path / "hub.sqlite"
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     if stats:
         c = sqlite3.connect(path)
         c.execute("ANALYZE")

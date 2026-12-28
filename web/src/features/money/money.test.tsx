@@ -8,7 +8,8 @@ import { Toasts } from '@/kit/Toast';
 import { FinancePage } from './Finance';
 import { loadFinance } from './load';
 import { pnlRange } from './model';
-import { pnlQuery, type Pnl } from './queries';
+import { Who } from './parts';
+import { accessQuery, pnlQuery, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -86,18 +87,38 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Finance @s398 @s403 @s399', () => {
-  it('warms access and the overview P&L without waiting for either read', async () => {
-    let finishPnl: (reply: Reply) => void = () => {};
-    const pendingPnl = new Promise<Reply>((resolve) => (finishPnl = resolve));
-    const reads = vi.fn((url: string) => (url.includes('/finance/pnl') ? pendingPnl : ok(OWNER)));
+  it('reads who may see what, the counts and the landing P&L at once, and waits for all but the P&L', async () => {
+    const reads = vi.fn((url: string) => (url.includes('/finance/pnl') ? new Promise<Reply>(() => {}) : ok(OWNER)));
     serve(reads);
 
     const loaded = loadFinance(queryClient, {});
-    finishPnl(ok(PNL([], [])));
+    expect(reads.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v2/finance/access',
+      expect.stringMatching(/^\/api\/v2\/finance\/inbox/),
+      expect.stringMatching(/^\/api\/v2\/finance\/pnl\?/),
+    ]);
+    // the tabs are known when the page opens; its figures, still out here, never hold it
+    await loaded;
+    expect(queryClient.getQueryData(accessQuery.queryKey)).toEqual(OWNER);
+  });
 
-    expect(loaded).toBeUndefined();
-    expect(reads.mock.calls.map(([url]) => url)).toEqual(['/api/v2/finance/access', expect.stringMatching(/^\/api\/v2\/finance\/pnl\?/)]);
-    await pendingPnl;
+  it('waits for who everyone is, and leaves a name blank until then, never its id’s words', async () => {
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    let answer = (_: Reply) => {};
+    serve((url) => (url === '/api/v2/org' ? new Promise<Reply>((go) => (answer = go)) : ok(OWNER)));
+    let open = false;
+    const loaded = loadFinance(queryClient, { tab: 'access' }).then(() => (open = true));
+    await waitFor(() => expect(queryClient.getQueryData(accessQuery.queryKey)).toEqual(OWNER));
+    expect(open).toBe(false);
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <Who id="bot:finance-owner" />
+      </QueryClientProvider>,
+    );
+    expect(container.textContent).not.toMatch(/finance/i);
+    answer(ok({ people: [], bots: [], teams: [] }));
+    await loaded;
+    await waitFor(() => expect(container.textContent).toMatch(/finance owner/i));
   });
 
   it('a P&L line opens beside at its own address, keeping the period', async () => {
@@ -116,25 +137,78 @@ describe('Finance @s398 @s403 @s399', () => {
     expect(await screen.findByRole('complementary', { name: 'Software' })).toBeTruthy();
   });
 
-  it('shows the complete unpaid totals without asking for the unpaid rows', async () => {
+  it('lands directly on P&L without Overview or KPI cards, and redirects legacy ?tab=overview links', async () => {
     const reads = vi.fn((url: string) => {
       if (url.endsWith('/finance/access')) return ok(OWNER);
-      if (url.endsWith('/finance/sources')) return ok({ groups: [{ group: 'bank', count: 1, rows: [{ kind: 'stripe' }] }] });
-      if (url.startsWith('/api/v2/finance/bills?')) return ok({ open: { count: 25, remaining: 4200 } });
-      if (url.startsWith('/api/v2/finance/invoices?')) return ok({ open: { count: 32, remaining: 6100 } });
-      return { status: 404, body: {} };
+      if (url.includes('/finance/pnl')) {
+        return ok(PNL([COL('2026-11-01', 'current')], [ROW('acc_rev', 'Subscriptions', 'income', 'revenue', '4000', [250000])]));
+      }
+      if (url.includes('/finance/inbox')) {
+        return ok({ items: [{ kind: 'uncategorized', id: 't1', label: 'Stripe payout' }], counts: { uncategorized: 4, missing_receipt: 37, bill_due: 1 } });
+      }
+      return ok({});
     });
     serve(reads);
-    show('/company/finance');
-    expect(await screen.findByText('$42')).toBeTruthy();
-    expect(screen.getByText('$61')).toBeTruthy();
-    expect(reads.mock.calls.map(([url]) => url).filter((url) => /\/finance\/(bills|invoices)\?/.test(url)).sort()).toEqual([
-      '/api/v2/finance/bills?status=unpaid&limit=1',
-      '/api/v2/finance/invoices?status=unpaid&limit=1',
-    ]);
+    show('/company/finance?tab=overview');
+    expect(await screen.findByRole('link', { name: 'Subscriptions' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Overview' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'P&L' }).getAttribute('aria-current')).toBe('page');
+    expect(document.querySelector('.widgets')).toBeNull();
+    // Wait counts badge the matching tabs: all that wait, not the items the answer carries.
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Transactions/ }).textContent).toContain('41');
+      expect(screen.getByRole('link', { name: /Payables/ }).textContent).toContain('1');
+    });
   });
 
-  it('shows the permitted overview when viewing as a teammate without sources, payables, or receivables access', async () => {
+  it('does not show My budget and take it away while the access list reads; the wait counts are read once', async () => {
+    let answer!: (r: { status: number; body: unknown }) => void;
+    const access = new Promise<{ status: number; body: unknown }>((resolve) => (answer = resolve));
+    let inbox = 0;
+    serve((url) => {
+      if (url.endsWith('/finance/access')) return access;
+      if (url.includes('/finance/pnl')) return ok(PNL([COL('2026-11-01', 'current')], []));
+      if (url.includes('/finance/inbox')) {
+        inbox += 1;
+        return ok({ items: [], counts: { bill_due: 2 } });
+      }
+      return ok({});
+    });
+    show('/company/finance');
+    expect(await screen.findByRole('link', { name: 'Payables' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'My budget' })).toBeNull();
+    answer(ok(OWNER));
+    expect(await screen.findByRole('link', { name: /Payables.*2/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'My budget' })).toBeNull();
+    expect(inbox).toBe(1);
+  });
+
+  it('lands on P&L when the access list cannot be read, and does not read it for ever', async () => {
+    const reads: string[] = [];
+    serve((url) => {
+      reads.push(url);
+      return url.includes('/finance/access') ? { status: 500, body: { error: { code: 'internal', detail: 'Boom' } } } : url.includes('/finance/pnl') ? ok(PNL([COL('2026-07-01', 'past')], [ROW('acc_soft', 'Software', 'expense', 'operating', '6100', [120000])])) : ok({});
+    });
+    show('/company/finance');
+    expect(await screen.findByRole('link', { name: 'Software' })).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.getByRole('link', { name: 'Software' })).toBeTruthy();
+    expect(reads.filter((u) => u.includes('/finance/access')).length).toBeLessThan(4);
+  });
+
+  it('offers Connect source on P&L when no rows exist and no sources are connected', async () => {
+    serve((url) => {
+      if (url.endsWith('/finance/access')) return ok(OWNER);
+      if (url.includes('/finance/pnl')) return ok(PNL([COL('2026-11-01', 'current')], []));
+      if (url.endsWith('/finance/sources')) return ok({ groups: [] });
+      return ok({});
+    });
+    show('/company/finance');
+    expect(await screen.findByText('No source connected')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add source' })).toBeTruthy();
+  });
+
+  it('shows the permitted P&L when viewing as a teammate without sources, payables, or receivables access', async () => {
     const scoped = {
       ...OWNER,
       can_view_as: true,
@@ -147,17 +221,25 @@ describe('Finance @s398 @s403 @s399', () => {
         deniedReads();
         return { status: 403, body: {} };
       }
-      if (url.includes('/finance/pnl')) return ok({ ...PNL([COL('2026-11-01', 'current')], []), net: [12300] });
+      if (url.includes('/finance/pnl')) {
+        return ok(PNL([COL('2026-11-01', 'current')], [ROW('acc_travel', 'Travel', 'expense', 'operating', '6200', [12300])]));
+      }
       return { status: 404, body: {} };
     });
     show('/company/finance?as=human:lee');
-    expect(await screen.findByText('$123')).toBeTruthy();
+    const travel = await screen.findByRole('link', { name: 'Travel' });
+    expect(within(travel.closest('tr')!).getByText('$123')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add source' })).toBeNull();
     expect(deniedReads).not.toHaveBeenCalled();
   });
 });
 
 describe('Finance dialogs @s449 @s461 @s453 @s454', () => {
+  // The first transfer opens the lazy Books page. Load its module outside the timed interaction.
+  beforeAll(async () => {
+    await import('./Books');
+  });
+
   const access = { can_edit_defaults: false, teammates: [{ teammate: 'human:me', kind: 'human', default: 'everything', rights: [] }] };
 
   it('a transfer that needs approval names the approver and what the budget keeps, then sends', async () => {

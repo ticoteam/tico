@@ -32,7 +32,8 @@ export interface AskCardProps {
   href?: string;
   label?: string;
   target?: string;
-  /** Every word shown, never cut short: a request, whose name and level say what Grant gives. */
+  /** Every word shown, never cut short: a request, whose name and level say what Grant gives. In a sheet of its own
+      (AskSlot) the sheet's title and face say all of that, so its head line is left out. */
   whole?: boolean;
   /** Under what it decides, which names it already (a computer's preview): no head line, its buttons' row alone, whose
       `actions` carry what it still says. */
@@ -63,10 +64,12 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
-      {!row && (
+      {!row && !(flat && whole) && (
         <div className="askcard-top">
           {asked ? <i className="hollow" /> : <FlowMark />}
-          <b className="an-name">{name}</b>
+          <b className="an-name" title={typeof name === 'string' ? name : undefined}>
+            {name}
+          </b>
           {where === 'top' && noted}
           <span className="grow" />
           {pill}
@@ -79,7 +82,7 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
       ) : actions ? (
         <div className="an-row">
           {!row && where === 'row' && noted}
-          {actions}
+          <div className="askcard-acts">{actions}</div>
         </div>
       ) : null}
       {error && (
@@ -112,12 +115,18 @@ export const PageAnswers = createContext(false);
     Inbox, which moves to its next card). */
 export const AnswerDone = createContext<((ok: boolean) => void) | null>(null);
 
+/** Told how an answer given in a card goes: started (`why` undefined), refused (`why`: the reason said) or taken
+    (null), where the card's holder must know the answer went from that card and not another showing the same ask
+    (Tico's chat). */
+export const AnswerFrom = createContext<((why?: string | null) => void) | null>(null);
+
 /** Around a card's answer: a refusal is said in the card, or in a toast once the card has gone (never silent). After
     the answer the open task's page decides whether to stay or close, not once the person has moved on (a card that
     went, unless it is a row of the page's own list: PageAnswers). */
 export function useAnswering() {
   const owned = useContext(PageAnswers);
   const done = useContext(AnswerDone);
+  const from = useContext(AnswerFrom);
   const [error, setError] = useState('');
   const here = useRef(true);
   useEffect(() => {
@@ -128,20 +137,27 @@ export function useAnswering() {
   }, []);
   const refused = (res: { error?: string; why?: string }) => {
     if (!here.current) toast(failedToast(res));
-    setError(reasonOf(res.error));
+    const why = reasonOf(res.error);
+    setError(why);
+    from?.(why);
     done?.(false);
   };
   const moveOn = () => {
+    from?.(null);
     done?.(true);
     if (owned || here.current) answered();
   };
   // taken, with more of the same waiting on the task: the card answered away from it is told, the task stays open
-  const taken = () => done?.(true);
+  const taken = () => {
+    from?.(null);
+    done?.(true);
+  };
   // an answer to `wait` on `task` starts (null: all that waits there): what it said last goes, and what else Needs you
-  // has the person do there is read now (answered.ts)
-  const start = (task: string, wait: string | null) => {
+  // has the person do there is read now (answered.ts). No task (a hold decided on its own): only the card is told.
+  const start = (task: string | null, wait: string | null) => {
     setError('');
-    answering(task, wait);
+    from?.();
+    if (task) answering(task, wait);
   };
   return { error, here, refused, moveOn, taken, start };
 }

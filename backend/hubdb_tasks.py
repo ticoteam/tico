@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 from collections.abc import Callable
 from typing import Any, cast
 
+from .hubdb_core import hub as _H
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -93,7 +95,6 @@ __all__ = [
     "human_roles",
     "task_create",
     "title_key",
-    "find_similar",
     "_same_title",
     "AUTOMATION_TURN",
     "_reuse_occurrence",
@@ -110,12 +111,6 @@ __all__ = [
     "stop_ended_work",
     "_mirror_task_note",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def _private_task_write[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
@@ -156,10 +151,10 @@ def _has_table(conn: Any, name: Any):
 
 def _queue_end(conn: Any, owner: Any, top: Any = False):
     """The rank that puts a task at the bottom (or the top) of this owner's queue."""
-    H = _H()
-    marks = ",".join("?" * len(H.ACTIVE_STATUSES))
+    # `status='open'` (hubdb.ACTIVE_STATUSES) is written out: a bound status cannot use the partial index that holds
+    # these ranks (tasks_open_pair_rank), and every open task's row is read for its rank instead.
     lo, hi = conn.execute(
-        f"SELECT MIN(rank), MAX(rank) FROM tasks WHERE owner_id=? AND status IN ({marks})", (owner, *H.ACTIVE_STATUSES)
+        "SELECT MIN(rank), MAX(rank) FROM tasks WHERE owner_id=? AND status='open'", (owner,)
     ).fetchone()
     if top:
         return (lo if lo is not None else 1.0) - 1.0
@@ -191,6 +186,31 @@ def worktree_heads(detail: Any):
     last = detail.get("last_commit")
     local = last if not last or detail.get("ahead") == 0 else last + " unpushed"
     return sorted({detail.get("pushed"), local} - {None, ""})
+
+
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_BARE_DOMAIN_URL = re.compile(
+    rf"^(?:(?:{_HOST_LABEL}\.){{2,}}[A-Za-z]{{2,63}}(?::\d{{1,5}})?(?:/\S*)?"
+    rf"|{_HOST_LABEL}\.[A-Za-z]{{2,63}}(?::\d{{1,5}}(?:/\S*)?|/\S*))$"
+)
+_BOT_COLLAB_LINK_KINDS = frozenset({"url", "doc", "issue"})
+SCALAR_METADATA_FIELDS = frozenset(
+    {"due", "labels_add", "labels_remove", "rank", "goal_id", "entity", "entity_id", "size", "clear_size"}
+)
+
+
+def is_scalar_metadata_update(fields: Any) -> bool:
+    """True when an update changes only low-risk metadata (due, labels_add/labels_remove, rank, goal/entity, size)
+    without requiring a seen_version match; full-list `labels` replacement still enforces seen_version."""
+    return set(fields) <= SCALAR_METADATA_FIELDS
+
+
+def normalize_link_url(raw: Any) -> str:
+    """Auto-prepend https:// for bare domain URLs (e.g. github.com/..., app.acme.example/...), never bare filenames."""
+    url = str(raw or "").strip()
+    if _BARE_DOMAIN_URL.match(url):
+        return f"https://{url}"
+    return url
 
 
 @_private_task_write
@@ -225,11 +245,13 @@ def task_link(
     again through another."""
     H = _H()
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
-    H._task_link_allowed(conn, actor, row, mover, kind or H.link_kind(str(url or "")))
     url = str(url or "").strip()
+    if kind not in ("session", "worktree"):
+        url = normalize_link_url(url)
+    H._task_link_allowed(conn, actor, row, mover, kind or H.link_kind(url))
     if kind == "session":
         return H._task_session_link(conn, actor, task_id, url, title)
     connection_id = str(connection_id or "").strip()
@@ -575,7 +597,7 @@ def task_session_started(conn: Any, bot: Any, lane: Any, message_id: Any, thread
     msg = H.message(conn, message_id) if message_id else None
     turn_task = msg and H.message_task_id(msg, H.conversation(conn, msg["conversation_id"]))
     task_id = (lane or "")[len("task:") :] if (lane or "").startswith("task:") else None
-    row = H.task(conn, task_id) if turn_task and task_id else None
+    row = H.task_untagged(conn, task_id) if turn_task and task_id else None
     if not thread_id or not row or row["owner_id"] != "bot:" + bot:
         return
     url = f"session:{bot}/{thread_id}"
@@ -617,6 +639,8 @@ def _task_link_allowed(conn: Any, actor: Any, row: Any, mover: Any = None, kind:
     H._task_private_writer(conn, actor, row)
     if H.is_human(actor) and kind != "worktree":
         return
+    if kind in _BOT_COLLAB_LINK_KINDS and H.company_task_bot_collaborator(conn, actor, row):
+        return
     if mover is None:
         mover = actor == H.TICO_ACTOR or H.is_human(actor) and H.can_move(conn, actor)
     delegated = H._one(
@@ -636,7 +660,7 @@ def _task_link_allowed(conn: Any, actor: Any, row: Any, mover: Any = None, kind:
             conn,
             actor,
             "identity",
-            "Only the owner, requester, their managers, delegates or task movers change this task",
+            "Only the owner, requester, their managers, delegates or task movers change this task. Comment on it instead.",
         )
 
 
@@ -644,7 +668,7 @@ def _task_link_allowed(conn: Any, actor: Any, row: Any, mover: Any = None, kind:
 def task_unlink(conn: Any, actor: Any, task_id: Any, link_id: Any, mover: Any = None):
     H = _H()
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     have = H._one(conn, "SELECT * FROM task_links WHERE id=? AND task_id=?", (link_id, task_id))
@@ -690,7 +714,7 @@ def task_ancestor_party(conn: Any, actor: Any, row: Any):
     if not H.task_private_readable(conn, actor, row):
         return False
     for parent_id in H.TR.ancestors(conn, row["id"]):
-        parent = H.task(conn, parent_id)
+        parent = H.task_untagged(conn, parent_id)
         if not parent:
             break
         if H.task_participant(conn, actor, parent):
@@ -701,7 +725,7 @@ def task_ancestor_party(conn: Any, actor: Any, row: Any):
 def _task_parent(conn: Any, actor: Any, task_id: Any, parent_id: Any):
     H = _H()
     H._writer(conn, actor, task_id=parent_id)
-    parent = H.task(conn, parent_id)
+    parent = H.task_untagged(conn, parent_id)
     if not parent:
         H.refuse(conn, actor, "not-found", f"no task {parent_id} to file this under")
     H._task_private_writer(conn, actor, parent)
@@ -716,7 +740,11 @@ def _task_parent(conn: Any, actor: Any, task_id: Any, parent_id: Any):
         )
     ):
         H.refuse(
-            conn, actor, "identity", "Only the task's parties, their managers and delegates file a subtask under it"
+            conn,
+            actor,
+            "identity",
+            "Only the task's parties, their managers and delegates file a subtask under it. "
+            "File a task of its own, or comment on that one.",
         )
     if task_id and (parent["id"] == task_id or task_id in H.TR.ancestors(conn, parent["id"])):
         H.refuse(conn, actor, "kind", "a task cannot become its own ancestor")
@@ -737,38 +765,70 @@ def descendants(conn: Any, task_id: Any):
     )
 
 
+_SUMMARY_KEYS = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
+
+
 def children_summaries(conn: Any, task_ids: Any, visible_sql: Any = "1") -> dict[Any, Any]:
+    """{task id: how many tasks are below it, open, done and with pull requests} over the ones in `visible_sql` (the
+    reader's auth.task_sql). A task the reader cannot open is not counted, nor is anything reached only through it."""
     if not task_ids:
         return {}
-    marks = ",".join("?" * len(task_ids))
-    # Visibility is checked per child by primary key. A `visible` CTE over the whole tasks table was
-    # materialized on every call by older SQLite (the server image's), a full scan for one task page.
-    seen = "EXISTS (SELECT 1 FROM tasks WHERE tasks.id=r.from_task AND (" + visible_sql + "))"
-    rows = conn.execute(
-        "WITH RECURSIVE tree(root,id,live,direct) AS ("
-        f"SELECT r.to_task,r.from_task,1,1 FROM task_relations r WHERE r.to_task IN ({marks}) "
-        f"AND r.kind='parent' AND {seen} UNION "
-        "SELECT tree.root,r.from_task,tree.live AND parent.status='open',0 "
-        "FROM tree JOIN tasks parent ON parent.id=tree.id "
-        f"JOIN task_relations r ON r.to_task=tree.id AND r.kind='parent' WHERE {seen}), "
-        "prs AS (SELECT task_id,count(*) total,sum(state IN ('merged','shipped')) merged "
-        "FROM task_links WHERE kind='pr' AND coalesce(state,'open')!='closed' "
-        "AND task_id IN (SELECT id FROM tree) GROUP BY task_id) "
-        "SELECT tree.root,count(*) total,sum(t.status IN ('done','closed')) done,"
-        "sum(tree.live AND t.status='open') open,"
-        "sum(tree.direct) direct_total,sum(tree.direct AND t.status IN ('done','closed')) direct_done,"
-        "sum(coalesce(prs.total,0)) prs_total,sum(coalesce(prs.merged,0)) prs_merged "
-        "FROM tree JOIN tasks t ON t.id=tree.id LEFT JOIN prs ON prs.task_id=t.id GROUP BY tree.root",
-        task_ids,
-    )
-    keys = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
-    result = {tid: dict.fromkeys(keys, 0) for tid in task_ids}
-    for row in rows:
-        result[row["root"]] = {key: row[key] for key in keys}
+    H = _H()
+    result = {tid: dict.fromkeys(_SUMMARY_KEYS, 0) for tid in task_ids}
+    # The parent links below these tasks, from task_relations alone: most tasks have none, and the reader's rule is
+    # then never prepared. UNION ends a loop.
+    children: dict[Any, list[Any]] = {}
+    for parent, child in conn.execute(
+        "WITH RECURSIVE edges(parent,child) AS ("
+        "SELECT to_task,from_task FROM task_relations WHERE kind='parent' "
+        "AND to_task IN (SELECT value FROM json_each(?)) UNION "
+        "SELECT r.to_task,r.from_task FROM edges CROSS JOIN task_relations r "
+        "ON r.to_task=edges.child AND r.kind='parent') SELECT parent,child FROM edges",
+        (json.dumps(list(result)),),
+    ):
+        children.setdefault(parent, []).append(child)
+    if not children:
+        return result
+    status = H.TR.readable_statuses(conn, {child for below in children.values() for child in below}, visible_sql)
+    if not status:
+        return result
+    prs = {
+        task_id: (total, merged)
+        for task_id, total, merged in conn.execute(
+            # `+kind`: found by task, never by walking every pull request there is.
+            "SELECT task_id,count(*),coalesce(sum(state IN ('merged','shipped')),0) FROM task_links "
+            "WHERE task_id IN (SELECT value FROM json_each(?)) AND +kind='pr' AND coalesce(state,'open')!='closed' "
+            "GROUP BY task_id",
+            (json.dumps(list(status)),),
+        )
+    }
+    for root, counts in result.items():
+        # (task, every task between it and the root is open, it is the root's own child), each counted once.
+        frontier = [(child, True, True) for child in children.get(root, ()) if child in status]
+        reached = set(frontier)
+        while frontier:
+            task_id, live, direct = frontier.pop()
+            is_open, done = status[task_id] == "open", status[task_id] in ("done", "closed")
+            total, merged = prs.get(task_id, (0, 0))
+            counts["total"] += 1
+            counts["open"] += live and is_open
+            counts["done"] += done
+            counts["prs_total"] += total
+            counts["prs_merged"] += merged
+            counts["direct_total"] += direct
+            counts["direct_done"] += direct and done
+            for child in children.get(task_id, ()):
+                below = (child, live and is_open, False)
+                if child in status and below not in reached:
+                    reached.add(below)
+                    frontier.append(below)
     return result
 
 
-def children_summary(conn: Any, task_id: Any, visible_sql: Any = "1"):
+def children_summary(conn: Any, task_id: Any, visible_sql: Any = "1", *, has_children: Any = None):
+    """One task's children_summaries. `has_children=False`: the caller found none in this snapshot, so none are read."""
+    if has_children is False:
+        return dict.fromkeys(_SUMMARY_KEYS, 0)
     H = _H()
     return H.children_summaries(conn, [task_id], visible_sql)[task_id]
 
@@ -880,7 +940,7 @@ def _made_private(conn: Any, actor: Any, task_id: Any):
     the flag, its record, and the follow-ups. Never one the shared Assistant owns or reads (refuse_shared_assistant).
     The tasks under it keep their own privacy."""
     H = _H()
-    row: dict[str, Any] = H.task(conn, task_id) or {}
+    row: dict[str, Any] = H.task_untagged(conn, task_id) or {}
     H.refuse_shared_assistant(conn, actor, *H.task_parties(row), task=task_id)
     conn.execute("UPDATE tasks SET private=1,visibility='private' WHERE id=?", (task_id,))
     H._task_event(conn, task_id, actor, "private", 0, 1, "")
@@ -893,7 +953,7 @@ def _made_private(conn: Any, actor: Any, task_id: Any):
 def _private_followups(conn: Any, task_id: Any):
     """A task just made private: its thread narrows to its parties and delegations end."""
     H = _H()
-    H.isolate_private_task(conn, H.task(conn, task_id))
+    H.isolate_private_task(conn, H.task_untagged(conn, task_id))
     conn.execute("DELETE FROM task_delegations WHERE task_id=?", (task_id,))
 
 
@@ -942,12 +1002,15 @@ def task_comment(
     checked: Any = True,
     in_reply_to: Any = None,
     session: Any = None,
+    turn_post: bool = False,
+    attachments: Any = None,
 ):
     """A comment on a task: one message in the task's thread, tagged with the task, from whoever wrote it. It goes as
     any post there does (threads.post): to whom it addresses (its @mentions, the author it replies to), each by its way
     (threads.plan); a plain comment reaches nobody. `in_reply_to`: the message on the task it answers (a Reply).
     `session`: the agent it is written to as a message in that agent's session (stamped, `session_of`), checked by the
-    caller: it may read the task. `way` (steer, queue, or defer until `defer_for`)
+    caller: it may read the task. `attachments` are uploaded blobs linked by the thread post.
+    `way` (steer, queue, or defer until `defer_for`)
     defaults to Steer when `wake` (D13), else to Defer never: each following bot takes it on its next turn here, and
     nobody following is notified. A bot's comment flagged needs-action steers whatever `wake` says (bot_to_bot).
     `people_notified`: a Defer never that binds the bots only (a reader who may not wake them: people are notified as
@@ -960,18 +1023,18 @@ def task_comment(
     H = _H()
     if checked:
         H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     if checked:
         H._task_private_writer(conn, actor, row)
     text = str(text or "").strip()
-    if not text:
+    if not text and not attachments:
         H.refuse(conn, actor, "lint", "write the comment")
     if public:
-        from .roadmaps import check_public_comment  # pyright: ignore[reportUnknownVariableType]
+        from .task_publication import check_public_comment  # pyright: ignore[reportUnknownVariableType]
 
-        if extra_refs:
+        if extra_refs or attachments:
             H.refuse(conn, actor, 'kind', 'A public comment is plain text without attachments')
         check_public_comment(conn, actor, row, text, approval_id)
     refs: dict[str, Any] = {"task": task_id, "comment": True, **(extra_refs or {})}
@@ -1005,10 +1068,18 @@ def task_comment(
     if reach is not None:
         from . import reach as R
 
-        cast(Any, R).check_thread(conn, reach, conv["id"], text, to=session)
+        cast(Any, R).check_thread(conn, reach, conv["id"], text, to=to)
     with H.session_of(session, actor):
         msg: Any = cast(Any, threads).post(
-            conn, actor, conv["id"], text, refs=refs, to_actor=to, in_reply_to=in_reply_to
+            conn,
+            actor,
+            conv["id"],
+            text,
+            refs=refs,
+            to_actor=to,
+            in_reply_to=in_reply_to,
+            attachments=attachments,
+            turn_post=turn_post or reach is not None,
         )
     from . import wake_rules
 
@@ -1340,6 +1411,7 @@ def is_comment(msg: Any):
                 "held_by",
                 "no_mentions",  # an agent's done note (task_calls.done_note)
                 "by_run",  # a comment a run posted with a tool call (_write_message)
+                "turn_post",
             }
         )
     )
@@ -1398,7 +1470,7 @@ def _own_comment(conn: Any, actor: Any, task_id: Any, message_id: Any):
     """The live comment `message_id` on this task, when `actor` wrote it; refused otherwise."""
     H = _H()
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     # Looked up among hubdb's names, as it was before the move: this module's own globals do not hold it.
     readable: Any = cast("dict[str, Any]", vars(H)).get("task_private_readable")
     if row and row.get("private") and (not readable or not readable(conn, actor, row)):
@@ -1433,9 +1505,9 @@ def task_comment_edit(conn: Any, actor: Any, task_id: Any, message_id: Any, text
     if not text:
         H.refuse(conn, actor, "lint", "write the comment")
     if msg.get('public') and text != msg['body']:
-        from .roadmaps import check_public_comment  # pyright: ignore[reportUnknownVariableType]
+        from .task_publication import check_public_comment  # pyright: ignore[reportUnknownVariableType]
 
-        check_public_comment(conn, actor, H.task(conn, task_id), text, approval_id)
+        check_public_comment(conn, actor, H.task_untagged(conn, task_id), text, approval_id)
     H.path_mentioned(conn, actor, "task note edit", text, task_id)
     if actor == "bot:librarian":
         text = H.librarian_text(text)
@@ -1503,7 +1575,7 @@ def task_comment_delete(conn: Any, actor: Any, task_id: Any, message_id: Any):
     )
     H._task_event(conn, task_id, actor, "comment", message_id, None)
     conn.execute("UPDATE tasks SET updated_at=? WHERE id=? AND status='open'", (ts, task_id))
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     H.recount(conn, [row["owner_id"], row["requester_id"]])
     H.event(
         conn, actor, "message.deleted", message_id, {"task": task_id, "reopened": reopened, "canceled_run": canceled}
@@ -1527,7 +1599,7 @@ def review_finding_route(conn: Any, actor: Any, task_id: Any, target: Any):
     H = _H()
     if not H.is_bot(actor) or not H.is_human(target):
         return
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row or row.get("pipeline_id") != H.GENERAL_PIPELINE:
         return
     prs = {
@@ -1549,7 +1621,7 @@ def review_finding_route(conn: Any, actor: Any, task_id: Any, target: Any):
             (repo, number, task_id, H.GENERAL_PIPELINE),
         ).fetchone()
         if own:
-            owner_row = H.task(conn, own[0])
+            owner_row = H.task_untagged(conn, own[0])
             said = (
                 f"{repo}#{number} is the pull request of {{}}. A finding on it goes back to whoever builds that task "
                 "through its review (blocking on the Review page, or `no` on the reviewers' answer in QA), never to a "
@@ -1603,45 +1675,6 @@ def human_roles(conn: Any, actor: Any, value: Any, roles: Any) -> Any:
     if "human" in named and [H.resolve_actor(conn, who) or who for who in named["human"]] != wanted:  # pyright: ignore[reportPossiblyUnboundVariable, reportUnknownVariableType]
         H.refuse(conn, actor, "kind", "human and roles.human name different people: send one of them")
     return {**named, "human": wanted}  # pyright: ignore[reportPossiblyUnboundVariable]
-
-
-def _origin_thread(conn: Any, parent: Any) -> str | None:
-    """The person's Assistant thread a new task comes from (`tasks.origin_thread_id`), or None: the open Assistant room
-    (or the root of a sub-thread of one) of the Assistant's own turn filing it, or of the call there whose spoken request
-    its voice session is answering (assistant.call_turn, the verified citation), else of the card the person just
-    confirmed, else its parent's. A task another agent files later in its own run carries one only through its parent.
-    """
-    H = _H()
-    from . import rooms
-
-    run = H.RUN.get()
-    if run:
-        row = conn.execute(
-            "SELECT a.bot_id, m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
-            "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
-            (run,),
-        ).fetchone()
-        if row and H.bot_actor(row["bot_id"]) == H.assistant_actor(conn):
-            room = rooms.assistant_root(conn, row["conversation_id"])
-            person = rooms.pinned_person(conn, run) if not room else ""
-            if person:
-                from types import SimpleNamespace
-
-                from . import assistant
-
-                helper: Any = assistant
-                spoken = helper.call_turn(conn, SimpleNamespace(attempt_id=run, actor=person))
-                said = helper.cited_message(conn, spoken["cited"]) if spoken else None
-                room = rooms.assistant_root(conn, said["conversation_id"]) if said else None
-            if room:
-                return room["id"]
-    origin = H.DELEGATION_ORIGIN.get() or {}
-    if origin.get("kind") == "confirm_card" and origin.get("cited"):
-        card = conn.execute("SELECT conversation_id FROM assistant_actions WHERE id=?", (origin["cited"],)).fetchone()
-        room = rooms.assistant_root(conn, card["conversation_id"]) if card else None
-        if room:
-            return room["id"]
-    return (parent or {}).get("origin_thread_id") or None
 
 
 def task_create(
@@ -1734,6 +1767,8 @@ def task_create(
     wake it starts from, task_engine.enter), never the chat. What Tico itself files for a bot is the same:
     Tico tells a bot things in its run, so its words are the bot's instructions, not a chat message.
     """
+    from . import rooms
+
     H = _H()
     H._writer(conn, actor)
     # Public text is only ever what someone wrote as public text; the internal title and body never stand in.
@@ -1780,13 +1815,9 @@ def task_create(
         ):
             H.refuse_stage_reader(conn, actor, parent)
         readers = shared
-    from .roadmaps import BOTS_NEED_A_PUBLISH_OK
+    from .task_publication import BOTS_NEED_A_PUBLISH_OK
 
     # Bots (and Assistant/Agent Ops acting for a person) publish only through an approved publication.
-    if visibility == 'public' or public_title or public_summary:
-        from .person_only import gate  # pyright: ignore[reportUnknownVariableType]
-
-        cast(Any, gate)(conn, actor, "publish", f"publish a new task's public text: {public_title or title}")
     bot_review = (H.is_bot(actor) or H.VIA.get()) and BOTS_NEED_A_PUBLISH_OK
     if bot_review and (visibility == 'public' or public_title or public_summary):
         # Said rather than dropped, so the bot knows its public text was not saved.
@@ -1846,8 +1877,7 @@ def task_create(
         H.refuse(conn, actor, "lint", "give it a title that says what you are asking for")
     asked = target if H.is_human(target) else asks if H.is_human(asks) else None
     if H.is_bot(actor) and asked and lint and general:
-        # A bot giving a person work opens the body with the ask, which their card leads with: nothing in it that only
-        # the bot can read (paths, ids, hashes). Whether it is clear is the org rule check's to judge.
+        # The card leads with the ask. Check its size and contents before the org rule judges readability.
         refused = H.plain_ask_refusal(H.person_ask_of_body(body, title))
         if refused:
             H.refuse(conn, actor, "lint", refused)
@@ -1875,30 +1905,27 @@ def task_create(
             )
         )
         dup = twins[0] if twins else None
-    elif occurrence or (not deduplicate and actor == H.TICO_ACTOR):
-        dup = None  # an occurrence is its own key, and Tico filing without dedupe never refuses a twin: no title scan
-    else:
+    elif not occurrence and (deduplicate if actor == H.TICO_ACTOR else same is not None):
         dup = H._same_title(
             conn,
-            scope + " ORDER BY created_at,id",
-            (requester, target, parent_id or "", *H.ACTIVE_STATUSES),
+            scope + " ORDER BY title<>?,created_at,id",
+            (requester, target, parent_id or "", *H.ACTIVE_STATUSES, title),
             title,
             keep=same,
         )
-        if dup is None and same is None and H.is_human(target) and H.is_bot(actor) and actor != H.TICO_ACTOR:
-            # A bot acting as itself does not file a person the same thing twice, whoever asked for the first one.
-            dup = None if H.VIA.get() else H.find_similar(conn, target, title, actor)
-    if (
-        dup
-        and H.task_private_readable(conn, H.running_as(conn, actor), H.task(conn, dup["id"]))
-        and (turn or deduplicate or actor != H.TICO_ACTOR)
-    ):
-        detail = (
-            "An existing task already asks for this work"
-            if H.VIA.get() and H.task_private(conn, H.task(conn, dup["id"]))
-            else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
-        )
-        H.refuse(conn, actor, "duplicate", detail + ": add to that task instead of opening another")
+    else:
+        dup = None
+    if dup:
+        existing = H.task(conn, dup["id"])
+        if H.task_private_readable(conn, H.running_as(conn, actor), existing):
+            if not turn and dup["title"] == title:
+                return {**existing, "reused": True}
+            detail = (
+                "An existing task already asks for this work"
+                if H.VIA.get() and H.task_private(conn, existing)
+                else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
+            )
+            H.refuse(conn, actor, "duplicate", detail + ": add to that task instead of opening another")
     if H.is_human(target):
         from . import run_asks
 
@@ -1994,7 +2021,7 @@ def task_create(
             "rule_due_id": (rule_due_id or None) if occurrence else None,
             "entity_id": entity_id or "",
             "routine": int(keeps_house),
-            "origin_thread_id": _origin_thread(conn, parent),
+            "origin_thread_id": rooms.assistant_origin(conn) or (parent or {}).get("origin_thread_id"),
         }
         conn.execute(
             "INSERT INTO tasks (id, title, body, requester_id, owner_id, status, due_at, "
@@ -2027,11 +2054,14 @@ def task_create(
                 ).fetchone()
                 if found_owner:
                     owner_actor = H.human_actor(found_owner["id"])
-                    if owner_actor and not H.task_private_readable(conn, owner_actor, H.task(conn, row["id"])):
-                        H.task_reach(conn, H.TICO_ACTOR, H.task(conn, row["id"]), owner_actor)
+                    cur = H.task_untagged(conn, row["id"])
+                    if owner_actor and not H.task_private_readable(conn, owner_actor, cur):
+                        H.task_reach(conn, H.TICO_ACTOR, cur, owner_actor)
         if filer_reads:
             H.task_reach(conn, H.TICO_ACTOR, row, actor)
-        if readers:
+        filing_readers: list[str] = []
+
+        def apply_readers() -> None:
             H.set_task_readers(
                 conn,
                 actor,
@@ -2040,6 +2070,10 @@ def task_create(
                 mover=mover,
                 check=(lambda added: readers_check(row["id"], added)) if readers_check else None,  # pyright: ignore[reportUnknownLambdaType]
             )
+            filing_readers[:] = H.task_readers(H.task_untagged(conn, row["id"]))
+
+        if private and readers:
+            apply_readers()
         if sealed:  # after its readers, the parent's, are copied: from here the filer shares it no more than them
             H._task_event(conn, row["id"], actor, H.STAGE_READ_FILED, None, actor, sealed)
         if in_private_pipeline:
@@ -2073,23 +2107,28 @@ def task_create(
         # in its prompt, so the bot can reuse or reconcile overlapping work without merging distinct deliverables.
         related = []
         if reconcile_related and H.is_bot(target):
-            marks = ",".join("?" * len(H.ACTIVE_STATUSES))
+            # Each direction stops at its first eight on tasks_open_pair_rank: an OR of the two reads and sorts every open
+            # task between them. UNION, not UNION ALL: a bot that files for itself has one direction, named twice.
+            pair = (
+                "SELECT * FROM (SELECT id,title,status,owner_id,requester_id,rank,private,created_at FROM tasks "
+                "WHERE owner_id=? AND requester_id=? AND status='open' AND id<>? "
+                "ORDER BY (rank IS NULL),rank,created_at LIMIT 8)"
+            )
             related = H._rows(
                 conn.execute(
-                    "SELECT id,title,status,owner_id,requester_id,rank,private FROM tasks WHERE id<>? "
-                    f"AND status IN ({marks}) AND ((owner_id=? AND requester_id=?) OR (owner_id=? AND requester_id=?)) "
+                    f"SELECT id,title,status,owner_id,requester_id,rank,private FROM ({pair} UNION {pair}) "
                     "ORDER BY (rank IS NULL),rank,created_at LIMIT 8",
-                    (row["id"], *H.ACTIVE_STATUSES, target, actor, actor, target),
+                    (target, actor, row["id"], actor, target, row["id"]),
                 )
             )
             # The wake lands in this task's conversation. A private task its readers can't read is left out: listed
             # there, it made the whole run private and its reply undeliverable. A public task's own room is read by
             # everyone who may read the task, so it lists no private task.
-            readers = set(conv.get("participants") or []) | {conv.get("owner_id"), target} - {None}
+            audience = set(conv.get("participants") or []) | {conv.get("owner_id"), target} - {None}
             related = [
                 item
                 for item in related
-                if all(H.task_private_readable(conn, reader, item) for reader in readers)
+                if all(H.task_private_readable(conn, reader, item) for reader in audience)
                 and (private or not dedicated or not H.task_private(conn, item))
                 # A turn of the shared Assistant reads its own task and no other private one (rooms.run_scope).
                 and not (target == H.assistant_actor(conn) and H.task_private(conn, item))
@@ -2119,6 +2158,7 @@ def task_create(
         }
         # The request comes before anything the move into its first stage writes.
         H.first_message(conn, actor, row["id"], conv["id"], body, title)
+        filing_readers[:] = H.task_readers(H.task_untagged(conn, row["id"])) if private else []
         # Into the first stage of its pipeline: the engine sets the stage and the owner, opens the visit and wakes a bot
         # that owns it, with `wake` on that wake.
         entered = task_engine.enter(
@@ -2133,12 +2173,13 @@ def task_create(
             trigger=trigger,
             source=trigger_source,
             start=stage,
+            apply_readers=apply_readers if readers and not private else None,
         )
         H._next_number(conn, actor, row["id"], pipeline_id)
         # A private task's filer is told who else reads it as it moves (Product #449); never a refusal.
         from . import private_readers
 
-        told_readers = private_readers.told(conn, row["id"], actor)
+        told_readers = private_readers.told(conn, row["id"], actor, filing_readers)
         H.event(conn, actor, "task.create", row["id"], {"owner": target, "title": title})
         H._building(conn, None)
         if dedicated:
@@ -2160,7 +2201,7 @@ def task_create(
             revision=0,
         )
         if started_in:
-            H._task_started(conn, H.task(conn, row["id"]), started_in)
+            H._task_started(conn, H.task_untagged(conn, row["id"]), started_in)
         if dedicated:
             # Its own thread: the maker reads the wake their action wrote; a requester who did not make it sees it as new.
             from . import task_wakes, threads
@@ -2173,7 +2214,6 @@ def task_create(
         if made is None:
             raise LookupError(f"task {row['id']} is not there after its insert")
         H.recount(conn, [target, actor, made.get("owner_id")])
-    made = H.task(conn, row["id"])
     extra: dict[str, Any] = {
         **({"private_readers": told_readers} if told_readers else {}),
     }
@@ -2189,22 +2229,6 @@ def title_key(title: Any):
     create and rename refusals, the General Manager's duplicates and the stale review's twin all use it; the stored
     title stays as typed. In Python, since SQLite's lower() folds ASCII only."""
     return " ".join(_PUNCTUATION.sub(" ", str(title or "")).split()).casefold()
-
-
-def find_similar(conn: Any, owner: Any, title: Any, reader: Any):
-    """An open task `owner` already has under `title` (by title_key), from any requester and under any parent, that
-    `reader` may read; None when there is none. A bot filing work for a person meets it before a second copy lands in
-    that person's Tasks: whoever asked first, it is one thing for them to do."""
-    H = _H()
-    sql = f"SELECT id,title FROM tasks WHERE owner_id=? AND status IN ({','.join('?' * len(H.ACTIVE_STATUSES))})"
-    who = H.running_as(conn, reader)
-    return H._same_title(
-        conn,
-        sql + " ORDER BY created_at,id",
-        (owner, *H.ACTIVE_STATUSES),
-        title,
-        keep=lambda c, task_id: H.task_private_readable(c, who, H.task(c, task_id)),
-    )
 
 
 def _same_title(conn: Any, sql: Any, args: Any, title: Any, keep: Any = None):
@@ -2275,10 +2299,11 @@ def _retitle(conn: Any, actor: Any, row: Any, title: Any, owner: Any) -> None:
         (row["id"], row["requester_id"], target, parent or "", *H.ACTIVE_STATUSES),
         title,
     )
-    if dup and H.task_private_readable(conn, H.running_as(conn, actor), H.task(conn, dup["id"])):
+    dup_row = H.task_untagged(conn, dup["id"]) if dup else None
+    if dup and H.task_private_readable(conn, H.running_as(conn, actor), dup_row):
         detail = (
             "An existing task already asks for this work"
-            if H.VIA.get() and H.task_private(conn, H.task(conn, dup["id"]))
+            if H.VIA.get() and H.task_private(conn, dup_row)
             else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
         )
         H.refuse(conn, actor, "duplicate", detail)
@@ -2314,6 +2339,8 @@ def task_update(
     seen_version: Any = None,
     human_role: Any = None,
     entity_id: Any = None,
+    labels_add: Any = None,
+    labels_remove: Any = None,
 ) -> Any:
     """Edit a task's fields: title, due date, note, labels, lane, rank, goal, the Contacts entity it is for
     (`entity_id`, "" for none; the caller resolved it as one the editor sees), number, privacy, roles, size, its
@@ -2325,8 +2352,8 @@ def task_update(
     a task that ended reopens it, and `owner=` is `task_reassign`, each with `note` as its reason, after the field
     edits. Any other status is an error.
 
-    `lane` and `labels` are a mover's to change (`mover` says whether this actor is one; the engine itself always
-    is). `rank` is the position in the owner's queue. `goal_id` names the goal the task serves; "" takes it off.
+    `lane` is a mover's to change. Direct teammates may change plain labels on a company task they can read
+    (`_label_writer`). `rank` is the position in the owner's queue. `goal_id` names the goal the task serves; "" takes it off.
     `number` gives a task that has none its number; it never changes. `title` renames it, checked as a new task's
     title would be (`_retitle`). `roles` replaces the people in the roles it names ({role: [actors]}; task_roles).
     `human_role` is the person the old `human` field names for the `human` role (`human_roles`); "" takes it off. A
@@ -2335,18 +2362,68 @@ def task_update(
     H = _H()
     if status is not None and status not in ("open", "done", "closed"):
         raise ValueError(f"a task is open, done or closed, not {status!r}: move it with task_move")
+    if labels is not None and (labels_add is not None or labels_remove is not None):
+        raise ValueError("send either labels or labels_add/labels_remove, not both")
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    # Only a label edit is checked against the labels the task has.
+    edits_labels = any(v is not None for v in (labels, labels_add, labels_remove))
+    row = H.task(conn, task_id) if edits_labels else H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
-    if seen_version is not None and int(seen_version) != int(row.get("version") or 0):
+    changed_fields = {
+        name
+        for name, val in (
+            ("title", title),
+            ("note", note),
+            ("labels", labels),
+            ("labels_add", labels_add),
+            ("labels_remove", labels_remove),
+            ("due", due),
+            ("rank", rank),
+            ("goal_id", goal_id),
+            ("entity_id", entity_id),
+            ("size", size),
+            ("clear_size", True if clear_size else None),
+            ("status", status),
+            ("owner", owner),
+            ("private", private),
+            ("lane", lane),
+            ("number", number),
+            ("roles", roles),
+            ("human_role", human_role),
+            ("visibility", visibility),
+            ("public_title", public_title),
+            ("public_summary", public_summary),
+            ("approval_id", approval_id),
+        )
+        if val is not None
+    }
+    if (
+        seen_version is not None
+        and not is_scalar_metadata_update(changed_fields)
+        and int(seen_version) != int(row.get("version") or 0)
+    ):
         H.refuse(conn, actor, "task_changed", "The task changed since you looked. Read it again.", task=task_id)
+    if labels_add is not None or labels_remove is not None:
+        drop = set(H._labels(labels_remove or ()))
+        merged = [x for x in H.task_labels(row) if x not in drop]
+        for tag in H._labels(labels_add or ()):
+            if tag not in merged:
+                merged.append(tag)
+        if len(merged) > 20:
+            H.refuse(conn, actor, "kind", "A task can have at most 20 labels", task=task_id)
+        labels = merged
     if private is not None and bool(private) != H.task_private(conn, row):
-        if not H.task_participant(conn, actor, row):
+        if private and not H.task_participant(conn, actor, row):
             H.refuse(conn, actor, "private", "Only the requester, assignee or their managers can change task privacy")
-        if not private and (actor != row["requester_id"] or not H.is_human(actor) or H.VIA.get()):
-            H.refuse(conn, actor, "private", "Only the human requester can publish a private task")
+        requester = row["requester_id"]
+        if not private and not (
+            H.is_human(actor)
+            and not H.VIA.get()
+            and (actor == requester or H.is_bot(requester) and H.can_move(conn, actor))
+        ):
+            H.refuse(conn, actor, "private", "Only the requester or an Owner or Admin on a bot's task can publish it")
         # A private parent does not keep it private: privacy does not spread (new_task_private).
         from . import private_pipelines
 
@@ -2453,7 +2530,20 @@ def task_update(
     if not mine and labels_only and H.is_bot(actor):
         changed = set(H._labels(labels)) ^ set(H.task_labels(row))
         mine = bool(changed) and changed <= H._granted_labels(conn, actor, row, changed)
-    if not mine and not mover and actor != H.TICO_ACTOR:
+    collaborator = H.company_task_collaborator(actor, row)
+    bot_collaborator = H.company_task_bot_collaborator(conn, actor, row)
+    edits_publication = any(v is not None for v in (visibility, public_title, public_summary))
+    can_edit = (collaborator and not roles and human_role is None and not edits_publication) or (
+        bot_collaborator
+        and not roles
+        and human_role is None
+        and not edits_publication
+        and owner is None
+        and status is None
+        and private is None
+        and approval_id is None
+    )
+    if not mine and not mover and not can_edit and actor != H.TICO_ACTOR:
         H.refuse(
             conn,
             actor,
@@ -2461,36 +2551,16 @@ def task_update(
             f"{task_id} is changed by its owner, whoever asked for it, their managers, delegates or task movers. "
             "Comment on it, or file a new task.",
         )
-    # A close is a decision: a bot's late note over the close note must not change it. A requester bot may, on what
-    # no person closed.
-    closer = row.get("closed_by_id") or row["requester_id"]
-    if (
-        row["status"] == "closed"
-        and H.is_bot(actor)
-        and note is not None
-        and note != row.get("note")
-        and (
-            not H.task_represents(conn, actor, row["requester_id"])
-            or H.is_human(closer)
-            and not H.task_represents(conn, actor, closer)
-        )
-    ):
-        H.refuse(
-            conn,
-            actor,
-            "close",
-            f"{H.actor_name(conn, closer)} closed this task, so it stays closed. Add anything new as a comment "
-            "(tico task comment).",
-        )
     if number is not None and number == row.get("number"):
         number = None  # sent back unchanged
     wanted = [k for k, v in (("lane", lane), ("number", number)) if v is not None]
     if (
         not H.is_bot(actor)
+        and not collaborator
         and labels is not None
         and not any(H.is_bot(row[k]) and H.task_represents(conn, actor, row[k]) for k in ("owner_id", "requester_id"))
     ):
-        wanted.insert(1, "labels")  # a person who is not a mover changes no label, as before
+        wanted.insert(1, "labels")
     if wanted and not mover:
         H.refuse(
             conn,
@@ -2536,7 +2606,8 @@ def task_update(
             continue
         sets.append(f"{column}=:{column}")
         args[column] = value
-        H._task_event(conn, task_id, actor, field, row.get(column), value, note or "")
+        why = "" if field == "note" else note or ""  # a new note is the change itself, not its reason
+        H._task_event(conn, task_id, actor, field, row.get(column), value, why)
     if labels is not None:
         H._set_task_tags(conn, actor, task_id, labels, note or "")
         sets.append("updated_at=:updated_at")
@@ -2557,6 +2628,18 @@ def task_update(
     )
     after = row
     if edited:
+        # Rules and automations write bookkeeping notes. Collaborators can edit without authority to restart work.
+        if (
+            row["status"] != "open"
+            and status is None
+            and "note" in args
+            and actor != H.TICO_ACTOR
+            and not (H.VIA.get() or "").startswith("automation:")
+            and task_calls.can_work(conn, actor, row, mover)
+        ):
+            from . import task_engine
+
+            task_engine.reopen_for_write(conn, row, actor)
         # A bot's result rewritten: that run's outcome.
         if title is not None:
             H.RT.turn_result(conn, actor, row, "edited", H.event)
@@ -2576,7 +2659,7 @@ def task_update(
             # Made private: keep the human who made it private on `readers` so they don't lock themselves out of
             # same-call reassignments or subsequent edits (Guard S4: Owner/chain access is browser-only & read-only).
             if H.is_human(actor):
-                priv_row = H.task(conn, task_id)
+                priv_row = H.task_untagged(conn, task_id)
                 if priv_row and not H.task_private_readable(conn, actor, priv_row):
                     existing_readers = list(H.task_readers(priv_row))
                     if actor not in existing_readers:
@@ -2601,15 +2684,17 @@ def task_update(
                 "UPDATE conversations SET subject=? WHERE id=? AND task_id=? AND subject=?",
                 (title, row["conversation_id"], task_id, row["title"]),
             )
-        from .roadmaps import publication  # pyright: ignore[reportUnknownVariableType]
-
-        updated_row = H.task(conn, task_id)
-        if H.task_private(conn, updated_row):
+        # Read once: the public text, size and audit row written next change none of its parties, privacy or room.
+        after = H.task_untagged(conn, task_id) or row
+        if after["visibility"] != "private" and H.task_private(conn, after):
             conn.execute("UPDATE tasks SET visibility='private' WHERE id=?", (task_id,))
-            updated_row = H.task(conn, task_id)
-        cast(Any, publication)(
-            conn, actor, updated_row, visibility, public_title, public_summary, approval_id, allowance=public_allowance
-        )
+            after["visibility"] = "private"
+        if edits_publication:
+            from .task_publication import publication  # pyright: ignore[reportUnknownVariableType]
+
+            cast(Any, publication)(
+                conn, actor, after, visibility, public_title, public_summary, approval_id, allowance=public_allowance
+            )
         if size is not None or clear_size:
             import math
 
@@ -2618,7 +2703,7 @@ def task_update(
             conn.execute('UPDATE tasks SET size=?,updated_at=? WHERE id=?', (size, H.now(), task_id))
             H._task_event(conn, task_id, actor, 'size', row.get('size'), size, '')
         H.event(conn, actor, "task.update", task_id, {"note": note})
-        after = H.isolate_private_task(conn, H.task(conn, task_id) or row)
+        after = H.isolate_private_task(conn, after)
         if private is not None or H.task_private(conn, after) != H.task_private(conn, row):
             conn.execute("DELETE FROM task_delegations WHERE task_id=?", (task_id,))
         if note is not None and note != row.get("note") and not quiet and status is None:
@@ -2630,13 +2715,13 @@ def task_update(
     versionless = H.is_bot(actor) and seen_version is None
 
     def fresh():
-        return None if versionless else (H.task(conn, task_id) or row).get("version")
+        return None if versionless else (H.task_untagged(conn, task_id) or row).get("version")
 
     if owner is not None:
         after = task_calls.task_reassign(conn, actor, task_id, owner, note or None, fresh(), mover=mover)
     if status is not None:
         seen = fresh()
-        current = (H.task(conn, task_id) or row)["status"]
+        current = (H.task_untagged(conn, task_id) or row)["status"]
         if status == "done":
             after = task_calls.task_done(conn, actor, task_id, note or "", seen, mover=mover)
         elif status == "closed":
@@ -2658,7 +2743,7 @@ def actor_name(conn: Any, actor: Any) -> Any:
     """What a person reads for an actor: a bot's display name (else its slug), or a person's name. A bot made since ids
     has a UUID id, which means nothing to a person, so it is never written into text a person reads."""
     H = _H()
-    if actor == H.TICO_ACTOR:
+    if actor in (H.TICO_ACTOR, "bot:" + H.TICO_ACTOR):
         return "Tico"  # Tico itself (hubdb_core.TICO_ACTOR): never shown as the id it is stored under
     if H.actor_kind(actor) == "integration":
         from . import issue_sync

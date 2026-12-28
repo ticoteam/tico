@@ -75,7 +75,7 @@ function StopDialog({ task, link, words: w, onClose }: { task: string; link: str
       description={`The task and the ${w.label} issue keep what they have now and change on their own from here.`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => void stop()}>
@@ -147,7 +147,7 @@ export function ConsentDialog({ task, pipeline, link, words: w, onClose }: LinkS
       description={`Nothing syncs until you confirm. ${w.label} changes come into Tico as the ${w.label} connection.`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           {lock?.choices.includes('map') && (

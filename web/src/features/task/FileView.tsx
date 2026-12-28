@@ -313,7 +313,7 @@ export function FileView({ t, file, full, back, onClose }: { t: TaskData; file: 
           {v && f && <Body f={f} v={v} onPicture={v === current && !f.archived ? () => showPicture(f.id) : undefined} signable={v === current && isPerson} />}
         </div>
       )}
-      <PictureViewer pictures={pictures} at={fullAt >= 0 ? fullAt : null} onAtChange={(i) => showPicture(i == null ? null : (pictures[i]?.id ?? null))} />
+      <PictureViewer inAddress pictures={pictures} at={fullAt >= 0 ? fullAt : null} onAtChange={(i) => showPicture(i == null ? null : (pictures[i]?.id ?? null))} />
     </>
   );
 }

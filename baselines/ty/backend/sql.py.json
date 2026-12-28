@@ -3,6 +3,96 @@
   "files": {
     "backend/sql.py": [
       {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 20,
+        "endColumn": 26,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 35,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 19,
+        "endColumn": 25,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 38,
+        "endColumn": 43,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 34,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 54,
+        "endColumn": 60,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 83,
+        "endColumn": 88,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 20,
+        "endColumn": 26,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 35,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 44,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 60,
+        "endColumn": 66,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 44,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 60,
+        "endColumn": 66,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 47,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 66,
+        "endColumn": 72,
+        "lineCount": 1
+      },
+      {
         "rule": "no-matching-overload",
         "startColumn": 20,
         "endColumn": 21,

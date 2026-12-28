@@ -3,7 +3,7 @@ import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import type { CalendarOccurrence, Call, GetConfigResponse } from '@/api/schema';
 import { refusal, run } from '@/actions';
-import { configQuery, meQuery, useActorIdentity, useDirectory, type Directory } from '@/data';
+import { configQuery, meQuery, useDirectory, useFace, type Directory } from '@/data';
 import { isCallWindow, useCallWindow } from '@/desktop';
 import { Avatar, Faces, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
@@ -73,7 +73,6 @@ export function useTicoMeet() {
   };
 }
 
-const bare = (actor: string) => actor.slice(actor.indexOf(':') + 1);
 const kindOf = (actor: string) => (actor.startsWith('bot:') ? 'agent' : 'person');
 
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([k, a]) => [k, a.name]));
@@ -86,7 +85,7 @@ export const useTicoBot = (): string | null => useQuery(ticoBotQuery).data ?? nu
 export function useNameOf(): (actor: string) => string {
   const names = useDirectory(namesOf);
   const tico = useTicoBot();
-  return (actor) => (actor === tico ? 'Tico' : (names?.[actor] ?? bare(actor)));
+  return (actor) => (actor === tico ? 'Tico' : (names?.[actor] ?? idWords(actor)));
 }
 
 /** On now: the call's level bars (the Dot's `.lvl`), standing still. */
@@ -103,7 +102,7 @@ const AVATAR_SIZES: readonly AvatarSize[] = [16, 22, 28, 36];
 
 /** Someone in a call at any size: a face, a still ring while they speak, a mark when muted (calls.css .face). */
 export function Face({ actor, size, speaking, muted }: { actor: string; size: number; speaking?: boolean; muted?: boolean }) {
-  const a = useActorIdentity(actor);
+  const face = useFace(actor);
   const tico = useTicoBot() === actor;
   const style = { '--f': `${size}px`, '--x': `${size}px` } as CSSProperties;
   // a kit size draws the kit avatar with its own letter size; only an off-scale tile (44, 96) stretches a 36 (.av-x),
@@ -116,7 +115,7 @@ export function Face({ actor, size, speaking, muted }: { actor: string; size: nu
         // Tico's own agent wears Tico's face, the Dot, as it does in Tico's chat (conversation Face)
         <Avatar kind="agent" name="Tico" {...av} dot={<Dot size={Math.round(size * 0.86)} still />} />
       ) : (
-        <Avatar kind={a?.kind ?? kindOf(actor)} name={a?.name ?? bare(actor)} hue={a?.hue} {...av} />
+        <Avatar {...face} {...av} />
       )}
       {muted && (
         <i className="face-muted" aria-label="Muted">
@@ -133,7 +132,7 @@ export function Who({ refs, size = 22, max = 4 }: { refs: readonly string[]; siz
   if (!refs.length) return null;
   const people = refs.map((r, i) => {
     const a = found?.[i];
-    return { kind: a?.kind ?? kindOf(r), name: a?.name ?? (r.includes('@') ? r : bare(r)), hue: a?.hue };
+    return { kind: a?.kind ?? kindOf(r), name: a?.name ?? (r.includes('@') ? r : idWords(r)), hue: a?.hue, blank: !found };
   });
   return <Faces people={people} size={size} max={max} />;
 }
@@ -172,6 +171,7 @@ export function joinNow(o: CalendarOccurrence, e?: MouseEvent): boolean {
 
 /** A phone's cards: the call is one card, the bar is small. */
 export { useCards } from '@/kit/Popover';
+import { idWords } from '@/lib/actors';
 
 /** Someone on a call as the faces draw them. `level` is their voice now, while they talk. */
 export interface InCall {

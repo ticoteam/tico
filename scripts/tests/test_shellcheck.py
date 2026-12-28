@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = sorted([*ROOT.glob('docker/*.sh'), *ROOT.glob('scripts/*.sh')])
 
 
-def test_shell_scripts_claude_md_says_to_run_are_executable():
-    """CLAUDE.md names them as commands (`scripts/dev_setup.sh`); a bot runs that line as written."""
-    named = sorted(set(re.findall(r'`(scripts/\w+\.sh)\b', (ROOT / 'CLAUDE.md').read_text())))
+def test_shell_scripts_agents_md_says_to_run_are_executable():
+    """AGENTS.md names them as commands (`scripts/dev_setup.sh`); a bot runs that line as written."""
+    named = sorted(set(re.findall(r'`(scripts/\w+\.sh)\b', (ROOT / 'AGENTS.md').read_text())))
     assert 'scripts/dev_setup.sh' in named
     listed = subprocess.run(['git', 'ls-files', '-s', '--', *named], cwd=ROOT, capture_output=True, text=True)
     # The mode git has committed; the file's own mode where the tests run on a copy with no .git.

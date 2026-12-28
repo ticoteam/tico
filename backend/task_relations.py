@@ -16,7 +16,8 @@ A row says `from_task` stands in `kind` to `to_task`:
   past to's end, until production runs a release that holds to's merged PRs.
 
 `relate` is the only writer of the other three (the task page, `tico task relate` and the MCP tool all come here),
-so the rules live in one place: who may change which end, and a history row on both tasks. A task does not wait on a
+so the rules live in one place: who may write one (anyone who reads both tasks adds a `related`, `duplicate_of` or
+`follow_up`, and takes off their own), and a history row on both tasks. A task does not wait on a
 relation, except `after` in Merge and `depends_on`: what a task waits on is its requirements, the tasks it filed and
 those two (backend/waiting_on.py). Reads filter the other end through the reader's task visibility, so a task someone
 cannot open is never named to them. Goals keep their own `parent_id`; this is tasks only.
@@ -24,6 +25,10 @@ cannot open is never named to them. Goals keep their own `parent_id`; this is ta
 This module imports nothing from hubdb at load, so hubdb can import it; the writers reach hubdb
 through `_H()`.
 """
+
+import json
+
+from .hubdb_core import hub as _H
 
 KINDS = ("parent", "related", "duplicate_of", "follow_up", "after", "depends_on")
 # The kinds `relate` writes: a parent is set when the task is filed, or by a person through task_merge.set_parent.
@@ -38,12 +43,6 @@ FIELDS = {  # kind -> (history field on from_task, history field on to_task)
     "after": ("after", "before"),
     "depends_on": ("depends_on", "blocks"),
 }
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 # ----------------------------------------------------------------------------- reads
@@ -69,6 +68,10 @@ def parent_of(conn, task_id):
 
 def child_ids(conn, task_id):
     return [r[0] for r in conn.execute(CHILD_IDS + " ORDER BY created_at, rowid", (task_id,))]
+
+
+def has_children(conn, task_id):
+    return conn.execute(CHILD_IDS + " LIMIT 1", (task_id,)).fetchone() is not None
 
 
 def prime_ancestry(conn, task_ids):
@@ -129,6 +132,22 @@ def _parts(values):
         yield values[i : i + 400]
 
 
+def readable_statuses(conn, task_ids, visible_sql="1"):
+    """{id: status} of those of `task_ids` that exist and are in `visible_sql` (the reader's auth.task_sql).
+
+    The ids go in as one value, so the text is the same however many there are: preparing the reader's whole rule costs
+    more than the few rows it is asked about, and the connection keeps the prepared statement for the next call."""
+    if not task_ids:
+        return {}
+    return {
+        row[0]: row[1]
+        for row in conn.execute(
+            f"SELECT id,status FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND ({visible_sql})",
+            (json.dumps(list(task_ids)),),
+        )
+    }
+
+
 PRIVATE_PARENT = "a private task"
 
 
@@ -140,65 +159,59 @@ def grouped(conn, task_ids, visible_sql="1"):
     `both`. A task's own subtasks are left out (they are `children`). The other end must be in
     `visible_sql` (the reader's auth.task_sql), so a task the reader cannot open is never listed."""
     out = {tid: {} for tid in task_ids}
-    for part in _parts(task_ids):
-        marks = ",".join("?" * len(part))
-        # Enumerate existing edges before targets: otherwise large IN lists can make SQLite
-        # probe every page/visible-task pair through the composite relationship key.
-        rows = conn.execute(
-            "SELECT * FROM (SELECT r.from_task AS here, CASE WHEN r.kind='related' THEN 'both' ELSE 'out' END "
-            "AS direction, r.kind, r.created_at AS at, r.rowid AS rid, r.until, t.id, t.title, t.status, t.owner_id, "
-            "t.number, s.name AS stage "
-            "FROM task_relations r INDEXED BY task_relations_from CROSS JOIN tasks t ON t.id=r.to_task "
-            "LEFT JOIN stages s ON s.id=t.stage_id "
-            f"WHERE r.from_task IN ({marks}) "
-            "UNION ALL SELECT r.to_task, CASE WHEN r.kind='related' THEN 'both' ELSE 'in' END, r.kind, r.created_at, "
-            "r.rowid, r.until, t.id, t.title, t.status, t.owner_id, t.number, s.name "
-            "FROM task_relations r INDEXED BY task_relations_to CROSS JOIN tasks t ON t.id=r.from_task "
-            "LEFT JOIN stages s ON s.id=t.stage_id "
-            f"WHERE r.to_task IN ({marks}) AND r.kind<>'parent') x "
-            # The other end's visibility by primary key, not a list of every visible task.
-            f"WHERE EXISTS (SELECT 1 FROM tasks WHERE tasks.id=x.id AND ({visible_sql})) ORDER BY at, rid",
-            (*part, *part),
-        )
-        for row in rows:
-            entry = {
-                "id": row["id"],
-                "title": row["title"],
-                "status": row["status"],
-                "owner_id": row["owner_id"],
-                "direction": row["direction"],
-            }
-            if row["kind"] in ("after", "depends_on"):
-                # An order reads "After #40 · Merge", a dependency "Blocked by #304 · Build": the other task's number
-                # and the stage it is in, read with the relation itself.
-                entry.update({"number": row["number"], "stage": row["stage"]})
-            if row["kind"] == "depends_on":
-                entry["since"] = row["at"]  # "Blocked since Nov 13"
-            if row["until"]:
-                entry["until"] = row["until"]  # a dependency held until the other task is released
-            out[row["here"]].setdefault(row["kind"], []).append(entry)
-        if visible_sql == "1":
+    if not out:
+        return out
+    # Enumerate existing edges before targets: otherwise large IN lists can make SQLite
+    # probe every page/visible-task pair through the composite relationship key.
+    rows = conn.execute(
+        "SELECT r.from_task AS here, CASE WHEN r.kind='related' THEN 'both' ELSE 'out' END "
+        "AS direction, r.kind, r.created_at AS at, r.rowid AS rid, r.until, t.id, t.title, t.status, t.owner_id, "
+        "t.number, s.name AS stage, t.private, CASE WHEN r.kind='parent' THEN "
+        "(SELECT c.private FROM tasks c WHERE c.id=r.from_task) END AS child_private "
+        "FROM task_relations r INDEXED BY task_relations_from CROSS JOIN tasks t ON t.id=r.to_task "
+        "LEFT JOIN stages s ON s.id=t.stage_id "
+        "WHERE r.from_task IN (SELECT value FROM json_each(?1)) "
+        "UNION ALL SELECT r.to_task, CASE WHEN r.kind='related' THEN 'both' ELSE 'in' END, r.kind, r.created_at, "
+        "r.rowid, r.until, t.id, t.title, t.status, t.owner_id, t.number, s.name, t.private, NULL "
+        "FROM task_relations r INDEXED BY task_relations_to CROSS JOIN tasks t ON t.id=r.from_task "
+        "LEFT JOIN stages s ON s.id=t.stage_id "
+        "WHERE r.to_task IN (SELECT value FROM json_each(?1)) AND r.kind<>'parent' ORDER BY at, rid",
+        (json.dumps(list(out)),),
+    ).fetchall()
+    # The reader's rule is asked once, about the other ends alone; most tasks have none.
+    seen = None if visible_sql == "1" else readable_statuses(conn, {row["id"] for row in rows}, visible_sql)
+    for row in rows:
+        if seen is not None and row["id"] not in seen:
+            if row["kind"] == "parent" and row["child_private"] == 0 and row["private"] != 0:
+                # A company-visible task under a private parent (privacy does not spread, hubdb.new_task_private)
+                # that the reader cannot open: the parent is there, as "a private task", with nothing of it but that.
+                out[row["here"]]["parent"] = [
+                    {
+                        "id": None,
+                        "title": PRIVATE_PARENT,
+                        "status": None,
+                        "owner_id": None,
+                        "direction": "out",
+                        "private": True,
+                    }
+                ]
             continue
-        # A company-visible task under a private parent (privacy does not spread, hubdb.new_task_private) that the
-        # reader cannot open: the parent is there, as "a private task", with nothing of it but that.
-        for row in conn.execute(
-            "SELECT r.from_task FROM task_relations r INDEXED BY task_relations_from "
-            "JOIN tasks c ON c.id=r.from_task JOIN tasks p ON p.id=r.to_task "
-            f"WHERE r.from_task IN ({marks}) AND r.kind='parent' AND c.private=0 "
-            "AND (p.private IS NULL OR p.private<>0) "
-            f"AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id=r.to_task AND ({visible_sql}))",
-            part,
-        ):
-            out[row["from_task"]]["parent"] = [
-                {
-                    "id": None,
-                    "title": PRIVATE_PARENT,
-                    "status": None,
-                    "owner_id": None,
-                    "direction": "out",
-                    "private": True,
-                }
-            ]
+        entry = {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            "owner_id": row["owner_id"],
+            "direction": row["direction"],
+        }
+        if row["kind"] in ("after", "depends_on"):
+            # An order reads "After #40 · Merge", a dependency "Blocked by #304 · Build": the other task's number
+            # and the stage it is in, read with the relation itself.
+            entry.update({"number": row["number"], "stage": row["stage"]})
+        if row["kind"] == "depends_on":
+            entry["since"] = row["at"]  # "Blocked since Nov 13"
+        if row["until"]:
+            entry["until"] = row["until"]  # a dependency held until the other task is released
+        out[row["here"]].setdefault(row["kind"], []).append(entry)
     return out
 
 
@@ -266,6 +279,16 @@ def _exists(conn, from_id, to_id, kind):
             "SELECT 1 FROM task_relations WHERE from_task=? AND to_task=? AND kind=?", (from_id, to_id, kind)
         ).fetchone()
     )
+
+
+def _writer_of(conn, from_id, to_id, kind):
+    """Who wrote this relation, or None when there is none."""
+    if kind == "related":
+        from_id, to_id = sorted((from_id, to_id))
+    found = conn.execute(
+        "SELECT created_by FROM task_relations WHERE from_task=? AND to_task=? AND kind=?", (from_id, to_id, kind)
+    ).fetchone()
+    return found[0] if found else None
 
 
 def _delete(conn, from_id, to_id, kind):
@@ -347,12 +370,22 @@ def relate(conn, actor, task_id, other_id, kind="related", remove=False, mover=N
     mover = _mover(conn, actor, mover)
     rows = [_task(conn, actor, tid) for tid in (from_id, to_id)]
     # An order or a dependency is the later task's: whoever may change it sets it, and the earlier task need only be
-    # readable (the caller has read it). Every other relation changes both ends.
-    for row in rows[:1] if one_sided else rows:
-        H._task_link_allowed(conn, actor, row, mover)
+    # readable (the caller has read both). The others are notes that hold nothing back: whoever reads both tasks adds
+    # one, and takes off one they wrote. Taking off someone else's changes both tasks.
+    if one_sided:
+        H._task_link_allowed(conn, actor, rows[0], mover)
+    else:
+        note_of_theirs = not remove or _writer_of(conn, from_id, to_id, kind) == actor
+        for row in rows:
+            if note_of_theirs:
+                H._task_private_writer(conn, actor, row)
+            else:
+                H._task_link_allowed(conn, actor, row, mover)
     if kind == "after" and not remove and not _exists(conn, from_id, to_id, kind):
         from . import merge_order
 
+        if merge_order.already_met(rows[0], rows[1]):
+            return False
         merge_order.check(conn, actor, rows[0], rows[1])
     if (
         kind == "depends_on"
@@ -361,6 +394,8 @@ def relate(conn, actor, task_id, other_id, kind="related", remove=False, mover=N
     ):
         from . import task_depends
 
+        if not _exists(conn, from_id, to_id, kind) and task_depends.already_met(conn, rows[0], rows[1], until):
+            return False
         task_depends.check(conn, actor, rows[0], rows[1], until)
     if remove:
         if not _delete(conn, from_id, to_id, kind):
@@ -414,12 +449,21 @@ def _name(conn, task_id):
     return (f"#{row['number']} " if row["number"] is not None else f"{task_id[:8]} ") + f'"{title}"'
 
 
-def readback(conn, task_id, other_id, kind="related", remove=False, changed=True):
+def readback(conn, task_id, other_id, kind="related", remove=False, changed=True, until=None):
     """The relation a write stored, in words from both ends, after normalizing. Each line names the direction so a
     reversed write is visible in the reply, and a dependency held until a release says so."""
     from_id, to_id, kind = normalize(str(task_id or "").strip(), str(other_id or "").strip(), kind)
     if kind not in SAYS:
         return []
+    if kind in ("depends_on", "after") and not remove and not changed and not _exists(conn, from_id, to_id, kind):
+        state = (
+            "already in production"
+            if kind == "depends_on" and str(until or "").strip().lower() == "released"
+            else "already done"
+        )
+        row = _H().task(conn, to_id)
+        label = "That task" if row and _H().task_private(conn, row) else _name(conn, to_id)
+        return [f"{label} is {state} (no wait needed)"]
     until = None if remove or kind != "depends_on" else until_of(conn, from_id, to_id, kind)
     held = " until it is released" if until == "released" else ""
     if kind == "related":

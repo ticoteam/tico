@@ -102,7 +102,9 @@ def test_outside_thread_and_message_changes_in_audit_require_access_to_the_root_
     }
     assert [r["object"] for r in get(api, "audit?limit=1")["rows"]] == ["task_cap:1"]
     assert get(api, "audit?limit=1")["next"] is None
-    assert post(api, "sql", events)["rows"] == []
+    from backend.tests.helpers.sql import query as sql_query
+
+    assert sql_query(api, events["sql"], params=events["params"])["rows"] == []
     for obj, count in zip(objects, (2, 1, 1), strict=True):
         assert get(api, f"audit?object={obj}") == {"rows": [], "next": None}
         assert len(get(api, f"audit?object={obj}", token="ben-test")["rows"]) == count
@@ -110,11 +112,11 @@ def test_outside_thread_and_message_changes_in_audit_require_access_to_the_root_
     with store.transaction() as c:
         grant = mailbox_access.grant(c, "human:ben", mailbox, "person", "ana", "read")
     assert set(objects) <= {r["object"] for r in get(api, "audit")["rows"]}
-    assert len(post(api, "sql", events)["rows"]) == 3
+    assert len(sql_query(api, events["sql"], params=events["params"])["rows"]) == 3
     with store.transaction() as c:
         mailbox_access.revoke(c, "human:ben", mailbox, grant["id"])
     assert set(objects).isdisjoint(r["object"] for r in get(api, "audit")["rows"])
-    assert post(api, "sql", events)["rows"] == []
+    assert sql_query(api, events["sql"], params=events["params"])["rows"] == []
 
 
 def test_pages_never_skip_a_row_by_count_by_shared_time_or_by_byte_budget(api, monkeypatch):

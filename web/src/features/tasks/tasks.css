@@ -2,23 +2,32 @@
 
 /* stages with nothing in them: folded names on one line under the list */
 .stage-line{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) calc(var(--s-6) + var(--s-1));min-height:var(--row);margin-top:var(--s-2h);padding:var(--s-2h) 0 0 var(--s-8);border-top:1px solid var(--line)}
+/* its "⋯" is centred on the name, and on a phone the names start where the stages' do */
+.stage-line .sec-name{align-items:center}
+html[data-layout="cards"] .stage-line{padding-left:var(--s-2)}
 
-/* a stage past twelve rows shows ten and says how many more */
+/* a list's "Try again" row, where its next page failed to read */
 .row-more{color:var(--muted);font-size:var(--t-sm)}
 .row-more:hover{color:var(--ink)}
 button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(--t-sm);text-align:left;grid-template-columns:24px minmax(0,1fr)}
 
-/* a stage opened past its cap: its rows scroll inside it */
-.tk-long{max-height:calc(var(--row) * 12);overflow:auto;scrollbar-width:thin}
+/* where a list ends while the server holds more: the next page is read as it nears the screen */
+div.tk-end{height:1px}
 
 /* a row's or a card's "⋯": shown under a pointer and on focus, over the row's right end */
 .tk-item{position:relative}
+/* a long stage's cards are placed out of flow: each brings the space under it that the column's own gap gives a short one's */
+.col-cards .vl-space{margin-bottom:calc(-1 * var(--s-1h))}
+.col-cards .vl-item{padding-bottom:var(--s-1h)}
+html[data-layout="cards"] .col-cards .vl-space{margin-bottom:calc(-1 * var(--s-2))}
+html[data-layout="cards"] .col-cards .vl-item{padding-bottom:var(--s-2)}
 /* unseen, it takes no press: a tap at a card's corner opens the card, never a menu nobody could see */
 .tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0;pointer-events:none}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}
 /* a one-line card's "⋯" sits left of its face and date, with Snooze and Done before it */
-.tk-item{--card-end:calc(var(--s-2h) + var(--av-sm) + var(--s-1h) + 38px + var(--s-1))}
-.tk-item>.card.is-line~.tk-more{top:var(--s-1h);right:var(--card-end)}
+.tk-item{--card-end:calc(var(--s-2h) + var(--av-sm) + var(--s-1h) + 46px + var(--s-1))}
+.tk-item:has(.card-faces){--card-end:calc(var(--s-2h) + 2*var(--av-sm) + var(--s-0) + var(--s-1h) + 46px + var(--s-1))}
+.tk-item>.card.is-line~.tk-more{top:auto;bottom:var(--s-1h);right:var(--card-end)}
 .tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1;pointer-events:auto}
 /* a touch screen has no pointer to hover with: there it always shows, as a stage head's do */
 @media (hover:none){.tk-item>.tk-more{opacity:1;pointer-events:auto}}
@@ -30,15 +39,17 @@ button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(-
 .tk-item:has(>.card.is-selected)>.tk-more:not(:hover){background:var(--selected)}
 .col[data-drop]{border-radius:var(--r-ctl);background:var(--well)}
 
-/* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
-.tasks-page .pk-crumb .scope-pick{color:var(--ink)}
-:where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
+/* Tags: a long name gives way, so when it was last used stays on a phone's screen. A company has hundreds: a row off the
+   screen is not laid out until it is near, found or focused, which only a row that is no table row can do. */
+.tasks-page .table,.tasks-page .table>:is(thead,tbody){display:block}
+.tasks-page .table tr{display:flex}
+.tasks-page .table tbody tr{content-visibility:auto;contain-intrinsic-size:auto var(--row)}
+.tasks-page .table :is(th,td){flex:none;line-height:calc(var(--row) - 1px)}
+.tasks-page .table :is(th,td):first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tasks-page .table .num{width:96px}
 
 /* the board: whole columns only; past an edge, an arrow, how many stages lie that way, and how many wait on you */
 .board-wrap.has-more .board{margin-right:var(--s-12)}
-/* a card's text lands on the page title's axis (list.css .board): the board starts a card's padding and outline left
-   of the page margin */
-:where(html:not([data-layout="cards"])) .tasks-page .board{margin-left:calc(var(--page-x) - var(--s-3))}
 /* moved along: the earlier stages' arrow takes the left gutter, so the board steps aside for it */
 :where(html:not([data-layout="cards"])) .tasks-page .board-wrap:has(>.board-more.is-prev) .board{margin-left:var(--s-10)}
 .board-more{position:absolute;top:6px;width:32px;display:grid;justify-items:center;gap:var(--s-2);color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
@@ -68,16 +79,13 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 /* the head's Flow button (parts-kit.js playBtn: playDot(22)) */
 
 /* nothing in the pipeline: the stages stay, then one line and one button under them (list.js listBody, boardBody) */
-.pk-body:has(>.empty){display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
 .board:has(.empty){overflow:visible;-webkit-mask-image:none;mask-image:none}
 .board-in:has(>.empty){width:auto;flex-direction:column}
 .tk-heads{display:flex;gap:calc(var(--s-2) + var(--s-0))}
+html[data-layout="cards"] .tasks-page .tk-heads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:var(--s-2)}
+html[data-layout="cards"] .tasks-page .tk-heads .col{padding-bottom:0}
 .tk-heads>.col{flex:1 1 0;width:auto;min-width:0}
 .tk-heads .col-head{position:static;padding:0 0 0 var(--s-3);box-shadow:0 1px 0 var(--line)}
-
-/* The head names the board's owner and manager beside its name, once it has an owner */
-.board-people{display:inline-flex;gap:var(--s-2);min-width:0;color:var(--muted);font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.board-people>span+span::before{content:"·";margin-right:var(--s-2)}
 
 /* Rename: the stage's name as a box in its head; Enter saves, Esc keeps the old name */
 .stage-rename{min-width:0;width:100%;font:inherit;color:var(--ink);background:var(--surface);border:0;border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line);padding:0 var(--s-1)}
@@ -87,8 +95,8 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .arch-done{display:inline-grid;place-items:center;color:var(--muted)}
 .arch-done .ico{width:14px;height:14px}
 /* paid shots to reconcile take an auto track of their own, so the row stays one line */
-:where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 38px}
-:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 38px}
+:where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) minmax(46px,max-content)}
+:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) minmax(46px,max-content)}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 
 /* Inline Edit stage & Edit pipeline SidePanels (v4.2) */
@@ -129,12 +137,13 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ln{display:flex;align-items:center;gap:var(--s-1);min-height:var(--row);padding:0 var(--s-1h) 0 var(--s-2h);font-size:var(--t-sm)}
 .sp-ln-t{flex:1;min-width:0;overflow-wrap:anywhere}
 .sp-ln-w{color:var(--muted)}
+.sp-ln-sub{color:var(--muted);font-size:var(--t-xs)}
 .sp-ln.is-off .sp-ln-t{color:var(--muted)}
 .sp-ln-lock{display:grid;place-items:center;width:24px;height:24px;color:var(--muted)}
 .sp-ln-lock .ico{width:14px;height:14px}
 :where(html:not([data-layout="cards"])) .sp-tb{width:24px;height:24px}
 .sp-tb .ico{width:14px;height:14px}
-.sp-tnote{margin:0;font-size:var(--t-xs);line-height:1.45;color:var(--faint)}
+.sp-tnote{margin:0;font-size:var(--t-xs);line-height:1.45;color:var(--muted)}
 .sp-confirm{margin:var(--s-3) var(--s-4) 0;padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-ctl);display:grid;gap:var(--s-2h);font-size:var(--t-sm)}
 .sp-confirm p{margin:0}
 .sp-confirm-acts{display:flex;gap:var(--s-2);justify-content:flex-end}
@@ -143,20 +152,21 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-stages{display:grid;grid-template-columns:minmax(0,1fr)}
 .sp-ps{position:relative;padding-left:calc(var(--s-6) + var(--s-1h))}
 .sp-ps::before{content:"";position:absolute;left:13.25px;top:0;bottom:0;width:1.5px;background:var(--line-strong)}
-.sp-ps:first-child::before{top:16px}
-.sp-ps.is-add::before{bottom:calc(100% - 16px)}
-.sp-ps-node{position:absolute;left:9.5px;top:11.5px;width:9px;height:9px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--muted)}
+/* the marks stand on the middle of their row, whose height is the control's (taller on a phone) */
+.sp-ps:first-child::before{top:calc(var(--ctl) / 2)}
+.sp-ps.is-add::before{bottom:calc(100% - var(--ctl) / 2)}
+.sp-ps-node{position:absolute;left:9.5px;top:calc(var(--ctl) / 2 - 4.5px);width:9px;height:9px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--muted)}
 .sp-ps.is-side{padding-left:calc(var(--s-12) + var(--s-1))}
 .sp-ps.is-side>.sp-ps-node{left:33.5px;background:none;box-shadow:none;border:1.5px dashed var(--muted)}
-.sp-ps.is-side::after{content:"";position:absolute;left:14px;top:16px;width:20px;height:1.5px;background:var(--line-strong)}
-.sp-ps-av{position:absolute;left:3px;top:5px}
+.sp-ps.is-side::after{content:"";position:absolute;left:14px;top:calc(var(--ctl) / 2);width:20px;height:1.5px;background:var(--line-strong)}
+.sp-ps-av{position:absolute;left:3px;top:calc(var(--ctl) / 2 - 11px)}
 .sp-ps.is-side>.sp-ps-av{left:27px}
 .sp-ps.is-done>.sp-ps-node{background:var(--ink);box-shadow:none}
 .sp-ps-row{height:var(--ctl);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-0) 0 var(--s-2);border-radius:var(--r-row);cursor:pointer;width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left}
 .sp-ps-row:hover{background:var(--hover)}
 .sp-ps-name{font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sp-ps-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
-.sp-ps-sub{font-size:var(--t-xs);color:var(--faint);white-space:nowrap}
+.sp-ps-sub{font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .sp-ps-tools{display:inline-flex;opacity:0}
 .sp-ps-row:hover .sp-ps-tools,.sp-ps-row:focus-within .sp-ps-tools,.sp-ps.is-new .sp-ps-tools{opacity:1}
 @media (hover:none){.sp-ps-tools{opacity:1}}
@@ -165,7 +175,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ps.is-done .sp-ps-row{cursor:default}
 .sp-ps.is-done .sp-ps-row:hover{background:none}
 .sp-ps.is-done .sp-ps-name{font-weight:var(--w-text);color:var(--muted)}
-.sp-ps.is-add>.sp-ps-node{left:6px;top:8px;width:16px;height:16px;display:grid;place-items:center;box-shadow:none;color:var(--muted);background:var(--surface)}
+.sp-ps.is-add>.sp-ps-node{left:6px;top:calc(var(--ctl) / 2 - 8px);width:16px;height:16px;display:grid;place-items:center;box-shadow:none;color:var(--muted);background:var(--surface)}
 .sp-ps.is-add>.sp-ps-node .ico{width:14px;height:14px;stroke-width:2}
 .sp-ps.is-add .sp-ps-name{font-weight:var(--w-text);color:var(--muted)}
 .sp-ps.is-add .sp-ps-row:hover .sp-ps-name{color:var(--ink)}
@@ -178,8 +188,8 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ml-edit>.sp-ml-acts{grid-column:1/-1}
 .sp-ml-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
 .sp-ml-lab{font-size:var(--t-sm);color:var(--muted)}
-.sp-inl-input,.sp-inl-select,.sp-inl-area{height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line-strong);font:inherit;font-size:var(--t-sm);color:inherit;outline:0}
-.sp-inl-input:focus,.sp-inl-select:focus,.sp-inl-area:focus{box-shadow:inset 0 0 0 1.5px var(--ink)}
+.sp-inl-input,.sp-inl-area{height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line-strong);font:inherit;font-size:var(--t-sm);color:inherit;outline:0}
+.sp-inl-input:focus,.sp-inl-area:focus{box-shadow:inset 0 0 0 1.5px var(--ink)}
 .sp-inl-area{height:auto;flex:1;min-width:0;padding:var(--s-1h) var(--s-2);resize:vertical;line-height:1.45}
 .sp-hrs{width:58px}
 .sp-tagin{width:96px}
@@ -189,33 +199,43 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-mini.danger{background:none;box-shadow:none;color:var(--muted)}
 .sp-mini.danger:hover{color:var(--ink);background:var(--hover)}
 
-/* Pinned Try on recent tasks tray above stage footer */
+/* Stage editor controls + pinned Try on recent tasks tray above stage footer */
+.sf-chip{display:inline-flex;align-items:center;gap:var(--s-1);max-width:100%;height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-2);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2)}
+.sf-chip:not(:has(.sf-x)){padding-right:var(--s-2)}
+.sf-chip>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
+.sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
+.sf-x:hover{background:var(--hover);color:var(--ink)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline-offset:var(--focus-gap-in)}
+.sf-x .ico{width:12px;height:12px}
+.sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
+.sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
+.sf-add:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
+.sf-add .ico,.sf-try .ico{width:14px;height:14px}
+.sf-try{margin-left:calc(var(--s-1h) * -1);padding-left:var(--s-1h);font-weight:var(--w-strong);color:var(--ink-2)}
+.sf-try .ico:last-child{transition:transform var(--dur) var(--spring)}
+.sf-try[aria-expanded="true"] .ico:last-child{transform:rotate(180deg)}
+.sf-warn{display:flex;align-items:flex-start;gap:var(--s-2);margin:0;padding:var(--s-2) var(--s-2h);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);font-size:var(--t-sm)}
+.sf-warn>.ico{flex:none;width:var(--ico-sm);height:var(--ico-sm);margin-top:var(--s-0)}
+.sf-warn p{margin:0}
+.sf-warn .sf-est{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-xs)}
+.sf-rows{display:grid;margin:0;padding:0;list-style:none}
+.sf-row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);row-gap:var(--s-0);padding:var(--s-2) 0;border-top:1px solid var(--line)}
+.sf-row:first-child{border-top:0}
+.sf-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
+.sf-verdicts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s-2)}
+.sf-v{display:inline-flex;align-items:center;gap:var(--s-1)}
+.sf-was{font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
+.sf-why{grid-column:1/-1;font-size:var(--t-xs);color:var(--muted);overflow-wrap:anywhere}
+.sf-again{display:flex}
 .sp-test{border-bottom:1px solid var(--line);padding:var(--s-1h) var(--s-4)}
 .sp-test.is-open{max-height:46vh;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-2h)}
 .sp-test .sf-try{margin-left:calc(var(--s-1h) * -1)}
 .sp-test .sf-drawer{display:grid;gap:var(--s-2h);padding-top:var(--s-1h)}
 .sp-test .sf-drawer[hidden]{display:none}
-.sp-kind{font-size:var(--t-xs);color:var(--faint);margin-right:var(--s-0)}
-
-/* Roadmap (more.css): the track is how far a task is through its pipeline; the last column is its date */
-.row-sub{display:contents}
-.task.rm{grid-template-columns:24px minmax(0,1fr) auto 86px var(--av-sm) 52px}
-.rm .track{width:72px;margin:0}
-.rm .row-pills{align-items:center}
-.rm-lock{display:grid;color:var(--muted)}
-.rm-lock .ico{width:14px;height:14px;stroke-width:1.8}
-/* Shipped: a section drawn shut; a phone draws one line in its place (RoadmapPage) */
-html[data-layout="cards"] .task .row-sub{grid-area:pills;display:flex;align-items:center;gap:var(--s-2)}
-html[data-layout="cards"] .task .row-sub .row-pills:empty{display:none}
-html[data-layout="cards"] .task.rm{grid-template-columns:20px minmax(0,1fr) var(--av-sm) 46px}
-html[data-layout="cards"] .task.rm .track{order:-1}
-html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-flex;align-items:center}
-
-/* Requesters: who asked for a roadmap task */
-.rq{grid-template-columns:var(--av-sm) minmax(0,1fr) auto var(--ctl-sm);column-gap:var(--s-2h)}
-.rq-list{display:grid;max-height:calc(var(--row) * 8);overflow:auto;scrollbar-width:thin}
-.rq-line{margin:0;font-size:var(--t-sm);color:var(--muted)}
-.rq-form{display:grid;gap:var(--s-3)}
+.sp-kind{font-size:var(--t-xs);color:var(--muted);margin-right:var(--s-0)}
+html[data-layout="cards"] .sf-row{grid-template-columns:minmax(0,1fr)}
+html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 
 /* a shelf's own state line (Archived), set in from the page's edge */
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}
@@ -223,44 +243,47 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 /* The board's Log (⋯ › Log): one line per change, newest first; a save's other changes open under it. */
 .board-log-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); max-height: 60vh; overflow: auto; }
 .board-log-line { display: grid; gap: var(--s-1); }
-.board-log-more { all: unset; cursor: pointer; color: var(--ink); text-decoration: underline; }
-.board-log-more:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.board-log-more { justify-self: start; padding: 0; border: 0; border-radius: var(--r-chip); background: none; color: var(--ink); text-decoration: underline; }
 .board-log-changes { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
 .board-log-when, .board-log-why, .board-log-none { color: var(--muted); font-size: var(--t-sm); }
 
-/* The Add sheet (P9): the title, a description of one to three lines, then the defaults as chips and Add on one line.
-   Its name is read aloud only; the title field is what it shows first. */
-.new-sheet>h2:first-child{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.new-form{display:grid;gap:var(--s-2)}
-.new-about.field.is-area{min-height:0}
+/* Room for the pipeline, stage and owner without crowding the actions. */
+:root:not([data-layout="cards"]) .modal.new-sheet{width:540px;--pad-x:var(--s-6);--pad-b:var(--s-6)}
+:root[data-layout="cards"] .new-sheet>h2:first-child{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.new-form{display:grid;gap:var(--s-3)}
+.new-about.field.is-area{min-height:68px;align-items:start}
 .new-about.field.is-area textarea{min-height:0;max-height:3lh;overflow-y:auto}
-.new-foot{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
-.new-chips{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:var(--s-1h)}
-.new-chips .dd{margin:0;background:var(--well-2)}
-/* a phone: the sheet's handle (its hidden title cannot carry it), and its foot above the keyboard (--kb, NewTask) */
+.new-foot{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
+.new-chips{flex:1 1 235px;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:0}
+.new-chips .dd{margin:0;max-width:100%;background:var(--well-2)}
+/* a phone: the sheet's handle (its hidden title cannot carry it), and the chips on their own line, so Cancel and Add
+   stay side by side */
 html[data-layout="cards"] .modal.new-sheet::before{content:""}
-html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) + var(--kb,0px))}
+html[data-layout="cards"] .new-chips{flex-basis:100%}
 
 /* Swipe (swipe.tsx): a stage row's ← → sit before its "⋯"; Move anyway lists what the stage still needs */
 .sw:has(.tk-item){--sw-end:calc(var(--ctl-sm) + var(--s-1))}
 .sw-missing{margin:0;padding-inline-start:var(--s-5);color:var(--muted)}
 
-/* The board's card: one line when its title fits (title, face, date), the title wrapping when it is long. Its state is a
-   mark before the title (the Dot, the pause sign) or the ring on the owner's face; its pills take a second line only
-   when it has any. */
-.card.is-line{grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--s-1h) var(--s-2);padding:var(--s-2h) var(--s-2h) var(--s-2h) var(--s-3)}
-.card.is-line>.card-title{line-height:var(--av-sm)}
-.card.is-line>.card-end{margin-left:0;min-height:var(--av-sm)}
-.card.is-line>.card-marks{grid-column:1/-1;min-height:0}
-.card.is-line .row-age{width:38px;min-width:0;text-align:right;line-height:var(--av-sm)}
+/* The board's card: one line when its title fits (title, face, date). A longer title takes the card's whole width, and
+   the face and date go under it, beside its pills when it has any. Its state is a mark before the title (the Dot, the
+   pause sign) or the ring on the owner's face. */
+.card.is-line{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--s-1h) var(--s-2);padding:var(--s-2h) var(--s-2h) var(--s-2h) var(--s-3)}
+.card.is-line>.card-title{min-width:0;max-width:100%;line-height:var(--av-sm)}
+.card.is-line:has(>.card-marks)>.card-title{flex-basis:100%}
+.card.is-line>.card-end{order:1;min-height:var(--av-sm)}
+/* the owner and, beside it, the person it is assigned to (parts.tsx Faces) */
+.card-faces{display:inline-flex;align-items:center;gap:var(--s-0)}
+.card.is-line>.card-marks{min-height:0}
+.card.is-line .row-age{width:auto;min-width:0;line-height:var(--av-sm)}
 .card-mark{display:inline-flex;align-items:center;height:var(--av-sm);margin-right:var(--s-2);vertical-align:top}
 .card-mark>.stuck{width:auto;height:auto}
 .card-mark>.check{display:inline-flex}
 .card.is-arch>.card-title{color:var(--ink-2)}
 
-/* Under a pointer: Snooze and Done, then "⋯", over the title's end. A touch screen has no Snooze and Done; a phone
+/* Under a pointer: Snooze and Done, then "⋯", on the card's last line. A touch screen has no Snooze and Done; a phone
    swipes and long-presses instead, a wide touch screen keeps "⋯". */
-.tk-item>.card-quick{position:absolute;top:var(--s-1h);right:calc(var(--card-end) + var(--ctl-sm) + var(--s-0));display:flex;gap:var(--s-0);opacity:0;pointer-events:none}
+.tk-item>.card-quick{position:absolute;bottom:var(--s-1h);right:calc(var(--card-end) + var(--ctl-sm) + var(--s-0));display:flex;gap:var(--s-0);opacity:0;pointer-events:none}
 .tk-item:hover>.card-quick,.tk-item>.card-quick:focus-within{opacity:1;pointer-events:auto}
 .card-quick>.ib:not(:hover),.tk-item>.card.is-line~.tk-more:not(:hover){background:var(--raised-pressed)}
 @media (hover:none){
@@ -278,18 +301,17 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 .snz-head:hover{background:var(--hover);color:var(--ink)}
 .snz-head>.ico{width:12px;height:12px;stroke-width:2;transition:transform var(--dur-fast) var(--ease)}
 .snz-head[aria-expanded="false"]>.ico{transform:rotate(-90deg)}
-.snz-head>.stage-n{color:var(--faint);top:0}
+.snz-head>.stage-n{top:0}
 .snz-row{display:flex;align-items:center;gap:var(--s-2);min-height:30px;padding:0 var(--s-1h);border-radius:var(--r-row);color:var(--muted);font-size:var(--t-sm)}
 .snz-row:hover{background:var(--hover);color:var(--ink-2)}
 .snz-row>.ico{flex:none;width:14px;height:14px}
 .snz-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.snz-row>time{flex:none;color:var(--faint);font-variant-numeric:tabular-nums}
+.snz-row>time{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
 /* in the list view it starts on the page's edge, and its dates end where the rows' do */
 .pk-sec .snz{margin-left:var(--page-x);margin-right:var(--s-0)}
 
 /* A stage with nothing in it stays a thin column, in lighter type */
 .col.is-fold.is-quiet .sec-name{color:var(--muted);font-weight:var(--w-text)}
-.col.is-quiet .stage-n{color:var(--faint)}
 /* Done and Closed: thin and quieter still, at the board's far right after a rule */
 .col.is-shelf{position:relative}
 .col.is-done{margin-left:auto}
@@ -298,27 +320,28 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 .col.is-fold.is-shelf .sec-fold:hover{background:var(--hover)}
 html:not([data-layout="cards"]) .col.is-fold.is-shelf .sec-fold>.ico{display:none}
 
-/* A phone: no sideways board. The stages stack as rows that open on tap, each open one its cards and then its Snoozed;
-   Done and Closed come last, quieter. */
-html[data-layout="cards"] .tasks-page .board{margin:0;padding:0 var(--s-4) calc(var(--s-18) + var(--s-6));overflow-x:hidden;scroll-snap-type:none}
-html[data-layout="cards"] .tasks-page .board-in{flex-direction:column;width:auto;min-width:0;gap:0}
-html[data-layout="cards"] .tasks-page .col{width:auto;align-self:stretch;gap:var(--s-2);padding-bottom:var(--s-2)}
+/* a phone's stacked stages (pending.css): a shut one is a row that opens on tap; Done and Closed come last, quieter */
 html[data-layout="cards"] .tasks-page .col.is-fold{width:auto;padding-bottom:0;border-radius:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
-html[data-layout="cards"] .tasks-page .col.is-fold .col-head{height:var(--ctl);flex-direction:row;padding:0 0 0 var(--s-1h)}
-html[data-layout="cards"] .tasks-page .col.is-fold .sec-name{writing-mode:horizontal-tb}
-html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold{width:auto;padding:0 var(--s-1h)}
+html[data-layout="cards"] .tasks-page .col.is-fold .col-head{height:var(--ctl);flex-direction:row;padding:0 0 0 var(--s-1)}
+html[data-layout="cards"] .tasks-page .col-head .sec-fold{gap:var(--s-2)}
+/* the whole row opens it, and what waits and its ⋯ stand at the row's end as an open stage's do */
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-name{writing-mode:horizontal-tb;flex:1;min-width:0}
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold{width:100%;padding:0 var(--s-1h)}
 html[data-layout="cards"] .tasks-page .col.is-fold .sec-fold:hover{background:var(--hover)}
 html[data-layout="cards"] .tasks-page .col.is-fold .col-flow{flex-direction:row}
 html[data-layout="cards"] .tasks-page .col.is-done{margin:var(--s-2h) 0 0}
 html[data-layout="cards"] .tasks-page .col.is-done::before{display:none}
-/* the open stage's name reads as a title, a shut one's as a row; Done and Closed fainter */
+/* the open stage's name reads as a title, a shut one's as a row; shelves use readable muted text */
 html[data-layout="cards"] .tasks-page .col-head .sec-name{font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
 html[data-layout="cards"] .tasks-page .col.is-fold .col-head .sec-name{font-size:var(--t-base);font-weight:var(--w-text);color:var(--ink-2)}
-html[data-layout="cards"] .tasks-page .col.is-shelf .col-head .sec-name{color:var(--muted)}
-html[data-layout="cards"] .tasks-page .snz-head{font-size:var(--t-base)}
+html[data-layout="cards"] .tasks-page .col.is-shelf .col-head :is(.sec-name,.stage-n){color:var(--muted)}
+html[data-layout="cards"] .tasks-page .snz-head{font-size:var(--t-base);gap:var(--s-2);padding-left:var(--s-2h)}
 html[data-layout="cards"] .tasks-page .card.is-line{padding:var(--s-3) var(--s-2h) var(--s-3) var(--s-3)}
+/* Needs you can arrive after the cards. Keep its 8px dot in the padding so it cannot rewrap the title. */
+html[data-layout="cards"] .tasks-page .card.is-line:not(.is-arch){position:relative;padding-inline-start:var(--s-5)}
+html[data-layout="cards"] .tasks-page .card.is-line:not(.is-arch) .card-mark:has(>.dot.flow){position:absolute;inset-inline-start:var(--s-1h);top:var(--s-3);margin:0}
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
 /* each row leads with its chevron, the open stage's too; an empty stage has nothing to open, so its name lines up past it */
 html[data-layout="cards"] .tasks-page .col-head .sec-fold>.ico{order:-1}
-html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{display:inline-block}
-html[data-layout="cards"] .tasks-page .col.is-fold .sec-name:not(:has(.sec-fold)){display:flex;align-items:center;gap:var(--s-2);padding-left:var(--s-5)}
+html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{visibility:visible}
+html[data-layout="cards"] .tasks-page .col.is-fold .sec-name:not(:has(.sec-fold)){display:flex;align-items:center;gap:var(--s-2);padding-left:calc(var(--s-1h) + 12px + var(--s-2))}

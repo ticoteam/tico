@@ -101,13 +101,13 @@ def copies(c, source):
     """Ids of every copy of `source`, archived ones included."""
     if not H._has_table(c, "bot_config"):
         return []
-    return [
-        row["bot"]
-        for row in c.execute(f"SELECT bot,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} ORDER BY bot")
-        if source_of(_json(row["config"])) == source
+    found = []
+    for row in read_cache.configs(c):
+        config = _json(row["config"])
         # A retired temporary assignment (#420) also names its role in shared_from; it is no branch.
-        and not _json(row["config"]).get("assignment_branch")
-    ]
+        if source_of(config) == source and not config.get("assignment_branch"):
+            found.append(row["bot"])
+    return sorted(found)
 
 
 def refuse_copy(c, bot):
@@ -221,10 +221,10 @@ def add_copy(c, who, source, runner_id, settings_admin, execution, github_owner)
             ),
         )
         BS.write(c, bot_id, config, now)
-        from .agent_subscriptions import seed_owner_pool
+        from .first_payer import seed_new
         from .report_order import arrive
 
-        seed_owner_pool(c, bot_id, person, who.actor, now)
+        seed_new(c, settings_admin.settings, settings_admin.auth, bot_id, person, who.actor, now)
         arrive(c, "bot:" + bot_id, config["reports_to"])  # a new bot goes last among its manager's reports
         from . import org_hooks
 
@@ -334,6 +334,9 @@ def cascade_archive(c, actor, source):
         BS.write(c, slug, config)
         c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (slug,))
         H.event(c, actor, "bot.branch_archived", slug, {"source": source, "previous": state})
+        from . import channel_hooks
+
+        channel_hooks.mail().bot_archived(c, slug)  # its mail setups end as a bot archived itself would
         H.setup_finished(c, slug, archived=True)
 
 
@@ -451,7 +454,9 @@ def retire_assignments(c):
             c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
         H.setup_finished(c, bot, archived=True)
         c.execute("DELETE FROM assignments WHERE bot=?", (bot,))
-        from . import task_reads
+        from . import execution_machines, task_reads
+
+        execution_machines.forget_closed(c, bot=bot)
 
         task_reads.status_moved(c, [bot])  # no computer now: its tasks say Paused
         c.execute("UPDATE jobs SET state='canceled' WHERE bot_id=? AND state='queued'", (bot,))

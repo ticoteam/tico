@@ -95,36 +95,12 @@ from .models_goals import (
     GoalUpdate as GoalUpdate,
     GoalRefresh as GoalRefresh,
     GoalCheckin as GoalCheckin,
-    KpiTarget as KpiTarget,
-    KpiCreate as KpiCreate,
-    KpiUpdate as KpiUpdate,
-    GoalKpiLink as GoalKpiLink,
-    KpiReading as KpiReading,
     GoalProposalCreate as GoalProposalCreate,
     GoalProposal as GoalProposal,
     GoalProposalDecision as GoalProposalDecision,
     GoalProposalReason as GoalProposalReason,
     GoalReadBack as GoalReadBack,
     GoalWhy as GoalWhy,
-    MarketReport as MarketReport,
-    MarketAsk as MarketAsk,
-    StrategyDraft as StrategyDraft,
-    StrategyVision as StrategyVision,
-    StrategyPublish as StrategyPublish,
-    StrategyDraftFrom as StrategyDraftFrom,
-    StrategyBetCreate as StrategyBetCreate,
-    StrategyBetUpdate as StrategyBetUpdate,
-    MarketEvidenceCreate as MarketEvidenceCreate,
-    MarketEntityCreate as MarketEntityCreate,
-    MarketEntityWrite as MarketEntityWrite,
-    MarketEdgeCreate as MarketEdgeCreate,
-    MarketResolve as MarketResolve,
-    MarketApply as MarketApply,
-    MarketImport as MarketImport,
-    MarketUnverified as MarketUnverified,
-    MarketSweep as MarketSweep,
-    MarketRefresh as MarketRefresh,
-    MarketPage as MarketPage,
 )
 from .models_team import (
     BotOwners as BotOwners,
@@ -228,6 +204,8 @@ class ConversationCreate(Contract):
 
 
 class MessageCreate(Contract):
+    watch: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    dry_run: StrictBool = Field(default=False, exclude=True)
     command: bool = False
     to: ID
     text: Text
@@ -245,7 +223,11 @@ class MessageCreate(Contract):
     defer_for: DeferFor | None = None
 
 
+UPLOAD_MAX_FILES = 25
+
+
 class ChatCreate(Contract):
+    watch: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     command: bool = False
     text: Text
     delivery: Delivery | None = None
@@ -253,11 +235,11 @@ class ChatCreate(Contract):
     refs: dict = Field(default_factory=dict)
     attachments: list[Attachment] = Field(default_factory=list, max_length=10)
     # With files uploaded alongside (POST /api/v2/uploads/chat/{bot}): each one's caption, in upload order.
-    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=10)
+    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=UPLOAD_MAX_FILES)
 
 
 class ChangelogPost(Contract):
-    title: str = Field(min_length=1, max_length=90)
+    title: str = Field(min_length=1, max_length=500)
     bullets: list[str] = Field(min_length=1, max_length=12)
 
 
@@ -277,10 +259,6 @@ class GettingStartedState(Contract):
     skip: str | None = Field(default=None, max_length=32)
 
 
-class GettingStartedMarket(Contract):
-    text: str = Field(min_length=1, max_length=8000)
-
-
 # The company at the top of Goals (backend/company.py): only the fields sent change.
 class CompanyUpdate(Contract):
     vision: str | None = Field(default=None, max_length=4000)
@@ -290,21 +268,21 @@ class CompanyUpdate(Contract):
 # What a person's chat bot learned (backend/learned.py): one short line, in their own layer or the company's.
 class LearnedAdd(Contract):
     layer: Literal["personal", "company"] = "personal"
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class LearnedEdit(Contract):
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class StatusUpdate(Contract):
     state: str | None = None
-    focus: str = Field(default="", max_length=2000)
+    focus: str = Field(default="", max_length=8000)
     task_id: ID | None = None
 
 
 class QuarantineClear(Contract):
-    note: str = Field(default="", max_length=2000)  # optional
+    note: str = ""  # optional
     # Agent Ops lifting it because a person asked in chat: checked as that person (backend/app.py).
     on_behalf_of: ID | None = None
 
@@ -407,7 +385,7 @@ class GoalReadiness(Contract):
         for key in ("goals", "commands"):
             if key not in self.model_fields_set:
                 data.pop(key, None)
-        for key in ("account", "weekly", "five_hour", "model_weekly"):
+        for key in ("account", "weekly", "five_hour", "model_weekly", "listed_models"):
             if key in data and data[key] is None:
                 data.pop(key)
         return data
@@ -456,6 +434,19 @@ class RuntimeKey(Contract):
     source: Literal["computer", "terminal", "shared"]
 
 
+class ListedModel(Contract):
+    """One model a harness lists (Codex's model/list with hidden ones left out, `agy models`, or Claude Code's
+    `initialize` answer), with the efforts it takes and the name it shows (backend/harness_models.py)."""
+
+    slug: ID
+    efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
+    default_effort: str | None = Field(default=None, max_length=20)
+    display_name: str | None = Field(default=None, max_length=80)
+    # An older model the harness still runs but no longer offers (Claude Code's overflow list): left out of the
+    # pickers, still saved and run. Sent only once the config says `readiness_listed_legacy`.
+    legacy: bool = False
+
+
 class RuntimeReadiness(GoalReadiness):
     installed: bool
     # "rejected": the provider refused the key or sign-in on a real turn (rejected_at, rejected_reason).
@@ -468,6 +459,9 @@ class RuntimeReadiness(GoalReadiness):
     key: RuntimeKey | None = None
     version: str = Field(default="", max_length=100)
     models: list[ID] = Field(default_factory=list, max_length=50)
+    # The models the CLI itself lists (`model_list = "command"`, `model_report = "initialize"`), from a runner the config
+    # tells the server takes them (`readiness_listed_models`).
+    listed_models: list[ListedModel] | None = Field(default=None, max_length=100)
     controls: list[Literal["interrupt", "new-session"]] = Field(default_factory=list)
     detail: str = Field(default="", max_length=500)
     data_problem: Annotated[str, _cut(500)] = ""  # as ProfileReadiness
@@ -531,7 +525,7 @@ class ToolRegister(Contract):
     # A remote MCP server: {url, transport: http|sse, headers: {Name: "Bearer ${ENV_NAME}"}} (clients/access_entry.py).
     mcp: dict[str, Any] | None = None
     env: str = Field(default="", max_length=100)
-    note: str = Field(default="", max_length=500)
+    note: str = ""
     title_prefix: str = Field(default="", max_length=100)
     dry_run: bool = False
 
@@ -542,7 +536,7 @@ class ToolUpdate(Contract):
 
     can: list[str] | None = Field(default=None, min_length=1, max_length=20)
     scope: dict[str, Any] | None = Field(default=None, max_length=20)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = None
     mcp: dict[str, Any] | None = None  # url, transport, headers: what is sent replaces that key of the tool's `mcp:`
     title_prefix: str = Field(default="", max_length=100)
 
@@ -570,7 +564,7 @@ class ToolGuideWrite(Contract):
 class BotToolGuideNote(Contract):
     """An agent's own list of tools (backend/tool_guides.py): what it uses this one for."""
 
-    note: str = Field(default="", max_length=500)
+    note: str = ""
 
 
 class MailRequest(Contract):
@@ -628,8 +622,30 @@ class DiskReadiness(Contract):
 
 
 class DiskCleanupClass(Contract):
-    # tmp, finished_task_cache, git or idle_session_worktree (runner-rs/src/disk_clean.rs Class)
+    # tmp, finished_task_cache, orphaned_bot_data, migrated_cache, home_cache, git, docker_build_cache,
+    # idle_session_worktree or moved_session_worktree (runner-rs/src/disk_clean.rs Class)
     kind: str = Field(max_length=40)
+    count: int = Field(ge=0)
+    bytes: int = Field(ge=0)
+    # How much the workspace volume's free space grew over these removals; `bytes` is what the files measured.
+    reclaimed_bytes: int | None = Field(default=None, ge=0)
+
+    @model_serializer(mode="wrap")
+    def _as_sent(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class DiskCleanupVolume(Contract):
+    name: str = Field(max_length=20)  # workspace, home, tmp or docker; volumes under two names go by the first
+    free_before_bytes: int = Field(ge=0)
+    free_after_bytes: int = Field(ge=0)
+
+
+class DiskCleanupBlocker(Contract):
+    """What the clean-up left of one kind for one cause, never a path (runner-rs/src/disk_clean.rs `block`)."""
+
+    kind: str = Field(max_length=40)
+    cause: str = Field(max_length=40)
     count: int = Field(ge=0)
     bytes: int = Field(ge=0)
 
@@ -644,6 +660,9 @@ class DiskCleanupReadiness(Contract):
     freed_bytes: int = Field(ge=0)
     classes: list[DiskCleanupClass] = Field(default_factory=list, max_length=10)
     still_low: StrictBool = False
+    # Sent once the config answer says `readiness_disk_cleanup_details`.
+    volumes: list[DiskCleanupVolume] = Field(default_factory=list, max_length=4)
+    blocked: list[DiskCleanupBlocker] = Field(default_factory=list, max_length=10)  # the largest first
 
 
 # Bounds that keep Health's arithmetic finite: a count and a size no real computer reaches (8 EiB).
@@ -682,12 +701,33 @@ class ContainerExecReadiness(Contract):
     checked_at: str = Field(max_length=50)
 
 
+class ComputeReadiness(Contract):
+    """What the computer proved about the Pool jobs it runs (runner-rs/src/job_probes.rs)."""
+
+    # A job without Docker is kept in the memory slice and cannot reach Docker, `sudo` included; `why` it is not.
+    plain: StrictBool
+    why: Annotated[str, BeforeValidator(lambda v: v[:200] if isinstance(v, str) else v), Field(max_length=200)] = ""
+    # Docker works under a memory limit of its own, and no earlier job left anything in it.
+    docker: StrictBool = False
+    residue: int = Field(default=0, ge=0, le=100_000)
+    closing: StrictBool = False  # it restarts once its running jobs end, and starts none that cannot run again
+    work_bytes: int | None = Field(default=None, ge=0)  # the limit turns and jobs share
+    docker_bytes: int | None = Field(default=None, ge=0)
+
+
 class EngineReadiness(Contract):
     """Which runner engine the computer runs (runner_support/engine.py): the Rust runner and its build, or the Python one and why."""
 
     name: Literal["rust", "python"]
     build: str = Field(default="", max_length=64)
     note: Annotated[str, BeforeValidator(lambda v: v[:300] if isinstance(v, str) else v), Field(max_length=300)] = ""
+
+
+class ScreenDisplay(Contract):
+    """One active turn's isolated virtual display on a computer (runner-rs/src/screen.rs)."""
+
+    display: Annotated[str, Field(pattern=r"^:[0-9]{1,5}$")]
+    bot: Annotated[str, Field(min_length=1, max_length=128)]
 
 
 class ScreenReadiness(Contract):
@@ -697,6 +737,7 @@ class ScreenReadiness(Contract):
     width: int | None = Field(default=None, ge=1, le=10000)
     height: int | None = Field(default=None, ge=1, le=10000)
     reason: Annotated[str, BeforeValidator(lambda v: v[:200] if isinstance(v, str) else v), Field(max_length=200)] = ""
+    displays: list[ScreenDisplay] = Field(default_factory=list, max_length=64)
 
 
 class BrowserReadiness(Contract):
@@ -741,6 +782,7 @@ class StructuredReadiness(Contract):
     engine: EngineReadiness | None = None
     screen: ScreenReadiness | None = None
     browser: BrowserReadiness | None = None
+    compute: ComputeReadiness | None = None
     # The runner's last WARN/ERROR-like log lines, for a support bundle a person chooses to send (backend/diagnostics.py).
     # Long lines are cut, never refused: a refused report would hide the computer (0.3.2 runners sent 301 characters).
     recent_errors: list[
@@ -761,6 +803,7 @@ class StructuredReadiness(Contract):
             "engine",
             "screen",
             "browser",
+            "compute",
         ):
             if data.get(field) is None:
                 data.pop(field, None)
@@ -853,6 +896,11 @@ class RunnerErrors(Contract):
     panics: list[RunnerPanic] = Field(default_factory=list, max_length=20)
 
 
+class ComputeRunning(Contract):
+    id: ID
+    assigned_at: str = Field(max_length=40)
+
+
 class Heartbeat(Contract):
     worktrees: list[WorktreeStatus] | None = Field(default=None, max_length=1000)
     profiles: (
@@ -886,6 +934,8 @@ class Heartbeat(Contract):
             "attempt_credentials_v1",
             "burst_preparation_v1",
             "burst_lease_v1",
+            "compute_jobs_v1",  # runs commands agents send to their Pool (backend/compute_jobs.py)
+            "compute_jobs_v2",  # and proved a job without Docker stays in its memory slice and out of Docker
             "plan_usage_v1",
             "browser_exit_v1",
             "model_exit_v1",
@@ -906,8 +956,10 @@ class Heartbeat(Contract):
             "relay_hints_v1",  # importer and Gateway changes are told to its computer (backend/events.py RELAY_HINTS)
             "antigravity_plan_v1",  # Antigravity plans on a runner that ran agy headless (0.6.250 to 0.6.253)
             "antigravity_acp_v1",  # Antigravity plans: Connect, install and turns over ACP (backend/model_subscriptions.py)
+            "inbox_rewrites_v1",  # inbox ask rewrites on a person's Claude plan (backend/inbox_plans.py)
+            "inbox_rewrites_v2",  # inbox ask rewrites on a person's Codex or Antigravity plan (backend/inbox_plans.py)
         ]
-    ] = Field(default_factory=list, max_length=40)
+    ] = Field(default_factory=list, max_length=48)
     # The bool map remains accepted during runner rollout. The server normalizes both
     # shapes before storing them, so every read path sees one structured document.
     readiness: StructuredReadiness | dict[str, bool] = Field(default_factory=dict)
@@ -930,6 +982,11 @@ class Heartbeat(Contract):
     update: "RunnerUpdate | None" = None
     # A restart a person asked for that has not happened yet (runner-rs runner.rs): sent until the runner restarts.
     restart: "RunnerRestart | None" = None
+    # The finished turns whose kept harness process still runs a command, schedule or child agent they left
+    # (backend/kept_sessions.py); None from an older runner.
+    kept_sessions: list[ID] | None = Field(default=None, max_length=256)
+    # The Pool jobs it holds, each with the assignment it runs under (backend/compute_jobs.py); None from an older runner.
+    compute_running: list[ComputeRunning] | None = Field(default=None, max_length=64)
 
 
 class RunnerRestart(Contract):
@@ -979,10 +1036,11 @@ class RunnerTurnsAtOnce(Contract):
     # Required: an omitted field is a 422, not a null that would silently set automatic. Null itself clears it.
     turns_at_once: int | None = Field(
         ...,
-        ge=1,
+        ge=0,
         le=256,
         strict=True,
-        description="Most turns this computer runs at once. Null is automatic: its own capacity.",
+        description="Most turns this computer runs at once. Null is automatic: its own capacity. 0 pauses it: turns "
+        "running finish and no new one starts.",
     )
 
 
@@ -1168,7 +1226,7 @@ class OnboardingNames(Contract):
     owner_name: str = Field(default="", max_length=100)
     # The team's email domain, for a team whose owner uses public mail: members may add coworkers at it.
     team_domain: str = Field(default="", max_length=100)
-    # The team's website, from setup's first step: the research job reads it and the Librarian's market task names it.
+    # The team's website, from setup's first step: the research job reads it.
     website: str = Field(default="", max_length=300)
 
 
@@ -1202,7 +1260,7 @@ class OnboardingAnswers(Contract):
     # The wizard no longer asks `pains`, `pains_text` or `tools`; they are still accepted, kept as sent
     # and never read.
     pains: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(default_factory=list, max_length=8)
-    pains_text: str = Field(default="", max_length=1000)
+    pains_text: str = ""
     tools: list[Literal["mail", "chat", "crm", "github", "meetings", "docs"]] = Field(
         default_factory=list, max_length=6
     )
@@ -1234,6 +1292,30 @@ class OnboardingDraft(Contract):
     selected: dict[Slug, OnboardingSelection] = Field(
         default_factory=dict, max_length=300
     )  # the chart's 300-seat guard
+
+
+class SetupToolName(Contract):
+    """One tool the owner named in setup's "What tools do you use?" step: a card tool (`id` from its row) or an Other
+    name (`id` empty, made from the name). Names only. No length limit here: setup_tools.refuse_keys runs first,
+    then NAME_MAX, so a key is refused as a key however long the text around it. The request's own size limit holds."""
+
+    id: str = Field(default="", max_length=40)
+    name: str = Field(min_length=1)
+    row: Literal["chat", "tasks", "crm", "also", "other"]
+
+
+class SetupTools(Contract):
+    """The step's Done (`named`, at most setup_tools.NAMED_MAX, checked there after the key check as a name's length
+    is) or Skip (`skip`)."""
+
+    named: list[SetupToolName] = Field(default_factory=list)
+    skip: bool = False
+
+
+class SetupBrief(Contract):
+    """The onboarding brief from tico.dev/start (version 1, backend/setup_brief.py checks it whole)."""
+
+    brief: dict[str, Any]
 
 
 class SetupComplete(Contract):
@@ -1367,7 +1449,9 @@ class RunFailure(Contract):
     way again (an HTTP 413, an unsupported CLI version, a lost sign-in); `capacity` a busy model rather than the login's
     quota."""
 
-    kind: Literal["usage_limit", "provider_error", "transport_error", "permission_error", "validation_error"]
+    kind: Literal[
+        "usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "turn_memory_limit"
+    ]
     code: str | None = Field(default=None, max_length=80)
     retryable: bool | None = None
     capacity: bool = False
@@ -1576,6 +1660,7 @@ class BotPlace(Contract):
     """Put a bot on a computer: the one named (its label or id), or the best one that takes it."""
 
     computer: str = Field(default="", max_length=200)
+    pool: str = Field(default="", max_length=100)
 
 
 class BotGoLive(Contract):
@@ -1587,6 +1672,10 @@ class BotGoLive(Contract):
 
 class Empty(Contract):
     pass
+
+
+class ComputerRestart(Contract):
+    interrupt: StrictBool = False
 
 
 class SystemRoutineUpdate(Contract):
@@ -1651,7 +1740,7 @@ class SettingsAsk(SettingsPlan):
     optional `note` from the asker shown on the request."""
 
     to: str | None = Field(default=None, max_length=200)
-    note: str | None = Field(default=None, max_length=1000)
+    note: str | None = None
 
 
 class LimitRetry(Contract):
@@ -1681,7 +1770,7 @@ def _without_thread(data):
 
 
 class AssistantMessage(Contract):
-    text: Annotated[str, Field(min_length=1, max_length=8000)]
+    text: Text
     # place "updates" hands the turn the updates the person may read (backend/updates_chat.py).
     place: Literal["updates"] | None = None
     # The old app's Ask panel (ui/app/ask-panel.ts): the page the person is looking at, read only without from_page.
@@ -1702,15 +1791,15 @@ class AssistantThreadNew(Contract):
 
 
 class MakePage(Contract):
-    text: Annotated[str, Field(min_length=1, max_length=8000)]
+    text: Text
 
 
 class AssistantUpload(Contract):
     """A message with files in a person's Assistant chat (POST /api/v2/uploads/assistant/messages)."""
 
-    text: Annotated[str, Field(min_length=1, max_length=8000)]
+    text: str = ""
     # Each file's caption, in upload order.
-    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=10)
+    titles: list[Annotated[StrictStr, Field(max_length=200)]] = Field(default_factory=list, max_length=UPLOAD_MAX_FILES)
     page: AssistantPage | None = None  # as AssistantMessage's, sent as JSON
     from_page: dict[str, Any] | None = None  # as AssistantMessage's, sent as JSON
     thread: ID | None = None  # as AssistantMessage's
@@ -1723,22 +1812,25 @@ class AssistantUpload(Contract):
 class LibrarianResearch(Contract):
     """A person asks the Librarian to research and add to one page (docs/librarian.md#research)."""
 
-    target: Annotated[str, Field(min_length=1, max_length=300)]  # a doc id, market/<page> or a market entity id
+    target: Annotated[str, Field(min_length=1, max_length=300)]  # a doc id or path
     section: Annotated[str, Field(max_length=300)] = ""  # a heading on it; empty is the whole page
-    instructions: Annotated[str, Field(min_length=1, max_length=4000)]
+    instructions: Text
 
 
 class DocsAsk(Contract):
-    question: Annotated[str, Field(min_length=1, max_length=4000)]
+    question: Text
     conversation_id: Annotated[str | None, Field(max_length=100)] = None
     new_conversation: bool = False  # close the docs conversation and start a fresh one (no context)
 
 
 class AssistantConfirm(Contract):
     """A person's Confirm on a card. `drop`: the indexes of a page card's rows they took off (backend/page_chat_cards.py);
-    the rest run."""
+    the rest run. `shown`: what the client put on the card beyond its summary and fields; `inbox_rules` is every line of
+    an Inbox Rules card, which only a client that shows them may confirm; `shown_once` is a value the tap answers with
+    once (a new API token), which only a client that shows it may confirm."""
 
     drop: list[Annotated[int, Field(ge=0, le=99)]] = Field(default_factory=list, max_length=100)
+    shown: list[Literal["inbox_rules", "shown_once"]] = Field(default_factory=list, max_length=2)
 
 
 class AssistantWithdraw(Contract):
@@ -1771,7 +1863,7 @@ class AssistantMorning(Contract):
     """The Assistant's one morning message to a person, in their own Assistant chat (backend/assistant.py morning)."""
 
     for_person: Annotated[str, Field(min_length=1, max_length=200)] = Field(alias="for")
-    body: Annotated[str, Field(min_length=1, max_length=2000)]
+    body: Annotated[str, Field(min_length=1, max_length=8000)]
     # The ids of the tasks, files and pages it names: the same set as the person's last morning is not sent again.
     items: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(default=None, max_length=50)
 
@@ -1864,6 +1956,10 @@ class PerformanceSample(_Sampled):
     )
     mem_total: Bytes | None = None
     mem_used: Bytes | None = None
+    # Linux PSI memory pressure (`some avg10`, 0..100); absent on macOS and older runners.
+    mem_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    # Linux PSI disk pressure (`full avg300`, 0..100): how much of five minutes all work waited for the disk.
+    io_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     swap_total: Bytes | None = None
     swap_used: Bytes | None = None
     # Raw swap for the simple load reading; macOS omits diagnostic swap because its total grows with use.
@@ -1880,6 +1976,7 @@ class PerformanceBatch(_Sampled):
 
 class ScreenSessionStart(Contract):
     control: StrictBool = False
+    display: Annotated[str, Field(pattern=r"^:[0-9]{1,5}$")] | None = None
 
 
 class LoginStart(Contract):
@@ -1904,7 +2001,7 @@ class RemovalStart(Contract):
 
 class SharedKeyUse(Contract):
     """Use the shared key again on a signed-out login. `credential` (attaching a shared key from Add connection) is
-    refused: keys are given to computers in Settings > Models now (backend/model_login.py MOVED)."""
+    refused: keys are given to computers in Settings > Providers now (backend/model_login.py MOVED)."""
 
     runtime: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]
     credential: str = Field(default="", max_length=100)
@@ -1934,7 +2031,7 @@ class LoginReport(Contract):
     url: str = Field(default="", max_length=2100)
     code: str = Field(default="", max_length=40)
     lines: list[str] = Field(default_factory=list, max_length=40)
-    message: str = Field(default="", max_length=500)
+    message: str = ""
     code_taken: bool = False
     trace: LoginTrace | None = None
 
@@ -1951,7 +2048,7 @@ class HarnessChoice(Contract):
 
 class HarnessActionReport(Contract):
     state: Literal["running", "done", "failed"]
-    message: str = Field(default="", max_length=500)
+    message: str = ""
 
 
 class UpdatePost(Contract):
@@ -1996,6 +2093,13 @@ class PersonalTokenCreate(Contract):
     expires_in_days: int = Field(default=90, ge=1, le=365)
 
 
+class MyAssistantSettingsUpdate(Contract):
+    """A person's own Assistant preferences (PUT /api/v2/me/assistant)."""
+
+    ask_first: StrictBool | None = None
+    inbox_tidy: StrictBool | None = None  # deprecated rolling-upgrade no-op (Daily Tidy removed)
+
+
 class SetupHandoff(Contract):
     """The one-time secret of the setup handoff (backend/setup_handoff.py). It is checked against the pattern a secret
     has in the handler, so a wrong one is refused like a spent one, and no validation message repeats it."""
@@ -2005,16 +2109,18 @@ class SetupHandoff(Contract):
 
 class ServiceKeyCreate(Contract):
     """A service key (backend/service_keys.py): the label names the system that holds it, on every
-    task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install."""
+    task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install;
+    `availability` reads slots and books on the availability endpoints that list it; `bookings` only lists the
+    bookings of those that list it."""
 
     label: str = Field(min_length=1, max_length=80)
-    scope: Literal["tasks", "update"] = "tasks"
+    scope: Literal["tasks", "update", "availability", "bookings"] = "tasks"
 
 
 class InboundTask(Contract):
     """What one piece of another system's work should look like now (POST /api/v2/inbound/tasks).
     `owner`, `title` and `body` are needed only when the call files the task; anything left out
-    stays as it is."""
+    stays as it is. With `create_only` a call files the task or, when `key` has one already, changes nothing."""
 
     key: str = Field(min_length=1, max_length=200)  # the other system's own id for the work
     owner: ID | None = None  # human:<id>, bot:<slug> or a person's email
@@ -2024,6 +2130,7 @@ class InboundTask(Contract):
     links: list[str] = Field(default_factory=list, max_length=20)
     due: str | None = None
     close: bool = False
+    create_only: bool = False
     note: str | None = Field(default=None, max_length=200_000)
 
 
@@ -2038,7 +2145,7 @@ class RuleCreate(Contract):
     params: dict | None = None
     on: bool | None = None
     position: int | None = Field(default=None, ge=0, le=100_000)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = None
 
 
 class RuleUpdate(Contract):
@@ -2049,7 +2156,7 @@ class RuleUpdate(Contract):
     params: dict | None = None
     on: bool | None = None
     position: int | None = Field(default=None, ge=0, le=100_000)
-    note: str | None = Field(default=None, max_length=500)
+    note: str | None = None
 
 
 class RuleDelete(Contract):
@@ -2058,297 +2165,6 @@ class RuleDelete(Contract):
 
 class RuleSuggestionAct(Contract):
     pass
-
-
-# ----------------------------------------------------------------------------- brand, growth
-# The brand page (backend/brand.py): one body per version, each section optional. The draft is written a
-# section at a time (null removes one) and checked whole against these shapes.
-S80 = Annotated[str, Field(max_length=80)]
-S300 = Annotated[str, Field(max_length=300)]
-S1000 = Annotated[str, Field(max_length=1000)]
-
-
-class BrandVoice(Contract):
-    trait: S80
-    do: S300 = ""
-    dont: S300 = ""
-
-
-class BrandTone(Contract):
-    situation: S80
-    guide: S300 = ""
-
-
-class BrandWordUse(Contract):
-    word: S80
-    not_: S300 = Field(default="", alias="not")
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, populate_by_name=True, serialize_by_alias=True)
-
-
-class BrandWordAvoid(Contract):
-    word: S80
-    why: S300 = ""
-    level: Literal["warn", "block"] = "warn"
-
-
-class BrandWords(Contract):
-    use: list[BrandWordUse] = Field(default_factory=list, max_length=100)
-    avoid: list[BrandWordAvoid] = Field(default_factory=list, max_length=200)
-
-
-class BrandNaming(Contract):
-    name: S80
-    rule: S300 = ""
-    wrong: list[S80] = Field(default_factory=list, max_length=20)
-
-
-class BrandColor(Contract):
-    name: S80
-    hex: Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{3,8}$")]
-
-
-class BrandVisual(Contract):
-    colors: list[BrandColor] = Field(default_factory=list, max_length=30)
-    fonts: list[S80] = Field(default_factory=list, max_length=10)
-    logo_files: list[S300] = Field(default_factory=list, max_length=20)
-    imagery: S1000 = ""
-
-
-class BrandClaim(Contract):
-    claim: S300
-    proof: S1000 = ""
-    check: S300 = ""
-    status: Literal["proven", "due"] = "proven"
-
-
-class BrandClaims(Contract):
-    allowed: list[BrandClaim] = Field(default_factory=list, max_length=100)
-    never: list[S300] = Field(default_factory=list, max_length=100)
-
-
-class BrandExample(Contract):
-    text: S1000
-    verdict: Literal["on", "off"]
-    why: S300 = ""
-
-
-class BrandBody(Contract):
-    name: Annotated[str, Field(max_length=60)] | None = None
-    positioning: Annotated[str, Field(max_length=120)] | None = None
-    voice: list[BrandVoice] | None = Field(default=None, max_length=12)
-    tone: list[BrandTone] | None = Field(default=None, max_length=20)
-    words: BrandWords | None = None
-    naming: list[BrandNaming] | None = Field(default=None, max_length=50)
-    visual: BrandVisual | None = None
-    claims: BrandClaims | None = None
-    examples: list[BrandExample] | None = Field(default=None, max_length=30)
-
-
-class PageDraft(Contract):
-    """`sections`: {name: value or null}; null removes the section. `revision` is the draft's as read; leave it out to
-    write without the check."""
-
-    sections: dict[str, Any] = Field(default_factory=dict)
-    revision: int | None = None
-
-
-class PagePublish(Contract):
-    note: str = Field(default="", max_length=500)
-
-
-class PageCheck(Contract):
-    text: str = Field(max_length=200_000)
-
-
-# Growth (backend/modules/growth/growth.py)
-class GrowthChannelCreate(Contract):
-    slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
-    name: Annotated[str, Field(min_length=1, max_length=80)]
-    track: Literal["performance", "brand"] = "performance"
-    stage: Literal["idea", "testing", "scaling", "paused"] = "idea"
-    owner_ref: str | None = Field(default=None, max_length=200)
-    budget_month: float | None = Field(default=None, ge=0)
-    source_id: str | None = Field(default=None, max_length=200)
-    why: str = Field(default="", max_length=1000)
-    guardrail_kpi_id: str | None = Field(default=None, max_length=200)
-    guardrail_max: float | None = None
-    input_kpi_id: str | None = Field(default=None, max_length=200)
-    sort: int = 0
-    segment: str | None = Field(default=None, max_length=80)  # a segment's slug or name; blank is company-wide
-
-
-class GrowthChannelUpdate(Contract):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    track: Literal["performance", "brand"] | None = None
-    stage: Literal["idea", "testing", "scaling", "paused"] | None = None
-    owner_ref: str | None = Field(default=None, max_length=200)
-    budget_month: float | None = Field(default=None, ge=0)
-    source_id: str | None = Field(default=None, max_length=200)
-    why: str | None = Field(default=None, max_length=1000)
-    guardrail_kpi_id: str | None = Field(default=None, max_length=200)
-    guardrail_max: float | None = None
-    input_kpi_id: str | None = Field(default=None, max_length=200)
-    sort: int | None = None
-    segment: str | None = Field(default=None, max_length=80)  # a segment's slug or name; "" or null is company-wide
-
-
-# A segment (backend/modules/growth/growth_segments.py): who the team sells to. Blank money and minimum fall back to the settings.
-class GrowthSegmentCreate(Contract):
-    slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
-    name: Annotated[str, Field(min_length=1, max_length=80)]
-    customer_rule: str = Field(default="", max_length=1000)
-    churn_days: int = Field(default=0, ge=0, le=730)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    min_cohort: int | None = Field(default=None, ge=5, le=100000)
-    sort: int = 0
-    owner_ref: str | None = Field(default=None, max_length=200)
-    value_kind: Literal["revenue", "retention"] = "revenue"
-
-
-class GrowthSegmentUpdate(Contract):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    customer_rule: str | None = Field(default=None, max_length=1000)
-    churn_days: int | None = Field(default=None, ge=0, le=730)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    min_cohort: int | None = Field(default=None, ge=5, le=100000)
-    sort: int | None = None
-    owner_ref: str | None = Field(default=None, max_length=200)
-    value_kind: Literal["revenue", "retention"] | None = None
-
-
-class GrowthLineUse(Contract):
-    use: Literal["trace", "source"]
-
-
-# A synced source's kind (backend/modules/growth/growth_sync.py): file import, database query, Finance ad spend
-# (backend/modules/growth/growth_finance.py) and bot cost.
-GrowthSyncKind = Literal["file", "db_query", "finance_ad_spend", "bot_cost"]
-
-
-class GrowthSyncMap(Contract):
-    # "customers": each run posts customer rows (backend/modules/growth/growth_customers.py) and maps no numbers.
-    shape: Literal["numbers", "customers"] | None = None
-    month: str | None = Field(default=None, min_length=1, max_length=80)
-    channel: str | None = Field(default=None, min_length=1, max_length=80)
-    fields: dict[Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=80)]] | None = None
-    # A database query source: the database (as `tico db` names it), a named query in its catalog, and the bot granted
-    # that database, which runs it daily.
-    database: str | None = Field(default=None, min_length=1, max_length=80)
-    query: str | None = Field(default=None, min_length=1, max_length=120)
-    bot: str | None = Field(default=None, min_length=1, max_length=200)
-    # Finance ad spend: campaign key (platform:account:campaign) -> channel slug; "unknown" or "" is Unknown.
-    campaigns: dict[Annotated[str, Field(max_length=200)], Annotated[str, Field(max_length=80)]] | None = Field(
-        default=None, max_length=2000
-    )
-
-
-class GrowthSourceCreate(Contract):
-    truth_for: Annotated[str, Field(min_length=1, max_length=80)]
-    system: Annotated[str, Field(min_length=1, max_length=80)]
-    reach_kind: Literal["mcp", "credential", "url", "person"] | None = None  # a file source defaults to person
-    reach_ref: str = Field(default="", max_length=300)
-    may: str = Field(default="", max_length=300)
-    owner_ref: str | None = Field(default=None, max_length=200)
-    sync_kind: GrowthSyncKind | None = None
-    sync_map: GrowthSyncMap | None = None
-    refresh_hours: int | None = Field(default=None, ge=1, le=24 * 92)
-
-
-class GrowthProposal(Contract):
-    """A bot's channel, source or both, that it will own, for the owner or an admin to OK (backend/modules/growth/growth_proposals.py)."""
-
-    channel: GrowthChannelCreate | None = None
-    source: GrowthSourceCreate | None = None
-    for_channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
-    ask: str | None = Field(default=None, max_length=200)
-
-
-class GrowthSourceUpdate(Contract):
-    truth_for: str | None = Field(default=None, min_length=1, max_length=80)
-    system: str | None = Field(default=None, min_length=1, max_length=80)
-    reach_kind: Literal["mcp", "credential", "url", "person"] | None = None
-    reach_ref: str | None = Field(default=None, max_length=300)
-    may: str | None = Field(default=None, max_length=300)
-    owner_ref: str | None = Field(default=None, max_length=200)
-    sync_kind: GrowthSyncKind | None = None  # null stops syncing: its numbers become typeable again
-    sync_map: GrowthSyncMap | None = None
-    refresh_hours: int | None = Field(default=None, ge=1, le=24 * 92)
-
-
-class GrowthSourceRows(Contract):
-    """One run's input: a CSV, or rows (each a column-to-value object), or the error the fetch ended with."""
-
-    csv: str | None = Field(default=None, max_length=1_000_000)
-    rows: list[dict[Annotated[str, Field(max_length=80)], str | float | int | None]] | None = Field(
-        default=None, max_length=5000
-    )
-    error: str | None = Field(default=None, max_length=2000)
-
-
-class GrowthConflictResolve(Contract):
-    channel: str | None = Field(default=None, max_length=40)  # a channel slug; "unknown" or null is Unknown
-    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
-    field: Literal[
-        "spend", "bot_cost", "new_customers", "kept_d30", "kept_d90", "kept_d180", "revenue_month", "margin_pct"
-    ]
-    keep: Literal["typed", "source", "computed"]
-    # What the typed number differs from: a synced source's value (the default) or the figure computed from customers.
-    against: Literal["source", "computed"] | None = None
-
-
-class GrowthCohortSet(Contract):
-    channel: str | None = Field(default=None, max_length=40)  # a channel slug; "unknown" or null is Unknown
-    month: Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
-    spend: float | None = Field(default=None, ge=0)
-    bot_cost: float | None = Field(default=None, ge=0)
-    new_customers: int | None = Field(default=None, ge=0)
-    kept_d30: float | None = Field(default=None, ge=0, le=100)
-    kept_d90: float | None = Field(default=None, ge=0, le=100)
-    kept_d180: float | None = Field(default=None, ge=0, le=100)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    quality: Literal["actual", "estimate"] | None = None
-    sources: dict[Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=300)]] | None = None
-
-
-class GrowthSettingsUpdate(Contract):
-    unit: str | None = Field(default=None, min_length=1, max_length=40)
-    revenue_month: float | None = Field(default=None, ge=0)
-    margin_pct: float | None = Field(default=None, ge=0, le=100)
-    min_cohort: int | None = Field(default=None, ge=5, le=100000)  # the fewest customers a cohort needs for a rate
-    time_zone: str | None = Field(default=None, min_length=1, max_length=64)  # IANA; customer dates are read in it
-    key_readers: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
-
-
-# Customer facts (backend/modules/growth/growth_customers.py): CSV text, or rows as objects. The cells are checked by the load itself,
-# whose refusals never echo a value; nothing here constrains a cell, so the contract's 422 has none to echo either.
-class GrowthCustomersLoad(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
-    csv: str | None = Field(default=None, max_length=20_000_000)
-    rows: list[dict[str, str | float | int | None]] | None = Field(default=None, max_length=200_000)
-
-    @model_validator(mode="after")
-    def one_shape(self):
-        if (self.csv is None) == (self.rows is None):
-            raise ValueError("send csv or rows, not both")
-        return self
-
-
-# Growth core pushes (backend/modules/growth/growth_core.py): cohort rows or costs of one source, as CSV text or rows as objects. The
-# cells are checked by the push itself, so a refusal names the column and row, never a value.
-class GrowthCorePush(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
-    source: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9:_.-]{0,79}$")]
-    csv: str | None = Field(default=None, max_length=5_000_000)
-    rows: list[dict[str, str | float | int | None]] | None = Field(default=None, max_length=20_000)
-
-    @model_validator(mode="after")
-    def one_shape(self):
-        if (self.csv is None) == (self.rows is None):
-            raise ValueError("send csv or rows, not both")
-        return self
 
 
 # Tools (backend/modules/channels/mail/mailboxes.py): connect a mailbox, and who can use it.

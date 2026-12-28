@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barFolded, fromPage, pageAt } from './pageOwner';
+import { fromPage, pageAt } from './pageOwner';
 
 /* Every route reaches the page map (master plan P5): one address per route file, and who answers there. A new route
    file fails here until it is mapped. backend/tests/test_page_owners.py checks each company page's key is a PAGES key. */
@@ -11,22 +11,24 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'calendar.tsx': ['/calendar', 'calendar', 'tico'],
   'call.$room.tsx': ['/call/r1', 'call', null],
   'company.finance.tsx': ['/company/finance', 'finance', 'page'],
-  // the old Growth address: it only passes on to Strategy
-  'company.growth.tsx': ['/company/growth', 'company', 'page'],
+  // the old Growth address: it only passes on to Alignment
+  'company.growth.tsx': ['/company/growth', 'goals', 'page'],
   'company.index.tsx': ['/company', 'company', 'page'],
-  // the old Listening address: it only passes on to Market
-  'company.listening.tsx': ['/company/listening', 'company', 'page'],
-  'company.market.tsx': ['/company/market', 'strategy', 'page'],
+  'company.listening.tsx': ['/company/listening', 'listening', 'page'],
+  // the old Market address: it only passes on to Listening
+  'company.market.tsx': ['/company/market', 'company', 'page'],
   'company.products.tsx': ['/company/products', 'products', 'page'],
   'company.risk.tsx': ['/company/risk', 'risk', 'page'],
   'company.risk_.disputes.tsx': ['/company/risk/disputes', 'risk', 'page'],
   'company.routines.tsx': ['/company/routines', 'automations', 'page'],
   'company.rules.tsx': ['/company/rules', 'rules', 'page'],
   'company.rules_.links.tsx': ['/company/rules/links', 'rules', 'page'],
-  'company.strategy.tsx': ['/company/strategy', 'strategy', 'page'],
-  'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'strategy', 'page'],
+  // Strategy's old addresses: they only pass on to Alignment
+  'company.strategy.tsx': ['/company/strategy', 'goals', 'page'],
+  'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'goals', 'page'],
   'company.usage.tsx': ['/company/usage', 'usage', 'page'],
   // old Flow links: they only pass on, to the task and to the Inbox
+  'fleet.tsx': ['/fleet', 'fleet', 'tico'],
   'flow.$task.tsx': ['/flow/t1', 'flow', null],
   'flow.index.tsx': ['/flow', 'flow', null],
   'improve.tsx': ['/improve', 'improve', 'tico'],
@@ -43,7 +45,8 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'library.tools.tsx': ['/library/tools', 'tools', 'page'],
   'needs-you.tsx': ['/needs-you', 'inbox', 'tico'],
   'permissions.tsx': ['/permissions', 'settings', 'page'],
-  'roadmap.tsx': ['/roadmap', 'roadmap', 'page'],
+  // Roadmap's old address: it only passes on to Tasks
+  'roadmap.tsx': ['/roadmap', 'tasks', 'page'],
   'rules.tsx': ['/rules', 'rules', 'page'],
   'rules_.links.tsx': ['/rules/links', 'rules', 'page'],
   'settings.$section.tsx': ['/settings/agents', 'settings', 'page'],
@@ -105,36 +108,21 @@ describe('the page map', () => {
     expect(pageAt('/threads/mail', '?box=help%40acme.example').item).toBeUndefined();
   });
 
-  it('names a watch open over Market Listening’s, so its owner answers there, and Market alone the Strategy Owner’s', () => {
-    expect(pageAt('/company/market', '?watch=w1&match=m1')).toEqual({ page: 'listening', label: 'Listening', owner: 'page', item: { kind: 'automation', id: 'w1' } });
-    expect(pageAt('/next/company/market', '?watch=w1').page).toBe('listening');
-    expect(pageAt('/company/market', '?panel=definition')).toEqual({ page: 'strategy', label: 'Market', owner: 'page' });
-    expect(pageAt('/company/strategy', '?watch=w1').page).toBe('strategy');
+  it('names a watch open on Listening as its item, and Listening alone its own page', () => {
+    expect(pageAt('/company/listening', '?watch=w1&match=m1')).toEqual({ page: 'listening', label: 'Listening', owner: 'page', item: { kind: 'automation', id: 'w1' } });
+    expect(pageAt('/next/company/listening', '?watch=w1').page).toBe('listening');
+    expect(pageAt('/company/listening')).toEqual({ page: 'listening', label: 'Listening', owner: 'page' });
+    expect(pageAt('/company/products', '?watch=w1').page).toBe('products');
   });
 
-  it('names a channel or a KPI open beside Strategy’s numbers Growth’s, so the Growth Manager answers there', () => {
-    expect(pageAt('/company/strategy', '?month=2026-10&panel=channel%3Asearch')).toEqual({ page: 'growth', label: 'Growth', owner: 'page', item: { kind: 'channel', id: 'search' } });
-    expect(pageAt('/next/company/strategy', '?panel=kpi%3Ak1').item).toEqual({ kind: 'kpi', id: 'k1' });
-    expect(pageAt('/company/strategy', '?panel=kpi-edit%3Ak1').item).toEqual({ kind: 'kpi', id: 'k1' });
-    expect(pageAt('/company/strategy', '?panel=kpi-new%3Ag1')).toEqual({ page: 'growth', label: 'Growth', owner: 'page' });
-    // the strategy alone, Brand, and a word that is no Growth panel are the Strategy Owner's
-    expect(pageAt('/company/strategy', '?v=2').page).toBe('strategy');
-    expect(pageAt('/company/strategy/brand', '?panel=channel%3Asearch').page).toBe('strategy');
-    expect(pageAt('/company/strategy', '?panel=channelx').page).toBe('strategy');
-    // the panels Strategy's address keeps, and no others: Add KPI on no goal is Growth's, a spaced id is dropped there
-    expect(pageAt('/company/strategy', '?panel=kpi-new%3A').page).toBe('growth');
-    expect(pageAt('/company/strategy', '?panel=channel%3Aa%20b').page).toBe('strategy');
+  it('names Strategy and Brand’s old addresses Alignment, where they pass on to', () => {
+    expect(pageAt('/company/strategy', '?v=2')).toEqual({ page: 'goals', label: 'Alignment', owner: 'page' });
+    expect(pageAt('/company/strategy/brand').page).toBe('goals');
   });
 
   it('carries the open item as a pointer, with no words, in from_page', () => {
     expect(fromPage(pageAt('/library/d%201'))).toEqual({ page: 'docs', label: 'Docs', item: { kind: 'doc', id: 'd 1' } });
     expect(fromPage(pageAt('/tasks/eng'))).toEqual({ page: 'tasks', label: 'Tasks', item: { kind: 'pipeline', id: 'eng' } });
     expect(fromPage(pageAt('/alignment'))).toEqual({ page: 'goals', label: 'Alignment' });
-  });
-
-  it('opens the bar on a wide window, folds it under, keeps a hand choice, and an ask opens it', () => {
-    expect([barFolded(undefined, false, true), barFolded(undefined, false, false)]).toEqual([false, true]);
-    expect([barFolded(true, false, true), barFolded(false, false, false)]).toEqual([true, false]);
-    expect(barFolded(true, true, false)).toBe(false);
   });
 });

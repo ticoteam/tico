@@ -18,7 +18,7 @@ use crate::profiles::{self, Profile};
 use crate::signin::{self, SignIn};
 use crate::util::text_of;
 
-pub const NO_RUNTIME: &str = "No AI provider is chosen: the owner picks providers and a default model in Settings > Computers";
+pub const NO_RUNTIME: &str = "No AI provider is chosen: the owner picks providers and a default model in Settings > Providers";
 
 /// `run` in `env` (a profile's homes) when given. Err(true) is a timeout, Err(false) a command that did not start.
 async fn run_env(
@@ -122,6 +122,7 @@ async fn runtime_readiness_from(
     let env = env.as_ref();
     let mut version = String::new();
     let mut stamp = None;
+    let heard = std::sync::Mutex::new(None);
     let (authenticated, detail) = match &exe {
         None => ("missing", "Runtime executable is not on PATH".to_string()),
         Some(path) => {
@@ -134,6 +135,7 @@ async fn runtime_readiness_from(
                 assignments,
                 profile,
                 env,
+                &heard,
             )
             .await;
             // The version probe runs with the manifest's [env] (an auto-updater's off switch) and no colour codes.
@@ -196,11 +198,38 @@ async fn runtime_readiness_from(
     } else if authenticated == "missing" {
         crate::accounts::forget(&account_key, runtime);
         crate::profiles::forget_windows(&account_key, runtime);
+        crate::hosts::forget_reported_models(runtime, &account_key);
     }
     row.insert("installed".into(), json!(exe.is_some()));
     row.insert("authenticated".into(), json!(authenticated));
     row.insert("version".into(), json!(version));
     row.insert("models".into(), json!(models));
+    // `model_list = "command"`: the sign-in check's own output lists the models, so no second process runs. A signed-in
+    // list that reads as none (a changed format) is not sent: it would take every model off the server's pickers.
+    let listed = heard.into_inner().unwrap_or_default();
+    if let Some(text) = listed.filter(|_| caps.model_list == "command" && authenticated == "ready")
+    {
+        let rows = crate::hosts::listed_models(runtime, &text);
+        if !rows.is_empty() {
+            row.insert("listed_models".into(), json!(rows));
+        }
+    }
+    // `model_report = "initialize"`: a signed-in CLI asked for its models without a turn; none is not sent either. Not
+    // where a key the app gave signs its turns in (execute/launch.rs turn_key): asked without that key, the CLI would
+    // list another login's models or none, so the server's table stands.
+    let turn_keyed = profile.is_none_or(|p| p.share_operator)
+        && sign.key_source(runtime).is_some_and(|(name, source)| {
+            source == "computer" || detail == format!("Signed in with {name}")
+        });
+    if let Some(path) = exe
+        .as_ref()
+        .filter(|_| caps.model_report == "initialize" && authenticated == "ready" && !turn_keyed)
+    {
+        let rows = crate::hosts::reported_models(runtime, path, &account_key, &version, env).await;
+        if !rows.is_empty() {
+            row.insert("listed_models".into(), json!(rows));
+        }
+    }
     row.insert(
         "controls".into(),
         if exe.is_some() {
@@ -243,6 +272,7 @@ async fn sign_in_state(
     assignments: &[Value],
     profile: Option<&Profile>,
     env: Option<&Env>,
+    heard: &std::sync::Mutex<Option<String>>,
 ) -> (&'static str, String) {
     let status = &caps.sign_in_status;
     let name = crate::harness_tools::name_for(runtime);
@@ -307,6 +337,10 @@ async fn sign_in_state(
                     let signed = ok
                         && output.contains(&status.ready)
                         && (status.not_ready.is_empty() || !output.contains(&status.not_ready));
+                    if signed && caps.model_list == "command" && caps.model_list_args == status.args
+                    {
+                        *heard.lock().unwrap() = Some(out.clone());
+                    }
                     Ok(signed.then(|| {
                         if output.contains("api key") {
                             "Signed in with an API key".to_string()
@@ -775,7 +809,7 @@ fn computer_row(
 
 /// One runtime's row from its logins' rows: the computer's own login alone, or the one that needs attention first with
 /// every login's row under `profiles`. The own login's usage windows (`own`) go beside its ready sign-in, whichever
-/// row is shown; a named profile's are in the profiles report instead.
+/// row is shown, and a company plan's go up without it; a named profile's are in the profiles report instead.
 fn combined(mut targets: Map<String, Value>, own: Map<String, Value>) -> Value {
     let own_ready = targets
         .get("")
@@ -813,6 +847,14 @@ fn combined(mut targets: Map<String, Value>, own: Map<String, Value>) -> Value {
             row.insert("key".into(), key);
         }
         row.extend(own);
+    } else {
+        // A company plan's reading (a plan turn's, or `agy usage` after one: crate::agy_usage) is the plan's, not the
+        // own login's: it goes up whether or not this computer is signed in itself, for the server to file under the
+        // plan it names (backend/model_subscriptions.py `remember_turn_usage`).
+        row.extend(
+            own.into_iter()
+                .filter(|(_, w)| w["origin"] == "subscription"),
+        );
     }
     Value::Object(row)
 }
@@ -878,13 +920,12 @@ pub fn manifest_path(folder: &Path) -> PathBuf {
 
 /// Read-only git in a bot's checkout, as runner git always runs (crate::safegit): no hooks or fsmonitor, no secrets.
 async fn git(path: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let mut cmd = crate::isolation::command("git");
+    let env = crate::safegit::clean_environment(&crate::env::process_environment());
+    let mut cmd = crate::isolation::command(crate::safegit::program(&env));
     cmd.args(crate::safegit::args(path))
         .args(args)
         .env_clear()
-        .envs(crate::safegit::clean_environment(
-            &crate::env::process_environment(),
-        ))
+        .envs(env)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(5), cmd.output())
@@ -1131,11 +1172,20 @@ pub async fn preflight(
         let mut revision = String::new();
         let mut published = Value::Null;
         if repository_present && path.join(".git").exists() {
-            if let Some((true, out)) = git(&path, &["rev-parse", "--short=12", "HEAD"]).await {
-                revision = out.trim().chars().take(100).collect();
-            }
-            if let Some((ok, _)) = git(&path, &["rev-parse", "--abbrev-ref", "@{u}"]).await {
+            // A report can be compared to an independently approved commit. An upstream
+            // alone (published below) does not establish that HEAD has been pushed.
+            // Both in one start, as every heartbeat asks for every bot: HEAD's commit is on the first line whether or
+            // not the branch has an upstream, and only an upstream makes it succeed.
+            if let Some((ok, out)) =
+                git(&path, &["rev-parse", "HEAD", "--abbrev-ref", "@{u}"]).await
+            {
                 published = json!(ok);
+                revision = out
+                    .lines()
+                    .next()
+                    .filter(|head| head.chars().all(|c| c.is_ascii_hexdigit()))
+                    .unwrap_or_default()
+                    .into();
             }
         }
         let mut row = Map::new();
@@ -1210,6 +1260,15 @@ pub async fn burst_checkout_matches(path: &Path, repository: &str) -> bool {
             })
 }
 
+/// Whether a server that takes `listed_models` (`models`, `readiness_listed_models`) and a listed model's `legacy`
+/// (`legacy`, `readiness_listed_legacy`) takes this list: one with a `legacy` model (Claude Code's) needs both.
+fn takes_listed(listed: Option<&Value>, models: bool, legacy: bool) -> bool {
+    let has_legacy = listed
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|m| m.get("legacy").is_some()));
+    models && (legacy || !has_legacy)
+}
+
 /// The heartbeat's `readiness` document (backend/models.py RunnerReadiness).
 pub fn document(
     runtimes: &Map<String, Value>,
@@ -1223,6 +1282,13 @@ pub fn document(
             let mut row = row.clone();
             if let Some(r) = row.as_object_mut() {
                 r.remove("profiles");
+                if !takes_listed(
+                    r.get("listed_models"),
+                    crate::fallback::server_takes_listed_models(),
+                    crate::fallback::server_takes_listed_legacy(),
+                ) {
+                    r.remove("listed_models");
+                }
                 // Where bots run as their own user, whether this tool's turns also each run as their own leased user
                 // ("own") or share the bot user ("bot"), which can enter every bot's checkout (`isolated_user`).
                 if crate::isolation::enabled() && crate::fallback::server_takes_turn_user() {
@@ -1722,6 +1788,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plans_windows_go_up_from_a_computer_not_signed_in_itself() {
+        // `agy usage` after an Antigravity plan's turn on a computer with no Antigravity sign-in of its own.
+        let plan = json!({"used_percent": 100.0, "resets_at": "2026-12-20T04:23:05+00:00",
+                          "origin": "subscription", "subscription_id": "sub-1", "attempt_id": "a-1"});
+        let own = map(
+            json!({"weekly": plan.clone(), "five_hour": {"used_percent": 10.0, "origin": "login"}}),
+        );
+        let missing = map(json!({"": {"installed": true, "authenticated": "missing"}}));
+        let row = computer_row(missing.clone(), own.clone(), true);
+        assert_eq!(row["authenticated"], "missing");
+        assert_eq!(row["weekly"], plan);
+        assert!(
+            row.get("five_hour").is_none(),
+            "the own login's reading stays with its sign-in"
+        );
+        assert_eq!(combined(missing, own.clone())["weekly"], plan);
+        // Beside named profiles only, too.
+        let lab = map(json!({"lab": {"installed": true, "authenticated": "ready"}}));
+        assert_eq!(combined(lab, own)["weekly"]["subscription_id"], "sub-1");
+    }
+
+    #[test]
     fn the_own_logins_key_source_stays_whichever_row_is_shown() {
         let key = json!({"name": "OPENAI_API_KEY", "source": "computer"});
         let rows = map(
@@ -1773,6 +1861,62 @@ mod tests {
         );
         assert_eq!(beta["ready"], json!(true), "{:?}", beta["problems"]);
         let _ = std::fs::remove_dir_all(config.str("projects_dir"));
+    }
+
+    #[tokio::test]
+    async fn a_row_says_the_commit_its_checkout_is_on_and_whether_its_branch_has_an_upstream() {
+        let bots = ["git-empty", "git-local", "git-tracking", "git-detached"];
+        let config = checkouts(&bots);
+        let projects = PathBuf::from(config.str("projects_dir"));
+        let sh = |bot: &str, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(projects.join(format!("bot-{bot}")))
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@acme.example",
+                ])
+                .args(args)
+                .env_clear()
+                .envs(crate::safegit::clean_environment(
+                    &crate::env::process_environment(),
+                ))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{bot} {args:?}: {said}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        for bot in bots {
+            sh(bot, &["init", "-q", "-b", "main"]);
+        }
+        for bot in &bots[1..] {
+            sh(bot, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        }
+        for bot in &bots[2..] {
+            sh(bot, &["remote", "add", "origin", "."]);
+            sh(bot, &["fetch", "-q", "origin"]);
+            sh(bot, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        }
+        sh("git-detached", &["checkout", "-q", "--detach"]);
+        let assignments: Vec<Value> = bots
+            .iter()
+            .map(|bot| json!({"bot": bot, "config": {"runtime": "claude"}}))
+            .collect();
+        let sign = SignIn::new(&projects);
+        let rows = preflight(&config, &sign, &assignments, &Map::new(), false).await;
+        for (bot, published) in bots.iter().zip([false, false, true, false]) {
+            let head = match *bot {
+                "git-empty" => String::new(),
+                _ => sh(bot, &["rev-parse", "HEAD"]),
+            };
+            let row = row_of(&rows, bot);
+            assert_eq!(row["repository_revision"], json!(head), "{bot}");
+            assert_eq!(row["published"], json!(published), "{bot}");
+        }
+        let _ = std::fs::remove_dir_all(projects);
     }
 
     /// A projects folder with an AGENTS.md of `bytes` bytes for each of `count` bots hosted on runner r1.
@@ -2118,6 +2262,154 @@ pub(crate) mod probe_tests {
         assert_eq!(reports[0]["sign_in"], "missing");
         assert_eq!(reports[1]["ready"], true);
         assert_eq!(reports[1]["sign_in"], "ready");
+    }
+
+    /// `agy models` is Antigravity's sign-in check and its model list (`model_list = "command"`): one run gives the row
+    /// its `listed_models`, which the heartbeat carries only to a server whose config takes them.
+    #[tokio::test]
+    async fn the_sign_in_checks_agy_models_list_is_the_antigravity_rows_models() {
+        let _guard = PATH_LOCK.lock().await;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let ran = root.join("models-ran");
+        write_script(
+            &root.join("bin/agy"),
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.5.30 && exit\n[ \"$1\" = models ] || exit 1\n\
+                 echo x >> '{}'\necho 'Fetching available models...'\n\
+                 printf 'gemini-helium-low\\tGemini Helium (Low)\\ngemini-helium-high\\tGemini Helium (High)\\n'\n",
+                ran.display()
+            ),
+        );
+        let config = Config {
+            path: root.join("runner.json"),
+            data: Map::new(),
+        };
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let (rows, _) = probe_all(&config, &sign, &client, &[], true, &Rows::new()).await;
+        let runtimes = runtime_report(&config, &sign, &[], true, &rows);
+        let runs = std::fs::read_to_string(&ran)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        let doc = document(&runtimes, &[], &root);
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(runtimes["antigravity"]["authenticated"], "ready");
+        assert_eq!(
+            runtimes["antigravity"]["listed_models"],
+            json!([{"slug": "gemini-helium", "efforts": ["low", "high"], "default_effort": "high",
+                    "display_name": "Gemini Helium"}])
+        );
+        assert_eq!(runs, 1, "the list is the sign-in check's own output");
+        assert!(
+            doc["runtimes"]["antigravity"]
+                .get("listed_models")
+                .is_none(),
+            "not to a server whose config has not said it takes them"
+        );
+    }
+
+    /// A server that takes `listed_models` but not a model's `legacy` is sent a list without one, and a list with one
+    /// is withheld whole: dropping only the field would offer Claude Code's older models as current.
+    #[test]
+    fn a_list_with_a_legacy_model_goes_only_to_a_server_that_takes_legacy() {
+        let plain =
+            json!([{"slug": "claude-opus-5-5", "efforts": ["high"], "default_effort": null}]);
+        let legacy = json!([{"slug": "claude-opus-5-5", "efforts": ["high"], "default_effort": null},
+                            {"slug": "claude-opus-4-6", "efforts": [], "default_effort": null, "legacy": true}]);
+        let gate = |list: &Value| {
+            [(false, false), (true, false), (true, true)]
+                .map(|(models, legacy)| takes_listed(Some(list), models, legacy))
+        };
+        assert_eq!(gate(&plain), [false, true, true]);
+        assert_eq!(gate(&legacy), [false, false, true]);
+    }
+
+    /// A signed-in Claude Code is asked for its models with a stream-json `initialize` alone (`model_report`), once per
+    /// login and version within the hour; the row carries them as `listed_models`, a server that has not said it takes
+    /// them gets none, and a signed-out Claude Code, or one the app's key signs in, is not asked.
+    #[tokio::test]
+    async fn a_signed_in_claude_codes_initialize_answer_is_the_claude_rows_models() {
+        let _guard = PATH_LOCK.lock().await;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let asked = root.join("asked");
+        let status = root.join("status.json");
+        let answer = root.join("answer.json");
+        std::fs::write(&status, r#"{"loggedIn": true}"#).unwrap();
+        let reply = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "tico-models",
+        "response": {"models": [
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+             "supportedEffortLevels": ["low", "high"]},
+            {"value": "claude-opus-4-6", "resolvedModel": "claude-opus-4-6", "displayName": "Opus 4.6",
+             "overflow": true}
+        ]}}});
+        std::fs::write(&answer, reply.to_string() + "\n").unwrap();
+        write_script(
+            &root.join("bin/claude"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) echo '2.1.353 (Claude Code)' ;;\nauth) cat '{status}' ;;\n\
+                 -p) read -r line; echo x >> '{asked}'; cat '{answer}' ;;\nesac\n",
+                status = status.display(),
+                asked = asked.display(),
+                answer = answer.display()
+            ),
+        );
+        let config = Config {
+            path: root.join("runner.json"),
+            data: Map::new(),
+        };
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let asks = || {
+            std::fs::read_to_string(&asked)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let own = ("claude".to_string(), String::new());
+        let (rows, _) = probe_all(&config, &sign, &client, &[], true, &Rows::new()).await;
+        let runtimes = runtime_report(&config, &sign, &[], true, &rows);
+        let doc = document(&runtimes, &[], &root);
+        let (again, _) = probe_all(&config, &sign, &client, &[], true, &rows).await;
+        let asked_once = asks();
+        std::fs::write(&status, r#"{"loggedIn": false}"#).unwrap();
+        let (out, _) = probe_all(&config, &sign, &client, &[], true, &again).await;
+        let asked_signed_out = asks();
+        // A key the app gave this computer signs its turns in, which the ask would go without.
+        std::fs::write(&status, r#"{"loggedIn": true}"#).unwrap();
+        std::fs::create_dir_all(root.join("secrets")).unwrap();
+        std::fs::write(
+            root.join("secrets").join(crate::signin::COMPUTER_KEYS_FILE),
+            "ANTHROPIC_API_KEY=sk-test\n",
+        )
+        .unwrap();
+        let (keyed, _) = probe_all(&config, &sign, &client, &[], true, &out).await;
+        let asked_keyed = asks();
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(runtimes["claude"]["authenticated"], "ready");
+        let listed = json!([
+            {"slug": "claude-opus-5-5", "efforts": ["low", "high"], "default_effort": null, "display_name": "Opus 5.5"},
+            {"slug": "claude-opus-4-6", "efforts": [], "default_effort": null, "display_name": "Opus 4.6",
+             "legacy": true}
+        ]);
+        assert_eq!(runtimes["claude"]["listed_models"], listed);
+        assert_eq!(again[&own]["listed_models"], listed);
+        assert_eq!(asked_once, 1, "asked once within the hour");
+        assert!(
+            doc["runtimes"]["claude"].get("listed_models").is_none(),
+            "not to a server whose config has not said it takes them"
+        );
+        assert!(out[&own].get("listed_models").is_none());
+        assert_eq!(asked_signed_out, 1, "a signed-out Claude Code is not asked");
+        assert_eq!(keyed[&own]["authenticated"], "ready");
+        assert!(keyed[&own].get("listed_models").is_none());
+        assert_eq!(asked_keyed, 1, "nor one the app's key signs in");
     }
 
     /// A ChatGPT login whose refresh token died still reads "Logged in using ChatGPT" in `codex login status`, which

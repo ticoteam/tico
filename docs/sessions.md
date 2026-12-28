@@ -61,7 +61,7 @@ fallbacks. The new session gets the checkpoint and a bounded page of messages si
 the bot's own replies and the parent room when they share a session. A released routine can fork only a current thread
 on its computer. An exact continuation waits for the computer that saved it while that computer is registered. If the
 computer is retired and the saved thread is lost, the run goes to interrupted-work review.
-Every run records how its session began (`attempts.session_kind`, `attempts.session_why`, [hub sql](hub-sql.md)): resumed or new,
+Every run records how its session began (`attempts.session_kind`, `attempts.session_why`, [hub sql](dev/hub-sql.md)): resumed or new,
 with the reason (`none_saved`, `not_found`, `resume_failed`, `compact_failed`, `interrupted`, `fallback_side`). A new
 session other than the first also leaves a line in the run's diagnostics and in the task's history ("Started a new
 session: the old one wasn't on this computer"), and Health names a bot that lost its session more than twice in a day.
@@ -111,8 +111,8 @@ a runner from this release or later; an older runner keeps resuming the old thre
 
 In a long DM with a bot, when you change subject, Tico may start a fresh session, as if you pressed **Clear**,
 and shows a quiet **Topic changed** line above your message. The bot no longer carries the old conversation, which keeps
-long DMs cheaper and on topic. An owner or an admin turns this on or off in **Automations > System jobs**, **Start fresh when
-the topic changes** (off by default). It never happens in task threads or group threads, and there is no undo. If Tico isn't
+long DMs cheaper and on topic. An owner or an admin turns this on or off in **Alignment > Rules > Defaults**, **Fresh
+topic chats** (off by default). It never happens in task threads or group threads, and there is no undo. If Tico isn't
 sure, or the check takes over 1.5 seconds, nothing changes and your message goes to the same session.
 
 Nothing closes on its own. A bot that stops with its task not finished is woken again
@@ -121,10 +121,10 @@ Nothing closes on its own. A bot that stops with its task not finished is woken 
 ## Task progress
 
 Every minute the never-stuck check asks, for each open task, what is missing, who has it and whether they are
-on it. A bot that stopped early gets 3 tries, then its manager bot, then a person
+on it. A bot that stopped early gets 3 tries, then its manager bot; never a person
 ([When a bot stops early](tasks.md#when-a-bot-stops-early)). A task a timer stage rule catches is Late.
 
-Human messages still wake the bot as before ([details](hub-sql.md#what-woke-each-run-and-what-it-did)).
+Human messages still wake the bot as before ([details](dev/hub-sql.md#what-woke-each-run-and-what-it-did)).
 
 ## Task goals
 
@@ -141,29 +141,41 @@ see [Chat goals](chat-goals.md).
 
 A bot works its tasks at the same time, each in its own session and worktree. The computer decides how many turns it
 runs at once from its size (`capacity` in [runner.json](environments.md#runnerjson)). An owner or an admin can set
-**Turns at once** on the computer instead (Settings > Computers), up to 256; clearing it goes back to the size. A runner
+**Turns at once** on the computer instead (`tico computer turns-at-once`), up to 256; clearing it goes back to the size.
+At 2 or more, one of those turns is kept for a person's message, so routine work gets one fewer.
+0 pauses the computer: turns already running finish, and nothing new starts there, a person's message included. A runner
 that predates `turns_at_once_v1` runs at most the capacity it reports, and Settings says so. Turns on the same task,
 and in the Home, still take turns.
 
 Nothing caps a bot below the computer's turns. When a turn frees, it goes to the bot holding the fewest turns
 there, then to the work that has waited longest, so bots that share a computer take turns between them. A bot's own
-**Turns at once** (set in its editor) caps its turns across every computer together, a person's message included: at
-its limit its queued work waits on every computer, and its other bots keep their turns. Work held back this way says
-"Waiting for a
-free turn on <computer>" in its thread and on its task. The task shows the same waiting reason as the thread (a paused bot,
-an update, a computer being set up) to anyone who can read the task.
+**Turns at once** (set in its editor) caps its turns across every computer together: at its limit its queued work
+waits on every computer, and its other bots keep their turns. A person's message to the bot is the one exception: while
+none of the bot's turns answers a person, it may start one turn past the limit, so a chat never waits behind the bot's
+routines, sweeps and task turns. That is one extra turn at most; a second person's message waits like any other work, a
+thread still runs one turn at a time, and a pause, a move, a usage limit or a held plan still holds it. Work held
+back this way says "Waiting for a free turn on <computer>" in its thread and on its task. The task shows the same
+waiting reason as the thread (a paused bot, an update, a computer being set up) to anyone who can read the task.
 
 Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `tico-session/<task>`. A bot holds
 up to 30 of these session worktrees on a computer, and a new one is made only while the computer has at least 5 GB
-free. This limit is separate from the 100 code worktrees a bot can hold ([Task worktrees](worktrees.md)). The limit
-removes nothing to make room: a task that gets no session worktree waits up to two minutes for one, then its turn runs in
-the bot's own checkout, one turn at a time, and the turn's log says why. A task that already has its worktree keeps
-using it at the limit or on a low disk. A task's worktree goes when the task is finished: at the end of
-that bot's turn, or within about 10 minutes for another bot's copy or one whose files were still uploading. A worktree
-with unsaved changes, or commits that are on no remote, stays until someone saves or discards them. On a low disk,
-the computer's own clean-up also takes away an open task's worktree that its bot has had no turn in for 24 hours and
-that holds nothing unsaved, other bots' tasks first; the next turn on the task checks it out again
-([Low disk](worktrees.md#low-disk)).
+free. This limit is separate from the 100 code worktrees a bot can hold ([Task worktrees](worktrees.md)). At
+the limit the longest idle one makes room: its commits and unsaved files stay in the bot's repository on that computer,
+all but build output, and the next turn on its task puts them back. A bot already over the limit is brought back to it
+the same way, finished tasks first, then the longest idle, up to ten worktrees a minute on each computer. When none is
+idle, a task that gets no session worktree waits up to two minutes for one, then its turn runs in the bot's own checkout, one turn at a time, and the
+turn's log says why. A computer writes one new session worktree at a time: a turn in line for that takes no start
+place, and its two minutes begin when its own copy does. A copy that runs out of time is removed and the turn goes back
+to the queue unstarted, to try again after a wait. It never runs in the bot's own checkout for that, and after three
+tries that end the same way the run stops and says so. A task that already has its worktree keeps using it at the limit
+or on a low disk. A task's
+worktree goes when the task is finished: at the end of that bot's turn, or within about 10 minutes for another bot's
+copy or one whose files were still uploading. A finished task's worktree with unsaved changes, or commits that are on no
+remote, stays until someone saves or discards them, the bot is over the limit or the disk is low. On a low disk, the
+computer's own clean-up takes those away, then open tasks' worktrees that their bot has had no turn in for 24 hours,
+other bots' tasks first, keeping their work as at the limit ([Low disk](worktrees.md#low-disk)). When a bot moves away from a Linux
+computer, the worktrees it leaves go a day after they last changed, oldest first and ten at a time, at the first look
+after a start or a wake, hourly, and on a low disk. Their work is kept and put back as at the limit.
 Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
 warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
 bot whose worktrees take the most. A worktree whose checkout was stopped before it finished (Git's "initializing" lock) is removed at once, with the

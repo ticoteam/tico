@@ -69,6 +69,29 @@ def read_run(api):
     return headers(counsel_run(api)[1]["token"])
 
 
+def test_counsel_reads_an_attached_pdf_past_the_old_limit(api, monkeypatch):
+    from clients import doc_fetch
+
+    pdf = b"%PDF-1.7\n" + b"x" * (6 * 1024 * 1024)
+    task = post(api, "tasks", {"owner": "ops", "title": "Review the contract", "body": "Read the attached file"})
+    uploaded = api.post(
+        f"/api/v2/tasks/{task['id']}/files",
+        files={"file": ("contract.pdf", pdf, "application/pdf")},
+        headers=headers(),
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+    def extract(data):
+        assert data == pdf
+        return "Terms"
+
+    monkeypatch.setattr(doc_fetch, "pdf_to_text", extract)
+    with api.app.state.store.read() as c:
+        version = c.execute("SELECT file_id, version FROM bot_file_versions WHERE name='contract.pdf'").fetchone()
+        text, _ = counsel.document(c, api.app.state.blobs, version["file_id"], version["version"])
+    assert text == "Terms"
+
+
 def test_a_bots_suggestion_lands_as_suggested_with_its_cite(api):
     org(api)
     counsel_on(api)
@@ -260,10 +283,9 @@ def test_counsel_reads_no_sql_in_a_run_or_out_of_one(api):
     counsel_on(api)
     read_document(api, store_file(api, CONTRACT)[0])
     run = read_run(api)
-    for token in (run, headers("counsel-test")):
+    for token in (run, headers("counsel-test"), headers("ana-test")):
         refused = api.post("/api/v2/sql", headers=token, json={"sql": "SELECT body FROM tasks"})
-        assert refused.status_code == 403 and "SQL" in refused.text, refused.text
-    assert api.post("/api/v2/sql", headers=headers("ana-test"), json={"sql": "SELECT 1"}).status_code == 200
+        assert refused.status_code in (403, 404, 405), refused.text
 
 
 def test_a_counsel_run_reads_no_other_runs_summary_or_any_run_history(api):
@@ -1124,3 +1146,36 @@ def test_counsel_cites_only_the_version_it_was_asked_to_read(api):
     assert suggest(api, file_id, CONSENT, token=token).status_code == 404
     # Counsel outside that run cites nothing.
     assert suggest(api, file_id, CONSENT, version=first).status_code == 403
+
+
+def test_rules_read_link_stages_blob_outside_write_lock(api, monkeypatch):
+    """POST /api/v2/rules/read stages fetched link text into blob storage outside WriterGate."""
+    from clients import doc_fetch
+
+    org(api)
+    counsel_on(api)
+    store = api.app.state.store
+    blobs = api.app.state.blobs
+    put_under_writer = []
+    real_put = blobs.put
+
+    def checked_put(*args, **kwargs):
+        put_under_writer.append(bool(store.writer.queue))
+        return real_put(*args, **kwargs)
+
+    monkeypatch.setattr(blobs, "put", checked_put)
+    monkeypatch.setattr(
+        doc_fetch,
+        "fetch",
+        lambda url, **_kw: {"title": "Vendor Terms", "text": CONTRACT, "truncated": False},
+    )
+
+    body = {"url": "https://acme.example/terms", "source_id": source(api)}
+    first = post(api, "rules/read", body)
+    assert first["file"]["version"] == 1 and put_under_writer == [False]
+
+    # Re-reading the unchanged URL after closing the first task skips blob upload completely.
+    post(api, f"tasks/{first['task_id']}/done", {})
+    put_under_writer.clear()
+    second = post(api, "rules/read", body)
+    assert second["file"]["version"] == 1 and put_under_writer == []

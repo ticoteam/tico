@@ -1,4 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { isNotFound } from '@tanstack/react-router';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,8 @@ import { FakeEventSource, opening, task, taskFrame } from '@/live/fake-stream';
 // eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
 import { flushFrame } from '@/live/frame';
 import { resetFollows } from '@/live/follow';
-import { createTask, flowCountQuery, listParams, movesThread, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
+import { Route } from '@/routes/tasks.$pipeline.index';
+import { createTask, flowCountQuery, listParams, moveTask, movesThread, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -54,6 +56,21 @@ describe('useFlowCountRefresh', () => {
     // Cleanup timer before test exits
     cleanup();
     queryClient.removeQueries({ queryKey: flowCountQuery.queryKey });
+  });
+});
+
+describe('a board’s address', () => {
+  const load = (pipeline: string) =>
+    (Route.options.loader as (o: object) => Promise<unknown>)({ context: { queryClient }, params: { pipeline }, deps: { archived: false } });
+
+  it('is not found when no pipeline has it, and a fault when its own read is refused', async () => {
+    vi.stubGlobal('fetch', async (input: Request | string) =>
+      String(input instanceof Request ? input.url : input).includes('/pipelines')
+        ? Response.json({ pipelines: [{ id: 'general', name: 'General', stages: [] }] })
+        : Response.json({ error: { code: 'invalid', message: 'Refused' } }, { status: 422 }),
+    );
+    await expect(load('nosuch')).rejects.toSatisfy(isNotFound);
+    await expect(load('general')).rejects.toMatchObject({ status: 422 });
   });
 });
 
@@ -153,7 +170,8 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
     FakeEventSource.all = [];
     vi.stubGlobal('EventSource', FakeEventSource);
     let reads = 0;
-    vi.stubGlobal('fetch', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (String(url).endsWith('/api/v2/me')) return json({ actor: 'human:maya', email: '', role: 'human' });
       reads += 1;
       return json({ tasks: [row('t1')], cursor: String(reads) });
     });
@@ -162,6 +180,11 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
 
     renderHook(() => useThreadTasks('th1', 'human:maya'), { wrapper });
     await vi.waitFor(() => expect(reads).toBe(1));
+    // The follow reconnected the stream: it says where it starts (and who is signed in) before its frames apply.
+    FakeEventSource.last.feed(opening(900, 900, ['tasks']));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
 
     const feed = (seq: number) => {
       FakeEventSource.last.feed(taskFrame(seq, task('t1', { requester_id: 'human:maya', version: seq })));
@@ -178,5 +201,24 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     await vi.waitFor(() => expect(reads).toBe(3));
+  });
+});
+
+describe('moveTask', () => {
+  it('reverts optimistic stage and returns held reason when a company rule holds the move', async () => {
+    const key = keys.tasks.list(listParams('eng', {}));
+    const original = { ...row('t1'), pipeline_id: 'eng', stage_id: 'todo', version: 3 };
+    queryClient.setQueryData<TaskPage>(key, { tasks: [original], cursor: '1' });
+    queryClient.setQueryData(pipelinesQuery.queryKey, [
+      { id: 'eng', name: 'Eng', owner: null, done: null, closed: null, mayChange: true, stages: [{ id: 'todo', name: 'Todo' }, { id: 'done', name: 'Done' }] },
+    ]);
+    vi.stubGlobal('fetch', async () =>
+      json({ held: { id: 'h1', text: 'Needs review first.' }, task: original }),
+    );
+
+    const out = await moveTask('t1', 'done');
+    expect(out.held).toBe('Needs review first.');
+    expect(out.stage_id).toBe('todo');
+    expect(queryClient.getQueryData<TaskPage>(key)?.tasks[0]?.stage_id).toBe('todo');
   });
 });

@@ -55,7 +55,7 @@ Three piles. Each item carries where it came from and its date.
 | Pile | Where | What you need |
 |---|---|---|
 | **Requests** | The task's requesters (`tico task requesters`; run it with `--help` for its options); `knowledge/customers/findings.md` and its evidence log; `knowledge/requests.md`; tickets and calls (`tico meeting search "<term>"`, `tico meeting read <id>`) | How many distinct accounts, from which kinds of source, and one or two quotes copied exactly, each with its evidence id |
-| **Data** | `tico kpi show <id>`; the team's named queries (`tico db list`, `tico tool query-search <database> <words>`, `tico db <database> --query <id>`) | How many customers meet the problem and how often: the number, what it is out of, the query's name, the date |
+| **Data** | The team's named queries (`tico db list`, `tico tool query-search <database> <words>`, `tico db <database> --query <id>`) | How many customers meet the problem and how often: the number, what it is out of, the query's name, the date |
 | **Scenarios** | The same tickets and calls, and the records themselves | Three to five cases that really happened: which account (by id and kind), what they were doing, what went wrong, what it cost them |
 
 Where a pile is empty, write `missing: <what>, <how to get it>` and carry that line into the spec. Do not fill the gap with a plausible number or a typical-sounding customer. If a quote or a number cannot be traced to its record, it does not go in.
@@ -125,7 +125,7 @@ One page is the default. Many actors, many states, or money and data that cannot
 Before publishing, read the things a spec can quietly contradict:
 
 - **Room.** `tico pipeline show product`: what is already in Build, and whether this depends on any of it (`tico task relate <id> depends_on <task>`).
-- **Direction.** `tico strategy show`: it serves a segment the strategy names, and breaks nothing under "What we won't do".
+- **Direction.** `tico goal company` and `tico goal list`: it serves the vision and moves a goal.
 - **Appetite.** The plan fits the appetite that was set. If not, cut scope with `decide-what-not-to-build`; do not raise the appetite.
 - **Other areas.** Each screen or record the plan touches that another Feature Owner owns: name that bot in Open questions so Related input reaches it.
 - **Money, privacy, law.** If the change bills a customer, shows one customer's data to another, sends messages to customers or changes what the terms promise, say so in the line under the title.

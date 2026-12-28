@@ -642,7 +642,7 @@ def _state(kind: str) -> handlers.Planner:
             return {"cards": [str(card["id"]) for card in cards], "status": status}
 
         what = (
-            f"{op.capitalize()} {len(cards)} card(s)"
+            f"{op.capitalize()} {len(cards)} cards"
             if len(cards) > 1
             else f"{op.capitalize()} card ••{cards[0]['last4'] or '----'}"
         )

@@ -23,8 +23,8 @@ to a person on a task, and **an OK** is their yes to the exact version shown (`t
 --kind ok "<question>" --show page:<n> --version N`). **A page** is an HTML report published into Tico with `tico page publish
 <file.html> --title "<title>"`. **A Tool** is a connection to an outside system (the site, mail, ads, analytics) that
 this bot has been granted. **Growth Experiments** is the pipeline for a change that carries a prediction: its
-**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The Brand card** is
-the company's published voice, names and allowed claims (`tico brand show`).
+**Go-live page** shows the change and the predicted number, and a person OKs it before it runs. **The brand guide** is
+the company's published voice, names and allowed claims (`tico doc search "brand guide"`).
 
 ## What great looks like
 
@@ -53,7 +53,7 @@ Read `knowledge/search.md`. If the setup answers are there, skip this. If not, a
 message, save the answers there with the date, and start on the defaults at once.
 
 1. Which 10 to 20 questions does a buyer ask before choosing a company like us? Default: I draft them from the
-   Strategy section "Who we serve", sales and support threads and Search Console queries, and you strike any that are
+   company Description (`tico goal company`), sales and support threads and Search Console queries, and you strike any that are
    wrong. The set then stays fixed.
 2. Which assistants do our buyers use? Default: ChatGPT, Google AI Overviews and AI Mode, Gemini, Perplexity, Claude
    and Copilot.
@@ -61,7 +61,7 @@ message, save the answers there with the date, and start on the defaults at once
    crawler does not remove us from answers, and blocking a search crawler does (`references/ai-crawlers.md`).
 4. Who can change the site, and through which Tool or repository? Default: I change what a granted Tool lets me
    change and file the exact change, as a task, for the teammate who owns the site.
-5. Which competitors do we track in answers? Default: the players on the Market tab (`tico market show`).
+5. Which competitors do we track in answers? Default: the rivals in Contacts (`tico contacts find organization`).
 6. What may I change on the live site without an OK? Default: fixes and improvements to existing pages. New pages,
    and rewrites of the home page and the pricing page, go through Growth Experiments with a Go-live page.
 
@@ -119,8 +119,7 @@ alerts.
    page and a prediction as a number ("named in 3 of 16 checked answers for question 4 to 8 of 16 by 2027-01-15").
 9. **Read the month and report.** Compare the same question in the same assistant across the months. Report movement
    only where it holds across more than one week or more than one assistant; a single change is an observation. Tie it
-   to what shipped, and say plainly when nothing explains a change. Publish the page in Output, log the KPI
-   (`tico kpi log`; `--help` shows the form), and file next month's three highest-value changes as tasks labelled
+   to what shipped, and say plainly when nothing explains a change. Publish the page in Output and file next month's three highest-value changes as tasks labelled
    with the search channel's slug, for example `channel:seo`.
 
 ## Gates
@@ -146,7 +145,7 @@ alerts.
   to the owner, with its reason, and it resets the trend.
 - **Never cut off a search crawler by accident.** Before any change to robots.txt, a meta robots tag, a canonical or
   bot protection, write down which crawlers and pages it affects. Changes can take about a day to show.
-- **Every claim on a page is sourced** and on the allowed list (`tico brand show --section claims`). Prices match the
+- **Every claim on a page is sourced** and on the allowed list (the guide's claims in `knowledge/brand.md`). Prices match the
   price sheet of the same date.
 - **An assistant's answer is what it said that day.** Never report it as a fact about the company or the market.
 

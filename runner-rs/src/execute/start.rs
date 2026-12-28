@@ -85,6 +85,14 @@ fn pre_start_grace() -> Duration {
     grace
 }
 
+/// What preparation came to. Work or a wait that a Stop came during ends as the Stop; any other failure keeps its words.
+fn prepared<T>(result: Result<T, Fail>, flags: &Flags) -> Result<T, Fail> {
+    match result {
+        Err(e) if e.text != crate::sessions::WAIT_ENDED => Err(e),
+        result => unstopped(flags).and(result),
+    }
+}
+
 impl Runner {
     /// A delivery lease keeps waiting work alive; only a short server reservation permits a new start.
     pub(super) async fn wait_start_place(
@@ -120,29 +128,39 @@ impl Runner {
 
     async fn place(&self, attempt: &Value, flags: &Flags, keep: bool) -> Result<bool, Fail> {
         #[cfg(not(test))]
-        let memory = if cfg!(target_os = "linux") && !flags.harness_allocated.load(Ordering::SeqCst)
-        {
-            crate::perf::start_memory().await
-        } else {
-            None
-        };
+        let reading =
+            if cfg!(target_os = "linux") && !flags.harness_allocated.load(Ordering::SeqCst) {
+                crate::perf::start_memory().await
+            } else {
+                crate::perf::MemoryReading::default()
+            };
         // Synthetic turns must not depend on the test host's load; memory admission tests supply their readings.
         #[cfg(test)]
-        let memory = Some(
-            tests::MEMORY_OVERRIDE
-                .with(|reading| reading.get())
-                .unwrap_or_else(|| {
-                    if tests::MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.get())
-                        && flags.harness_allocated.load(Ordering::SeqCst)
-                    {
-                        98.0
-                    } else {
-                        0.0
-                    }
-                }),
-        );
-        self.place_with_memory(attempt, flags, memory, crate::runner::platform(), keep)
-            .await
+        let reading = crate::perf::MemoryReading {
+            mem_pct: Some(
+                tests::MEMORY_OVERRIDE
+                    .with(|reading| reading.get())
+                    .unwrap_or_else(|| {
+                        if tests::MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.get())
+                            && flags.harness_allocated.load(Ordering::SeqCst)
+                        {
+                            98.0
+                        } else {
+                            0.0
+                        }
+                    }),
+            ),
+            psi_some10: None,
+        };
+        self.place_with_memory(
+            attempt,
+            flags,
+            reading.mem_pct,
+            reading.psi_some10,
+            crate::runner::platform(),
+            keep,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -153,7 +171,20 @@ impl Runner {
         memory: Option<f64>,
         platform: &str,
     ) -> Result<bool, Fail> {
-        self.place_with_memory(attempt, flags, memory, platform, false)
+        self.place_with_memory(attempt, flags, memory, None, platform, false)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn start_place_with_memory_and_psi(
+        &self,
+        attempt: &Value,
+        flags: &Flags,
+        memory: Option<f64>,
+        psi: Option<f64>,
+        platform: &str,
+    ) -> Result<bool, Fail> {
+        self.place_with_memory(attempt, flags, memory, psi, platform, false)
             .await
     }
 
@@ -162,9 +193,12 @@ impl Runner {
         attempt: &Value,
         flags: &Flags,
         memory: Option<f64>,
+        psi: Option<f64>,
         platform: &str,
         keep: bool,
     ) -> Result<bool, Fail> {
+        const PSI_HOLD_AT: f64 = 10.0;
+        const PSI_HOLD_CLEAR: f64 = 5.0;
         let aid = text_of(&attempt["id"]);
         unstopped(flags)?;
         if flags.lost.load(Ordering::SeqCst)
@@ -173,8 +207,10 @@ impl Runner {
         {
             return Err(Fail::runtime("Lease expired before the turn started"));
         }
-        let memory = memory
-            .filter(|_| platform == "linux" && !flags.harness_allocated.load(Ordering::SeqCst));
+        let linux_unallocated =
+            platform == "linux" && !flags.harness_allocated.load(Ordering::SeqCst);
+        let memory = memory.filter(|_| linux_unallocated);
+        let psi = psi.filter(|_| linux_unallocated);
         let memory_held = {
             let mut held = self.memory_hold.lock().unwrap();
             if let Some(mem) = memory {
@@ -182,16 +218,26 @@ impl Runner {
             }
             memory.is_some() && *held
         };
-        if memory_held {
+        let psi_held = {
+            let mut held = self.psi_hold.lock().unwrap();
+            if let Some(p) = psi {
+                *held = p >= PSI_HOLD_AT || (*held && p >= PSI_HOLD_CLEAR);
+            }
+            psi.is_some() && *held
+        };
+        if memory_held || psi_held {
             // The server's minute-old sample may still say there is room. Keep the delivery lease, but release
             // an unstarted place before allocating a harness. An acknowledged turn keeps its running place.
             if !flags.start_acknowledged.load(Ordering::SeqCst) {
-                self.wait_before_start(
-                    attempt,
-                    flags,
-                    &format!("computer busy: memory {:.0}%", memory.unwrap()),
-                )
-                .await?;
+                let pct = if memory_held {
+                    memory.unwrap()
+                } else {
+                    memory.or(psi).unwrap()
+                }
+                .clamp(0.0, 100.0)
+                .round() as u8;
+                self.wait_before_start(attempt, flags, &format!("computer busy: memory {pct}%"))
+                    .await?;
             }
             return Ok(false);
         }
@@ -202,8 +248,14 @@ impl Runner {
             return Ok(true); // an older server still owns its original capacity gate
         }
         let local_free = {
+            let limit = self.turn_limit.load(Ordering::SeqCst);
+            let limit = if crate::drive::in_person_name(&attempt["message"]) {
+                limit
+            } else {
+                crate::config::routine_limit(limit)
+            };
             let mut places = self.places.lock().unwrap();
-            if places.contains(&aid) || places.len() < self.turn_limit.load(Ordering::SeqCst) {
+            if places.contains(&aid) || places.len() < limit {
                 places.insert(aid.clone());
                 true
             } else {
@@ -462,12 +514,14 @@ impl Runner {
     /// Release capacity only if preparation really blocks: work still running after PRE_START_GRACE gives the place
     /// back and needs a fresh grant once it is done. Ordinary git (a fetch, a push) finishes inside the grace and
     /// keeps the place, with no `waiting` post and no second ask; the server holds a place for start_reservation_seconds.
+    /// A Stop ends it: nothing begins after one, a wait for a lock ends at once, and git under way finishes first.
     pub(super) async fn pre_start_lock<T>(
         &self,
         attempt: &Value,
         flags: &Flags,
         waiting: impl Future<Output = Result<T, Fail>>,
     ) -> Result<T, Fail> {
+        unstopped(flags)?;
         let mut waiting = std::pin::pin!(waiting);
         let first =
             std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
@@ -482,7 +536,7 @@ impl Runner {
             other => other,
         };
         match first {
-            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Ready(result) => prepared(result, flags),
             std::task::Poll::Pending => {
                 if let Err(error) = self
                     .wait_before_start(attempt, flags, "pre-start requirements")
@@ -492,7 +546,7 @@ impl Runner {
                     let _ = waiting.await;
                     return Err(error);
                 }
-                let result = waiting.await?;
+                let result = prepared(waiting.await, flags)?;
                 self.during_drain(
                     &text_of(&attempt["id"]),
                     self.wait_start_place(attempt, flags),

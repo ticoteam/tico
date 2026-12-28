@@ -194,6 +194,26 @@ def test_with_decisions_off_posts_stay_new_show_hollow_and_expire_in_a_week(api,
     assert statuses(api, aid) == {"expired": 1}
 
 
+def test_whether_decide_may_be_asked_is_read_with_no_write_lock_held_and_only_with_a_post_to_score(api, monkeypatch):
+    """The spend reads behind it scan a month of the audit on a process's first ask: seconds the runners' writes
+    would wait behind if it ran inside the claim's write."""
+    from backend import judge
+
+    store, engine, seen = api.app.state.store, judge.server_engine, []
+
+    def checked(st, c, *a, **k):
+        seen.append(len(store.writer.queue))  # the writer gate's holder stays in its queue until it lets go
+        return engine(st, c, *a, **k)
+
+    monkeypatch.setattr(judge, "server_engine", checked)
+    aid, source = started(api, rules=[KEEP])
+    run(api, at(0.05), FakeJudge())
+    assert seen == []  # nothing to claim: no spend read at all
+    saved(api, source, [item(1, "A lead [r0]")])
+    run(api, at(0.1), FakeJudge())
+    assert seen == [0] and statuses(api, aid) == {"kept": 1}
+
+
 def test_a_pass_out_of_time_releases_its_claims_still_sends_and_the_next_pass_scores_them(api, monkeypatch):
     clock = {"now": 0.0, "step": 6.0}
     monkeypatch.setattr(L, "CLOCK", lambda: clock["now"])
@@ -518,14 +538,14 @@ def test_a_kept_post_unsent_for_a_week_expires_and_maintenance_deletes_old_rows(
     run(api, at(1, days=7))  # the week's one is not yet allowed again when the other turns a week old
     assert statuses(api, aid) == {"sent": 1, "expired": 1}
     with api.app.state.store.transaction() as c:
-        L.prune(c, H.shift(H.now(), days=L.KEEP_DAYS + 1))
+        L.prune(c, L._iso(at(1, days=7 + L.KEEP_DAYS + 1)))
     assert statuses(api, aid) == {"sent": 1}
     with api.app.state.store.transaction() as c:
-        L.prune(c, H.shift(H.now(), days=L.KEEP_SENT_DAYS + 1))
+        L.prune(c, L._iso(at(1, days=L.KEEP_SENT_DAYS + 1)))
     assert statuses(api, aid) == {}
 
 
-def test_a_new_company_has_one_market_listening_and_deleting_it_keeps_it_gone(api):
+def test_a_new_company_has_one_listening_and_deleting_it_keeps_it_gone(api):
     def named():
         rows = get(api, "automations?trigger=listening")["automations"]
         return [r for r in rows if r["name"] == automations.LISTENING_NAME]
@@ -538,6 +558,36 @@ def test_a_new_company_has_one_market_listening_and_deleting_it_keeps_it_gone(ap
     with api.app.state.store.transaction() as c:
         automations.ensure_builtins(c)
     assert named() == []
+
+
+# ---------------------------------------------------------------------------------------------- watched pages
+def test_a_page_keeps_its_words_and_counts_a_change_only_when_it_is_big_enough():
+    kept = L.page_text("  Pricing   plans \n\n2026\nMarch 3, 2026\n© 2026 Acme\nTeam  $49 a month\n")
+    assert kept == "Pricing plans\nTeam $49 a month"
+    assert L.page_change(kept, kept) is None
+    assert L.page_change(kept, kept.replace("$49", "$59")) is None  # too small to count
+    bigger = kept + "\nEnterprise plan with single sign-on and audit logs, priced on request"
+    first, excerpt = L.page_change(kept, bigger)
+    assert first == "Enterprise plan with single sign-on and audit logs, priced on request"
+    assert excerpt == "+ " + first
+
+
+def test_a_watched_page_saves_one_item_when_it_changes_and_none_on_its_first_read(api, monkeypatch):
+    page = {"id": "p1", "kind": "page", "site": "", "target": "https://acme.example/pricing"}
+    with time_machine.travel(START, tick=False):
+        aid = listening(api, sources=[page])["id"]
+    texts = iter(
+        ["Pricing\nTeam $49 a month", "Pricing\nTeam $49 a month\nNew: an Enterprise plan with SSO and audit logs"]
+    )
+    monkeypatch.setattr(L, "READER", lambda url: {"status": "ok", "text": next(texts)})
+    store = api.app.state.store
+    L.read_pages(store, aid, L._iso(at(hours=1)))
+    assert statuses(api, aid) == {}  # the first read is what later ones are compared with
+    L.read_pages(store, aid, L._iso(at(days=2)))
+    [row] = sql(api, "SELECT title, text, url FROM listening_items WHERE automation_id=?", (aid,))
+    assert row["title"] == "New: an Enterprise plan with SSO and audit logs"
+    assert row["text"] == "+ New: an Enterprise plan with SSO and audit logs"
+    assert row["url"] == "https://acme.example/pricing"
 
 
 # ---------------------------------------------------------------------------------------------- the old model is gone
@@ -783,3 +833,34 @@ def test_maintenance_keeps_what_a_long_running_send_still_holds(api):
     with api.app.state.store.transaction() as c:
         L.prune(c, H.shift(H.now(), days=L.KEEP_DAYS + 1))
     assert statuses(api, aid) == {"sending": 1}
+
+
+def test_rotating_a_listening_push_address_is_person_only_for_the_assistant(api):
+    """S5: POST listening/sources/{id}/address returns a bearer push address once and is person-only on Assistant turns."""
+    from backend.tests.helpers.assistant import assistant_turn
+
+    made = listening(api, sources=[{"id": "in", "kind": "push", "site": "syften"}])
+    address = made["push_addresses"]["in"]
+    push_path = address[address.index(L.PUSH_PATH) :]
+    sid = source_id(api, made["id"], "in")
+
+    _, attempt = assistant_turn(api, "ana-test", "Rotate the push address for my listening source")
+    token = attempt["token"]
+    refused = api.post(f"/api/v2/listening/sources/{sid}/address", json={}, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "person_only", refused.text
+    # Cannot be proposed on a card either, and the existing push address still works.
+    prop = api.post(
+        "/api/v2/assistant/actions",
+        json={
+            "summary": "Rotate push address",
+            "method": "POST",
+            "path": f"/api/v2/listening/sources/{sid}/address",
+            "body": {},
+        },
+        headers=headers(token),
+    )
+    assert prop.status_code == 422, prop.text
+    assert api.post(push_path, json={"items": []}).status_code == 200
+    # Signed-in owner still rotates it normally.
+    rotated = post(api, f"listening/sources/{sid}/address", {})["address"]
+    assert rotated != address and api.post(push_path, json={"items": []}).status_code == 404

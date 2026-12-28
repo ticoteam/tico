@@ -20,12 +20,12 @@ TICO_COMMANDS = [
     {
         "name": "goal",
         "args": "<objective>",
-        "help": "Pin a goal the bot works toward",
+        "help": "Pin a goal the agent works toward",
         "kind": "tico",
         "sub": ["pause", "resume", "clear", "edit"],
     },
     {"name": "new", "args": "", "help": "New chat", "kind": "tico"},
-    {"name": "task", "args": "<title>", "help": "Make a task for this bot", "kind": "tico"},
+    {"name": "task", "args": "<title>", "help": "Make a task for this agent", "kind": "tico"},
     {"name": "branch", "args": "", "help": "Make my branch", "kind": "tico"},
     {"name": "help", "args": "", "help": "Show commands", "kind": "tico"},
 ]
@@ -100,6 +100,49 @@ def readable_active(c, auth, who, bot, conversations=None):
         except Problem:
             pass
     return False
+
+
+def readable_active_many(c, auth, who, goals_by_bot, readable_bots):
+    """Batch version of `readable_active` for `GET /api/v2/bots`: primes all candidate goal conversations, roots,
+    linked tasks, and viewer memberships once, and skips bots the caller cannot read."""
+    candidates = {bot: convs for bot, convs in goals_by_bot.items() if convs and bot in readable_bots}
+    if not candidates:
+        return {}
+    from . import task_privacy, thread_views, threads
+
+    all_convs = sorted({cid for convs in candidates.values() for cid in convs})
+    H.prime_conversations(c, all_convs)
+    roots = set()
+    task_ids = set()
+    for cid in all_convs:
+        row = threads.thread_row(c, cid)
+        if row and row.get("task_id"):
+            task_ids.add(str(row["task_id"]))
+        roots.add(str((row or {}).get("root_id") or cid))
+    H.prime_conversations(c, roots)
+    for rid in roots:
+        row = threads.thread_row(c, rid)
+        if row and row.get("task_id"):
+            task_ids.add(str(row["task_id"]))
+    if task_ids:
+        H.prime_tasks(c, task_ids, with_tags=False)
+    task_privacy.prime_rooms(c, set(all_convs) | roots)
+    v = threads.viewer(auth, who)
+    if v is not None:
+        thread_views.prime_viewer_members(c, v, roots)
+    out = {}
+    for bot, convs in candidates.items():
+        active = False
+        for conversation in convs:
+            try:
+                auth.conversation(c, who, conversation)
+                active = True
+                break
+            except Problem:
+                pass
+        if active:
+            out[bot] = True
+    return out
 
 
 def report(c, attempt, payload):
@@ -288,10 +331,10 @@ router = api_routing.router()
 @router.get("/api/v2/attempts/{aid}/goal")
 def attempt_goal(request: Request, aid: str, deps: Injected):
     execution = _services(request).execution or request.app.state.execution
-    with deps.store.read() as c:
-        attempt = execution.attempt(c, request.state.identity, aid)
-        msg = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0])
-        return {"goal": current(c, msg["conversation_id"])}
+    with deps.store.read_transaction() as c:
+        attempt = execution.attempt(c, request.state.identity, aid, reading=True)
+        room = c.execute("SELECT conversation_id FROM messages WHERE id=?", (attempt["job_message_id"],)).fetchone()
+        return {"goal": current(c, room[0])}
 
 
 @router.get(

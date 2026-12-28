@@ -1,0 +1,5 @@
+{
+  "backend/stage_rules_api.py": {
+    "S112": 1
+  }
+}

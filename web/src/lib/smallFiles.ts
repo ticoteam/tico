@@ -63,8 +63,8 @@ function stamp(p: { params: string; value: string } | undefined): Stamp | null {
 }
 
 const DAY: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
-const sayDay = (d: Date) => d.toLocaleDateString(undefined, DAY);
-const sayTime = (s: Stamp) => (s.date ? s.date.toLocaleString(undefined, { ...DAY, hour: 'numeric', minute: '2-digit' }) : s.wall);
+const sayDay = (d: Date) => d.toLocaleDateString('en-US', DAY);
+const sayTime = (s: Stamp) => (s.date ? s.date.toLocaleString('en-US', { ...DAY, hour: 'numeric', minute: '2-digit' }) : s.wall);
 
 /** When an event is: an all-day one by its days (its end is the day after its last), a timed one by its times, a
     wall-clock time as written with its zone's name (each its own when start and end are in different zones). */
@@ -185,6 +185,6 @@ export function parseEml(text: string): Mail | null {
   return {
     from: decodeWords(got.from ?? ''),
     subject: decodeWords(got.subject ?? ''),
-    date: when && !Number.isNaN(when.getTime()) ? when.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : (got.date ?? ''),
+    date: when && !Number.isNaN(when.getTime()) ? when.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : (got.date ?? ''),
   };
 }

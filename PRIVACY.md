@@ -1,13 +1,17 @@
 # Privacy
 
 What a Tico install sends outside your own server, and what the receiving side keeps: the anonymous usage count,
-Maintenance suggestions and, only when you press Send, a support ticket.
-Each has its own switch.
+Maintenance suggestions, a support ticket when you press Send, and
+[reports from bots and Health Monitor](#health-monitor-reports), which on a self-hosted server wait for a person's OK
+unless the owner lets them go on their own. Each has its own switch.
+[Linking your server to a Tico company](#linking-to-a-tico-company-optional) is optional and sends more, listed below.
 Tico Cloud machines also come with support access, on by default, which the owner can turn off
 ([below](#tico-support-on-cloud-machines)).
 The setup page on tico.team, which you use before installing, has its own section ([below](#the-setup-page-on-ticoteam)).
+The chat on the tico.dev home page ([below](#the-chat-on-the-ticodev-home-page)) and guided setup on tico.dev/guided
+([below](#guided-setup-on-ticodevguided)) have their own sections.
 Ask Tico, the chat on tico.team's pages, has its own section too ([below](#ask-tico-the-chat-on-ticoteam)).
-Separately, the server calls AI models for a few features, with keys set on the server or through the Tico AI Gateway ([below](#the-servers-own-model-calls)). Requests to the Gateway (Tico HQ unless you set another address) cover bots' model calls, the server's own, Tico Meet calls, the Gateway's tools, Tico Mail and personal alerts; HQ answers some itself and passes the rest to the providers named [below](#tico-models-through-tico-hq). Tico's source is available, so you can read the code that
+Separately, the server calls AI models for a few features, with keys set on the server or through the Tico AI Gateway ([below](#the-servers-own-model-calls)). Requests to the Gateway (Tico HQ unless you set another address) cover bots' model calls, the server's own, Tico Meet calls, the Gateway's tools, Tico Mail and personal alerts; HQ answers some itself and passes the rest to the providers named [below](#tico-models-through-tico-hq). Tico is open source, so you can read the code that
 sends them (`backend/census.py`, `backend/releases.py`, `backend/suggestions.py`, `backend/modules/support/support.py`). The service that receives them,
 Tico HQ, is run by the Tico team from a separate, private repository; its code is not published. What it is sent and what it keeps is described in [docs/tico-hq.md](docs/tico-hq.md).
 
@@ -43,7 +47,7 @@ GET https://updates.tico.team/v1/latest?install_id=6f1c2a9e-3b7d-4c58-9a10-2d4e8
 | `version` | The Tico release you run, for example `0.2.15`. |
 | `active_people` | `true` if at least one human used Tico in the last 7 days, otherwise `false`. |
 | `active_bots` | `true` if at least one bot run finished in the last 7 days, otherwise `false`. |
-| `first_result` | `true` once a run of one of your own bots has ever finished on this install (the built-in Assistant, Agent Ops, Librarian and Strategy Owner do not count), otherwise `false`. It lets the project measure how long a new install takes to reach its first working bot. |
+| `first_result` | `true` once a run of one of your own bots has ever finished on this install (the built-in Assistant, Agent Ops, Librarian, General Manager, Finance Owner, Design Owner, Rules Owner, Updates Owner, Automations Owner, Tools Owner and Loop Agent do not count), otherwise `false`. It lets the project measure how long a new install takes to reach its first working bot. |
 
 That is all. No team name, domain, email address, humans, bot names, counts, content, hostnames or file names. Your
 IP address is unavoidably seen by any server you connect to (GitHub sees it today), and HQ handles it as described below.
@@ -51,9 +55,8 @@ IP address is unavoidably seen by any server you connect to (GitHub sees it toda
 ### When
 
 Only while counting is on, only from a real install (never in demo mode, never from a source checkout that reports
-`dev`), and only after the owner has been shown the notice. A new install shows it in the installer and once in the web app, on the
-first page after the setup wizard (never over the wizard or the screen after **Create**); an existing install shows it in the web app when it updates to 0.2.15, and nothing is
-sent before the owner has seen it. A server our team hosts for a company (`TICO_HOSTED`) shows no notice and counts by
+`dev`), and only after the owner has been shown the notice. A new install shows it in the installer, and the web app shows it to
+the owner in **Settings > General > Privacy**; nothing is sent before the owner has seen it. A server our team hosts for a company (`TICO_HOSTED`) shows no notice and counts by
 default, since the company signed up for hosting; its owner can still switch it off.
 
 ### What HQ stores
@@ -95,14 +98,14 @@ Tico's goal of 100 teams trying it and 100 still using it after 30 days.
 Any one of these is enough. When counting is off, the update check still works: it asks GitHub directly, exactly as
 before, with no ID and no flags.
 
-1. **In the app:** Settings > General, switch off "Help count active installs" (the owner).
+1. **In the app:** Settings > General > Privacy, switch off "Help count active installs" (the owner).
 2. **Environment:** `TICO_TELEMETRY=off` in your `.env`.
 3. **The standard:** `DO_NOT_TRACK=1` in your environment ([consoledonottrack.com](https://consoledonottrack.com/)).
 4. **The command line:** `docker compose exec server python -m backend.manage usage-count /data/hub.sqlite off`.
 
-Other controls: **Reset install ID** in Settings > General (or `... usage-count /data/hub.sqlite reset-id`) makes a new
+Other controls: **Reset ID** in Settings > General > Privacy (or `... usage-count /data/hub.sqlite reset-id`) makes a new
 random ID, so the old one no longer connects to your install; do it when you clone a server.
-In the app, **Reset install ID** asks you to confirm first. **Cancel** keeps the current ID. `TICO_UPDATE_CHECK=off`
+In the app, **Reset ID** asks you to confirm first. **Cancel** keeps the current ID. `TICO_UPDATE_CHECK=off`
 stops the update check altogether, and with it the count. `TICO_HQ_URL` points the check at your own HQ.
 
 At each start of a release image, the server also asks GitHub which commit that release's tag names
@@ -116,7 +119,79 @@ At each start of a release image, the server also asks GitHub which commit that 
 - The sending code is `backend/census.py` and `backend/releases.py`; the collector is Tico HQ ([docs/tico-hq.md](docs/tico-hq.md)). A test
   (`backend/tests/test_usage_count.py`) fails if the request carries any field beyond these five.
 
+## Optional MCP analytics (PostHog)
+
+Off by default. A stock install sends nothing to PostHog unless an operator configures `TICO_POSTHOG_KEY`,
+`TICO_POSTHOG_HOST` (`https://us.i.posthog.com` or `https://eu.i.posthog.com`), `TICO_OBSERVABILITY_ENVIRONMENT`, and
+`TICO_OBSERVABILITY_ID_SECRET` (32+ characters).
+
+- **Metadata-only opt-in (default):** Even when configured, nothing is sent until the install owner turns it on
+  (`PUT /api/v2/settings/mcp-analytics` with `{"enabled": true}` or
+  `python -m backend.manage mcp-analytics /data/hub.sqlite on`). Events carry only PostHog MCP lifecycle metadata
+  (`$mcp_initialize`, `$mcp_tools_list`, `$mcp_tool_call`), registered tool names, durations, byte counts, structured
+  error codes, sanitized client metadata (omitting anything containing `@` or a recognized secret), caller role labels,
+  optional `instance` (`TICO_INSTANCE_NAME` or the opaque `TICO_ENVIRONMENT_ID`, never the team name implicitly),
+  `$geoip_disable: true`, and pseudonymous HMAC/UUIDv7 identities. Tool arguments, responses, and free-text error
+  messages are never sent.
+- **Full capture (operator opt-in):** Setting `TICO_POSTHOG_MCP_CAPTURE=full` enables redacted and byte-capped
+  parameters, responses, and error messages for internal installs (excluding secret-carrying credential, token,
+  trigger, webhook, and redaction tools); the install owner can still turn it off at any time.
+- **Off-switches:** Demo mode, rehearsal mode (`TICO_REHEARSAL=1`), `TICO_TELEMETRY=off`, `DO_NOT_TRACK=1`,
+  `TICO_POSTHOG_MCP_CAPTURE=off`, or the owner toggle (`{"enabled": false}` or `manage mcp-analytics ... off`) stop
+  all sends immediately and discard any queued unsent events. Details live in
+  [docs/observability.md](docs/observability.md#mcp-analytics-posthog) and `backend/mcp_analytics.py`.
+
 More on why it is built this way: [docs/telemetry.md](docs/telemetry.md).
+
+## Linking to a Tico company (optional)
+
+A server you run yourself can be linked to a company at Tico, for its credit and billing and for borrowing cloud
+machines. Nothing here is sent until the owner or an admin pastes a code in **Settings > General > Tico company**.
+
+**Linking makes the usage count no longer anonymous.** It sends the same `install_id` as
+[the anonymous usage count](#the-anonymous-usage-count), so while you are linked Tico HQ can tell which company that count
+belongs to. Checking the code sends it too, before you confirm. After you disconnect, press **Reset ID** in
+**Settings > General > Privacy** for a new random ID that was never tied to your company; disconnecting does not do that
+for you, and HQ has already seen the old one.
+
+**When you check the code, and again when you connect**, your server sends HQ exactly these fields
+(`POST /v1/portal/server-connection`):
+
+| Field | What it is |
+|---|---|
+| `code` | The one-time code you pasted |
+| `proof` | A random value made for this attempt. HQ may ask your server's public address for its hash, to check the address is yours |
+| `public_url` | Your server's address, only when it is a public HTTPS one; otherwise empty |
+| `version` | The Tico release you run |
+| `install_id` | The same random ID as the usage count's |
+| `preview` | Whether you are only checking the code |
+
+HQ answers with the company's name and a key for this server, which your server keeps encrypted.
+
+**While linked**, with that key, your server also sends or asks for:
+
+- **A heartbeat** once a day, and soon after an update: the version you run, nothing else.
+- **The company's status**: its credit, whether a payment method is on file, its billing page and whether it may borrow
+  cloud machines. Read when someone opens the page or your server manages borrowed machines; nothing about your team goes
+  with it.
+- **A Tico Gateway key**, when the server has none: the Gateway ID and secret your server made for itself, so the key can be
+  billed to the company. What requests through the Gateway carry is [below](#tico-models-through-tico-hq).
+- **Requests for cloud machines**, only if you turn on borrowing them: an ID and size for each machine, your server's
+  address and a one-time code the machine joins with.
+
+As with any request, HQ sees the address it comes from.
+
+**Disconnect** stops all of these: HQ ends the link and cancels the Gateway key it gave, and your server deletes its key,
+the link and that Gateway key, and stops borrowing machines. A Gateway key you pasted yourself stays. It does not stop
+the usage count, which has [its own switch](#turn-it-off), and it does not change your `install_id`. HQ has to be
+reachable: if it is not, Disconnect says so and the link stays. The sending code is `backend/company_server.py`.
+
+## Release and template updates for bots
+
+Off until someone turns it on for a bot, under **Subscribe to updates** in its settings. While a bot subscribes, your server reads Tico's
+releases from GitHub or the bot's template feed from tico.team. The requests carry no ID and nothing about your team or
+the bot, except that a template feed's address names the template. `TICO_UPDATE_CHECK=off` stops both and
+`TICO_TEMPLATE_FEED=off` the template feed ([Subscribe to updates](docs/creating-bots.md#subscribe-to-updates)).
 
 ## Suggestions while you build your team chart
 
@@ -124,6 +199,13 @@ None. Setup no longer builds a team chart or suggests bots, so your server never
 (`POST /v1/recruit`). Your setup answers stay in your own database, so the bots you create can read them.
 
 `TICO_HQ_URL` points your server at another HQ, such as one you run yourself.
+
+## The address check in the setup wizard
+
+When you run the setup wizard on the server itself and choose Caddy, it asks `https://api.ipify.org` for the server's
+public IPv4 address, to suggest what your domain should point at. The request carries nothing about you or your team, but
+ipify, which Tico does not run, sees the address it comes from. You confirm or change the suggestion. A `--dry-run` or a
+Cloudflare tunnel makes no such request. The code is `_public_ip` in `setup/wizard.py`.
 
 ## The setup page on tico.team
 
@@ -200,12 +282,50 @@ There are two kinds of record, with different rules.
 - **Events.** For that visit: the steps you reached, which parts of the plan changed at each save (names only), the outcome of the strategy jobs, and how the visit ended (download, hosted sign-up or copied install).
 - **Who can read it.** Tico staff with a staff key can read a visit's draft and its events. The Tico team's daily totals, above, never show a visit's text.
 - **Retention:** an unclaimed draft and its events are deleted 30 days after the draft's last update, by the daily job.
-- **If you sign up.** A draft claimed by a hosted sign-up is kept with that account, not deleted by this rule.
+- **If you sign up.** A draft claimed by a hosted sign-up is kept with that account, not deleted by this rule. Deleting
+  the account deletes the draft and its chat too.
 - **Off switch.** `HQ_ONBOARDING_DRAFTS=off` keeps no draft and no chat: the page's saves still get a 204 and nothing is kept.
 
 **Keys and passwords** you paste are never stored, in any form, not even in the saved chat: a session ID shaped like one is refused before it is hashed, and key-shaped text is removed before anything is kept. Please don't paste them; you connect tools on your own install.
 
 - **No IP addresses are stored or logged.** HQ uses the address in memory only, as a salted hash, for the request limits every other route has.
+
+## The chat on the tico.dev home page
+
+The chat beside the plan on [tico.dev](https://tico.dev/) answers you and sketches your goals and team. It calls Tico HQ at
+`https://updates.tico.team/v1/onboarding/workspace`. A copy of the chat and plan also stays in your browser.
+
+### What is sent
+
+- `POST /v1/onboarding/workspace`: the visit's ID, your message, the plan so far and the chat's last 8 turns. HQ sends
+  your message, the plan and the chat's recent turns through OpenRouter to the chat's model (OpenAI's GPT-6.2 Sol by
+  default), with data collection denied and zero retention. Key-shaped text is removed first.
+- `GET /v1/onboarding/workspace/messages`: the visit's ID and the last message the page has, every few seconds while the
+  page is open, to show replies from the Tico team.
+
+### What HQ keeps
+
+- **The chat.** Your messages, the replies (the model's and the Tico team's) and the latest plan, with key-shaped text
+  removed, kept under a salted hash of the visit's ID, never the ID itself. Your message is kept before the model answers, so it is kept even when the answer
+  fails.
+- **Who can read it.** Tico staff can read the chat and reply to you in it. While a staff member has the chat, the AI
+  stops answering and the page says "The Tico team will reply here."
+- **Retention:** a chat is deleted 30 days after its last message, by the daily job.
+- **If you sign up.** A chat whose visit ID comes with a hosted sign-up is kept with that account, not deleted by this
+  rule. Deleting the account deletes the chat too.
+- **Off switch.** `HQ_ONBOARDING_DRAFTS=off` keeps no chat here either.
+- **Notification.** Only if the Tico team sets it, HQ tells the team's own webhook that a chat started or that you wrote
+  after they wrote in it or paused it: the chat's ID (not the visit's) and which of the two, never what anyone wrote.
+
+Please don't paste keys or passwords. Many are removed before anything is kept, but not all.
+
+## Guided setup on tico.dev/guided
+
+[tico.dev/guided](https://tico.dev/guided) walks you through a plan in your browser and keeps it there (cleared when you
+come back a day or more after signing up). It calls `GET /v1/onboarding/health`, `POST /v1/onboarding/site` (your website address, read to
+suggest a name and description; the pages are not kept) and `POST /v1/onboarding/align` (the visit's ID, the step, your
+plan and your message, sent through OpenRouter to a model as above). HQ keeps none of what you write, only the counts
+described under the setup page, which hold no message text.
 
 ## Ask Tico, the chat on tico.team
 
@@ -252,27 +372,25 @@ for you or reach a Tico server you run. Only `https://tico.team` may call these 
 ## The server's own model calls
 
 Bots call their models from the computers they run on. The server itself calls a model for a few things, only with keys
-set in its environment or its Tico AI Gateway key (which Tico's install setup may have added), and never in rehearsal
-mode. Each provider keeps what it receives under its own terms.
+set in its environment, its Tico AI Gateway key (which Tico's install setup may have added) or a key saved in Settings,
+and never in rehearsal mode. Each provider keeps what it receives under its own terms.
 
 | What | What is sent | To whom |
 |---|---|---|
-| **Decisions** (`POST /api/v2/decisions`, `tico_decision_ask`, scoring saved listening posts, live-meeting routing) | The JSON state and the typed questions the caller sends: whatever it puts there, which can be a mail's subject and body or a stretch of a transcript. The nightly learning run sends up to 600 of the day's items (chat and task text, Slack channel messages, mail people sent, and the titles and summaries, or else notes, of meetings the whole team may see), each with its source and a label that names where it came from and who wrote it, with the IDs and profiles of the bots it may reach | The Tico AI Gateway (Tico HQ unless you set another address) when the server holds a gateway key (`TICO_GATEWAY_KEY`, or one saved in Settings > Providers > Tico Gateway): the current version of Tico's Decide Low tier, which asks TypeSafe's Jev. HQ keeps the same per-call records as for a bot's call ([below](#tico-models-through-tico-hq)), never the state, the questions, the answers or the call's label. Then, only when the Gateway is not set up or fails, TypeSafe (api.typesafe.ai, the Jev model) directly when you set your own `TYPESAFE_API_KEY`. With neither nothing is sent |
+| **Decisions** (`POST /api/v2/decisions`, `tico_decision_ask`, scoring saved listening posts, live-meeting routing) | The JSON state and the typed questions the caller sends: whatever it puts there, which can be a mail's subject and body or a stretch of a transcript. The nightly learning run sends up to 600 of the day's items (chat and task text, Slack channel messages, mail people sent, and the titles and summaries, or else notes, of meetings the whole team may see), each with its source and a label that names where it came from and who wrote it, with the IDs and profiles of the bots it may reach | The Tico AI Gateway (Tico HQ unless you set another address) when the server holds a gateway key (`TICO_GATEWAY_KEY`, or one saved in Settings > Providers > Tico Gateway): the current version of Tico's Decide Low tier, which asks TypeSafe's Jev. HQ keeps the same per-call records as for a bot's call ([below](#tico-models-through-tico-hq)), never the state, the questions, the answers or the call's label. Then, only when the Gateway is not set up or fails, TypeSafe (api.typesafe.ai, the Jev model) directly when you set your own `TYPESAFE_API_KEY`. Only when neither is set: the one model you name with `TICO_DECIDE_PROVIDER` or `TICO_DECIDE_BASE_URL` (a server of your own stays on your network), or, when you name none, the provider of the company's own API key in Settings > Providers (Anthropic, else OpenAI; never a key that belongs to a person). With none of these nothing is sent |
 | **Slack routing** (`backend/modules/channels/slack/slack_gateway.py`, when the Slack gateway is on) | The message's text; the sender's name, roster id, team and the bots they are primary for; the channel's name and registry purpose; the last twelve exchanges in the thread and their previous routing; and the active roster (each bot's name, team, description and manager) | The same decision model as above |
 | **Topic changed** (`backend/topic_change.py`, when Settings > General > **Start fresh when the topic changes** is on) | Before a message in a person's direct chat with a bot is sent, and only when the chat is long or idle: the chat's last 3 turns since its last clear (what the person said and what the bot answered, each cut to about 1,500 characters) and the new message. Task lines, task chats, group chats and shared bots' rooms are never sent. The audit keeps the answer, never the text | The same decision model as above |
-| **Market ask** (`POST /api/v2/market/ask`) | The question, and up to about seventeen excerpts from the market graph that match it: entity names, aliases and summaries, evidence quotes and our reads, and the start of matching market pages | The same model as **Writing and summaries** below. Without one nothing is sent and the pulled excerpts are the answer |
 | **Inbox ranking** (`backend/inbox_cache.py`, only while a person has Inbox Rules and opens their Inbox) | The person's Inbox Rules and, for each of the first 150 items of their main list: a task's or a thread's kind, who it is from, its title and at most 400 characters of its newest line; a mail's sender name and address, subject, Gmail's own labels, list id and whether the sender is a teammate, never its body or snippet. Each mail is asked in a call of its own. The answers are kept in the server's memory only; the audit keeps the answers, never the rules or the items | The same decision model as above |
-| **Skill screening** (every proposed skill and skill update, before an admin can approve it) | The skill's name and description, every file's path and text, the pattern matches found in it and, for an update when it fits, the diff | Tico's Decide High tier on the Tico AI Gateway, which HQ sends through OpenRouter to Claude Opus. No other model answers: without the Gateway, or when the call fails, the skill stays unscreened |
+| **Inbox rewrites** (`backend/inbox_rewrite.py`, opt-in per person in Inbox Rules) | For unclear free-text threads and unbound task asks only (never mail or structured approvals): the item's title, up to 4 bounded message excerpts (at most 1,800 characters total, with secrets screened out), and the reader's `@handle`. Originals are preserved; rewrites stay in the server's memory only | The provider and model the person chose: the Tico AI Gateway, their chosen API key (personal, company, or server environment), or their own personal subscription pool run on one of their own Tico computers (which may be a shared computer). A personal subscription choice never falls back to another provider or pool when unavailable |
+| **Skill screening** (every proposed skill and skill update, before an admin can approve it) | The skill's name and description, every file's path and text, the pattern matches found in it and, for an update when it fits, the diff | Tico's Decide High tier on the Tico AI Gateway, which HQ sends through OpenRouter to Claude Opus. Without the Gateway: the model you set in `TICO_DECIDE_*`, else the provider of the company API key saved in Settings > Providers. No other model answers when the call fails, and with none of these nothing is sent |
 | **Writing and summaries** (daily update drafts, Flow's and Needs you's order, rule drafts from feedback) | The text the feature works from: for Flow, each ask with its task's title, stage, due date and first message, who asked and since when, and up to 30,000 characters of what the ask shows (its pages at the version shown, its other references, and the subject and content of an OK it asks for); for Needs you, each item's title and ask, who it waits on, since when, when it is due and how many other tasks it holds up; for an update or an edition, the facts and updates it draws on; for a lens, the strategy, the answers and market notes; for a rule draft from a 👎, the bot's name, what was rated, the person's reason and up to 1,500 characters of the rated work | Under the models choices **subscriptions plus Tico Gateway** and **Tico Gateway only** ([docs/ai-gateway.md](docs/ai-gateway.md#choose-how-bots-get-their-models)), while the Gateway is connected: Tico Medium on the Tico AI Gateway (Low for the Needs you order). Under the other choices, or while the Gateway is not connected: the company's default provider, else another it enabled, whose API key is set in the server's environment (Anthropic, OpenAI, Google, xAI or OpenRouter); keys and sign-ins saved in Settings do not count. With neither nothing is sent |
 | **Job descriptions** (a person drafting a job) | The role's title, who it reports to and the composed description | Google's Gemini API (`gemini-3.7-flash`) with the server's Gemini key, else the Tico AI Gateway's Low tier with the gateway key. With neither nothing is sent |
 | **Physical mail** (Tico Mail) | Each scanned letter, as a PDF with its file name or as an image, to have it read; then what was read (sender, summary, deadline and text), to route it, as a decision above. For a letter going out, the recipient's name and address and the letter's text, as a decision above, to see whether it needs an OK | Reading: the Tico AI Gateway's Low tier, while the Gateway is connected. A letter that still cannot be read after the last try is filed unread. Where the letters themselves go: **Tico Mail** [below](#tico-models-through-tico-hq) |
-| **Strategy research** (`POST /api/v2/strategy/draft-from`, the owner during setup) | The website address and the description the owner typed, and the address, title and text of up to four of that website's public pages (home, about, pricing, customers; 8,000 characters each). Fetching those pages is a plain request from the server to that website, with no credentials | The same model as **Writing and summaries** above. Without one nothing is sent and setup is a plain form. The server keeps the job (address, description, page addresses and titles, and the model's answer) in its database, the last five jobs |
 
-Of each decision and market ask, the server keeps an audit event, never the text that was sent: `judge.call` (the label,
+Of each decision, the server keeps an audit event, never the text that was sent: `judge.call` (the label,
 the number of questions, the value and confidence per answer, the model, token usage and latency; Slack routing adds the
-Slack event id) and `market.ask` (the model, the latency, how many excerpts and how long the question was). Each actor
-has a sliding 24-hour call ceiling in `backend/limits.py` (`decide.call`; market asks use their own `market:<actor>`
-scope), plus the team's monthly USD cap (`TICO_DECISIONS_MONTHLY_USD`; README.md).
+Slack event id), and its cost as a `judge.spend` event, deleted after 62 days by the hourly sweep. Each actor
+has a sliding 24-hour call ceiling in `backend/limits.py` (`decide.call`), plus the team's monthly USD cap (`TICO_DECISIONS_MONTHLY_USD`; README.md).
 
 ## Tico models through Tico HQ
 
@@ -353,21 +471,25 @@ company's meeting model when that is a Tico model, to draft its summary and acti
 **Gateway tools:** whatever model a bot runs on, it or a person can use the Gateway's tools: web search, reading a web
 page or PDF, grouping items into a digest, making images and videos, and marketing data lookups. The server sends each
 request with the gateway key (and, for a bot, its opaque ID): the search query; the page's address; the items and the
-focus; the prompt and any reference images or frames; or the lookup's fields. HQ sends them all through OpenRouter:
+focus; the prompt and any reference images or frames; or the lookup's fields (for a
+person's listed contacts, their name and street address). HQ sends all but data lookups through OpenRouter:
 search, reading and digests to Anthropic's Claude Haiku, images to Google's or OpenAI's image model or Recraft (vector
 images), and videos to Google's video model. None of these tools runs with zero retention: search and reading use Exa or
 Parallel, which keep the queries and addresses they are sent, so a call that asks for it is refused, and the other tools
 never ask for it. Data lookups (keywords, search results, a site's rankings and backlinks, competitors' ads, a
-business's reviews, business listings near a place, and email checks of up to 20 addresses each) go to Monid, which
-passes them to DataForSEO, Apify (Meta ads) or AnyAPI (email checks). HQ keeps a lookup's results for a day and its
+business's reviews, business listings near a place, people by job and company, their work emails, the contacts listed
+for a person at an address, companies and their open jobs, public social posts and video transcripts, Airbnb and Zillow
+homes, a site's traffic, search trends, and email checks of up to 20 addresses each) go to Monid, which passes them to
+the vendor that answers: DataForSEO, Apify, AnyAPI, ScrapeCreators, Crawl4AI, Litescrape, Reverse Contact (people and
+companies), Hunter (work emails and companies) or Data Legion (work emails). When that vendor refuses or fails a lookup,
+HQ may ask a second one, through Monid or through treg, which passes it to AnyAPI, Crawl4AI, Litescrape, TikHub or
+DataForSEO. HQ keeps a lookup's results for a day and its
 record (which lookup, its status, cost, key and bot ID) for a week, and nothing of an email check's addresses or
 answers. HQ stores no other request content or answer: for a video it keeps the job's length, size, sound and status,
 and the finished video stays with OpenRouter. If OpenRouter refuses a video request, HQ logs and returns up to 300
 characters of its error message, which can repeat part of the request. A caller that uses the gateway key directly can
 also stream audio for live transcription, which HQ relays, with the stream's settings, to xAI, without zero retention;
-Tico does not use it. While the Gateway is connected, Market's page and release-feed watches send HQ the address
-watched; HQ reads it itself, with no model, keeps its text to compare and the changes it finds, deletes changes after 30
-days, and deletes the address and its text 30 days after the last watch on it ends.
+Tico does not use it.
 
 **Tico Mail:** a mailbox from Tico is at VirtualPostMail, which receives and scans your mail. On a shared mailbox HQ
 sends the envelope's image and the names of the mailbox's recipients through OpenRouter to the Low tier, with zero
@@ -413,14 +535,40 @@ digits and `._+-`, never its arguments, path, environment or owner. The server k
 ten-minute points after that, and deletes everything 14 days old, or at once on **Delete history**. Every person and bot
 of the company can read it. The computer's operator or an admin turns it off per computer; an off computer reports nothing.
 
+## Health Monitor reports
+
+Health Monitor checks your install for problems. When one looks like a bug in Tico itself, it can report it to the Tico
+team as a support ticket; a problem with your own setup is never reported.
+
+**On a self-hosted server nothing is sent on its own.** Each report waits in **Needs you**, and goes only after a person
+reads the whole message and approves it. The owner can let them go without waiting with **Reports to Tico support**
+in **Settings > General**, under Agents (the same switch as bots' reports). It is off until the owner turns it on, and on by default only on
+a server the Tico team runs. `TICO_SUPPORT=off` stops reports altogether.
+
+**What is sent:** a message written from the check alone: which check failed and what that means in fixed words, a
+signature that groups the same problem, the Tico version, when it was first seen, and how often and in how many places.
+A busy process is named only when it is one of Tico's own. The version and install ID go with it. A report sent without waiting
+also attaches the diagnostics bundle with secrets removed; one a person approves is the message they read, without it. Task text, chat
+messages and people's words are never sent, nor are your bots' and computers' names in the message.
+
+**How often:** one ticket per problem, and at most 5 new tickets a day. If the problem returns, a "Seen again" message
+goes on the same ticket. HQ keeps these like any [support ticket](#support-tickets). More in
+[docs/health-monitor.md](docs/health-monitor.md).
+
 ## Support tickets
 
 The **?** beside Search (the Tico team chat) sends the Tico team a message. It is separate from the count, and it works whether counting is on or
-off: it is a message you write and send yourself, never automatic, never in demo mode, and only from a signed-in human's own
-browser (not a token, the Assistant or a bot). A bot, the Assistant or a person's token may instead draft a report as an
-approval: it is sent only after a person reads the whole message in Needs you and approves it, then is filed as that person,
-with the message and, unless the draft says otherwise, the version and install ID (never an email or diagnostics;
-[docs/support.md](docs/support.md#a-bots-report-after-a-persons-yes)). `TICO_SUPPORT=off` removes both from an install.
+off: it is a message you write and send yourself, never in demo mode, and only from a signed-in human's own
+browser (not a token, the Assistant or a bot).
+
+**A bot's report.** A bot, the Assistant or a person's token may draft a report about a Tico bug. On a self-hosted server
+it waits in **Needs you**: it is sent only after a person reads the whole message and approves it, then is filed as that
+person. The owner can let reports go without waiting with **Reports to Tico support** in **Settings > General**, under
+Agents; that is off until they turn it on, and on by default only on a server the Tico team runs. A report carries the message
+and, unless the draft says otherwise, the version and install ID, never an email or diagnostics
+([docs/support.md](docs/support.md#a-bots-report)).
+
+`TICO_SUPPORT=off` removes support, bots' reports and [Health Monitor's](#health-monitor-reports) from an install.
 
 **What is sent**, shown in one line on the form before you press Send, and only these fields:
 
@@ -430,7 +578,8 @@ with the message and, unless the draft says otherwise, the version and install I
 | `email` | Only if you leave one in the field, so the team can reply by email. It is prefilled from your account and you can clear it. |
 | `version`, `install_id` | Only while "Include version and install ID" is ticked, which it is by default. The install ID is the same random ID as the count's; it is made for a ticket if the count never made one. |
 | `kind` | `setup` when you started from **Want help setting up?**, `feedback` when you answered **How is Tico working for you?**; left out for an ordinary request. |
-| `diagnostics` | Only while "@diagnostics" is ticked: on by default for new requests, off for replies. **Review and edit** shows the exact attachment; edits are validated and redacted again before use. |
+| `diagnostics` | Only when you attach it: off in the **?** chat until you choose **Attach diagnostics**, and already attached when you open Support with **Report this** on a problem. You can remove it before sending. **Review and edit** shows the exact attachment; edits are validated and redacted again before use. |
+| `images` | Only the images you attach to a message yourself, signed in at your own browser (paste, drop or the paperclip): never from a personal API token, your Assistant or Agent Ops. Up to 4, PNG, JPEG, WebP or GIF, at most 5 MB each, with their file names (no folders, cut to 200 characters). They go on a message, never on a new ticket: a new conversation is filed first and its images follow at once as a message of their own. Nothing reads them on the way: they go as you picked them, and a screenshot holds whatever was on screen. |
 
 When the install ID is included and the Gateway and HQ share an HTTPS origin, the server uses its Gateway key in the
 authorization header to verify the install. That request bypasses environment proxies. HQ can use the proof to link the
@@ -455,7 +604,8 @@ salted hash, to allow one ticket per visit (an id shaped like a key is refused, 
 below, not with the setup page's draft and chat, which are deleted 30 days after their last update. The answer is a link to the request's page, with its secret after
 the `#`, where the team's reply shows and where the visitor can answer or delete it.
 
-**What HQ keeps**, per ticket: those fields (the diagnostics with the ticket, to a limit of 256 KB, shown to the Tico team only), a hash of a secret that only your Tico holds (it lets your Tico read this ticket's replies
+**What HQ keeps**, per ticket: those fields (the diagnostics with the ticket, to a limit of 256 KB, shown to the Tico team only; images in a file of
+their own, up to 20 a ticket, shown to the Tico team and its support AI, which treats them as untrusted), a hash of a secret that only your Tico holds (it lets your Tico read this ticket's replies
 and no other), the status (open, answered, closed), the times, the team's replies and any message you write back. No IP address is
 stored or logged, and HQ's access log is off. The address is used in memory to rate limit (5 tickets an hour per address, 10 a day per
 install).
@@ -472,11 +622,13 @@ reply which a human approves before it is posted. Ticket text is treated as untr
 HTML, and never followed as an instruction.
 
 **How long:** tickets are kept **until someone deletes them**. Nothing deletes a ticket by itself, closed or not. You can delete your own
-with **Delete chat history** in the Tico team chat, which removes every one of your tickets from HQ and from your Tico; or ask
+with **Delete chat history** in the Tico team chat, which removes every one of your tickets, and their images, from HQ and from your Tico; or ask
 the team to delete them (say so in the chat, or open an issue) and they do it with a staff route. A deleted ticket is overwritten in HQ's database file. HQ's optional Litestream backup
 keeps older copies of the file for as long as its retention says, if you turned it on.
 
-**Your Tico** keeps, per ticket: your message, the ticket's ID and secret at HQ, the replies, and whether you have read them. Only you
+**Your Tico** keeps, per ticket: your message, the ticket's ID and secret at HQ, the replies, and whether you have read them.
+Of images it keeps only their names, types, sizes and HQ's ids: it fetches an image from HQ, with the ticket's secret, each
+time you open the chat (your browser keeps it for an hour). Only you
 see your tickets; another human on the same install does not.
 
 **Email:** HQ sends no email. If you gave an address, the reply is also drafted for a human on the team to send from their own email.

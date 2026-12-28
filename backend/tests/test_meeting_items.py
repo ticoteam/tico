@@ -28,7 +28,7 @@ def test_a_private_meeting_keeps_its_items_to_the_people_the_invite_names(api):
     items(api, rid, "cara-test", expected=403)  # not on the invite
     add(api, rid, {"section": "task", "text": "Not mine to add"}, "cara-test", expected=403)
     # Making it a company meeting again opens the items with it.
-    api.post(f"/api/meetings/{rid}/edit", json={"private": False, "version": 1}, headers=headers("ben-test"))
+    api.post(f"/api/v2/meetings/{rid}/edit", json={"private": False, "version": 1}, headers=headers("ben-test"))
     assert items(api, rid, "cara-test")["can_send"] is True
 
 
@@ -58,34 +58,29 @@ def test_a_pushed_item_is_a_hub_task_with_the_meeting_it_came_from(api):
     push(api, rid, bare, expected=422)
 
 
-def test_the_v2_aliases_answer_what_the_old_paths_do(api):
-    """The runner hostname only routes /api/v2, so clients there call these; each answers as its old path does."""
-    rid = record(api, {"title": "Old and new paths"})
-    old_edit = api.post(f"/api/meetings/{rid}/edit", json={"title": "Via v1", "version": 1}, headers=headers())
-    new_edit = api.post(f"/api/v2/meetings/{rid}/edit", json={"title": "Via v2", "version": 2}, headers=headers())
-    assert old_edit.status_code == new_edit.status_code == 200, new_edit.text
-    assert old_edit.json()["title"] == "Via v1" and new_edit.json()["title"] == "Via v2"
-
-    detail = {"owner": "human:ben", "priority": "p1"}
-    old_item = add(api, rid, {"section": "task", "text": "Send the pricing sheet", "detail": detail})["item"]
-    created = api.post(
-        f"/api/v2/meetings/{rid}/items",
-        json={"section": "task", "text": "Send the pricing deck", "detail": detail},
-        headers=headers(),
-    )
-    assert created.status_code == 200, created.text
-    new_item = created.json()["item"]
-    shape = lambda item: {k: item[k] for k in ("section", "status")}
-    assert shape(new_item) == shape(old_item)
-
-    old_push = push(api, rid, old_item["id"])
-    new_push = api.post(f"/api/v2/meetings/{rid}/items/{new_item['id']}/push", json={}, headers=headers())
-    assert new_push.status_code == 200, new_push.text
-    assert old_push["pushed"] is True and new_push.json()["pushed"] is True
-    titles = [
-        get(api, "tasks/" + result["item"]["result_ref"])["task"]["title"] for result in (old_push, new_push.json())
-    ]
-    assert titles == ["Send the pricing sheet", "Send the pricing deck"]
+def test_meetings_and_social_answer_at_their_v2_address_only(api):
+    """Each had a second, undocumented address without `v2` that nothing called."""
+    served = {(m, r.path) for r in api.app.routes for m in getattr(r, "methods", None) or ()}
+    for method, path in (
+        ("POST", "meetings/{rid}/edit"),
+        ("POST", "meetings/{rid}/delete"),
+        ("GET", "meetings/{rid}/items"),
+        ("POST", "meetings/{rid}/items"),
+        ("POST", "meetings/{rid}/items/{iid}"),
+        ("POST", "meetings/{rid}/items/{iid}/link"),
+        ("POST", "meetings/{rid}/items/{iid}/push"),
+        ("GET", "social/status"),
+        ("GET", "social/accounts"),
+        ("POST", "social/connect"),
+        ("DELETE", "social/accounts/{account_id}"),
+        ("GET", "social/posts"),
+        ("GET", "social/posts/{post_id}"),
+        ("DELETE", "social/posts/{post_id}"),
+        ("POST", "social/media/presign"),
+        ("GET", "social/analytics"),
+    ):
+        assert (method, "/api/v2/" + path) in served, path
+        assert (method, "/api/" + path) not in served, path
 
 
 def without_doc_bot(api):

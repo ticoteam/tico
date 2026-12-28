@@ -40,12 +40,14 @@ def test_pending_hidden_from_owner_participants_bots_search_sql_and_send(api):
     assert queue(api)['count'] == queue(api)['pending_count'] == 1
     assert api.get('/api/meetings', headers=headers('ben-test')).json() == []
     _, _, attempt = setup_attempt(api)
+    from backend.tests.helpers.sql import query as sql_query
+
     for token in ('ana-test', 'cara-test', attempt['token']):
         assert api.get('/api/meetings/' + rid, headers=headers(token)).status_code == 404
         assert api.get('/api/meetings/' + rid + '/versions', headers=headers(token)).status_code == 404
         assert get(api, 'meetings/search', token)['results'] == []
         assert api.get('/api/v2/meetings/transcript?id=' + rid, headers=headers(token)).status_code == 404
-        assert post(api, 'sql', {'sql': 'SELECT id FROM meetings'}, token)['rows'] == []
+        assert sql_query(api, 'SELECT id FROM meetings', token=token)['rows'] == []
         assert post(
             api,
             f'meetings/{rid}/review',
@@ -58,12 +60,7 @@ def test_pending_hidden_from_owner_participants_bots_search_sql_and_send(api):
     assert queue(api, 'ana-test')['pending_count'] == 0
     response = api.post('/api/meetings/' + rid + '/send', json={'bot_id': 'ops'}, headers=headers('ben-test'))
     assert response.status_code == 409
-    assert (
-        post(api, 'sql', {'sql': "SELECT target FROM events WHERE action IN ('note.created','meeting.imported')"})[
-            'rows'
-        ]
-        == []
-    )
+    assert sql_query(api, "SELECT target FROM events WHERE action IN ('note.created','meeting.imported')")['rows'] == []
 
 
 def test_manual_and_explicit_live_human_imports_but_machine_cannot_bypass(api):

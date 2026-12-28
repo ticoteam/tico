@@ -89,7 +89,7 @@ def test_a_tasks_own_room_is_named_by_its_task_as_it_is_now(api):
     """Made with no title, or before a rename, a task's room reads as its task's title, never "Thread" or its people
     (Flow's chat box said "Message Thread")."""
     from backend import hubdb as H
-    from backend.tests.helpers.cards import task
+    from backend.tests.helpers.pins import task
 
     tid = task(api, "human:ana", "Checkout flow")
     with api.app.state.store.transaction() as c:

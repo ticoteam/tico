@@ -8,6 +8,7 @@ The app's private key and secrets are encrypted at rest and are never returned b
 written to a log. See docs/github-app.md.
 """
 
+import atexit
 import hashlib
 import json
 import logging
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from urllib.parse import quote, urlencode, urlparse
 import sqlite3
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 
 import httpx
 import jwt
@@ -45,6 +46,7 @@ from .health import GITHUB_HEALTH, note_github_token
 from .store import Problem, digest, encode
 from . import bot_settings as BS
 from . import brand_icons
+from . import outbound_lane
 from . import rooms
 from .api_contract import KEYLESS, api_v2, error, ref
 from .deps import Injected
@@ -265,9 +267,7 @@ USER_AAD = b"tico-github-user-token:v1"
 # A kept installation token (github_installation_tokens) is sealed for its scope: a row moved to another scope opens none.
 TOKEN_AAD = b"tico-github-installation-token:v1:"
 ACCESS_MARGIN = 10 * 60  # a user token this close to its end is refreshed first
-NOT_AUTHORIZED = (
-    "Tico is not authorized to create repositories in the personal account yet: authorize Tico in Tools > GitHub"
-)
+NOT_AUTHORIZED = "Tico is not authorized to create repositories in the personal account yet: authorize Tico in Library > Apps > GitHub"
 
 # Replaced in tests with an httpx.MockTransport so nothing reaches the network.
 TRANSPORT = None
@@ -374,6 +374,32 @@ def _client(base=API):
             "User-Agent": "Tico-GitHub-App",
         },
     )
+
+
+_CLIENTS_LOCK = threading.Lock()
+_CLIENTS: dict[str, httpx.Client] = {}
+
+
+def _pooled_client(base=API):
+    """Shared keep-alive client per base URL for production (`TRANSPORT is None`), using httpx's default pool limits."""
+    with _CLIENTS_LOCK:
+        client = _CLIENTS.get(base)
+        if client is None or getattr(client, "is_closed", False):
+            client = _client(base)
+            _CLIENTS[base] = client
+        return client
+
+
+def _close_clients():
+    with _CLIENTS_LOCK:
+        clients = list(_CLIENTS.values())
+        _CLIENTS.clear()
+    for client in clients:
+        with suppress(Exception):
+            client.close()
+
+
+atexit.register(_close_clients)
 
 
 def _iso(value):
@@ -671,14 +697,26 @@ class GitHubApp:
         return json.loads(blob)["pem"]
 
     def webhook_secret(self):
+        with self.lock:
+            if "webhook-secret" in self.live:
+                return self.live["webhook-secret"]
+            generation = self.generation
         with self.store.read() as c:
             row = self.row(c)
             if not row:
-                return ""
-            try:
-                return json.loads(self.open_sealed(c, row, b"tico-github-app:v1")).get("webhook_secret") or ""
-            except Exception:
-                return ""
+                secret = ""
+            else:
+                try:
+                    blob = self.open_sealed(c, row, b"tico-github-app:v1")
+                    if blob is None:
+                        return ""
+                    secret = json.loads(blob).get("webhook_secret") or ""
+                except Exception:
+                    return ""
+        with self.lock:
+            if generation == self.generation:
+                self.live["webhook-secret"] = secret
+        return secret
 
     def forget(self, c):
         c.execute("DELETE FROM github_app")
@@ -1005,6 +1043,8 @@ class GitHubApp:
         if self.settings.rehearsal:
             raise Problem("rehearsal", "GitHub is not contacted from a rehearsal", 409)
         try:
+            if TRANSPORT is None:
+                return _pooled_client(base).request(method, path, **kw)
             with _client(base) as http:
                 return http.request(method, path, **kw)
         except httpx.HTTPError as exc:
@@ -1733,7 +1773,7 @@ class GitHubApp:
             if personal and empty and not self.user_authorized():
                 detail = (
                     f"A person must act: Tico is not authorized to create repositories in {row['org']} yet, so "
-                    f"{row['org']}/{name} was not created. Authorize Tico in Tools > GitHub, or create it {how} "
+                    f"{row['org']}/{name} was not created. Authorize Tico in Library > Apps > GitHub, or create it {how} "
                     f"({found['create_url']})."
                 )
             else:
@@ -1885,8 +1925,8 @@ class GitHubApp:
             "github_repo_taken",
             f"No repository was made for {slug}: {repository} already exists on GitHub and this company did not make "
             f"it, so Tico leaves it alone and never pushes there. {slug} works from its computer as usual; its "
-            "history is not backed up to GitHub. If that repository is this company's, point the bot at it in "
-            "Settings > Bots; if it is another company's, connect a GitHub organization of your own.",
+            "history is not backed up to GitHub. If that repository is this company's, point the agent at it "
+            "in its Settings; if it is another company's, connect a GitHub organization of your own.",
             409,
         )
 
@@ -1924,7 +1964,7 @@ class GitHubApp:
         if account_kind(row) == PERSONAL and not self.user_authorized():
             return {
                 "status": "missing",
-                "detail": f"Tico is not authorized to create repositories in {row['org']} yet. Authorize Tico in Tools > GitHub first. No repository has been created.",
+                "detail": f"Tico is not authorized to create repositories in {row['org']} yet. Authorize Tico in Library > Apps > GitHub first. No repository has been created.",
             }
         return {"status": "available", "detail": "The connected installation currently has Administration: write."}
 
@@ -2545,7 +2585,7 @@ def _invalid_state():
 
 def _stale_return(request, service):
     """GitHub's return with a state that is used up or too old: a second return, Back to GitHub's Create page, or a
-    slow one. A browser lands on Tools > GitHub, which says which in one sentence (`again` when the App is already
+    slow one. A browser lands on Library > Apps > GitHub, which says which in one sentence (`again` when the App is already
     saved: nothing was changed, and a second App GitHub made on the way is never saved here); an agent gets the
     refusal."""
     if "text/html" not in request.headers.get("accept", ""):
@@ -2889,6 +2929,29 @@ def token_grants(c, bot, org, default_owner=""):
     return TokenGrants(grants, repo, own_unused, reads.missing, homes)
 
 
+def job_repo(c, service, deps, who, attempt_id, repo):
+    """`repo`, spelled as granted, when `who` may have it fetched for a Pool job: a bot by its own grants alone (not the
+    rights of whoever asked it, nor Agent Ops' wider reach), an owner or admin by the team's ticked repositories. Being
+    in the Pool grants none."""
+    from . import rooms
+
+    row = service.row(c)
+    if not row:
+        raise Problem("conflict", "GitHub is not connected, so a job cannot fetch a repository", 409)
+    # Whoever the run answers as: in an owner's own chat it carries the owner's role.
+    if attempt_id and rooms.personal_attempt(c, deps.settings.assistant_bot, attempt_id):
+        raise Problem("forbidden", "A person's own chat gets no repository", 403)
+    if who.role == "bot":
+        found = token_grants(c, H.actor_id(who.actor), row["org"], deps.settings.github_owner)
+        names = [g["full_name"] for g in found.grants]
+    else:
+        names = R.Reads(c, []).all_ticked(row["org"]).values()
+    granted = next((name for name in names if name.lower() == repo.lower()), None)
+    if not granted or granted.split("/")[0].lower() != row["org"].lower():
+        raise Problem("forbidden", f"You have no access to {repo}", 403)
+    return granted
+
+
 def writes_with_token(c, settings, bot, org, attempt_id=None):
     """{owner/name lowercased: "write" | "read"} the token route would give `bot` this turn (`token_grants`), a
     reviewer bot's write on its own repository only (the reviewer App authors no product commits). None when the turn
@@ -2913,6 +2976,7 @@ def writes_with_token(c, settings, bot, org, attempt_id=None):
 
 
 @router.post("/api/v2/github/token")
+@outbound_lane.on(outbound_lane.GITHUB)
 def token(request: Request, body: TokenRequest, deps: Injected):
     store = deps.store
     settings = deps.settings
@@ -3470,7 +3534,8 @@ def _bot_created(c, who, result, app: FastAPI):
                 others.append((H.bot(c, r["bot"]) or {}).get("display_name") or r["slug"])
     said = {
         "write": f"{name} has write access to it.",
-        "none": f"{name} could not be given access to it; an Owner or admin can give it in Settings > Repositories.",
+        "none": f"{name} could not be given access to it; an Owner or admin can give it in Settings > General > "
+        "Repositories.",
     }[access]
     if moved is not None:
         kept = f"read on the {moved} repositor{'y' if moved == 1 else 'ies'} it reached and " if moved else ""

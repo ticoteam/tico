@@ -15,9 +15,10 @@ Each step is safe inside the action that caused it: safely() runs it in a savepo
 so the action goes on. Running a step again adds nothing: an entity found by its identifier is not written again, and a
 link that is already current is not repeated.
 
-Sources and who sees them: a mailbox source is restricted to that mailbox, so only its readers see the entity. Meeting
-sources are company-wide. An entity with no source shows to everyone, and an entity known only
-from a restricted source hides from everyone else, so _record never adds a source that would change who sees an entity.
+Sources and who sees them: mailbox sources (for Directory-feeding inboxes) and meeting sources are company-wide,
+matching Directory's open contact defaults while keeping email messages and threads private to mailbox readers.
+An entity with no source shows to everyone, and an entity known only from a restricted source (Finance book or a
+personal `me` note) hides from everyone else, so _record never adds a source that would change who sees an entity.
 """
 
 import logging
@@ -139,19 +140,30 @@ def _organization(c: sqlite3.Connection, domain: str) -> tuple[str, bool] | None
     return _entity(c, "organization", {"domain": domain}, _org_name(domain))
 
 
-def _record(
-    c: sqlite3.Connection, entity_id: str, source_type: str, source_id: str, *, created: bool, visibility: str
-) -> None:
-    """Records where an entity is known from, without changing who can see it. A restricted source goes on an entity just
-    made or one that already has sources: an entity with none shows to everyone, and a restricted source would hide it.
-    A company source goes on an entity just made or one with none: an entity known only from restricted sources would
-    show to everyone. Self shows to everyone and carries no sources."""
+def _hidden_by_non_mailbox(c: sqlite3.Connection, entity_id: str) -> bool:
+    """True when an entity is currently visible only through non-mailbox restricted sources (e.g. finance_book,
+    note_me) with no company-visible source. An entity whose only restricted source is a stopped/feed-off mailbox is not
+    hidden from another feeding mailbox or team meeting."""
+    return (
+        c.execute(
+            "SELECT 1 FROM entity_sources s "
+            "WHERE s.entity_id=? AND s.visibility='restricted' AND s.source_type != 'mailbox' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM entity_sources p WHERE p.entity_id = s.entity_id AND p.visibility = 'company'"
+            ") LIMIT 1",
+            (entity_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _record(c: sqlite3.Connection, entity_id: str, source_type: str, source_id: str, *, created: bool) -> None:
+    """Records a company-visible source without exposing an entity hidden behind a non-mailbox restricted source
+    (e.g. finance_book, note_me) and without attaching a revocable source to an already-company-visible sourceless
+    entity (e.g. manually created contact). Self shows to everyone and carries no sources."""
     if entity_id == ES.self_id(c):
         return
-    sourced = ES.has_sources(c, entity_id)
-    if visibility == "restricted" and (created or sourced):
-        ES.add_source(c, ACTOR, entity_id, source_type, source_id, visibility="restricted")
-    elif visibility == "company" and (created or not sourced):
+    if created or (ES.has_sources(c, entity_id) and not _hidden_by_non_mailbox(c, entity_id)):
         ES.add_source(c, ACTOR, entity_id, source_type, source_id, visibility="company")
 
 
@@ -170,10 +182,11 @@ def _works_at(c: sqlite3.Connection, person_id: str, org_id: str, source_type: s
 
 def from_mail(c: sqlite3.Connection, mailbox_id: str, headers: Mapping[str, object]) -> dict[str, object]:
     """One new message in an inbox: its sender becomes a person (unless automated) with the organization their domain
-    names, and the mailbox is a restricted source for both. Nothing is made for an inbox that does not feed the Directory.
-    `headers` carries from_addr, from_header, list_id, has_unsubscribe and send_facts (as mail_publish receives them)."""
+    names, company-visible in the Directory (email messages themselves stay private to mailbox readers). Nothing is
+    made for an inbox that does not feed the Directory. `headers` carries from_addr, from_header, list_id,
+    has_unsubscribe and send_facts (as mail_publish receives them)."""
     box = _row(c, mailbox_id)
-    if not _feeds(c, box):
+    if not box or box.get("status") != "active" or not _feeds(c, box):
         return {}
     address = _address(headers.get("from_addr")) or _address(headers.get("from_header"))
     if not address:
@@ -191,9 +204,9 @@ def from_mail(c: sqlite3.Connection, mailbox_id: str, headers: Mapping[str, obje
     if not is_automated:
         person = _entity(c, "person", {"email": address}, _name(headers.get("from_header")))
     if org:
-        _record(c, org[0], "mailbox", mailbox_id, created=org[1], visibility="restricted")
+        _record(c, org[0], "mailbox", mailbox_id, created=org[1])
     if person:
-        _record(c, person[0], "mailbox", mailbox_id, created=person[1], visibility="restricted")
+        _record(c, person[0], "mailbox", mailbox_id, created=person[1])
         if org:
             _works_at(c, person[0], org[0], "mailbox", mailbox_id)
     made = [entity[0] for entity in (org, person) if entity and entity[1]]
@@ -225,10 +238,10 @@ def from_meeting(
         people.append(person[0])
         if person[1]:
             made.append(person[0])
-        _record(c, person[0], "meeting", meeting_id, created=person[1], visibility="company")
+        _record(c, person[0], "meeting", meeting_id, created=person[1])
         org = _organization(c, _domain(address))
         if org:
-            _record(c, org[0], "meeting", meeting_id, created=org[1], visibility="company")
+            _record(c, org[0], "meeting", meeting_id, created=org[1])
             _works_at(c, person[0], org[0], "meeting", meeting_id)
             if org[1]:
                 made.append(org[0])

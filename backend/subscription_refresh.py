@@ -176,7 +176,7 @@ def report(c, runner, rid, body):
     return view(value)
 
 
-# A Claude plan's usage, read on demand (Settings > Models: the refresh button beside the plan).
+# A Claude plan's usage, read on demand (Settings > Providers: the refresh button beside the plan).
 #
 # The server asks one online computer that has the plan to read its week, and gives it the plan's setup-token for that one
 # read. A setup-token may only run prompts (Claude Code refuses it `/usage`), so the computer runs a one-line prompt on
@@ -209,7 +209,7 @@ def plan_reading(value):
 
 
 def plan_view(value):
-    """The plan's refresh as Settings > Models shows it: `state` ("requested", "succeeded", "failed", "unavailable",
+    """The plan's refresh as Settings > Providers shows it: `state` ("requested", "succeeded", "failed", "unavailable",
     "expired") and when it was asked; None when never asked."""
     request = (value or {}).get('request')
     if not request:
@@ -425,7 +425,7 @@ def runner_refreshes(request: Request, deps: Injected):
     who = request.state.identity
 
     def refreshes(c):
-        request.app.state.execution.runner(c, who)
+        request.app.state.execution.require_runner(who)
         vault = request.app.state.vault
         exits = plan_exits.selections(c)
         # A plan's read gets its token here, for this poll only (`plan_with_value`); nothing stores it.
@@ -451,5 +451,5 @@ def report_refresh(request: Request, rid: str, body: Report, deps: Injected):
     return mutate(
         request,
         body,
-        lambda c: (request.app.state.execution.runner(c, who), report(c, who.runner_id, rid, body))[1],
+        lambda c: (request.app.state.execution.require_runner(who), report(c, who.runner_id, rid, body))[1],
     )

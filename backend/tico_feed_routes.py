@@ -28,9 +28,7 @@ router = api_routing.router()
             "tz": "The caller's time zone, an IANA name (UTC by default): where each day starts",
         },
         responses={
-            "403": error(
-                "identity: not a person; forbidden: their Assistant or a personal API token, not the person's session"
-            ),
+            "403": error("identity: person required; forbidden: use your own session or personal API token"),
         },
     ),
 )
@@ -41,11 +39,9 @@ def assistant_feed(
     tz: str | None = None,
 ) -> dict[str, Any]:
     who: Any = request.state.identity
-    # The person's own chat, in their own session: not an agent's, not read for them by their Assistant, and not by a
-    # personal API token, which is that person on every other route but never their private chat.
     if who.role not in ("owner", "human"):
         raise Problem("identity", "Tico's chat is for people", 403)
-    if who.via or who.via_token:
+    if not who.is_person_self():
         raise Problem("forbidden", "Only the person, signed in, reads their own Tico chat", 403)
     auth: Any = deps.auth
     store: Any = deps.store

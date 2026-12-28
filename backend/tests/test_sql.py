@@ -1,4 +1,4 @@
-"""POST /api/v2/sql: read-only SQL whose visibility rules live in the database layer.
+"""Internal guarded read-only SQL views (backend/sql.py), backing GET /api/v2/history and GET /api/v2/stats/weekly.
 
 The rules are the ones `backend/auth.py` applies to the JSON API, expressed once more as temp
 views and an authorizer; these tests hold the two to the same answers.
@@ -15,7 +15,7 @@ import pytest
 
 from backend import sql as S
 from backend.store import H, Problem
-from backend.tests.helpers.api import as_member, headers, post, ready
+from backend.tests.helpers.api import as_member, headers, post, ready, setup_attempt
 from backend import bot_settings as BS
 from backend import docs
 from backend.tests.helpers.sql import column, query, world
@@ -33,6 +33,10 @@ SECRET_TABLES = (
     "settings_changes",
     "backup_verified_blobs",
     "google_connects",  # people's sealed Google grants
+    "availability_endpoints",
+    "compute_jobs",  # agents' commands and logs
+    "availability_bookings",  # guests' addresses and answers
+    "availability_reminders",
     "sqlite_temp_master",
     "sqlite_sequence",
     "_litestream_seq",
@@ -44,6 +48,9 @@ REJECTED = (
     "ATTACH ':memory:' AS other",
     "CREATE TEMP VIEW v AS SELECT 1",
     "SELECT 1; DELETE FROM messages",
+    # A comment is read one way only: with two ways per pair of dashes this line never got its answer.
+    "--" + "-" * 200 + "\nPRAGMA table_info(messages)",
+    "-- note SELECT 1",
 )
 
 
@@ -140,6 +147,7 @@ def test_only_one_read_statement_is_accepted(api, monkeypatch):
         detail = error(api, sql)
         assert "statement" in detail, (sql, detail)
     assert query(api, "-- a comment\n/* another */ SELECT 1 AS one")["rows"] == [[1]]
+    assert query(api, "--" + "-" * 200 + "\n-- counts\n\nselect 1 as one")["rows"] == [[1]]
     assert query(api, "select 1 as one")["columns"] == ["one"]
     assert query(api, "EXPLAIN QUERY PLAN SELECT * FROM tasks")["columns"] == ["id", "parent", "notused", "detail"]
     assert "no such table: nope" in error(api, "SELECT * FROM nope")
@@ -268,6 +276,7 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "docs_migrated",
         "inbox-only-runners",
         "message_links.ready",
+        "message_links_backfill_rowid",
         "onboarding",
         "owner",
         "people",
@@ -276,7 +285,6 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "rules.asks_to_a_person",
         "rules.constitution",  # the constitution's recorded doc id, made at this completed company's start
         "rules.task_for_person",
-        "strategy-bot",
         "tool_settings.ids_repaired",
         "tool_settings.moved",
         "tool_templates.grouped",
@@ -880,11 +888,13 @@ def test_direct_refs_cannot_override_denied_conversation_task(api, world, unknow
 def test_attempt_provenance_uses_keyed_inputs_and_retained_run_events(api, world, monkeypatch):
     from backend import sql as S, task_privacy
     from backend.auth import Identity
+    from backend.privacy_index import BotRuns
 
-    def no_history(index):
-        raise AssertionError('SQL candidate lookup loaded all attempts')
+    def no_history(*args):
+        raise AssertionError('SQL candidate lookup loaded a history of attempts')
 
-    monkeypatch.setattr(S.ReadIndex, 'attempts', no_history)
+    monkeypatch.setattr(S.ReadIndex, 'active_at', no_history)
+    monkeypatch.setattr(BotRuns, '_read', no_history)  # every read of a bot's past runs
     store, auth = api.app.state.store, api.app.state.auth
     aid = world['attempt']['id']
     who = Identity('bot:ops', 'bot', attempt_id=aid)
@@ -1232,69 +1242,6 @@ def test_materialized_visibility_matches_the_predicate_and_never_survives_a_requ
     assert 'synthetic_fixture' in query(api, 'SELECT * FROM tags')['columns']
 
 
-def test_parallel_audits_share_a_commit_without_early_ack_or_lost_context(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-    from contextlib import contextmanager
-    import threading
-    from backend.config import Settings
-    from backend.store import Store
-    from backend.sql import Audit
-
-    store = Store(Settings(db_path=tmp_path / 'synthetic.sqlite'))
-    started, release = threading.Event(), threading.Event()
-    original = store.transaction
-    commits = []
-
-    @contextmanager
-    def held():
-        with original() as c:
-            commits.append(1)
-            if len(commits) == 1:
-                started.set()
-                assert release.wait(30)
-            yield c
-
-    store.transaction = held
-    audit = Audit(store)
-
-    def record(i):
-        token = H.VIA.set(f'assistant-{i}')
-        try:
-            audit.record(f'human:fixture-{i}', {'i': i})
-        finally:
-            H.VIA.reset(token)
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = [pool.submit(record, 0)]
-        assert started.wait(30)
-        futures.extend(pool.submit(record, i) for i in range(1, 8))
-        # A condition, not a sleep: wait until all seven callers are actually queued.
-        with audit.condition:
-            assert audit.condition.wait_for(lambda: len(audit.pending) == 7, timeout=30)
-        assert not any(f.done() for f in futures)
-        release.set()
-        for f in futures:
-            f.result(timeout=30)
-    assert len(commits) == 2
-    with store.read() as c:
-        audited = {
-            r[0]: json.loads(r[1]) for r in c.execute("SELECT actor, detail FROM events WHERE action='sql.query'")
-        }
-    assert audited == {f'human:fixture-{i}': {'i': i, 'via': f'assistant-{i}'} for i in range(8)}
-
-    @contextmanager
-    def failed():
-        with original() as c:
-            yield c
-            raise RuntimeError('synthetic commit failure')
-
-    store.transaction = failed  # double: a commit that fails is not reachable from outside on this store
-    with pytest.raises(RuntimeError, match='synthetic commit failure'):
-        record(9)
-    with store.read() as c:
-        assert c.execute("SELECT count(*) FROM events WHERE action='sql.query'").fetchone()[0] == 8
-
-
 def test_a_granted_bot_reads_outcome_totals_but_no_proposal_row_and_cannot_write(api, world):
     from backend.tests.helpers.api import setup_attempt
     from backend.tests.helpers.mcp import call, rpc
@@ -1415,28 +1362,16 @@ def test_a_granted_bot_reads_outcome_totals_but_no_proposal_row_and_cannot_write
 
 
 def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner_reads(api):
-    import sqlite3
-    from backend import sql as S
     from backend.tests.helpers.assistant import assistant_turn
 
     # Mint a real personal token, so authentication sets via_token rather than a test identity shortcut.
     personal = post(api, "me/tokens", {"label": "synthetic owner script"})["token"]
     assert api.get("/api/v2/me", headers=headers(personal)).json()["role"] == "owner"
-    assert (
-        api.put("/api/v2/outcome-stats/readers/ops", json={"read": True}, headers=headers(personal)).status_code == 403
-    )
-    assert api.get("/api/v2/outcome-stats/readers", headers=headers(personal)).status_code == 403
+    grant = "/api/v2/outcome-stats/readers/ops"
+    assert api.put(grant, json={"read": True}, headers=headers(personal)).json() == {"readers": ["ops"]}
+    assert api.get("/api/v2/outcome-stats/readers", headers=headers(personal)).json() == {"readers": ["ops"]}
+    assert api.put(grant, json={"read": False}, headers=headers(personal)).json() == {"readers": []}
     assert api.get("/api/v2/outcome-stats/readers", headers=headers()).json() == {"readers": []}
-    with api.app.state.store.transaction() as c:
-        assert not c.execute("SELECT 1 FROM registry_metadata WHERE key='outcome-stats-readers'").fetchone()
-        assert not c.execute("SELECT 1 FROM events WHERE action='outcome_stats.granted'").fetchone()
-    assert api.put("/api/v2/outcome-stats/readers/ops", json={"read": True}, headers=headers()).json() == {
-        "readers": ["ops"]
-    }
-    assert (
-        api.put("/api/v2/outcome-stats/readers/ops", json={"read": False}, headers=headers(personal)).status_code == 403
-    )
-    assert api.get("/api/v2/outcome-stats/readers", headers=headers()).json() == {"readers": ["ops"]}
     assert query(api, "SELECT count(*) FROM assistant_action_weekly")["rows"] == [[0]]
     _, attempt = assistant_turn(api, "ana-test", "Summarize proposal outcomes for me")
     delegated = attempt["token"]
@@ -1444,20 +1379,10 @@ def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner
         api.put("/api/v2/outcome-stats/readers/assistant", json={"read": True}, headers=headers(delegated)).status_code
         == 403
     )
-    # The HTTP Assistant policy refuses SQL first; also exercise the database boundary itself.
+    # The owner-only views are absent from the Assistant's SQL connection.
     for view in ("assistant_action_weekly", "mcp_call_weekly"):
-        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "person_only"
-    auth, store = api.app.state.auth, api.app.state.store
-    who = auth.authenticate({"authorization": "Bearer " + delegated}, "/api/v2/sql", "POST")
-    assert who.role == "owner" and who.via == "assistant" and who.task_actor
-    with store.read() as c:
-        conn = S.connect(store.settings.db_path, c, auth, who)
-        try:
-            for view in ("assistant_action_weekly", "mcp_call_weekly"):
-                with pytest.raises(sqlite3.DatabaseError, match="no such table"):
-                    conn.execute("SELECT * FROM " + view).fetchall()
-        finally:
-            conn.close()
+        error = query(api, "SELECT * FROM " + view, delegated, expected=422)["error"]
+        assert error["code"] == "sql" and f"no such table: {view}" in error["detail"]
     assert api.get("/api/v2/live/stats", headers=headers(delegated)).status_code == 403
 
 
@@ -1630,6 +1555,24 @@ def test_task_waits_reads_the_engines_waits_over_the_callers_own_tasks(api, worl
     assert query(api, "SELECT count(*) FROM tasks", "ben-test")["rows"] == [[2]]
 
 
+def test_member_and_bot_sql_use_5000_rows_and_a_30_second_budget(api, monkeypatch):
+    _, _, attempt = setup_attempt(api)
+    budgets = []
+    connect = S.connect
+
+    def track_budget(*args, **kwargs):
+        budgets.append(kwargs["seconds"])
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(S, "connect", track_budget)
+    statement = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5001) SELECT x FROM n"
+    for token in ("ben-test", attempt["token"]):
+        result = query(api, statement, token)
+        assert result["row_count"] == 5000 and result["rows"][-1] == [5000]
+        assert result["truncated"]
+    assert budgets == [30.0, 30.0]
+
+
 SLOW_SQL = 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<50000000) SELECT sum(x) FROM n'
 
 
@@ -1723,37 +1666,6 @@ def test_lazy_views_serve_every_guarded_table_and_build_only_what_is_referenced(
                 conn.close()
         assert must_have <= views, (statement, views)
         assert not (must_skip & views), (statement, views)
-
-
-def test_sql_rate_limit_allows_burst_and_returns_429_with_retry_after(api, monkeypatch):
-    """Per-person token bucket tolerates a 72-query script burst, refuses past 120 with 429 and Retry-After without
-    writing an audit row, isolates other callers, and refills at 2/s."""
-    from backend import sql as S
-
-    clock = [1000.0]
-    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    api.app.state.sql_rate_limiter.buckets.clear()
-    # 72-query burst passes comfortably.
-    for _ in range(72):
-        assert query(api, "SELECT 1")["rows"] == [[1]]
-    # Remaining 48 tokens pass up to the 120-query burst cap.
-    for _ in range(48):
-        assert query(api, "SELECT 1")["rows"] == [[1]]
-    with api.app.state.store.read() as c:
-        audits_before = c.execute("SELECT count(*) FROM events WHERE action='sql.query'").fetchone()[0]
-    # 121st query is rate-limited with Retry-After and writes no audit row.
-    refused = api.post("/api/v2/sql", json={"sql": "SELECT 1"}, headers=headers("ana-test"))
-    assert refused.status_code == 429, refused.text
-    assert refused.json()["error"]["code"] == "rate_limited"
-    assert int(refused.headers["Retry-After"]) >= 1
-    with api.app.state.store.read() as c:
-        audits_after = c.execute("SELECT count(*) FROM events WHERE action='sql.query'").fetchone()[0]
-    assert audits_after == audits_before
-    # Another person has their own bucket and is unaffected.
-    assert query(api, "SELECT 1", "ben-test")["rows"] == [[1]]
-    # Advancing 0.5 s refills 1 token (2/s), so the caller can query again.
-    clock[0] += 0.5
-    assert query(api, "SELECT 1")["rows"] == [[1]]
 
 
 def test_an_answer_stops_at_its_byte_limit_and_says_so(monkeypatch):

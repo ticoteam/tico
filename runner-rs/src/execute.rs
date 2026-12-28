@@ -48,6 +48,8 @@ const RENEW_INTERVAL: Duration = Duration::from_secs(10);
 const VOICE_CONTEXT_TOKENS: i64 = 24_000;
 const VOICE_INTERRUPT_WAIT: Duration = Duration::from_secs(2);
 const CONTINUE_LOST: &str = "This turn continues one the model's capacity stopped after it acted, but its thread could not be resumed on this computer; a fresh thread could repeat what it did, so the run is held for review";
+/// `Fail::kind` of a turn whose checkout ran out of time.
+const CHECKOUT_TIMEOUT: &str = "CheckoutTimeout";
 const OWN_INTERRUPT: &[&str] = &[
     "Lease expired",
     "Execution interrupted after stop",
@@ -81,6 +83,20 @@ impl Fail {
             text: text.into(),
             api: None,
             subscription: None,
+        }
+    }
+
+    /// Why a turn got no place to run. One whose checkout ran out of time goes back to the server unstarted; no other
+    /// harness is asked to run it.
+    fn placement(text: String) -> Fail {
+        let kind = if text.starts_with(crate::sessions::CHECKOUT_TIMED_OUT) {
+            CHECKOUT_TIMEOUT
+        } else {
+            "RuntimeError"
+        };
+        Fail {
+            kind,
+            ..Fail::runtime(text)
         }
     }
 
@@ -343,6 +359,8 @@ impl Runner {
 pub(crate) struct Flags {
     pub(crate) lost: AtomicBool,
     pub(crate) stopped: AtomicBool,
+    /// `lost` or `stopped`: a wait for a lane, a checkout or a worktree ends here (sessions.rs).
+    pub(crate) ended: AtomicBool,
     /// Why the hub stopped the turn when it said (a quarantine, Dev 573); a person's Stop gives none.
     pub(crate) stop_reason: Mutex<Option<String>>,
     pub(crate) done: AtomicBool,
@@ -358,6 +376,18 @@ pub(crate) struct Flags {
     /// A tool ran in this turn, on the primary or a hop (set by the drive as it sees one): kept outside the drive's
     /// own result, so a drive that fails after it still keeps the turn from any fallback.
     pub(crate) tool_ran: AtomicBool,
+}
+
+impl Flags {
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn lose(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.ended.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(crate) struct Drove {
@@ -475,10 +505,31 @@ impl Runner {
         let _ = self.state.append(aid, "diagnostic", &json!({"text": text}));
     }
 
+    /// A Codex plan's sign-in refused before its turn began (`hosts::failure::codex_routing_refused`): its code holds
+    /// the login on the server (backend/login_holds.py shared_failure), as a 401 that ends a turn does.
+    fn sign_in_refused(&self, aid: &str, drove: &mut Drove) {
+        let why = format!(
+            "{} (authentication_error)",
+            hosts::failure::CODEX_ROUTING_REFUSED
+        );
+        let said = json!({"error": why, "limit": false, "code": "api_error_401"});
+        let _ = self.state.append(aid, "error", &said);
+        drove.outcome = "failed".into();
+        drove.reply = why;
+        drove.retryable = false;
+        drove.failure = Some(
+            json!({"kind": hosts::failure::PERMISSION_ERROR, "code": "api_error_401",
+                                    "retryable": null, "capacity": false}),
+        );
+    }
+
     async fn stop_host(&self, host: &Host, aid: &str) {
         if let Host::Codex(codex) = host {
             for report in codex.finish_turn().await {
-                let _ = self.state.append(aid, "diagnostic", &report);
+                let _ = self
+                    .state
+                    .append_off(aid, "diagnostic", report.clone())
+                    .await;
             }
         } else {
             host.stop().await;
@@ -519,31 +570,6 @@ impl Runner {
     }
 
     /// publish_history with the turn's token, logged when it changes (service.py publish).
-    /// After a completed turn: its reports and artifacts as Tico files, and its memory commits (service.py).
-    async fn after_completed(
-        &self,
-        attempt: &Value,
-        root: &Path,
-        pushed: bool,
-        skipped: &[String],
-        memory_before: &str,
-        own_turn: bool,
-    ) {
-        let bot = text_of(&attempt["bot"]);
-        crate::files_publish::after_turn(&self.state, &self.client, attempt, root, pushed, skipped)
-            .await;
-        crate::memory_history::report(
-            &self.state,
-            &self.client,
-            &bot,
-            root,
-            &text_of(&attempt["id"]),
-            memory_before,
-            own_turn,
-        )
-        .await;
-    }
-
     pub(crate) async fn publish(
         &self,
         bot: &str,
@@ -818,7 +844,7 @@ impl Runner {
         if !crate::harness_tools::caps(runtime).compaction || !h.can_compact() {
             return Err("this harness cannot compact a session".into());
         }
-        let _ = self.state.append(aid, "diagnostic", &json!({"text": "Compacting the saved session before this turn (the last turn ran out of room)."}));
+        let _ = self.state.append_off(aid, "diagnostic", json!({"text": "Compacting the saved session before this turn (the last turn ran out of room)."})).await;
         h.compact(thread, effort).await.map_err(|e| e.to_string())?;
         let end = Instant::now() + compact_timeout();
         loop {
@@ -922,6 +948,11 @@ impl Runner {
                 Ok(t) => {
                     goals::task_goal_set(&self.state, th, &task_goal);
                     return Ok(t);
+                }
+                // Codex's managed requirements refuse every start the same way: asking again without the goal
+                // would only send the refused request twice.
+                Err(e) if hosts::failure::codex_requirement(&e.to_string()).is_some() => {
+                    return Err(e.into())
                 }
                 Err(e) => log(&format!(
                     "Tico runner: {bot}: task goal not set natively ({e}); the prompt carries it"

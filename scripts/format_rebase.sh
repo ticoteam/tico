@@ -33,15 +33,38 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   die "commit or discard your changes first"
 fi
 
+# Count inline suppressions in a set of Python files so formatting never silently drops one (L15, #2792).
+count_suppressions() {
+  python3 - "$@" <<'PY'
+import re, sys
+from pathlib import Path
+
+pat = re.compile(r"#\s*(?:noqa\b|pragma:\s*no\s+cover\b|type:\s*ignore\b|fmt:\s*skip\b)")
+total = 0
+for p in sys.argv[1:]:
+    path = Path(p)
+    if path.is_file():
+        total += sum(1 for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if pat.search(line))
+print(total)
+PY
+}
+
 # Formats the .py files this branch changes against $1 (a commit), then commits them with message $2 if any changed.
 format_changed() {
-  local base=$1 message=$2 files=() file
+  local base=$1 message=$2 files=() file before after
   while IFS= read -r -d '' file; do files+=("$file"); done < <(git diff -z --name-only --diff-filter=ACMR "$base" -- '*.py')
   if [ "${#files[@]}" -eq 0 ]; then
     echo "format_rebase: no Python files to format"
     return 0
   fi
+  before=$(count_suppressions "${files[@]}") || die "failed to count inline suppressions before formatting"
+  [[ "$before" =~ ^[0-9]+$ ]] || die "unexpected suppression count before formatting: $before"
   "${RUFF[@]}" format --no-cache --force-exclude -- "${files[@]}"
+  after=$(count_suppressions "${files[@]}") || die "failed to count inline suppressions after formatting"
+  [[ "$after" =~ ^[0-9]+$ ]] || die "unexpected suppression count after formatting: $after"
+  if [ "$after" -lt "$before" ]; then
+    die "formatting dropped inline suppression(s) ($before -> $after); restore them before committing (LESSONS.md#L15)"
+  fi
   git add -- "${files[@]}"
   if git diff --cached --quiet; then
     echo "format_rebase: ${#files[@]} Python file(s) already formatted"

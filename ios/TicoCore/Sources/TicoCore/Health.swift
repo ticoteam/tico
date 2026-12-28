@@ -19,6 +19,12 @@ public struct ServerCapabilities: Codable, Equatable, Sendable {
     /// The bridge is offered only to a server that asks for it.
     public var bridge: Bool { nativeBridge >= 1 }
 
+    /// A page made under these capabilities is still right under `other`: only what the app offers the page counts,
+    /// never the server's release, so a deploy does not unload warm pages.
+    public func samePage(as other: ServerCapabilities) -> Bool {
+        nativeBridge == other.nativeBridge && nativeSignIn == other.nativeSignIn
+    }
+
     public static let none = ServerCapabilities()
 }
 

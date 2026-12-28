@@ -3,8 +3,6 @@
 .DS_Store
 runtime/
 __pycache__/
-app/target/
-app/gen/
 
 node_modules/
 # The web app's build (npm run build, in web/).
@@ -12,7 +10,6 @@ node_modules/
 .venv/
 .tmp-*
 .pytest_cache/
-app/.build/
 !docker/versions.env
 
 relay-rs/target/

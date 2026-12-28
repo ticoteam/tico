@@ -9,10 +9,10 @@ use crate::env::Env;
 use crate::util::text_of;
 use crate::{execute, fetchrepo, sessions, worktrees};
 
-struct Tmp(PathBuf);
+pub(crate) struct Tmp(pub(crate) PathBuf);
 
 impl Tmp {
-    fn new() -> Tmp {
+    pub(crate) fn new() -> Tmp {
         let dir = std::env::temp_dir().join(format!("tico-git-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         Tmp(dir.canonicalize().unwrap())
@@ -26,7 +26,7 @@ impl Drop for Tmp {
 }
 
 /// Git for setting fixtures up, with no user or system config.
-fn sh(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args([
             "-c",
@@ -57,7 +57,7 @@ fn sh(dir: &Path, args: &[&str]) -> String {
 
 /// A turn's environment as the runner gives git: helper-style config (so no machine config is read) that
 /// carries the bot's identity, plus the identity variables a turn sets.
-fn turn_env(home: &Path, extra: &[(&str, &str)]) -> Env {
+pub(crate) fn turn_env(home: &Path, extra: &[(&str, &str)]) -> Env {
     let mut env = Env::new();
     env.insert(
         "PATH".into(),
@@ -370,7 +370,7 @@ fn owner_mode(path: &Path) -> (u32, u32) {
     (m.uid(), m.mode() & 0o7777)
 }
 
-// HotMic 0.3.46 leftovers: checkout proofs the supervisor wrote as ticorun (10002), 0600 in a 0700 folder.
+// A customer's 0.3.46 leftovers: checkout proofs the supervisor wrote as ticorun (10002), 0600 in a 0700 folder.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires a disposable Linux two-user environment"]
@@ -580,7 +580,7 @@ async fn isolated_existing_task_locks_go_to_the_bot_without_replacing_inodes_or_
     assert_eq!(owner_mode(&private), (0, 0o600));
 }
 
-// HotMic 0.3.46 leftovers: a managed base clone (repos/<name>/.git, its config and tico-managed) owned by
+// A customer's 0.3.46 leftovers: a managed base clone (repos/<name>/.git, its config and tico-managed) owned by
 // ticorun, directories 755, files 644. Refreshing it hands it to the bot, whose worktree add and
 // mark_managed (repositories.rs) then work.
 #[cfg(target_os = "linux")]
@@ -901,7 +901,7 @@ async fn a_task_lane_commits_its_memory_stamps_its_run_and_lands_beside_the_othe
     assert_eq!(sh(&main, &["branch", "--list", "tico-session/t1"]), "");
 }
 
-fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
     let (bare, _) = remote(tmp, "bot-ops");
     let projects = tmp.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
@@ -919,13 +919,27 @@ fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[tokio::test]
-async fn a_bot_at_its_session_worktree_cap_gets_no_new_one_and_keeps_using_its_own() {
+async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_its_work() {
     let tmp = Tmp::new();
     let (projects, main) = bot_checkout(&tmp.0);
+    std::fs::write(main.join(".git/info/exclude"), "notes/\ntarget/\n").unwrap();
+    std::fs::write(main.join("user-draft"), "user stash").unwrap();
+    sh(
+        &main,
+        &[
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            "existing user stash",
+        ],
+    );
+    let user_stash = sh(&main, &["stash", "list", "--format=%H"]);
     let env = turn_env(&tmp.0, &[]);
+    let path = |task: &str| sessions::path_for(&projects, "ops", task);
     for n in 0..sessions::SESSION_CAP {
-        let task = format!("t{n}");
-        let session = sessions::path_for(&projects, "ops", &task);
+        let task = format!("t{n:02}");
+        let session = path(&task);
         assert_eq!(
             sessions::ensure(&main, &session, &task, &env)
                 .await
@@ -933,36 +947,355 @@ async fn a_bot_at_its_session_worktree_cap_gets_no_new_one_and_keeps_using_its_o
                 .1,
             ""
         );
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + n as u64);
+        std::fs::File::open(&session)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
     }
+    let dirty = path("t01");
+    std::fs::write(dirty.join("draft.md"), "staged content").unwrap();
+    sh(&dirty, &["add", "draft.md"]);
+    std::fs::write(dirty.join("draft.md"), "unstaged content").unwrap();
+    std::fs::write(dirty.join("untracked.md"), "untracked content").unwrap();
+    for (name, bytes) in [
+        ("notes/local.md", "ignored draft"),
+        ("target/blob", "build output"),
+    ] {
+        let file = dirty.join(name);
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    std::fs::File::open(&dirty)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1001))
+        .unwrap();
 
-    // One more task: no folder, no branch, and the reason names the cap.
-    let extra = sessions::path_for(&projects, "ops", "extra");
-    let (tracked, problem) = sessions::ensure(&main, &extra, "extra", &env)
+    let config_file = tmp.0.join("runner.json");
+    std::fs::write(
+        &config_file,
+        json!({"projects_dir": projects, "repos": {"ops": main}}).to_string(),
+    )
+    .unwrap();
+    let runner = crate::runner::Runner::new(
+        crate::config::Config::load(&config_file).unwrap(),
+        crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    );
+    for n in 0..sessions::SESSION_CAP {
+        let task = format!("t{n:02}");
+        let turn = json!({"bot": "ops", "lane": format!("task:{task}"), "task": {"id": task}});
+        runner
+            .lanes
+            .attempts
+            .lock()
+            .unwrap()
+            .insert(task, sessions::LiveTurn::of(&turn));
+    }
+    let lost = std::sync::atomic::AtomicBool::new(false);
+    let mut attempt = json!({"id": "cap-test", "bot": "ops", "lane": "task:extra", "config": {}});
+    let mut place = runner.enter_lanes(&attempt, &lost).await.unwrap();
+    let extra = path("extra");
+    let (_, problem) = runner
+        .task_worktree(&place, &extra, &mut attempt, &env, &lost, None)
         .await
         .unwrap();
-    assert_eq!(tracked, "");
-    assert!(
-        problem.contains(&format!("{} session worktrees", sessions::SESSION_CAP)),
-        "{problem}"
-    );
+    assert!(problem.contains("no idle session worktree"), "{problem}");
     assert!(!extra.exists());
-    assert_eq!(sh(&main, &["branch", "--list", "tico-session/extra"]), "");
 
-    // A task that has one keeps it at the cap.
-    let first = sessions::path_for(&projects, "ops", "t0");
+    // t00 remains active; t01 is the oldest idle checkout.
+    runner
+        .lanes
+        .attempts
+        .lock()
+        .unwrap()
+        .retain(|task, _| task == "t00");
     assert_eq!(
-        sessions::ensure(&main, &first, "t0", &env).await.unwrap(),
-        ("origin/main".into(), "".into())
-    );
-
-    // Once one goes, the next task gets its own.
-    let last = sessions::path_for(&projects, "ops", "t1");
-    sh(&main, &["worktree", "remove", last.to_str().unwrap()]);
-    assert_eq!(
-        sessions::ensure(&main, &extra, "extra", &env)
+        runner
+            .place_turn(&mut place, &mut attempt, &env, &lost)
             .await
             .unwrap(),
-        ("origin/main".into(), "".into())
+        ":worktree"
+    );
+    assert_eq!(place.session_path.as_ref(), Some(&extra));
+    assert!(path("t00").exists() && path("t02").exists());
+    assert!(!dirty.exists());
+
+    let saved = "refs/tico/session-wip/t01";
+    let extra_files = sh(
+        &main,
+        &["ls-tree", "-r", "--name-only", &format!("{saved}^3")],
+    );
+    assert!(extra_files.lines().any(|name| name == "notes/local.md"));
+    assert!(!extra_files.lines().any(|name| name.starts_with("target/")));
+
+    // Make room, then reopen. The stash restores both sides of the index and untracked files.
+    sh(&main, &["worktree", "remove", extra.to_str().unwrap()]);
+    assert_eq!(
+        sessions::ensure(&main, &dirty, "t01", &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+    assert_eq!(sh(&dirty, &["show", ":draft.md"]), "staged content");
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("draft.md")).unwrap(),
+        "unstaged content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("untracked.md")).unwrap(),
+        "untracked content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("notes/local.md")).unwrap(),
+        "ignored draft"
+    );
+    assert!(!dirty.join("target").exists());
+    assert_eq!(sh(&main, &["stash", "list", "--format=%H"]), user_stash);
+    assert_eq!(
+        sh(
+            &main,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/tico/session-wip",
+                "refs/tico/session-recovery"
+            ]
+        ),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn a_moved_agents_idle_worktrees_go_and_come_back_with_their_work() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let path = |task: &str| sessions::path_for(&projects, "ops", task);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+    let age = |task: &str| {
+        let admin = main.join(".git/worktrees").join(task);
+        for p in [path(task), admin.join("index"), admin.join("logs/HEAD")] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+    };
+    for task in ["idle", "open", "fresh"] {
+        let made = sessions::ensure(&main, &path(task), task, &env).await;
+        assert_eq!(made.unwrap().1, "");
+    }
+    std::fs::write(path("idle").join("draft.md"), "unsaved").unwrap();
+    sh(
+        &path("idle"),
+        &["commit", "-q", "--allow-empty", "-m", "unpushed"],
+    );
+    let commit = sh(&path("idle"), &["rev-parse", "HEAD"]);
+    age("idle");
+    age("open");
+
+    let config_file = tmp.0.join("runner.json");
+    std::fs::write(&config_file, json!({"projects_dir": projects}).to_string()).unwrap();
+    let runner = crate::runner::Runner::new(
+        crate::config::Config::load(&config_file).unwrap(),
+        crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    );
+    let assign = |bots: Vec<Value>| {
+        *runner.assignments.lock().unwrap() = std::sync::Arc::new(bots);
+    };
+    assign(vec![json!({"bot": "ops"})]);
+    assert!(runner.moved_worktrees().is_empty(), "its agent lives here");
+    assign(vec![
+        json!({"bot": "ops-branch", "config": {"shared_from": "ops"}}),
+    ]);
+    let shared = runner.moved_worktrees().is_empty();
+    assert!(shared, "an agent here still works in its repository");
+
+    assign(vec![]);
+    let log = path("open").join("server.log");
+    let held: crate::disk_clean::Held =
+        std::sync::Arc::new(move || Some(std::collections::HashSet::from([log.clone()])));
+    let gone = runner
+        .evict_moved(runner.moved_worktrees(), &held, &|| false)
+        .await;
+    assert_eq!(gone.gone.len(), 1);
+    assert!(!path("idle").exists());
+    assert!(
+        path("open").exists(),
+        "a process still has a file in it open"
+    );
+    assert!(path("fresh").exists(), "it changed today");
+
+    let back = sessions::ensure(&main, &path("idle"), "idle", &env).await;
+    assert_eq!(back.unwrap().1, "");
+    assert_eq!(sh(&path("idle"), &["rev-parse", "HEAD"]), commit);
+    assert_eq!(
+        std::fs::read_to_string(path("idle").join("draft.md")).unwrap(),
+        "unsaved"
+    );
+}
+
+#[tokio::test]
+async fn opening_or_closing_a_session_keeps_an_unowned_eviction_directory() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let task = "unowned";
+    let path = sessions::path_for(&projects, "ops", task);
+    let unrelated = path.with_file_name(".evicted-unowned");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    let draft = unrelated.join("draft");
+    std::fs::write(&draft, "someone else's work").unwrap();
+
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(&draft).unwrap(),
+        "someone else's work"
+    );
+    sh(&main, &["worktree", "remove", path.to_str().unwrap()]);
+    assert!(sessions::remove(&main, &path, task, &env).await);
+    assert_eq!(
+        std::fs::read_to_string(&draft).unwrap(),
+        "someone else's work"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_replacement_at_the_recorded_parking_path() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let task = "replacement";
+    let path = sessions::path_for(&projects, "ops", task);
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    let parked = sessions::park_session(&main, &path).unwrap();
+    let original = parked.with_extension("original");
+    std::fs::rename(&parked, &original).unwrap();
+    std::fs::create_dir(&parked).unwrap();
+    let draft = parked.join("draft");
+    std::fs::write(&draft, "someone else's work").unwrap();
+
+    // The old record only applies to the actual moved checkout.
+    assert!(sessions::remove(&main, &path, task, &env).await);
+    assert_eq!(
+        std::fs::read_to_string(&draft).unwrap(),
+        "someone else's work"
+    );
+    assert!(original.join(".git").is_file());
+}
+
+#[tokio::test]
+async fn an_interrupted_eviction_keeps_the_original_or_restores_from_its_durable_backup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let task = "interrupted";
+    let path = sessions::path_for(&projects, "ops", task);
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    let admin = PathBuf::from(sh(&path, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(path.join("draft"), "keep this").unwrap();
+    std::fs::write(path.join("AGENT.md"), "edited tracked file").unwrap();
+    let safe_env = crate::safegit::environment(&env);
+    let backup = || sessions::save_session_wip(&path, &admin, task, &safe_env);
+    assert_eq!(sh(&path, &["status", "--short"]).lines().count(), 2);
+
+    // Interrupted after publishing the backup, before moving the original.
+    backup().await.unwrap();
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(path.join("draft")).unwrap(),
+        "keep this"
+    );
+    assert_eq!(
+        sh(
+            &main,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/tico/session-wip"
+            ]
+        ),
+        ""
+    );
+
+    // Interrupted after the move and after cleanup already removed a draft.
+    backup().await.unwrap();
+    let parked = sessions::park_session(&main, &path).unwrap();
+    std::fs::remove_file(parked.join(".git")).unwrap();
+    std::fs::remove_file(parked.join("draft")).unwrap();
+    let locked = parked.join("build");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("cached"), "discard this").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(path.join("draft")).unwrap(),
+        "keep this"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("AGENT.md")).unwrap(),
+        "edited tracked file"
+    );
+    assert_eq!(sh(&main, &["stash", "list"]), "");
+    if locked.exists() {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(open().await.unwrap().1, "");
+    assert!(!parked.exists());
+}
+
+#[tokio::test]
+async fn a_failed_session_restore_keeps_its_backup_without_replaying_it() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let safe_env = crate::safegit::environment(&env);
+    let task = "restore-conflict";
+    let path = sessions::path_for(&projects, "ops", task);
+    let open = || sessions::ensure(&main, &path, task, &env);
+    assert_eq!(open().await.unwrap().1, "");
+    std::fs::write(main.join(".git/info/exclude"), "draft\n").unwrap();
+    let admin = PathBuf::from(sh(&path, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(path.join("draft"), "saved draft").unwrap();
+    sessions::save_session_wip(&path, &admin, task, &safe_env)
+        .await
+        .unwrap();
+    sh(&main, &["worktree", "remove", path.to_str().unwrap()]);
+    sh(
+        &main,
+        &[
+            "worktree",
+            "add",
+            path.to_str().unwrap(),
+            "tico-session/restore-conflict",
+        ],
+    );
+    std::fs::write(path.join("draft"), "new draft").unwrap();
+
+    assert_eq!(open().await.unwrap().1, "");
+    assert_eq!(
+        std::fs::read_to_string(path.join("draft")).unwrap(),
+        "new draft"
+    );
+    let recovery = "refs/tico/session-recovery/restore-conflict";
+    assert_eq!(
+        sh(&main, &["show", &format!("{recovery}^3:draft")]),
+        "saved draft"
+    );
+
+    std::fs::remove_file(path.join("draft")).unwrap();
+    assert_eq!(open().await.unwrap().1, "");
+    assert!(!path.join("draft").exists());
+    assert_eq!(
+        sh(&main, &["for-each-ref", "--format=%(refname)", recovery]),
+        recovery
     );
 }
 
@@ -1019,7 +1352,7 @@ async fn no_session_worktree_is_made_under_5_gb_free_but_one_already_made_is_use
 }
 
 #[tokio::test]
-async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is_unsaved() {
+async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
     let tmp = Tmp::new();
     let (bare, _seed) = remote(&tmp.0, "bot-qa");
     let projects = tmp.0.join("projects");
@@ -1039,8 +1372,24 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
     sh(&main, &["commit", "-qm", "ignore"]);
     sh(&main, &["push", "-q", "origin", "HEAD:main"]);
     let env = turn_env(&tmp.0, &[]);
+    let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+    let lanes = sessions::Lanes::new(std::sync::Arc::new(crate::repositories::Repositories::new(
+        &tmp.0, &tmp.0, client,
+    )));
+    let state = crate::state::State::open(&tmp.0.join("state")).unwrap();
     let make = |task: &str| sessions::path_for(&projects, "qa", task);
-    for task in ["clean", "built", "changed", "ahead", "draft", "detached"] {
+    let tasks = [
+        "clean",
+        "built",
+        "changed",
+        "ahead",
+        "draft",
+        "detached",
+        "done",
+        "done-changed",
+        "running",
+    ];
+    for task in tasks {
         assert_eq!(
             sessions::ensure(&main, &make(task), task, &env)
                 .await
@@ -1049,17 +1398,20 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
             ""
         );
     }
-    // Pushed and clean, or holding only a build folder: they go, branch and all.
+    // Build output is never kept.
     std::fs::create_dir_all(make("built").join("node_modules/pkg")).unwrap();
     std::fs::write(make("built").join("node_modules/pkg/index.js"), "x").unwrap();
-    // A change, a commit no remote has, or a file a turn kept out of Git: they stay.
-    std::fs::write(make("changed").join("AGENT.md"), "# edited\n").unwrap();
+    // A change, a commit no remote has, or a file a turn kept out of Git comes back with the task's next turn.
+    for task in ["changed", "done-changed"] {
+        std::fs::write(make(task).join("AGENT.md"), "# edited\n").unwrap();
+    }
     std::fs::write(make("ahead").join("work.md"), "w\n").unwrap();
     sh(&make("ahead"), &["add", "work.md"]);
     sh(&make("ahead"), &["commit", "-qm", "unpushed"]);
     std::fs::create_dir_all(make("draft").join("notes")).unwrap();
     std::fs::write(make("draft").join("notes/plan.md"), "half done\n").unwrap();
-    // Its branch holds a commit no remote has while HEAD sits, detached, on what origin has: it stays.
+    let ahead = sh(&make("ahead"), &["rev-parse", "HEAD"]);
+    // HEAD is not on the task's branch, where the next turn would start: it stays.
     std::fs::write(make("detached").join("work.md"), "w\n").unwrap();
     sh(&make("detached"), &["add", "work.md"]);
     sh(
@@ -1073,32 +1425,66 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
     for (task, goes) in [
         ("clean", true),
         ("built", true),
-        ("changed", false),
-        ("ahead", false),
-        ("draft", false),
+        ("changed", true),
+        ("ahead", true),
+        ("draft", true),
         ("detached", false),
+        ("done", true),
+        ("done-changed", true),
     ] {
-        assert_eq!(
-            sessions::remove_idle(&main, &make(task), task, &env).await,
-            goes,
-            "{task}"
+        let done = task.starts_with("done");
+        let path = make(task);
+        let freed = sessions::evict_one(
+            &lanes, &state, &main, &path, "qa", task, done, &projects, &env,
         );
+        assert_eq!(freed.await.is_some(), goes, "{task}");
         assert_eq!(make(task).exists(), !goes, "{task}");
         let branch = sh(
             &main,
             &["branch", "--list", &format!("tico-session/{task}")],
         );
-        assert_eq!(branch.is_empty(), goes, "{task}");
+        // Only a finished task with nothing unsaved leaves no branch behind.
+        assert_eq!(branch.is_empty(), task == "done", "{task}");
     }
-    // The next turn on the task makes it again.
-    assert_eq!(
-        sessions::ensure(&main, &make("clean"), "clean", &env)
-            .await
-            .unwrap()
-            .1,
-        ""
+    let saved = sh(
+        &main,
+        &["show", "refs/tico/session-wip/done-changed:AGENT.md"],
     );
-    assert!(make("clean").join("AGENT.md").is_file());
+    assert_eq!(saved, "# edited");
+    // The next turn on the task makes it again, with its work.
+    for (task, file, text) in [
+        ("clean", "AGENT.md", None),
+        ("changed", "AGENT.md", Some("# edited\n")),
+        ("ahead", "work.md", Some("w\n")),
+        ("draft", "notes/plan.md", Some("half done\n")),
+    ] {
+        let made = sessions::ensure(&main, &make(task), task, &env).await;
+        assert_eq!(made.unwrap().1, "", "{task}");
+        let found = std::fs::read_to_string(make(task).join(file)).unwrap();
+        assert!(text.is_none_or(|text| text == found), "{task}: {found}");
+    }
+    assert_eq!(sh(&make("ahead"), &["rev-parse", "HEAD"]), ahead);
+
+    // A command a turn left running in it may still write: it stays until that ends.
+    #[cfg(target_os = "linux")]
+    {
+        let path = make("running");
+        let mut command = std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&path)
+            .spawn()
+            .unwrap();
+        let evict = || {
+            sessions::evict_one(
+                &lanes, &state, &main, &path, "qa", "running", false, &projects, &env,
+            )
+        };
+        let held = evict().await;
+        command.kill().unwrap();
+        command.wait().unwrap();
+        assert_eq!(held, None);
+        assert!(evict().await.is_some());
+    }
 }
 
 #[tokio::test]
@@ -1136,7 +1522,7 @@ async fn an_idle_worktree_stays_when_a_turn_claims_its_task_while_git_is_busy() 
     // Another Git step holds the checkout; the removal waits for it with its first checks passed.
     let busy = lanes.git_lock(&main).lock_owned().await;
     let removal = sessions::evict_one(
-        &lanes, &state, &main, &raced, "qa", "raced", &projects, &env,
+        &lanes, &state, &main, &raced, "qa", "raced", false, &projects, &env,
     );
     tokio::pin!(removal);
     tokio::select! {
@@ -1153,8 +1539,10 @@ async fn an_idle_worktree_stays_when_a_turn_claims_its_task_while_git_is_busy() 
     assert_eq!(removal.await, None);
     assert!(raced.join("AGENT.md").is_file());
     // With no turn on it, an idle one goes and its size is counted.
-    let freed =
-        sessions::evict_one(&lanes, &state, &main, &idle, "qa", "idle", &projects, &env).await;
+    let freed = sessions::evict_one(
+        &lanes, &state, &main, &idle, "qa", "idle", false, &projects, &env,
+    )
+    .await;
     assert!(freed.is_some_and(|b| b > 0), "{freed:?}");
     assert!(!idle.exists());
 }
@@ -1859,6 +2247,8 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
         ("cloned", String::new())
     );
     assert!(path.join("AGENT.md").is_file());
+    let beside = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(beside(), 1, "nothing is left beside it");
     let (state, detail) = fetchrepo::clone_repository(&path, "org/bot-ops", &env, Some(&url)).await;
     assert_eq!(
         (state, detail.as_str()),
@@ -1867,6 +2257,15 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
             "bot-ops already exists here and is not an empty folder; left as it is"
         )
     );
+
+    // A download the runner's restart cut off is started again.
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::create_dir_all(path.with_file_name(".bot-ops.part").join(".git")).unwrap();
+    assert_eq!(
+        fetchrepo::clone_repository(&path, "org/bot-ops", &env, Some(&url)).await,
+        ("cloned", String::new())
+    );
+    assert_eq!(beside(), 1);
 
     // GitHub's repository is still empty: nothing is left behind to block the next try.
     let empty = tmp.0.join("empty.git");
@@ -2347,6 +2746,56 @@ async fn a_missing_agent_file_inside_the_retry_window_answers_from_the_cache_wit
     // retry window the recorded answer comes back, and those checks (which run git) are never reached.
     std::os::unix::fs::symlink(crate::env::root(), &path).unwrap();
     assert_eq!(runner.fetch_repository(&bot, &entry, &path).await, first);
+}
+
+#[tokio::test]
+async fn a_slow_repository_download_goes_on_beside_the_heartbeat() {
+    let tmp = Tmp::new();
+    let projects = tmp.0.join("workspace");
+    std::fs::create_dir_all(&projects).unwrap();
+    let bot = format!("slow-{}", uuid::Uuid::new_v4().simple());
+    let config_path = tmp.0.join("runner.json");
+    std::fs::write(
+        &config_path,
+        json!({"projects_dir": projects, "repos": {}, "runner_id": "r1"}).to_string(),
+    )
+    .unwrap();
+    let config = crate::config::Config::load(&config_path).unwrap();
+    let mine = config.runner_id();
+    // A server that takes the call and says nothing holds the fetch open.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = format!("http://{}", silent.local_addr().unwrap());
+    let runner = std::sync::Arc::new(crate::runner::Runner::new(
+        config,
+        crate::client::Client::new(&hub, "t", 60, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    ));
+    let entry = json!({"bot": bot, "repository": "org/slow-bot", "config": {}, "generation": 1, "runner_id": mine});
+    let wait = std::time::Duration::from_millis(50);
+
+    // The heartbeat goes on while the download does, and the next one starts no second.
+    runner.fetch_missing(&[entry.clone()], wait).await;
+    let (call, _) = silent.accept().await.unwrap();
+    runner.fetch_missing(&[entry], wait).await;
+    assert!(runner.fetching.lock().unwrap().contains(&bot));
+    assert_eq!(
+        fetchrepo::problem(&bot).unwrap(),
+        "Its repository org/slow-bot is being downloaded to this computer"
+    );
+
+    // It ends by itself, asks for a heartbeat, and its answer is the bot's readiness problem.
+    drop((call, silent));
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !runner.events.take("heartbeat") {
+        assert!(std::time::Instant::now() < by, "no heartbeat was asked for");
+        tokio::task::yield_now().await;
+    }
+    assert!(runner.fetching.lock().unwrap().is_empty());
+    let problem = fetchrepo::problem(&bot).unwrap();
+    assert!(
+        problem.starts_with("Cannot fetch org/slow-bot"),
+        "{problem}"
+    );
 }
 
 #[tokio::test]
@@ -4651,6 +5100,376 @@ async fn a_checkout_rebuilt_on_a_fresh_disk_starts_from_its_wip_copy_not_the_old
     );
 }
 
+/// A finished task's checkout that cleanup removed (restore on reopen) and a later write left a plain folder at its
+/// path, holding `files` (relative path, contents); returns the workspace, the checkout path, the branch head and
+/// the action row a reopen sends.
+async fn leftover_folder(
+    tmp: &Tmp,
+    env: &Env,
+    files: &[(&str, &str)],
+) -> (PathBuf, PathBuf, String, serde_json::Map<String, Value>) {
+    let (_bare, workspace, tree, row) = backed_checkout(tmp, env).await;
+    let head = commit(&tree, "one.txt");
+    sh(&tree, &["push", "-q", "origin", "tico/feature"]);
+    let base = workspace
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    sh(&base, &["worktree", "remove", tree.to_str().unwrap()]);
+    for (name, body) in files {
+        let file = tree.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    }
+    let mut action_row = row.as_object().unwrap().clone();
+    action_row.insert("full_name".into(), json!("org/product"));
+    action_row.insert("state".into(), json!("removed"));
+    (workspace, tree, head, action_row)
+}
+
+/// The folders `.left-behind/` holds beside a checkout, by name.
+fn kept_beside(tree: &Path) -> Vec<String> {
+    std::fs::read_dir(tree.parent().unwrap().join(".left-behind"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_reopened_task_gets_its_checkout_back_and_keeps_a_leftover_folders_files_beside_it() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let log = "turn 1\n\u{0}binary\u{1}tail";
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[
+            ("run.log", log),
+            ("node_modules/left/index.js", "x"),
+            ("web/node_modules/pad/index.js", "y"),
+        ],
+    )
+    .await;
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(
+        matches!(restored, Ok("present")),
+        "{:?}",
+        restored.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        sh(&tree, &["symbolic-ref", "--short", "HEAD"]),
+        "tico/feature"
+    );
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].starts_with("product-"), "{kept:?}");
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(
+        std::fs::read(moved.join("run.log")).unwrap(),
+        log.as_bytes()
+    );
+    // Moved whole: build folders go only through a later, handle-bound cleanup, not this restore.
+    assert!(moved.join("node_modules/left/index.js").is_file());
+    assert!(moved.join("web/node_modules/pad/index.js").is_file());
+    let note = text_of(&action_row["restore_source"]);
+    assert!(
+        note.contains(&format!(".left-behind/{}", kept[0])),
+        "{note}"
+    );
+    assert!(note.len() <= 100, "the server takes 100 characters: {note}");
+}
+
+#[tokio::test]
+async fn a_leftover_folder_with_a_broken_git_file_and_an_edit_is_kept_unchanged_while_the_checkout_comes_back(
+) {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[
+            (".git", "gitdir: /nonexistent/worktree\n"),
+            ("src/edited.rs", "fn unsaved() {}\n"),
+        ],
+    )
+    .await;
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(
+        matches!(restored, Ok("present")),
+        "{:?}",
+        restored.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(
+        std::fs::read_to_string(moved.join(".git")).unwrap(),
+        "gitdir: /nonexistent/worktree\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(moved.join("src/edited.rs")).unwrap(),
+        "fn unsaved() {}\n"
+    );
+    assert!(text_of(&action_row["restore_source"]).contains(".left-behind/"));
+}
+
+#[tokio::test]
+async fn a_restore_that_cannot_move_the_leftover_folder_aside_moves_and_deletes_nothing() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, _head, mut action_row) = leftover_folder(
+        &tmp,
+        &env,
+        &[("run.log", "kept\n"), ("node_modules/a.js", "x")],
+    )
+    .await;
+    // The rename has nowhere to go: a file already holds the name of the folder it moves into.
+    std::fs::write(tree.parent().unwrap().join(".left-behind"), "not a folder").unwrap();
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    let text = restored.err().map(|e| e.text()).unwrap_or_default();
+    assert!(
+        text.contains("Restore path already exists and is not a worktree"),
+        "{text}"
+    );
+    assert!(
+        text.len() > "Restore path already exists and is not a worktree".len(),
+        "names the reason: {text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("run.log")).unwrap(),
+        "kept\n"
+    );
+    assert!(tree.join("node_modules/a.js").exists());
+    assert!(!tree.join(".git").exists());
+}
+
+#[tokio::test]
+async fn a_restore_path_that_is_a_symlink_or_a_file_is_left_as_it_is() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
+    let elsewhere = tmp.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), "mine\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &tree).unwrap();
+    let linked = worktrees::act(
+        &workspace,
+        &mut action_row.clone(),
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(linked.is_err());
+    assert!(std::fs::symlink_metadata(&tree)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
+        "mine\n"
+    );
+    std::fs::remove_file(&tree).unwrap();
+    std::fs::write(&tree, "a file\n").unwrap();
+    let file = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    assert!(file.is_err());
+    assert_eq!(std::fs::read_to_string(&tree).unwrap(), "a file\n");
+    assert!(kept_beside(&tree).is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_path_holding_a_working_git_checkout_is_never_moved() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, _head, mut action_row) = leftover_folder(&tmp, &env, &[]).await;
+    // Someone cloned into the path: a working repository with its own history, not this task's checkout.
+    let bare = tmp.0.join("product.git");
+    sh(
+        &tmp.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            tree.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(tree.join("unsaved.txt"), "work\n").unwrap();
+    let restored = worktrees::act(
+        &workspace,
+        &mut action_row,
+        "restore",
+        &env,
+        &[],
+        || async { false },
+    )
+    .await;
+    let text = restored.err().map(|e| e.text()).unwrap_or_default();
+    assert!(
+        text.contains("Restore path already exists and is not a worktree"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("unsaved.txt")).unwrap(),
+        "work\n"
+    );
+    assert!(kept_beside(&tree).is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_retried_after_its_checkout_was_made_keeps_it_and_still_names_the_kept_folder() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, action_row) =
+        leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
+    let mut first = action_row.clone();
+    let made = worktrees::act(&workspace, &mut first, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(
+        matches!(made, Ok("present")),
+        "{:?}",
+        made.err().map(|e| e.text())
+    );
+    // The checkout is made but its record never reached the server: the next sync sends the same restore again.
+    let mut again = action_row.clone();
+    let retried = worktrees::act(&workspace, &mut again, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(
+        matches!(retried, Ok("present")),
+        "{:?}",
+        retried.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    let kept = kept_beside(&tree);
+    assert_eq!(
+        kept.len(),
+        1,
+        "the checkout itself is never moved: {kept:?}"
+    );
+    assert_eq!(
+        text_of(&again["restore_source"]),
+        format!("Kept earlier files in .left-behind/{}", kept[0])
+    );
+}
+
+#[tokio::test]
+async fn a_restore_that_failed_after_the_move_names_the_kept_folder_when_a_later_try_succeeds() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (workspace, tree, head, action_row) =
+        leftover_folder(&tmp, &env, &[("run.log", "kept\n")]).await;
+    // The branch is checked out elsewhere, so `git worktree add` fails after the folder was moved.
+    let base = workspace
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    let elsewhere = tmp.0.join("elsewhere");
+    sh(
+        &base,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            elsewhere.to_str().unwrap(),
+            "tico/feature",
+        ],
+    );
+    let mut first = action_row.clone();
+    let failed = worktrees::act(&workspace, &mut first, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(failed.is_err());
+    let kept = kept_beside(&tree);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let moved = tree.parent().unwrap().join(".left-behind").join(&kept[0]);
+    assert_eq!(
+        std::fs::read_to_string(moved.join("run.log")).unwrap(),
+        "kept\n"
+    );
+    sh(&base, &["worktree", "remove", elsewhere.to_str().unwrap()]);
+    let mut again = action_row.clone();
+    let restored = worktrees::act(&workspace, &mut again, "restore", &env, &[], || async {
+        false
+    })
+    .await;
+    assert!(
+        matches!(restored, Ok("present")),
+        "{:?}",
+        restored.err().map(|e| e.text())
+    );
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        text_of(&again["restore_source"]),
+        format!("Kept earlier files in .left-behind/{}", kept[0])
+    );
+}
+
+#[tokio::test]
+async fn finished_task_cleanup_leaves_folders_a_restore_kept_untouched() {
+    let tmp = Tmp::new();
+    let workspace = tmp.0.join("ws");
+    let kept = workspace.join("tasks/abcd1234/.left-behind/product-20261128T201000Z");
+    std::fs::create_dir_all(kept.join("node_modules/a")).unwrap();
+    std::fs::create_dir_all(kept.join(".venv")).unwrap();
+    std::fs::write(kept.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::write(kept.join("run.log"), "kept\n").unwrap();
+    let elsewhere = workspace.join("tasks/abcd1234/node_modules");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+
+    worktrees::clear_task_scratch(&workspace, "tasks/abcd1234/product", &turn_env(&tmp.0, &[]))
+        .await;
+
+    assert!(
+        !elsewhere.exists(),
+        "the rest of the task folder is still cleared"
+    );
+    assert!(kept.join("node_modules/a").is_dir() && kept.join(".venv/pyvenv.cfg").is_file());
+    assert_eq!(
+        std::fs::read_to_string(kept.join("run.log")).unwrap(),
+        "kept\n"
+    );
+}
+
 /// A task's worktree as a `git worktree add` stopped mid-checkout leaves it (the runner's git timeout kills the whole
 /// process group): still locked "initializing", no index but its lock, some files not written yet and the one being
 /// written cut short.
@@ -4741,6 +5560,14 @@ async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_
     let env = turn_env(&tmp.0, &[]);
     let session = sessions::path_for(&projects, "ops", "t1");
     sessions::ensure(&main, &session, "t1", &env).await.unwrap();
+    // Git worktree remove permits ignored files. A finished task's draft still needs to be kept.
+    let exclude = main.join(".git/info/exclude");
+    std::fs::write(&exclude, "draft.txt\n").unwrap();
+    let draft = session.join("draft.txt");
+    std::fs::write(&draft, "unsaved draft").unwrap();
+    assert!(!sessions::remove(&main, &session, "t1", &env).await);
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), "unsaved draft");
+    std::fs::remove_file(draft).unwrap();
     // Git wrote the whole checkout and was stopped before it dropped its lock.
     let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
     std::fs::write(admin.join("locked"), "initializing").unwrap();
@@ -4822,7 +5649,7 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
         .unwrap()
         .1;
     sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
-    assert_eq!(problem, "TimeoutExpired");
+    assert_eq!(problem, sessions::CHECKOUT_TIMED_OUT);
     assert!(!session.exists(), "the half-written checkout went");
     assert_eq!(
         sh(&main, &["worktree", "list", "--porcelain"])
@@ -4851,7 +5678,7 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
         .unwrap()
         .1;
     sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
-    assert_eq!(problem, "TimeoutExpired");
+    assert_eq!(problem, sessions::CHECKOUT_TIMED_OUT);
     assert!(!session.exists());
     assert_eq!(sh(&main, &["rev-parse", "tico-session/t2"]), tip);
 }
@@ -4893,4 +5720,338 @@ async fn a_fifo_in_place_of_a_worktrees_lock_file_never_holds_up_its_turn() {
             .1,
         ""
     );
+}
+
+/// A checkout its bot left on this computer when it moved to another (task #6829), its task still open.
+fn left_behind(row: &Value) -> serde_json::Map<String, Value> {
+    let mut row = row.as_object().unwrap().clone();
+    let mut detail = worktrees::detail(&Value::Object(row.clone()));
+    detail.insert("left_behind".into(), json!("r2"));
+    row.insert(
+        "detail_json".into(),
+        json!(Value::Object(detail).to_string()),
+    );
+    row.insert("task_status".into(), json!("open"));
+    row.insert("full_name".into(), json!("org/product"));
+    row
+}
+
+#[tokio::test]
+async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to_the_wip_copy() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    let head = commit(&tree, "one.txt");
+    std::fs::write(tree.join("two.txt"), "two\n").unwrap();
+    let mut action_row = left_behind(&row);
+    assert!(worktrees::closed(&Value::Object(action_row.clone())));
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert!(!tree.exists());
+    assert_eq!(remote_head(&bare, "tico/feature"), Some(head.clone()));
+    let saved = remote_head(&bare, &wip).expect("the loose file has a wip/ copy");
+    let parent = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "rev-parse",
+            &format!("{saved}^"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&parent.stdout).trim(), head);
+    let file = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "show",
+            &format!("{saved}:two.txt"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&file.stdout), "two\n");
+}
+
+/// An archived bot's checkout (task #7448) holding a file with a staged edit and a different unstaged edit on top:
+/// the wip/ copy keeps both versions, the staged one in its own commit under the working-tree one. Before, the save
+/// staged everything at once, so the staged text was lost when the checkout was removed.
+#[tokio::test]
+async fn an_archived_bots_checkout_saves_a_files_staged_and_unstaged_edits_both() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    commit(&tree, "one.txt");
+    std::fs::write(tree.join("one.txt"), "staged\n").unwrap();
+    sh(&tree, &["add", "one.txt"]);
+    std::fs::write(tree.join("one.txt"), "unstaged\n").unwrap();
+    let mut action_row = left_behind(&row);
+    let mut detail = worktrees::detail(&Value::Object(action_row.clone()));
+    detail.insert("left_behind".into(), json!("archived"));
+    action_row.insert(
+        "detail_json".into(),
+        json!(Value::Object(detail).to_string()),
+    );
+    action_row.insert("task_closed".into(), json!(true));
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert!(!tree.exists());
+    let saved = remote_head(&bare, &wip).expect("the checkout has a wip/ copy");
+    let show = |rev: String| {
+        let out = std::process::Command::new("git")
+            .args(["--git-dir", bare.to_str().unwrap(), "show", &rev])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(show(format!("{saved}:one.txt")), "unstaged\n");
+    assert_eq!(show(format!("{saved}^:one.txt")), "staged\n");
+}
+
+#[tokio::test]
+async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_loose_file_on_the_new_one(
+) {
+    // Task #7027, end to end on the runner: the old computer saves and removes the tree its moved bot left there; the
+    // bot's new computer recovers it from the queued recovery record Tico hands it (carry_over, the same link), and
+    // the commit and the file never committed are both there.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    // It holds ignored files too (generated types, test output, notes), as every Builder checkout does.
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let published = sh(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(tree.join(".gitignore"), "schema.d.ts\nci-results/\n").unwrap();
+    let head = commit(&tree, "one.txt");
+    std::fs::write(tree.join("schema.d.ts"), "export type A = 1;\n").unwrap();
+    std::fs::create_dir_all(tree.join("ci-results")).unwrap();
+    std::fs::write(tree.join("ci-results/junit.xml"), "<testsuite/>\n").unwrap();
+    std::fs::write(tree.join("two.txt"), "two\n").unwrap();
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    let saved =
+        remote_head(&bare, &worktrees::wip_branch(&row)).expect("the loose file has a wip/ copy");
+
+    // The new computer: its own workspace, the same origin.
+    let url = "https://github.com/org/product.git";
+    let other = tmp.0.join("ws-new");
+    let base = other
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    sh(
+        &tmp.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            base.to_str().unwrap(),
+        ],
+    );
+    sh(&base, &["remote", "set-url", "origin", url]);
+    sh(
+        &base,
+        &["config", &format!("url.{}.insteadOf", bare.display()), url],
+    );
+    let recovered = json!({
+        "id": row["id"], "task_id": row["task_id"], "path": row["path"], "repo": "org/product",
+        "branch": "tico/feature", "owner": "bot:ops", "state": "pending",
+        "detail_json": json!({"checkout_state": "queued", "setup_pending": true, "recovery": {
+            "branch": "tico/feature", "published_head": published, "published_heads": [published],
+            "fallback_branch": "tico/task-000-recovery"}}).to_string(),
+    });
+    let mut repo = serde_json::Map::new();
+    repo.insert("full_name".into(), json!("org/product"));
+    repo.insert("default_branch".into(), json!("main"));
+    let (client, _seen) = recording_server().await;
+    let proof = worktrees::prepare(&other, &recovered, &mut repo, &env, &client).await;
+    let (ready_head, _, _) = proof.unwrap_or_else(|e| panic!("{}", e.text()));
+    let back = other.join(text_of(&row["path"]));
+    assert_eq!(ready_head, saved);
+    assert_eq!(sh(&back, &["rev-parse", "HEAD^"]), head);
+    assert_eq!(
+        sh(&back, &["symbolic-ref", "--short", "HEAD"]),
+        "tico/feature"
+    );
+    assert_eq!(
+        std::fs::read_to_string(back.join("one.txt")).unwrap(),
+        "one.txt\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(back.join("two.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+#[tokio::test]
+async fn a_left_behind_checkouts_commits_the_branch_refuses_go_to_the_wip_copy() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    let pushed = commit(&tree, "one.txt");
+    sh(&tree, &["push", "-q", "origin", "tico/feature"]);
+    // A local rebase: the published commit is rewritten, so the branch on GitHub refuses the new history.
+    std::fs::write(tree.join("one.txt"), "one, reworked\n").unwrap();
+    sh(
+        &tree,
+        &["commit", "-q", "-a", "--amend", "-m", "one, reworked"],
+    );
+    let head = sh(&tree, &["rev-parse", "HEAD"]);
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert_eq!(remote_head(&bare, "tico/feature"), Some(pushed));
+    assert_eq!(remote_head(&bare, &wip), Some(head));
+}
+
+/// A checkout holding ignored files: generated files the repository ignores (`schema.d.ts`), a check's output
+/// (`ci-results/`, build output, like `node_modules/`), a bot's own notes (`notes.local.md`), beside one unpushed
+/// commit and one loose file.
+async fn checkout_with_ignored_files(
+    tmp: &Tmp,
+    env: &Env,
+) -> (PathBuf, PathBuf, PathBuf, Value, String) {
+    let (bare, workspace, tree, row) = backed_checkout(tmp, env).await;
+    std::fs::write(
+        tree.join(".gitignore"),
+        "schema.d.ts\nci-results/\n*.local.md\nnode_modules/\n",
+    )
+    .unwrap();
+    let head = commit(&tree, "one.txt");
+    std::fs::write(tree.join("schema.d.ts"), "export type A = 1;\n").unwrap();
+    std::fs::create_dir_all(tree.join("ci-results")).unwrap();
+    std::fs::write(tree.join("ci-results/junit.xml"), "<testsuite/>\n").unwrap();
+    std::fs::write(tree.join("notes.local.md"), "what I tried\n").unwrap();
+    std::fs::create_dir_all(tree.join("node_modules/pkg")).unwrap();
+    std::fs::write(tree.join("node_modules/pkg/index.js"), "x\n").unwrap();
+    std::fs::write(tree.join("two.txt"), "two\n").unwrap();
+    (bare, workspace, tree, row, head)
+}
+
+#[tokio::test]
+async fn a_left_behind_checkout_with_ignored_files_is_saved_and_removed() {
+    // Task #7027: on the Shared cloud machine each moved Builder checkout was kept for "ignored files" (build output
+    // the bot never runs again), so nothing was handed over. Its commits and loose files are saved; ignored files are
+    // not work and go with the tree.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row, head) = checkout_with_ignored_files(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert!(!tree.exists());
+    assert_eq!(remote_head(&bare, "tico/feature"), Some(head));
+    let saved = remote_head(&bare, &wip).expect("the loose file has a wip/ copy");
+    let files = std::process::Command::new("git")
+        .args([
+            "--git-dir",
+            bare.to_str().unwrap(),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &saved,
+        ])
+        .output()
+        .unwrap();
+    let files = String::from_utf8_lossy(&files.stdout).to_string();
+    assert!(files.lines().any(|f| f == "two.txt"), "{files}");
+    assert!(
+        !files.contains("schema.d.ts") && !files.contains("ci-results") && !files.contains("notes"),
+        "ignored files are never pushed: {files}"
+    );
+    // They stay on this computer instead, in a kept folder beside the checkout; build output goes with the tree.
+    let holder = tree.parent().unwrap().join(".left-behind");
+    let kept: Vec<PathBuf> = std::fs::read_dir(&holder)
+        .expect("a kept folder")
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        std::fs::read_to_string(kept[0].join("notes.local.md")).unwrap(),
+        "what I tried\n"
+    );
+    assert!(kept[0].join("schema.d.ts").is_file());
+    assert!(!kept[0].join("node_modules").exists() && !kept[0].join("ci-results").exists());
+    let note = action_row
+        .get("restore_source")
+        .map(text_of)
+        .unwrap_or_default();
+    assert!(
+        note.starts_with("Kept earlier files in .left-behind/"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn a_left_behind_checkout_that_cannot_be_saved_keeps_its_ignored_files() {
+    // The save comes first: a push GitHub refuses keeps the whole tree, ignored files included.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row, _) = checkout_with_ignored_files(&tmp, &env).await;
+    std::fs::rename(&bare, bare.with_extension("gone")).unwrap();
+    let mut action_row = left_behind(&row);
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(removed.is_err());
+    assert!(tree.join("schema.d.ts").exists() && tree.join("two.txt").exists());
+}
+
+#[tokio::test]
+async fn a_finished_checkout_on_its_bots_own_computer_still_keeps_ignored_files() {
+    // Only a left-behind tree lets them go: on the computer the bot still runs on, they may be its own notes.
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (_, workspace, tree, row, _) = checkout_with_ignored_files(&tmp, &env).await;
+    let mut action_row = row.as_object().unwrap().clone();
+    action_row.insert("task_status".into(), json!("done"));
+    action_row.insert("task_closed".into(), json!(true));
+    action_row.insert("full_name".into(), json!("org/product"));
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert_eq!(
+        removed.err().map(|e| e.text()).as_deref(),
+        Some("kept: ignored files")
+    );
+    assert!(tree.join("schema.d.ts").exists());
 }

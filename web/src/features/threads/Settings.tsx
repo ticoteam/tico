@@ -65,16 +65,18 @@ export function Settings({ thread: t, onClose }: { thread: Thread; onClose: () =
         }
       >
         <Facts label="Thread settings">
-          <LabelValue label="Notify me">
-            <Select
-              label="Notify me"
-              labelHidden
-              look="quiet"
-              options={NOTIFY}
-              value={notify}
-              onValueChange={(v) => void press('threads.notify', { thread: t.id, notify: v })}
-            />
-          </LabelValue>
+          {!t.task_id && t.audience !== 'task' && (
+            <LabelValue label="Notify me">
+              <Select
+                label="Notify me"
+                labelHidden
+                look="quiet"
+                options={NOTIFY}
+                value={notify}
+                onValueChange={(v) => void press('threads.notify', { thread: t.id, notify: v })}
+              />
+            </LabelValue>
+          )}
           {manage && root && audience && !dm && !special(t) && (
             <LabelValue label="Who can read">
               <Select

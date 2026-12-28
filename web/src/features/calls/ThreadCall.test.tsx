@@ -141,7 +141,7 @@ describe('A thread’s call control', () => {
     // the people are rung by the call itself: set, not pickable
     expect(screen.getByRole('checkbox', { name: /Ana Reyes/ }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('checkbox', { name: /Ana Reyes/ }).getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(screen.getByRole('checkbox', { name: /b2/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /B2/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Start call' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`/call/${ID}`));
     expect(sent[0]).toEqual({ method: 'POST', url: '/api/v2/threads/th1/calls', body: { provider: 'tico', bots: ['b1'] } });

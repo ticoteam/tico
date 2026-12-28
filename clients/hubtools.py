@@ -7,7 +7,15 @@ module re-exports, in `__all__`, every name another file reads here: the same ob
 """
 
 from clients.tico import APIError
-from clients.commands._registry import CLI_TOOL_ALIASES, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version, tool
+from clients.commands._registry import (
+    CLI_TOOL_ALIASES,
+    PACKS,
+    PROTOCOL_VERSIONS,
+    SERVER_INFO,
+    TOOLS,
+    release_version,
+    tool,
+)
 from clients.commands._schemas import TASK_ID, _key, _s
 from clients.commands.threads import _message_send, thread_upload
 from clients.commands._shared import _uploaded, _visuals, version_needed
@@ -43,7 +51,6 @@ from clients.commands.tasks import (
     task_text,
 )
 from clients.commands.goals import goal_read_back, goal_save
-from clients.commands.market import market_day, market_define, market_size_add, market_size_decide
 from clients.commands.tools import query_search, repo_list, repo_review, repo_update
 from clients.commands._requester import (
     COUNSEL,
@@ -75,14 +82,8 @@ from clients.commands.finance import (
     finance_search,
 )
 from clients.commands._access import (
-    ASSISTANT_HIDDEN,
     AUDIENCE,
     COUNSEL_TOOLS,
-    DEVELOPER,
-    DEVELOPER_TOOLS,
-    FEATURE,
-    FEATURE_TOOLS,
-    PROFILES,
     SHELL_ONLY,
     UNLISTED,
     listing,
@@ -92,7 +93,6 @@ from clients.commands._mcp import BY_NAME, Protocol, REFUSAL_FIELDS, argument_er
 
 __all__ = [
     "APIError",
-    "ASSISTANT_HIDDEN",
     "AUDIENCE",
     "BLOCKING_GONE",
     "BY_NAME",
@@ -103,16 +103,12 @@ __all__ = [
     "COUNSEL",
     "RULES_OWNER_BOT",
     "COUNSEL_TOOLS",
-    "DEVELOPER",
-    "DEVELOPER_TOOLS",
-    "FEATURE",
-    "FEATURE_TOOLS",
-    "PROFILES",
     "FINANCE_CHARS",
     "FINANCE_MAX_CHARS",
     "FIN_OTHER",
     "IMAGE_REF_BYTES",
     "KINDS",
+    "PACKS",
     "PEOPLE",
     "PROTOCOL_VERSIONS",
     "Protocol",
@@ -154,10 +150,6 @@ __all__ = [
     "image_type",
     "kind_of",
     "listing",
-    "market_day",
-    "market_define",
-    "market_size_add",
-    "market_size_decide",
     "meetings_import_file",
     "needs_you_show",
     "offered_to",

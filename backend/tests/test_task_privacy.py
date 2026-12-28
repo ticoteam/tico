@@ -45,9 +45,10 @@ def test_private_two_party_matrix(api, requester, owner):
             assert response.status_code == (200 if actor in readers else 404), (actor, response.text)
             listed = get(api, 'tasks', token=token)['tasks']
             assert (task['id'] in {row['id'] for row in listed}) == (actor in readers), actor
-            response = api.post('/api/v2/sql', json={'sql': 'SELECT id,title FROM tasks'}, headers=headers(token))
-            assert response.status_code == 200, response.text
-            assert ('Sensitive packet' in response.text or task['id'] in response.text) == (actor in readers), actor
+            from backend.tests.helpers.sql import query as sql_query
+
+            rows_text = str(sql_query(api, 'SELECT id,title FROM tasks', token=token)['rows'])
+            assert ('Sensitive packet' in rows_text or task['id'] in rows_text) == (actor in readers), actor
 
     # Ana is the chart's root above cpo even when she is not a task party.
     parties = {requester, owner, 'human:ana'}
@@ -129,6 +130,8 @@ def test_private_defaults_reassignment_and_human_publication(api):
         {'version': assigned['version'], 'owner': 'cpo', 'why': 'Cpo reviews'},
     )
     assert changed['private']
+    assert get(api, 'tasks/' + assigned['id'], token=ops)['task']['readers'] == ['bot:ops', 'bot:cpo']
+    post(api, 'tasks/' + assigned['id'] + '/readers', {'remove': ['ops']})
     get(api, 'tasks/' + assigned['id'], token=ops, expected=404)
     assert get(api, 'tasks/' + assigned['id'], token=cpo)['task']['private']
     published = post(api, 'tasks/' + assigned['id'], {'version': changed['version'], 'private': False})
@@ -198,7 +201,7 @@ def test_bot_acting_for_human_cannot_publish_in_domain(api):
         assert H.task_private(c, H.task(c, task['id']))
 
 
-def test_acted_duplicate_diagnostics_keep_private_ids_out_of_responses_and_audit(api):
+def test_acted_rename_diagnostics_keep_private_ids_out_of_responses_and_audit(api):
     with api.app.state.store.transaction() as c:
         private = H.task_create(
             c, 'human:ben', 'Review confidential work', 'Review it.', 'bot:cpo', private=True, lint=False
@@ -206,16 +209,9 @@ def test_acted_duplicate_diagnostics_keep_private_ids_out_of_responses_and_audit
         ordinary = H.task_create(c, 'human:ben', 'Review ordinary work', 'Review it.', 'bot:cpo', lint=False)
         token = H.VIA.set('assistant')
         try:
-            for write in (
-                lambda: H.task_create(c, 'human:ben', private['title'], 'Review it.', 'bot:cpo', lint=False),
-                lambda: H.task_update(c, 'human:ben', ordinary['id'], title=private['title']),
-            ):
-                with pytest.raises(H.Refused) as refused:
-                    write()
-                assert private['id'] not in str(refused.value)
-            with pytest.raises(H.Refused) as public_duplicate:
-                H.task_create(c, 'human:ben', ordinary['title'], 'Review it.', 'bot:cpo', lint=False)
-            assert ordinary['id'] in str(public_duplicate.value)
+            with pytest.raises(H.Refused) as refused:
+                H.task_update(c, 'human:ben', ordinary['id'], title=private['title'])
+            assert private['id'] not in str(refused.value)
         finally:
             H.VIA.reset(token)
         diagnostics = c.execute("SELECT detail FROM events WHERE action='refused'").fetchall()
@@ -277,3 +273,48 @@ def test_a_pipeline_without_a_manager_cannot_be_made_private(api):
         assert not c.execute('SELECT 1 FROM pipelines WHERE private<>0').fetchone()
         assert not c.execute("SELECT 1 FROM pipelines WHERE id='legal'").fetchone()
     assert get(api, 'pipelines/general')['pipeline']['private'] is False
+
+
+@pytest.mark.parametrize("admin", ["ana", "ben"])
+def test_a_direct_owner_or_admin_can_publish_only_a_bot_request_they_can_read(api, admin):
+    from dataclasses import replace
+
+    from backend.tests.helpers.api import unrelated_task_managers
+
+    token = f"{admin}-test"
+    browser = f"{admin}-browser"
+    identities = api.app.state.store.settings.test_identities
+    identities[browser] = replace(identities[token], direct_human=True)
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        reader = f"human:{admin}"
+        bot_request = H.task_create(
+            c, "bot:cpo", "Review the release draft", "Proof it.", "bot:cpo", private=True, lint=False
+        )
+        browser_request = H.task_create(
+            c, "bot:cpo", "Review the next draft", "Proof it.", "bot:cpo", private=True, lint=False
+        )
+        human_request = H.task_create(
+            c, "human:priya", "Review my draft", "Proof it.", "bot:cpo", private=True, readers=[reader], lint=False
+        )
+
+    bot_path = f"tasks/{bot_request['id']}"
+    human_path = f"tasks/{human_request['id']}"
+    post(api, bot_path, {"private": False}, token=token, expected=404)
+    with api.app.state.store.transaction() as c:
+        H.set_task_readers(c, "bot:cpo", bot_request["id"], add=[reader])
+        delegated = H.VIA.set("botops")
+        try:
+            with pytest.raises(H.Refused):
+                H.task_update(c, reader, bot_request["id"], private=False)
+        finally:
+            H.VIA.reset(delegated)
+    post(api, human_path, {"private": False}, token=token, expected=422)
+    published = post(api, bot_path, {"private": False}, token=token)
+    assert not published["private"] and not published["readers"]
+    assert get(api, bot_path, token="priya-test")["task"]["id"] == bot_request["id"]
+
+    browser_path = f"tasks/{browser_request['id']}"
+    assert get(api, browser_path, token=browser)["task"]["private"]
+    post(api, browser_path, {"private": False, "note": "Edited through chain access"}, token=browser, expected=404)
+    assert not post(api, browser_path, {"private": False}, token=browser)["private"]

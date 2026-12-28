@@ -156,12 +156,35 @@ def test_unknown_leaves_and_methods_fail_closed():
         ("POST", "/api/v2/providers/nonexistent"),
         ("POST", "/api/v2/access/nonexistent"),
         ("POST", "/api/v2/assistant/nonexistent"),
-        ("DELETE", "/api/v2/sql"),
         ("DELETE", "/api/v2/access/rules"),
         ("PATCH", "/api/v2/access/owner"),
     ):
         assert route_policy.agent_ops_classify(method, path) is None, f"Should fail closed: {method} {path}"
         assert route_policy.support_allowed("app", method, path)[0] is False, f"Should fail closed: {method} {path}"
+
+
+def test_task_session_upload_policy():
+    path = "/api/v2/uploads/tasks/t1/comments"
+    assert assistant.allowed("POST", path) == "run"
+    assert not agent_ops_act.default_delegable("POST", path)
+    assert not assistant.valid_operation("POST", path, proposer="botops")
+    assert route_policy.support_allowed("app", "POST", path)[0] is False
+    assert route_policy.support_allowed("full", "POST", path)[0] is True
+
+
+def test_pool_writes_require_confirmation_and_full_support_access():
+    for method, path in (
+        ("POST", "/api/v2/pools"),
+        ("PATCH", "/api/v2/pools/dev"),
+        ("DELETE", "/api/v2/pools/dev"),
+        ("POST", "/api/v2/pools/dev/members"),
+        ("DELETE", "/api/v2/pools/dev/members/studio"),
+    ):
+        assert assistant.allowed(method, path, {}) == "card"
+        assert assistant.valid_operation(method, path, proposer="botops")
+        assert route_policy.agent_ops_classify(method, path) is None
+        assert not route_policy.support_allowed("app", method, path)[0]
+        assert route_policy.support_allowed("full", method, path)[0]
 
 
 def test_settings_catalog_zero_drift_with_route_policy():
@@ -182,6 +205,14 @@ def test_settings_catalog_zero_drift_with_route_policy():
             assert assistant.valid_operation(entry.method, probe, None, "botops"), (
                 f"Confirm setting {entry.key} drifted between route_policy and assistant.valid_operation"
             )
+
+
+@pytest.mark.parametrize("leaf", ("posts/example", "queue/slots"))
+def test_social_management_changes_are_in_person(leaf):
+    path = "/api/v2/social/" + leaf
+    assert route_policy.assistant_verdict("PUT", path) == "person"
+    assert route_policy.agent_ops_classify("PUT", path) is None
+    assert route_policy.support_allowed("app", "PUT", path)[0] is False
 
 
 def test_tools_delegation_and_support_access_zero_drift():
@@ -278,35 +309,59 @@ def test_dynamic_route_body_refiners_are_consistent():
     assert agent_ops_act.classify("PUT", "system/suggestions", {"share_stats_for_suggestions": True}) is None
 
     # 5. POST access/humans/{pid}
-    assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"role": "admin"}) == "person"
+    assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"role": "admin"}) == "card"  # the owner's own tap
     assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"team": "Ops"}) == "run"
 
-    # 6. POST finance/actions: the kinds with a person-only route of their own stay person-only; a dry run and every
-    # other kind are left to Finance's own approval engine.
+    # 6. POST finance/actions: the kinds with a person-only route of their own stay person-only; direct bank payments
+    # need a Confirm card; a dry run, bank approval queue and every other kind are left to Finance's own approval engine.
     for body, verdict in (
         ({"kind": "bills_address_set", "payload": {"address": "a@b.com"}}, "person"),
         ({"kind": "books_disconnect", "payload": {"connection_id": "c1"}}, "person"),
         ({"kind": "bills_address_set", "dry_run": True}, "run"),
+        ({"kind": "payment_create", "payload": {"mode": "direct", "amount": 500}}, "card"),
+        ({"kind": "payment_create", "payload": {"mode": "direct", "amount": 500}, "dry_run": True}, "run"),
+        ({"kind": "payment_create", "payload": {"mode": "approval_queue", "amount": 500}}, "run"),
+        ({"kind": "payment_create", "payload": {"amount": 500}}, "run"),
         ({"kind": "budget_update", "payload": {"budget_id": "b1", "amount": 100}}, "run"),
         ({}, "run"),
         # Read as the route reads the body: a padded kind is trimmed, "true" is a dry run.
         ({"kind": " bills_address_set ", "payload": {"address": "a@b.com"}}, "person"),
         ({"kind": " books_disconnect ", "payload": {"connection_id": "c1"}}, "person"),
+        ({"kind": " payment_create ", "payload": {"mode": "direct", "amount": 500}}, "card"),
+        ({"kind": "payment_create", "payload": {"mode": "direct", "amount": 500}, "dry_run": "true"}, "run"),
         ({"kind": "bills_address_set", "payload": {"address": "a@b.com"}, "dry_run": "true"}, "run"),
-        # A body the route would refuse still keeps a person-only kind person-only.
+        # A body the route would refuse still keeps a person-only kind person-only and a direct payment on a card.
         ({"kind": " bills_address_set ", "payload": "not a dict", "extra": 1}, "person"),
+        ({"kind": " payment_create ", "payload": {"mode": "direct"}, "extra": 1}, "card"),
     ):
         assert route_policy.assistant_verdict("POST", "/api/v2/finance/actions", body) == verdict, body
     for body, refined in (
         ({"kind": " bills_address_set ", "payload": {}}, "person"),
         ({"kind": " books_disconnect ", "payload": {}}, "person"),
+        ({"kind": " payment_create ", "payload": {"mode": "direct"}}, "card"),
+        ({"kind": "payment_create", "payload": {"mode": "direct"}, "dry_run": "true"}, "run"),
+        ({"kind": "payment_create", "payload": {"mode": "approval_queue"}}, None),
         ({"kind": "bills_address_set", "dry_run": "true"}, "run"),
         ({"kind": " bills_address_set ", "unknown": True}, "person"),
         ({"kind": "budget_update", "unknown": True}, None),
     ):
         assert route_policy.refine_finance_actions(body) == refined, body
 
-    # 7. /me/signature stays person-only and excluded from Agent Ops proposable routes
+    # 7. POST webhooks/{id}/update: changing url needs a card; name/events/rate edits still run.
+    assert (
+        route_policy.assistant_verdict("POST", "/api/v2/webhooks/w1/update", {"url": "https://other.example/h"})
+        == "card"
+    )
+    assert route_policy.assistant_verdict("POST", "/api/v2/webhooks/w1/update", {"name": "Renamed"}) == "run"
+    assert route_policy.is_assistant_direct_proposable("POST", "/api/v2/webhooks/w1/update") is True
+    assert route_policy.is_assistant_direct_proposable("POST", "/api/v2/webhooks/w1/send") is True
+    assert route_policy.is_assistant_direct_proposable("POST", "/api/v2/webhooks/w1/sends/s1/retry") is True
+    assert route_policy.is_assistant_direct_proposable("POST", "/api/v2/automations/a1/held") is True
+    assert route_policy.is_assistant_direct_proposable("POST", "/api/v2/finance/actions") is True
+    assert route_policy.assistant_verdict("POST", "/api/v2/listening/sources/s1/address", {}) == "person"
+    assert route_policy.is_proposable("POST", "/api/v2/listening/sources/s1/address", None, "assistant") is False
+
+    # 8. /me/signature stays person-only and excluded from Agent Ops proposable routes
     assert assistant.allowed("PUT", "/api/v2/me/signature", {"signature": "hi"}) == "person"
     assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "botops") is False
     assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "assistant") is False
@@ -361,4 +416,5 @@ def test_finance_actions_without_finance_registered_keeps_person_only_kinds(monk
     monkeypatch.delitem(route_policy.BODY_READERS, "finance_actions", raising=False)
     assert route_policy.refine_finance_actions({"kind": " bills_address_set ", "dry_run": True}) == "person"
     assert route_policy.refine_finance_actions({"kind": "books_disconnect"}) == "person"
+    assert route_policy.refine_finance_actions({"kind": "payment_create", "payload": {"mode": "direct"}}) == "card"
     assert route_policy.refine_finance_actions({"kind": "budget_update", "dry_run": True}) is None

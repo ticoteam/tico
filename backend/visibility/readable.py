@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+import threading
+import time
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from .. import read_cache
+from .. import read_cache, row_clock
 from ..store import H
 from .viewer import Viewer, guest_email, is_direct_human, is_guest_actor, viewer_for
+
+_log = logging.getLogger(__name__)
 
 CHAIN_READ_VISIBLE_LABEL = "Visible to: participants, their managers, Admins & Owner"
 TAINTED_VISIBLE_LABEL = "Private (personal integration data)"
@@ -272,17 +278,63 @@ def thread_visibility_label(root: Mapping[str, Any] | None) -> str | None:
     return CHAIN_READ_VISIBLE_LABEL
 
 
+# A chain read is audited once per (reader, object, reason, owner) per CHAIN_READ_WINDOW seconds in each store: a
+# manager's lists and streams read the same private items every few seconds, which on a large company wrote 6,200 audit
+# rows an hour for 400 distinct reads. One row an hour still says who read what, why and when, as a credential's use
+# does (credentials.USE_WINDOW); a new reason or owner is audited at once. A mark is kept only once its row committed.
+CHAIN_READ_WINDOW = 3600.0
+# Marks remembered per store: past it the expired ones go, then all (audited again, never lost).
+_CHAIN_MARKS_MAX = 100_000
+ChainMark = tuple[str, str, str, str]  # actor, object, reason, target owner
+_chain_marks: weakref.WeakKeyDictionary[Any, dict[ChainMark, float]] = weakref.WeakKeyDictionary()
+_chain_lock = threading.Lock()
+
+
+def _audited_lately(store: Any, mark: ChainMark) -> bool:
+    if store is None:
+        return False
+    with _chain_lock:
+        try:
+            at = _chain_marks.get(store, {}).get(mark)
+        except TypeError:  # a store that takes no weak reference keeps no marks
+            return False
+    return at is not None and time.monotonic() - at < CHAIN_READ_WINDOW
+
+
+def _mark_audited(store: Any, marks_in: Iterable[ChainMark]) -> None:
+    if store is None:
+        return
+    now = time.monotonic()
+    with _chain_lock:
+        try:
+            marks = _chain_marks.setdefault(store, {})
+        except TypeError:
+            return
+        if len(marks) >= _CHAIN_MARKS_MAX:
+            for key in [key for key, at in marks.items() if now - at >= CHAIN_READ_WINDOW]:
+                del marks[key]
+            if len(marks) >= _CHAIN_MARKS_MAX:
+                marks.clear()
+        for mark in marks_in:
+            marks[mark] = now
+
+
+def _chain_marks_for(v: Viewer, entries: Iterable[tuple[str, str]]) -> list[ChainMark]:
+    reason = str(v.chain_reason())
+    return [(v.actor, obj, reason, owner) for obj, owner in entries]
+
+
 def _write_chain_entries(conn: Any, v: Viewer, entries: list[tuple[str, str]]) -> None:
-    """Atomically write durable audit_log rows and visibility.chain_read events on `conn` (fail closed, no swallowing)."""
+    """Atomically write the durable audit_log rows on `conn` (fail closed, no swallowing). The audit_log row is the whole
+    record: no event repeats it."""
     from .. import audit_log
 
+    if not H._has_table(conn, "audit_log"):
+        return
     reason = v.chain_reason()
-    has_audit = H._has_table(conn, "audit_log")
     for obj, target_owner in entries:
         after = {"kind": "chain_read", "reason": reason, "target_owner": target_owner}
-        if has_audit:
-            audit_log.write(conn, v.actor, obj, None, after, "org_chain")
-        H.event(conn, v.actor, "visibility.chain_read", obj, {"reason": reason, "target_owner": target_owner})
+        audit_log.write(conn, v.actor, obj, None, after, "org_chain")
 
 
 def record_chain_reads(
@@ -291,14 +343,21 @@ def record_chain_reads(
     v: Viewer,
     entries: Iterable[tuple[str, str | None]],
 ) -> int:
-    """Write durable audit_log rows + events atomically for one or more chain-only reads (Guard S3 + Blocker 7).
+    """Write durable audit_log rows atomically for one or more chain-only reads (Guard S3 + Blocker 7).
 
-    Deduplicates per `(actor, obj)` within the active read snapshot, commits all new entries in a single write
-    transaction, and never swallows unexpected DB write failures. Returns the number of newly audited objects.
+    Deduplicates per `(actor, obj)` within the active read snapshot and per `(actor, obj, reason, owner)` within
+    CHAIN_READ_WINDOW in the store (marked once the row commits), and commits all new entries in a single write
+    transaction. Inside a read snapshot that collects them (`c._deferred_chain_audits` set) they are written once it
+    ends: before the answer by `Store.read_transaction`, off the stream by an SSE round, so write-lock waits
+    never stall or drop live streams; outside SSE snapshots, write failures propagate (fail closed). Returns the number
+    of newly audited objects.
     """
     if not v.direct_human:
         return 0
+    raw_ref = getattr(c, "_store_ref", None)
+    resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
     cache = read_cache.cache(c)
+    reason = str(v.chain_reason())
     pending: list[tuple[str, str]] = []
     seen_local: set[str] = set()
     for obj, target_owner in entries:
@@ -307,18 +366,32 @@ def record_chain_reads(
         seen_key = ("visibility_chain_read_audited", v.actor, obj)
         if cache is not None and seen_key in cache:
             continue
+        if _audited_lately(resolved_store, (v.actor, obj, reason, str(target_owner or ""))):
+            continue
         seen_local.add(obj)
         pending.append((obj, str(target_owner or "")))
     if not pending:
         return 0
 
-    raw_ref = getattr(c, "_store_ref", None)
-    resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
+    deferred = getattr(c, "_deferred_chain_audits", None)
+    if not getattr(c, "write_transaction", False) and deferred is not None:
+        deferred.append((v, pending))
+        if cache is not None:
+            for obj, _ in pending:
+                cache[("visibility_chain_read_audited", v.actor, obj)] = True
+        return len(pending)
+
+    marks = _chain_marks_for(v, pending)
     if getattr(c, "write_transaction", False):
         _write_chain_entries(c, v, pending)
+        # The caller's transaction may still roll back: the mark waits for its commit, or a retry would skip the row.
+        hooks = getattr(c, "after_commit", None)
+        if hooks is not None:
+            hooks.append(lambda: _mark_audited(resolved_store, marks))
     elif resolved_store is not None and hasattr(resolved_store, "transaction"):
         with resolved_store.transaction() as wc:
             _write_chain_entries(wc, v, pending)
+        _mark_audited(resolved_store, marks)
     else:
         _write_chain_entries(c, v, pending)
 
@@ -326,6 +399,45 @@ def record_chain_reads(
         for obj, _ in pending:
             cache[("visibility_chain_read_audited", v.actor, obj)] = True
     return len(pending)
+
+
+def commit_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[str, str]]]]) -> int:
+    """Write the chain-read audits a read snapshot collected, in one transaction, once per `(actor, obj)`. Leaves out
+    what another read's committed row has covered since. A failed write raises."""
+    by_actor: dict[str, tuple[Viewer, list[tuple[str, str]]]] = {}
+    seen: set[tuple[str, str]] = set()
+    for v, entries in batches:
+        for entry, mark in zip(entries, _chain_marks_for(v, entries), strict=True):
+            key = (v.actor, entry[0])
+            if key in seen or _audited_lately(store, mark):
+                continue
+            seen.add(key)
+            by_actor.setdefault(v.actor, (v, []))[1].append(entry)
+    if not by_actor:
+        return 0
+    with store.transaction() as wc:
+        for v, pending in by_actor.values():  # checked again: another reader may have audited one while this one waited
+            marks = _chain_marks_for(v, pending)
+            _write_chain_entries(
+                wc, v, [e for e, mark in zip(pending, marks, strict=True) if not _audited_lately(store, mark)]
+            )
+    for v, pending in by_actor.values():
+        _mark_audited(store, _chain_marks_for(v, pending))
+    return len(seen)
+
+
+def flush_deferred_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[str, str]]]]) -> int:
+    """`commit_chain_reads` for a live stream, after its snapshot: a failure is logged, never dropping the stream."""
+    if store is None or not hasattr(store, "transaction"):
+        return 0
+    finalizer = getattr(store, "_pool_finalizer", None)
+    if finalizer is not None and not finalizer.alive:
+        return 0
+    try:
+        return commit_chain_reads(store, batches)
+    except Exception:  # noqa: BLE001 - deferred SSE chain-read audit must never drop live streams
+        _log.exception("deferred chain-read audit flush failed")
+        return 0
 
 
 def record_chain_read(
@@ -336,7 +448,7 @@ def record_chain_read(
     *,
     target_owner: str | None = None,
 ) -> bool:
-    """Write a durable audit_log row + event when a human reads a private Tico item solely via chain/Owner/Admin (Guard S3)."""
+    """Write a durable audit_log row when a human reads a private Tico item solely via chain/Owner/Admin (Guard S3)."""
     return record_chain_reads(store, c, v, [(obj, target_owner)]) > 0
 
 
@@ -413,18 +525,11 @@ def _meeting_task_index(c: Any) -> tuple[dict[str, set[str]], dict[str, list[tup
 
 
 def _private_task_meta(c: Any) -> dict[str, dict[str, Any]]:
-    """Snapshot-cached projection of private tasks' chain columns so partial task rows avoid N+1 lookups."""
-    from .. import read_cache
-
-    def _build() -> dict[str, dict[str, Any]]:
-        return {
-            str(r["id"]): dict(r)
-            for r in c.execute(
-                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE COALESCE(private,1)<>0"
-            )
-        }
-
-    return read_cache.value(c, ("visibility_private_task_meta",), _build, shared=True)
+    """Private tasks' chain columns by id, so partial task rows avoid N+1 lookups: row_clock's rows, shared between
+    requests until one changes, which the caller must not mutate."""
+    return read_cache.value(
+        c, ("visibility_private_task_meta",), lambda: {str(r["id"]): r for r in row_clock.parties(c)}, shared=True
+    )
 
 
 def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: Any = None) -> bool:
@@ -494,69 +599,193 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
     return True
 
 
-def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
-    """SQL twin of `_task_meeting_contained` (Blocker 9)."""
-    # Always qualify outer `tasks` columns inside correlated EXISTS subqueries (`meeting_items`/`meetings` also have `id`).
-    x = (alias + ".") if alias else "tasks."
-    clauses: list[str] = []
-    saved_private = (
-        "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
-        "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private'))"
-    )
-    saved_ok = _saved_meeting_match_sql(v, table="m", allow_owner_bypass=False)
+# More ids than this cost more as statement text than reading them once in the statement.
+_ID_LIST_MAX = 500
 
-    if H._has_table(c, "live_meetings"):
-        lm_ok = live_meeting_sql(_q(v.actor), table="lm_c")
-        lm_imported_block = ""
-        if H._has_table(c, "meetings"):
-            lm_imported_block = (
-                " OR (lm_c.imported_meeting_id IS NOT NULL AND EXISTS ("
-                f"SELECT 1 FROM meetings m WHERE m.id=lm_c.imported_meeting_id AND {saved_private} AND NOT ({saved_ok})"
-                "))"
-            )
-        clauses.append(
-            f"({x}live_meeting_id IS NULL OR NOT EXISTS ("
-            f"SELECT 1 FROM live_meetings lm_c WHERE lm_c.id={x}live_meeting_id AND ("
-            f"(lower(coalesce(lm_c.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_ok}))"
-            f"{lm_imported_block}"
-            ")))"
+
+def _blocked_live_meetings_sql(c: Any, v: Viewer) -> str:
+    """The live meetings whose tasks stay out of `v`'s chain reads, as a SELECT of their ids ("" with no such table)."""
+    if not H._has_table(c, "live_meetings"):
+        return ""
+    imported = ""
+    if H._has_table(c, "meetings"):
+        imported = (
+            " OR (lm_c.imported_meeting_id IS NOT NULL AND EXISTS ("
+            f"SELECT 1 FROM meetings m WHERE m.id=lm_c.imported_meeting_id AND {_saved_meeting_blocked_sql(v)}))"
         )
-    if H._has_table(c, "meeting_items") and H._has_table(c, "meetings"):
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM meeting_items mi_c JOIN meetings m ON m.id=mi_c.meeting_id "
-            f"WHERE mi_c.result_ref={x}id AND mi_c.status='pushed' AND {saved_private} AND NOT ({saved_ok})"
-            ")"
+    return (
+        "SELECT lm_c.id FROM live_meetings lm_c WHERE "
+        "(lower(coalesce(lm_c.visibility,'private')) NOT IN ('company','team') "
+        f"AND NOT ({live_meeting_sql(_q(v.actor), table='lm_c')})){imported}"
+    )
+
+
+# Over `meetings m`: a private saved meeting.
+_SAVED_PRIVATE_SQL = (
+    "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
+    "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private'))"
+)
+
+
+def _saved_meeting_blocked_sql(v: Viewer) -> str:
+    """Over `meetings m`: a private saved meeting `v` is not in the audience of."""
+    return f"{_SAVED_PRIVATE_SQL} AND NOT ({_saved_meeting_match_sql(v, table='m', allow_owner_bypass=False)})"
+
+
+def _linked_private_meetings(c: Any) -> tuple[tuple[str, str, dict[str, Any], tuple[str, ...]], ...]:
+    """The private saved meetings that made tasks, read once a snapshot for every viewer, as (id, lowercased owner,
+    what `_saved_meeting_match_sql` reads of the metadata, task ids). SQLite reads the metadata, so its rules for
+    letter case, spaces and odd JSON are the same as the predicate's. Metadata that is not JSON names no one."""
+
+    def emails(path: str, value: str = "value") -> str:
+        field = f"json_extract(m.metadata,'{path}')"
+        return f"SELECT lower(trim({value})) AS email FROM json_each(CASE WHEN json_valid({field}) THEN {field} END)"
+
+    named = emails("$.audience_emails")
+    person = "CASE WHEN type='object' THEN json_extract(value,'$.email') ELSE value END"
+    listed = f"{named} UNION ALL {emails('$.calendar.attendees')} UNION ALL {emails('$.participants', person)}"
+    only = "lower(coalesce(json_extract(m.metadata,'$.audience'),''))='participants'"
+
+    def _build() -> tuple[tuple[str, str, dict[str, Any], tuple[str, ...]], ...]:
+        tasks: dict[str, list[str]] = {}
+        for task, meetings in _meeting_task_index(c)[0].items():
+            for meeting in meetings:
+                tasks.setdefault(meeting, []).append(task)
+        if not tasks or not H._has_table(c, "meetings"):
+            return ()
+        # No kind at all is NULL in the predicate, which then blocks no one listed: it counts as a meeting. The emails
+        # come as bytes: half an emoji in a name is no valid text to sqlite3.
+        rows = c.execute(
+            f"SELECT m.id, m.owner, coalesce(json_extract(m.metadata,'$.kind')='meeting',1), {only}, "
+            f"CAST(CASE WHEN {only} THEN (SELECT json_group_array(email) FROM ({named})) "
+            f"ELSE (SELECT json_group_array(email) FROM ({listed})) END AS BLOB) "
+            "FROM (SELECT id, lower(owner) AS owner, CASE WHEN json_valid(metadata) THEN metadata END AS metadata "
+            "FROM meetings WHERE id IN (SELECT value FROM json_each(?))) m "
+            f"WHERE m.metadata IS NULL OR {_SAVED_PRIVATE_SQL}",
+            (json.dumps(sorted(tasks)),),
         )
-    if H._has_table(c, "meeting_task_links") and H._has_table(c, "meetings"):
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM meeting_task_links ml_c JOIN meetings m ON m.id=ml_c.meeting_id "
-            f"WHERE ml_c.task_id={x}id AND ml_c.kind='sent' AND {saved_private} AND NOT ({saved_ok})"
-            ")"
+        return tuple(
+            (r[0], r[1], {"meeting": r[2], "participants": r[3], "emails": set(json.loads(r[4]))}, tuple(tasks[r[0]]))
+            for r in rows
         )
-    if H._has_table(c, "meeting_deliveries") and H._has_table(c, "meetings"):
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM meeting_deliveries md_c JOIN meetings m ON m.id=md_c.meeting_id "
-            f"WHERE md_c.task_id={x}id AND {saved_private} AND NOT ({saved_ok})"
-            ")"
+
+    return read_cache.value(c, ("visibility_linked_private_meetings",), _build, shared=True)
+
+
+def _saved_meeting_matches_viewer(owner: str, meta: Mapping[str, Any], v: Viewer) -> bool:
+    """`_saved_meeting_match_sql(v, allow_owner_bypass=False)` for one of `_linked_private_meetings`, none of which is
+    a company meeting."""
+    email = guest_email(v.actor) if v.is_guest else "" if v.is_bot else v.email
+    if not email:
+        return False
+    listed = email in meta["emails"] or f"guest:{email}" in meta["emails"]
+    if v.is_guest:
+        return bool(listed and meta["meeting"])
+    return owner == email or bool(listed and (meta["meeting"] or meta["participants"]))
+
+
+def _blocked_linked_tasks_sql(c: Any, v: Viewer) -> str:
+    """The tasks a saved meeting or a call made that stay out of `v`'s chain reads, as a SELECT of their ids ("" when
+    nothing links one). It reads the link tables alone: a deleted task's remaining links still name it."""
+    selects: list[str] = []
+    links = [
+        f"SELECT {task} AS task_id, meeting_id FROM {table} WHERE {task} IS NOT NULL{only}"
+        for table, task, only in (
+            ("meeting_items", "result_ref", " AND status='pushed'"),
+            ("meeting_task_links", "task_id", " AND kind='sent'"),
+            ("meeting_deliveries", "task_id", ""),
         )
-    if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+        if H._has_table(c, table)
+    ]
+    if links and H._has_table(c, "meetings"):
+        linked = " UNION ".join(links)
+        # A meeting makes several tasks: its audience is worked out once, and never for a meeting that made none.
+        selects.append(
+            f"SELECT task_id FROM ({linked}) WHERE meeting_id IN (SELECT m.id FROM meetings m "
+            f"WHERE m.id IN (SELECT meeting_id FROM ({linked})) AND {_saved_meeting_blocked_sql(v)})"
+        )
+    if calls := _blocked_call_tasks_sql(c, v):
+        selects.append(calls)
+    return " UNION ".join(selects)
+
+
+def _blocked_call_tasks_sql(c: Any, v: Viewer) -> str:
+    """The part of `_blocked_linked_tasks_sql` a call's follow-ups make ("" when no call has one)."""
+    if (
+        H._has_table(c, "call_follow_ups")
+        and H._has_table(c, "calls")
+        and read_cache.one(c, "SELECT 1 FROM call_follow_ups LIMIT 1")
+    ):
         from .. import threads
 
-        no_chain_who = _strip_direct_human(v.who)
-        direct_thread_sql = threads.readable_sql(c, Viewer(v.auth, no_chain_who), alias="cf_r")
-        lm_cf_ok = live_meeting_sql(_q(v.actor), table="lm_cf")
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
+        # What this person may read of every teammate goes into it, so it is built only once a call has a follow-up.
+        direct_thread_sql = threads.readable_sql(c, Viewer(v.auth, _strip_direct_human(v.who)), alias="cf_r")
+        return (
+            "SELECT cf_c.task_id FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
             "LEFT JOIN conversations cf_r ON cf_r.id=cl_c.thread_id "
             "LEFT JOIN live_meetings lm_cf ON lm_cf.id=cl_c.live_meeting_id "
-            f"WHERE cf_c.task_id={x}id AND ("
-            f"(cf_r.id IS NOT NULL AND NOT ({direct_thread_sql})) "
-            f"OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_cf_ok}))"
-            "))"
+            f"WHERE cf_c.task_id IS NOT NULL AND ((cf_r.id IS NOT NULL AND NOT ({direct_thread_sql})) "
+            "OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL "
+            "AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') "
+            f"AND NOT ({live_meeting_sql(_q(v.actor), table='lm_cf')})))"
+        )
+    return ""
+
+
+def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
+    """SQL twin of `_task_meeting_contained` (Blocker 9). What it blocks is a handful of ids that do not depend on the
+    task read, so they are worked out once a snapshot instead of for every task: "1" when there are none.
+
+    It reads only the row's `id`: `live_meeting_id` is in no covering index, and one mention of it made each task list
+    read every row whole."""
+
+    def build() -> tuple[str, str]:
+        def ids(select: str) -> set[str]:
+            return {str(r[0]) for r in c.execute(select)} if select else set()
+
+        def listed(found: set[str], select: Callable[[Any, Viewer], str]) -> str:
+            return (_qlist(sorted(found)) if len(found) <= _ID_LIST_MAX else f"({select(c, v)})") if found else ""
+
+        tasks = ids(_blocked_call_tasks_sql(c, v))
+        for _, owner, meta, made in _linked_private_meetings(c):
+            if not _saved_meeting_matches_viewer(owner, meta, v):
+                tasks.update(made)
+        live = ids(_blocked_live_meetings_sql(c, v))
+        return listed(live, _blocked_live_meetings_sql), listed(tasks, _blocked_linked_tasks_sql)
+
+    meetings, linked = read_cache.value(
+        c,
+        # The owner and Admins too: another request's access change replaces them on this same Auth (sync_access).
+        # A principal compares as its actor alone, so its role and email are named beside it.
+        (
+            "task_meeting_blocked",
+            v.auth,
+            getattr(v.auth, "owner_email", ""),
+            frozenset(getattr(v.auth, "bot_admins", ())),
+            v.who,
+            v.role,
+            v.email,
+        ),
+        build,
+        shared=True,
+    )
+    # Qualified: the subqueries below have an `id` of their own.
+    task = f"{alias or 'tasks'}.id"
+    clauses: list[str] = []
+    if linked:
+        clauses.append(f"{task} NOT IN {linked}")
+    if meetings:
+        # From the stored task, else its copy in the trash: a deleted task is judged too (task_reads._could_read,
+        # task_delete.READABLE), and its meeting must still keep it out.
+        trashed = (
+            "(SELECT coalesce(json_extract(tt_c.rows,'$.rows.tasks[0].live_meeting_id'),"
+            "json_extract(tt_c.rows,'$.tasks[0].live_meeting_id')) "
+            f"FROM task_trash tt_c WHERE tt_c.task_id={task}),"
+            if H._has_table(c, "task_trash")
+            else ""
+        )
+        clauses.append(
+            f"coalesce((SELECT t_c.live_meeting_id FROM tasks t_c WHERE t_c.id={task}),{trashed}'') NOT IN {meetings}"
         )
     return "(" + " AND ".join(clauses) + ")" if clauses else "1"
 
@@ -565,7 +794,7 @@ def task_chain_readable(c: Any, viewer_or_principal: Any, row: Mapping[str, Any]
     """Whether `viewer_or_principal` reads private task `row` via No-Privacy-Sanctuary chain/Owner/Admin authority.
 
     Enforces:
-    - Guard S4: requires `direct_human=True` live browser session.
+    - Guard S4: requires a direct human credential (`direct_human=True`).
     - Guard S2: Owner & Admins (`direct_human=True`) read untainted Tico-native private tasks (subject to meeting containment).
     - Guard S11 + Blocker 8: departed-owner (`hidden=1`) tasks are Owner/Admin-only — a former manager NEVER reads
       them via an active co-party/requester/assignee.
@@ -616,12 +845,12 @@ def task_chain_sql(c: Any, v: Viewer, alias: str = "") -> str:
     """SQL boolean over a `tasks` row: readable via No-Privacy-Sanctuary chain/Owner/Admin authority."""
     if not (v.direct_human and v.in_good_standing()):
         return "0"
-    contained = _task_meeting_contained_sql(c, v, alias=alias)
     if v.chain_all:
-        return contained
+        return _task_meeting_contained_sql(c, v, alias=alias)
     sub = v.org_subtree
     if not sub:
         return "0"
+    contained = _task_meeting_contained_sql(c, v, alias=alias)
     x = (alias + ".") if alias else ""
     qsub = _qlist(sorted(sub))
     departed = _departed_humans(c)

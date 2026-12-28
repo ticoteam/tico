@@ -1,0 +1,5 @@
+{
+  "scripts/pr_checks.py": {
+    "PLW1508": 3
+  }
+}

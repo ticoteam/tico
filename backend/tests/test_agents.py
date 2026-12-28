@@ -6,11 +6,25 @@ from backend.store import H
 from backend.tests.helpers.api import assign, get, headers, post, runner  # noqa: F401
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.agents import beat, bot_id, credential, hermes_bot
+from clients.commands.threads import WAITING_TASK
 
 
 def issues(api, slug):
     bot = bot_id(api, slug)
     return [i for i in api.get("/api/status", headers=headers()).json()["health_issues"] if i["bot"] == bot]
+
+
+def test_the_agents_waiting_tasks_are_short_rows(api):
+    """The list says which tasks wait; tico_task_show has the task's text, notes and checkpoint."""
+    hermes_bot(api)
+    token = credential(api)["token"]
+    beat(api, token)
+    task = post(api, "tasks", {"owner": "scout", "title": "Find three leads", "body": "Austin only. " * 50})
+    failed, inbox = call(api, "tico_message_list", token=token)
+    assert not failed and [set(row) for row in inbox["tasks"]] == [set(WAITING_TASK)]
+    (row,) = inbox["tasks"]
+    assert (row["id"], row["title"], row["requester_id"]) == (task["id"], "Find three leads", "human:ana")
+    assert row["version"] == call(api, "tico_task_show", {"id": row["id"]}, token=token)[1]["task"]["version"]
 
 
 def test_a_message_to_a_hermes_bot_waits_in_its_inbox_and_the_agent_answers_over_mcp(api):
@@ -29,6 +43,7 @@ def test_a_message_to_a_hermes_bot_waits_in_its_inbox_and_the_agent_answers_over
     # The agent sees it in its inbox through the same tools every bot has.
     failed, inbox = call(api, "tico_message_list", token=token)
     assert not failed and [m["body"] for m in inbox["messages"]] == ["What did you find today?"]
+    assert "notices" not in inbox, "a notice is in `messages` already"
     assert beat(api, token)["waiting"]["messages"] == 1
     # It may read the conversation it is in, and answer in it.
     page = get(api, "conversations/" + msg["conversation_id"] + "/messages", token=token)

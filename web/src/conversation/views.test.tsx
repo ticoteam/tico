@@ -32,12 +32,15 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
-    calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    calls.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
     if (url.includes('/timeline')) {
       const messages = url.includes('comments=true') ? pages.comments : url.includes('session=') ? pages.session : [...pages.comments, ...pages.session];
       return json({ messages, next_cursor: null, read_marks: { [T]: mark } });
     }
     if (url.includes('/reach')) return json({ thread_id: T, reaches: reach, outside: [] });
+    if (url.startsWith('/api/v2/uploads/tasks/') && init?.body instanceof FormData) {
+      return json({ comment: msg(90, ME, String(init.body.get('text')), { session_agent_id: String(init.body.get('to')) }) });
+    }
     if (url.includes('/comments')) {
       const body = JSON.parse(String(init?.body));
       return json({ comment: msg(90, ME, body.text, { in_reply_to: body.in_reply_to ?? null }) });
@@ -216,9 +219,19 @@ describe("a task's comments", () => {
     expect(within(document.querySelector('.chat-foot')!).queryByRole('button', { name: 'Attach a file' })).toBeTruthy();
   });
 
-  it('sends no files with a message to an agent, whatever the box held (the comment route carries no upload yet)', async () => {
-    await sendMessage({ id: T, variant: 'task', text: 'To you', files: [new File(['x'], 'ledger.csv')], me: ME, task: { id: 't1', to: 'bot:qa' }, view: { session: 'bot:qa' } });
-    expect(calls.filter((c) => c.method === 'POST')).toEqual([{ url: '/api/v2/tasks/t1/comments', method: 'POST', body: { text: 'To you', to: 'bot:qa' } }]);
+  it('sends the selected file to the agent’s task session', async () => {
+    show({ session: 'bot:qa' }, { id: 't1', to: 'bot:qa' });
+    await screen.findByRole('button', { name: 'Attach a file' });
+    const file = new File(['year,total'], 'ledger.csv', { type: 'text/csv' });
+    const composer = document.querySelector<HTMLElement>('.chat-foot')!;
+    fireEvent.change(composer.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    fireEvent.change(within(composer).getByRole('textbox'), { target: { value: 'To you' } });
+    fireEvent.click(within(composer).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v2/uploads/tasks/t1/comments')).toBe(true));
+    const form = calls.find((c) => c.url === '/api/v2/uploads/tasks/t1/comments')?.body as FormData;
+    expect(form.get('to')).toBe('bot:qa');
+    expect(form.get('text')).toBe('To you');
+    expect(form.getAll('files')).toEqual([file]);
   });
 
   it('sends a failed comment again on Retry as the same request under the same key, so one that landed is written once', async () => {
@@ -396,11 +409,10 @@ describe("an agent's session", () => {
     expect(timelines().length).toBe(before + 1);
   });
 
-  it('has no Reply (a reply lives in the comments) and takes no files (a file would not reach the agent)', async () => {
+  it('has no Reply (a reply lives in the comments)', async () => {
     show({ session: 'bot:qa' }, { id: 't1', to: 'bot:qa' });
     await screen.findByText('Running the checks');
     expect(document.querySelector('button[aria-label="Reply"]')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Attach a file' })).toBeNull();
   });
 
   it('shows only its own agent’s reply being written', async () => {
@@ -481,10 +493,10 @@ describe("a task's Comments box: whom it writes to", () => {
   it('puts an @ token’s name first, once, and leaves it out once ×’d', async () => {
     render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }), { wrapper });
     await screen.findByText('Build is green');
-    expect(chip()).toBe('@build');
+    expect(chip()).toBe('@Build agent');
     await write('Is it green?');
     await write('@build and the docs?');
-    fireEvent.click(screen.getByRole('button', { name: 'Remove @build' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove @Build agent' }));
     await write('Noted');
     await waitFor(() => expect(posts()).toEqual([{ text: '@build Is it green?' }, { text: '@build and the docs?' }, { text: 'Noted' }]));
   });
@@ -499,7 +511,7 @@ describe("a task's Comments box: whom it writes to", () => {
     await write('Friday, after the release');
     await waitFor(() => expect(posts()).toEqual([{ text: 'Friday, after the release', in_reply_to: 'm1' }]));
     // sent: the box holds the newest one now
-    expect(chip()).toBe('@qa');
+    expect(chip()).toBe('@QA agent');
   });
 
   /** A row whose Request changes aims the box at approval `rid`'s note, its card's own send `send`. */
@@ -531,7 +543,7 @@ describe("a task's Comments box: whom it writes to", () => {
     expect(screen.getByRole('textbox', { name: 'What should change?' })).toHaveProperty('value', 'Shorter');
     take = true;
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'What should change?' }), { key: 'Enter' });
-    await waitFor(() => expect(chip()).toBe('@build'));
+    await waitFor(() => expect(chip()).toBe('@Build agent'));
     expect(notes).toEqual(['Shorter', 'Shorter']);
     expect(posts()).toEqual([]);
   });
@@ -570,7 +582,7 @@ describe("a task's Comments box: whom it writes to", () => {
     await write('Friday');
     await waitFor(() => expect(posts()).toEqual([{ text: 'Friday', in_reply_to: 'm1' }]));
     // × then a reload: still plain
-    fireEvent.click(screen.getByRole('button', { name: 'Remove @qa' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove @QA agent' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Unrelated' } });
     view.unmount();
     view = render(box(q2), { wrapper });

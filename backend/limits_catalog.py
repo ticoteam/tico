@@ -53,6 +53,7 @@ from .api_contract import api_v2, error
 from .auth import not_in_person
 from .deps import Injected
 from .models import Contract
+from .plain_time import day_time
 from .store import H as _H, Problem
 
 H: Any = _H
@@ -559,7 +560,7 @@ def _build_active(
                 "subject_id": hid,
                 "subject_name": name,
                 "sentence": f"{name} waiting on {action} ({cnt}/{lim} per {win})",
-                "detail": f"Queued work re-enters when room opens at {until[:16].replace('T', ' ')} UTC."
+                "detail": f"Queued work re-enters when room opens on {day_time(until)}."
                 if until
                 else "Queued work waits for room.",
                 "action_label": None,
@@ -611,12 +612,14 @@ def _build_active(
             )
             routine_emitted += 1
 
-    # 6. Provider quota holds (`holds` kind='usage_limit') — admins only; never expose raw computer/login-profile IDs
+    # 6. Provider quota holds (`holds` kind='usage_limit') — admins only; never expose raw computer/login-profile IDs.
+    # A hold past its until_at has lapsed even while its released_at is still empty, so it is not shown.
     if scope_kind == "company" and is_admin:
         for row in c.execute(
             "SELECT id, holdable_id, reason, until_at FROM holds "
-            "WHERE kind=? AND holdable_type='login' AND released_at IS NULL ORDER BY until_at LIMIT 10",
-            (holds.LOGIN_LIMIT,),
+            "WHERE kind=? AND holdable_type='login' AND released_at IS NULL AND (until_at IS NULL OR until_at>?) "
+            "ORDER BY until_at LIMIT 10",
+            (holds.LOGIN_LIMIT, _H.now()),
         ):
             hid = str(row["holdable_id"])
             if ("login", hid) in seen_subjects:
@@ -638,9 +641,7 @@ def _build_active(
                     "subject_id": f"provider:{row['id']}",
                     "subject_name": label,
                     "sentence": str(row["reason"] or f"{label} quota reached"),
-                    "detail": f"Resets at {until[:16].replace('T', ' ')} UTC. Changed in Providers."
-                    if until
-                    else "Managed in Providers.",
+                    "detail": f"Resets {day_time(until)}. Changed in Providers." if until else "Managed in Providers.",
                     "action_label": "Open Providers",
                     "action_kind": "link",
                     "can_act": True,

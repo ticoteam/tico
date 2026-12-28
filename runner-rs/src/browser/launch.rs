@@ -448,14 +448,14 @@ fn unsandboxed() -> &'static Mutex<std::collections::HashSet<PathBuf>> {
 /// capabilities (the ambient ones the supervisor holds are cleared before exec) and `no_new_privs`; bot code runs
 /// as another user, who cannot enter the profiles (`browsers/` in the runner's state directory and each profile in
 /// it are 0700, `private_dir`); and a bot opens only the website tool's own sites, and a login value is typed only
-/// there.
+/// there. Under gVisor the first start already goes without it (crate::sandbox).
 pub async fn launch(exe: &Path, profile: &Path, proxy: Option<&str>) -> Result<Launched, String> {
     private_dir(profile).map_err(|e| format!("cannot make the profile directory ({e})"))?;
     // It may wait seconds for an orphan to end: off the async threads.
     let held = profile.to_path_buf();
     let _ = tokio::task::spawn_blocking(move || clear_orphan(&held)).await;
     fix_prefs(profile).map_err(|e| format!("cannot prepare the profile ({e})"))?;
-    let known = unsandboxed().lock().unwrap().contains(exe);
+    let known = crate::sandbox::gvisor() || unsandboxed().lock().unwrap().contains(exe);
     match start(exe, profile, proxy, known).await {
         Err(Refused::NoSandbox(_)) if !known => {
             crate::util::log(&format!(

@@ -25,14 +25,14 @@ PAUSE_REASON_SQL = (
 
 def prime_pause_reasons(c, bots):
     """Each bot's latest pause reason, in one read for every bot (per 500). Outside a snapshot nothing is kept."""
-    from .read_cache import cache, prime
+    from .read_cache import cache, one_col, prime
 
     if cache(c) is None:
         return
     for part in H.chunks(sorted(set(bots))):
         marks = ",".join("?" * len(part))
         latest = {
-            r["bot"]: r
+            r["bot"]: one_col("reason", r["reason"])
             for r in c.execute(
                 "SELECT bot,reason FROM (SELECT bot,reason,row_number() OVER (PARTITION BY bot ORDER BY started_at DESC, rowid DESC) AS n "
                 f"FROM bot_status_history WHERE state='paused' AND bot IN ({marks})) WHERE n=1",
@@ -227,7 +227,7 @@ def check(c, who, auth, settings):
                             "missing_credential",
                             HIGH,
                             f"{name} needs {what}: Tico has no Google access for its mailbox.",
-                            "connect Google in Library > Tools > Email (Connect Workspace) and give the bot its mailbox (docs/mail.md)",
+                            "connect Google in Library > Apps > More > Email settings and give the bot its mailbox (docs/mail.md)",
                         )
                         continue
                     add(

@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_sleep_idle.py": {
+    "or-assert": 1,
+    "unseamed-clock": 1
+  }
+}

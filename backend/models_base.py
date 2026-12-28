@@ -14,7 +14,7 @@ from pydantic import (
 )
 
 
-Text = Annotated[str, Field(min_length=1, max_length=200_000)]
+Text = Annotated[str, Field(min_length=1)]
 ID = Annotated[str, Field(min_length=1, max_length=200)]
 Slug = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)]
 
@@ -31,6 +31,14 @@ def repo_reference(value: object) -> str:
 
 
 Repo = Annotated[str, Field(max_length=200), AfterValidator(repo_reference)]
+
+
+def is_probe_text(value: str | None) -> bool:
+    """A literal placeholder, as opposed to an omitted optional note."""
+    if value is None:
+        return False
+    text = value.strip()
+    return len(text) < 3 or text.casefold() == "probe:"
 
 
 class Contract(BaseModel):

@@ -1,10 +1,11 @@
-"""An OK bound to exactly what was shown, used once (backend/task_asks.py): asked of a person, given from its preview by
-their own click, used by whoever asked for exactly that content, once. A push past, an undo, a send back, a change of
+"""An OK bound to exact content (backend/task_asks.py): asked of a person, given directly by them, used by whoever
+asked for exactly that content, once. A push past, an undo, a send back, a change of
 content and an Assistant acting for the person are never an OK."""
 
 import pytest
 
 from backend import task_asks as K
+from backend import team_rules
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -60,42 +61,48 @@ def test_an_ok_is_asked_of_a_person_never_a_bot(c):
         _ask(c, person=OTHER)
 
 
-def test_the_ok_is_given_only_by_the_named_person_from_the_preview_they_were_shown(c):
+def test_the_named_person_can_give_an_ok_without_a_preview_with_a_matching_hash(c):
     asked = _ask(c)
     rid = asked["requirement_id"]
     digest = K.content_hash(EMAIL)
     with _refused("task_requirement"):
-        K.give_ok(c, ANA, rid, digest, own_click=True)  # never shown: knowing the hash is not seeing it
-    K.show(c, BEN, rid, EMAIL, own_click=True)
-    with _refused("task_requirement"):
-        K.give_ok(c, BEN, rid, digest, own_click=True)  # Ben saw it, but it is asked of Ana
-    shown = K.show(c, ANA, rid, {**EMAIL, "subject": "Something else"}, own_click=True)
+        K.give_ok(c, BEN, rid, digest, own_click=True)
     with _refused("task_changed"):
-        K.give_ok(c, ANA, rid, shown, own_click=True)  # what she saw is not what was asked
-    assert K.show(c, ANA, rid, EMAIL, own_click=False) == digest  # an Assistant's read records no showing
-    with _refused("task_requirement"):
-        K.give_ok(c, ANA, rid, digest, own_click=True)
-    _ok(c, asked)
+        K.give_ok(c, ANA, rid, K.content_hash({**EMAIL, "subject": "Something else"}), own_click=True)
+    assert K.standing(c, rid) == K.WAITING
+    K.give_ok(c, ANA, rid, digest, own_click=True)
     assert K.standing(c, rid) == K.OK
     answer = H.task_view(c, asked["task_id"], ANA)["to_leave"][-1]["answer"]
     assert (answer["value"], answer["by"]) == ("ok", ANA)
 
 
-def test_an_assistant_or_a_token_acting_for_the_person_is_not_their_click(c):
+@pytest.mark.parametrize("enabled", [True, False])
+def test_delegated_and_nonhuman_credentials_cannot_preview_or_give_a_persons_ok(c, enabled):
+    if not enabled:
+        team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
     asked = _ask(c)
     rid = asked["requirement_id"]
     for who in (
         Identity(ANA, "human", via="assistant", confirmed=True),
-        Identity(ANA, "human", via_token=True),
         Identity(ANA, "human", via="botops", confirmed=True),
-        Identity(ANA, "human", support="app"),
+        Identity(ANA, "owner", support="full", via_token=True),
+        Identity(ANA, "human", scope="skills-device", via_token=True),
+        Identity(ANA, "human", task_actor=SENDER, via_token=True),
+        Identity(ANA, "human", attempt_id="attempt", via_token=True),
+        Identity(ANA, "human", agent="agent", via_token=True),
+        Identity(ANA, "human", runner_id="runner", via_token=True),
         Identity(SENDER, "bot"),
+        Identity("service:integration", "service"),
     ):
-        assert not K.own_click(who)
-        shown = K.show(c, ANA, rid, EMAIL, own_click=K.own_click(who))
+        own = K.own_click(who, c)
+        assert not own
+        shown = K.show(c, who.actor, rid, EMAIL, own_click=own)
         with _refused("identity"):
-            K.give_ok(c, ANA, rid, shown, own_click=K.own_click(who))
-    assert K.own_click(Identity(ANA, "human")) and K.own_click(Identity(ANA, "owner"))
+            K.give_ok(c, who.actor, rid, shown, own_click=own)
+    for role in ("human", "owner"):
+        assert K.own_click(Identity(ANA, role), c)
+        assert K.own_click(Identity(ANA, role, via_token=True), c) is enabled
+    assert K.own_click(Identity(ANA, "owner", local_bearer=True), c) is enabled
     assert K.standing(c, rid) == K.WAITING
 
 

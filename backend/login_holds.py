@@ -1,24 +1,21 @@
 """A usage limit belongs to a provider login, not to the bot that met it.
 
-A login is (computer, subscription profile or "" for the computer's own login, runtime). When a turn ends on that
-login's usage limit, a hold is saved in the database (`holds`, kind `usage_limit` on the login: backend/holds.py), so it
+A login is (computer, subscription profile or "" for the computer's own login, runtime). When the harness reports a structured rate-limit or authentication failure, a hold is saved in the database (`holds`, kind `usage_limit` on the login: backend/holds.py), so it
 outlives a restart of the runner or the server:
-- until the reset the provider gave (Claude says it in words: "resets 2:40am (UTC)"), honored even when it is days
-  away, as long as it is in the future and within LIMIT_RESET_MAX;
-- otherwise for BACKOFF[n] after the n-th limit in a row on that login (30, 50, then 120 minutes at most);
-- for CAPACITY_WAIT only when the provider said the model is at capacity or overloaded for now (`capacity`): the
-  provider's busy moment, not the login's quota, so it neither waits out a backoff nor counts in the streak.
+- until the provider's reset, with a maximum wait of 30 minutes (the reset itself is kept as `reset_at`, which the
+  plan's row shows);
+- for 30 minutes when a structured rate-limit or authentication failure gives no earlier reset.
 While it holds, no bot starts a turn on that login: a bot with a fallback that is ready and not held itself runs
 there instead (Dev 137), and only one with none waits. When it ends, one queued job (the probe) may start on the login and
-every other job on it waits for that turn's result: a success clears the hold, another limit saves a longer one. So a
+every other job on it waits for that turn's result: a success clears the hold, another limit starts a new window. So a
 login sees at most one turn per hold window, however many jobs and bots wait on it. Try now ends the hold early the
 same way (`try_now`): one probe, and the cut-short window back if it meets the limit again.
 
 A company subscription given to computers (backend/model_subscriptions.py) is one login wherever it runs: its login is
 `sub:<id>` (SUBSCRIPTION) on every computer it is given to, and its hold is keyed without a computer, so a limit met on
 one computer holds every computer using it until the reset. The Tico AI Gateway is one login too (GATEWAY): the
-company's key, wherever a Tico model runs. Its cap, its rate limit, the company's credit and its outages hold it, for
-the Gateway's own wait (`gateway_until`), and every turn that would run on a Tico model waits on that hold.
+company's key, wherever a Tico model runs. A structured rate-limit or authentication failure holds this shared login
+for at most 30 minutes.
 
 A hold here is the only record of a usage limit that decides anything: a bot's Rate limited status is the display of
 the hold that keeps its next turn waiting (execution.cooling_off), and no job or bot keeps a wait of its own.
@@ -31,7 +28,6 @@ from datetime import timedelta, timezone
 from clients import gateway
 
 from . import holds
-from .prompt_cache import CACHE_WARM_S
 from .store import H
 
 PREFIX = "login-hold:"  # a login's name as an outage source; its hold's holdable_id is the rest
@@ -40,9 +36,7 @@ COLUMNS = {"until": "until_at", "streak": "streak", "probe_job": "probe_job_id",
 OPEN_SQL = (  # holds_open, as holds.OPEN_SQL
     "SELECT * FROM holds INDEXED BY holds_open WHERE kind='usage_limit' AND holdable_type='login' AND released_at IS NULL"
 )
-# Seconds held after the 1st, 2nd and later limits in a row with no reset given; the second comes back while the bot's
-# session is still cached (backend/prompt_cache.py).
-BACKOFF = (1800, CACHE_WARM_S, 7200)
+MAX_HOLD_SECONDS = 1800
 LIMIT_RESET_MAX = 8 * 86400  # a reset further off than a weekly window is not believed
 PROBE_STALE = 900  # a probe job that has not started within this long stops holding the others back
 LIVE_JOB = ("leased", "running")
@@ -92,11 +86,15 @@ _LIMITED_RE = re.compile(r"\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b|\b(?:Error
 # quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED". The timestamp wins; a delay (a Go duration such as
 # 1h2m3.5s) counts from the hit. Both are bounded, so a long or odd notice costs nothing and falls back to the backoff.
 # With no quota delay, a plain rate limit's google.rpc.RetryInfo (retryDelay:30s), then Antigravity 1.5's message
-# ("... Resets in 4m42s."), as T3 Code's AntigravityTurnOutcome reads them.
-_QUOTA_STAMP_RE = re.compile(r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)")
+# ("... Resets in 4m42s."), as T3 Code's AntigravityTurnOutcome reads them. Antigravity 1.5 may send the same details
+# as the HTTP JSON body instead ("quotaResetDelay": "3600s"), pretty-printed or compact: both forms are read.
+_FIELD = r'"?\s{0,8}:\s{0,8}"?'
+_QUOTA_STAMP_RE = re.compile(
+    rf"\bquotaResetTimeStamp{_FIELD}(\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d{{1,9}})?Z)"
+)
 _GO_DURATION = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|ms|h|m|s)){1,6})(?!\w|\.\d)"
-_QUOTA_DELAY_RE = re.compile(rf"\bquotaResetDelay:{_GO_DURATION}")
-_RETRY_DELAY_RES = tuple(re.compile(rf"\b{words}{_GO_DURATION}") for words in ("retryDelay:", "Resets in "))
+_QUOTA_DELAY_RE = re.compile(rf"\bquotaResetDelay{_FIELD}{_GO_DURATION}")
+_RETRY_DELAY_RES = tuple(re.compile(rf"\b{words}{_GO_DURATION}") for words in (f"retryDelay{_FIELD}", "Resets in "))
 _GO_PART_RE = re.compile(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|ms|h|m|s)")
 _GO_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
 
@@ -120,6 +118,16 @@ def credit_refusal(notice):
 def payment(notice):
     """Whether a notice says the provider refused the plan for its billing (a payment past due)."""
     return bool(_PAYMENT_RE.search(str(notice or "")))
+
+
+_KEY_RE = re.compile(r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key\b|\bapi key (?:has )?expired\b", re.I)
+
+
+def key_refused(notice):
+    """Whether a notice says the provider refused the API key itself: a wait for a reset won't fix it. Claude Code words
+    a refused sign-in the same way, with "Please run /login"; that one is a plan's, not a key's."""
+    notice = str(notice or "")
+    return bool(_KEY_RE.search(notice)) and "/login" not in notice
 
 
 # A provider turning the request down: the turn may carry the login's limit, but this line is what stopped it.
@@ -241,7 +249,10 @@ def _hold(row):
         value = json.loads(row["details"] or "{}")
     except ValueError:
         value = {}
-    return {**(value if isinstance(value, dict) else {}), **{name: row[col] for name, col in COLUMNS.items()}}
+    hold = {**(value if isinstance(value, dict) else {}), **{name: row[col] for name, col in COLUMNS.items()}}
+    if hold.get("until") and (since := H.parse_ts(hold.get("since"))):
+        hold["until"] = min(hold["until"], _iso(since + timedelta(seconds=MAX_HOLD_SECONDS)))
+    return hold
 
 
 def get(c, runner_id, profile, runtime, loads=None):
@@ -379,6 +390,10 @@ def record(
     hit_at = H.parse_ts(hit)
     if hit_at is None:
         raise ValueError(f"unreadable limit time: {hit!r}")
+    max_until = hit_at + timedelta(seconds=MAX_HOLD_SECONDS)
+    # The provider's own reset, kept beside the hold for the plan's view (model_subscriptions._usage): the hold ends
+    # MAX_HOLD_SECONDS after the limit at most, for a probe, but a weekly window days away still resets when it said.
+    said = _iso(at) if at and not busy else ""
     # A window Try now cut short (`try_now`) still counts as in force for a limit its probe meets.
     end = max(old.get("until") or "", old.get("cut") or "") if old else ""
     if old and end > _iso(hit_at) and (busy or not old.get("capacity")):
@@ -391,11 +406,12 @@ def record(
         if ended is None:
             raise ValueError(f"unreadable hold end: {end!r}")
         until = max(given or at or hit_at, ended)
+        said = max(said, old.get("reset_at") or "")
         if busy and not old.get("capacity"):
             busy, at, error, until = False, old.get("reset"), old.get("error") or "", H.parse_ts(end)
     else:
         streak = int(old.get("streak") or 0) + (0 if busy else 1) if old else (0 if busy else 1)
-        until = given or at or hit_at + timedelta(seconds=BACKOFF[min(streak, len(BACKOFF)) - 1])
+        until = given or at or max_until
     # A turn that started before the hold and ends on the limit late leaves another job's live probe in place: only
     # that probe's own result decides the login, so no second turn starts beside it, and the hold keeps the start the
     # probe was claimed after, so the probe's success still clears it.
@@ -406,12 +422,14 @@ def record(
         and not c.execute("SELECT 1 FROM jobs WHERE id=? AND attempt_id IS ?", (probe, attempt_id)).fetchone()
     )
     since = old.get("since") if keep and old.get("since") else _iso(hit_at)
+    if keep:
+        max_until = H.parse_ts(since) + timedelta(seconds=MAX_HOLD_SECONDS)
     hold = {
         "runner_id": runner_id,
         "profile": profile or "",
         "runtime": runtime,
         "since": since,
-        "until": _iso(until),
+        "until": _iso(min(until, max_until)),
         "streak": streak,
         "reset": bool(at) and not busy or bool(given) and named,
         "capacity": busy,
@@ -421,6 +439,8 @@ def record(
         "probe_job": probe if keep else None,
         "probe_at": old.get("probe_at") if keep else None,
     }
+    if said:
+        hold["reset_at"] = said
     if old.get("cut") and keep:
         hold["cut"] = old["cut"]
     if old.get("item"):
@@ -561,7 +581,7 @@ def for_attempt(c, attempt_id):
     return found
 
 
-def limit_texts(c, attempt_id):
+def limit_texts(c, attempt_id, *, structured=False):
     """The attempt's limit errors and fallback notes in order: (kind, text)."""
     out = []
     for row in c.execute(
@@ -573,7 +593,7 @@ def limit_texts(c, attempt_id):
             payload = json.loads(row["payload"])
         except ValueError:
             continue
-        if row["kind"] == "error" and payload.get("limit"):
+        if row["kind"] == "error" and (shared_failure(payload) if structured else payload.get("limit")):
             out.append(("limit", str(payload.get("error") or "")))
         elif row["kind"] == "diagnostic":
             out.append(("note", str(payload.get("text") or "")))
@@ -583,7 +603,7 @@ def limit_texts(c, attempt_id):
 HOP_RE = re.compile(r"running this turn on (\S+)")
 
 
-def chain(texts, runtime, final=None):
+def chain(texts, runtime, final=None, *, structured=False):
     """The logins a turn ran on, in order, and the first limit notice each met: [(runtime, notice or None)]. A limit
     belongs to the login running when it came; the runner's note "<x> hit its usage limit; running this turn on <y>"
     moves the turn on (and says <x> was limited even when its notice carried no text); "<x> login held ..." and
@@ -599,7 +619,7 @@ def chain(texts, runtime, final=None):
         moved = HOP_RE.search(text)
         if not moved:
             continue
-        if "hit its usage limit; running this turn on" in text and not steps[-1][2]:
+        if not structured and "hit its usage limit; running this turn on" in text and not steps[-1][2]:
             steps[-1][1:] = ["", True]
         steps.append([runtime_of(moved[1]), None, False])
     if final and steps[-1][0] != runtime_of(final):
@@ -611,7 +631,17 @@ def field(result, name):
     return result.get(name) if isinstance(result, dict) else getattr(result, name, None)
 
 
-def turn_steps(c, attempt_id, runtime, result):
+def shared_failure(failure):
+    """The harness/provider's structured rate-limit or authentication failure code."""
+    return field(failure, "code") in ("api_error_429", "api_error_401", "authentication_failed")
+
+
+def sign_in_refused(failure):
+    """The provider refused the login itself, rather than its usage."""
+    return field(failure, "code") in ("api_error_401", "authentication_failed")
+
+
+def turn_steps(c, attempt_id, runtime, result, *, structured=False):
     """The logins a finished turn ran on, in order, each [runtime, its first limit notice or None, limited]: `chain`,
     with what the runner's result says on top. A turn whose fallback ran with no note naming the hop (an older runner)
     puts its limit notices on that fallback unless the result says the primary was limited: a fallback's quota text
@@ -620,8 +650,8 @@ def turn_steps(c, attempt_id, runtime, result):
     if field(result, "primary_held") and limited and not final:
         # Sent away from its held login, no fallback ran it: the turn ran nowhere, so no login met a limit.
         return [[runtime, None, False]]
-    texts = limit_texts(c, attempt_id)
-    steps = chain(texts, runtime, final)
+    texts = limit_texts(c, attempt_id, structured=structured)
+    steps = chain(texts, runtime, final, structured=structured)
     if (
         final
         and len(steps) == 2
@@ -629,9 +659,9 @@ def turn_steps(c, attempt_id, runtime, result):
         and not any(kind == "note" and HOP_RE.search(text) for kind, text in texts)
     ):
         steps = [[runtime, None, False], [steps[1][0], steps[0][1], steps[0][2]]]
-    if field(result, "primary_limited"):
+    if field(result, "primary_limited") and not structured:
         steps[0][2] = True
-    if limited:
+    if limited and (not structured or shared_failure(field(result, "failure"))):
         steps[-1][2] = True
         said = str(field(result, "text") or "")
         if not steps[-1][1] and (payment(said) or credit_refusal(said)):
@@ -691,7 +721,7 @@ def window(notice):
         return CAPACITY_KIND
     if credit_refusal(notice) or BILLING_LIMIT_RE.search(notice or ""):
         return "API quota or billing limit"
-    if _REFUSED_RE.search(notice or ""):
+    if _REFUSED_RE.search(notice or "") or _KEY_RE.search(notice or ""):
         return f"{REFUSED_KIND} ({' '.join(notice.split())[:160]})"
     if re.search(r"\bweekly\b", notice or "", re.I):
         return "plan usage limit (weekly)"
@@ -870,7 +900,7 @@ def after_turn(
     # Sent away from its held login, no fallback ran it (none was ready, or it failed before it acknowledged the
     # turn): the turn ran nowhere, so no login met a limit; the hop its notes name only failed to start.
     unstarted = body.primary_held and body.limited and not body.fallback
-    steps = turn_steps(c, attempt_id, runtime, body)
+    steps = turn_steps(c, attempt_id, runtime, body, structured=True)
     # The home is pinned across primary and fallback work. An older in-flight turn may finish on a retired home
     # after the server's upgrade: its reported login, not the new default, owns that limit.
     if body.profile_used is not None:

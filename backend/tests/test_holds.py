@@ -327,10 +327,8 @@ def test_a_held_run_does_not_hold_a_bot_on_a_task_where_another_run_of_it_can_st
 
 
 @pytest.mark.parametrize("delegated", [False, True], ids=["sent before the failure", "sent for a person"])
-def test_a_persons_message_the_back_off_holds_shows_the_wait(api, monkeypatch, delegated):
-    # Before: the "Saved - waiting" label let every person's message past a back-off wait, but the claim lets through
-    # only one a person typed since the failure (run_failures.typed_since): one sent before it, or for the person by
-    # someone else, waits, and its label now says so.
+def test_only_a_direct_human_message_passes_failed_run_backoff(api, monkeypatch, delegated):
+    # A direct human request can still run when it was queued before a different turn failed.
     monkeypatch.setattr(H, "now", lambda: NOW)
     machine = runner(api)
     assign(api, machine, "ops")
@@ -350,14 +348,18 @@ def test_a_persons_message_the_back_off_holds_shows_the_wait(api, monkeypatch, d
         job = c.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
         message = H.message(c, job["message_id"])
         assert H.in_person_name(message)
-        assert holds.why(c, "ops", kinds=holds.CLAIM_JOB, message=message, claim=True) == holds.BACKOFF
-        assert execution.bot_refusal(c, settings, machine["runner_id"], "ops") == "backoff"
-        assert "is pausing" in (holds.queued_reason(c, "ops", human=True, job=job) or "")
-        assert "is pausing" in (holds.queued_reason(c, "ops", human=True, job=job, message=message) or "")
-        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, human=True, job=job)
-        assert "is pausing" in label
+        if not delegated:
+            assert holds.why(c, "ops", kinds=holds.CLAIM_JOB, message=message, job=job, claim=True) is None
+            assert execution.bot_refusal(c, settings, machine["runner_id"], "ops") is None
+        else:
+            assert holds.why(c, "ops", kinds=holds.CLAIM_JOB, message=message, job=job, claim=True) == holds.BACKOFF
+            assert execution.bot_refusal(c, settings, machine["runner_id"], "ops") == "backoff"
+            assert "is pausing" in (holds.queued_reason(c, "ops", human=True, job=job) or "")
+            assert "is pausing" in (holds.queued_reason(c, "ops", human=True, job=job, message=message) or "")
+            label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, human=True, job=job)
+            assert "is pausing" in label
         assert holds.queued_reason(c, "ops", human=True) is None  # new work sent now goes with the next try
-    assert not claim(api, machine)
+    assert bool(claim(api, machine)) != delegated
 
 
 def test_task_limited_until_reads_earliest_future_limited_hold(api, monkeypatch):

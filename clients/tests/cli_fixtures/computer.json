@@ -6,7 +6,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "Tico: tasks, messages, bots and the rest of your team's work",
+  "stderr": "<the group's help>",
   "exit": 64
  },
  {
@@ -17,7 +17,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico computer: error: argument sub: invalid choice: 'nope' (choose from list, performance, turns-at-once, browser-exit, restart, versions) Did you mean: tico computer list, tico computer restart?",
+  "stderr": "tico computer: error: argument sub: invalid choice: 'nope' (choose from list, performance, turns-at-once, browser-exit, restart, versions) Did you mean: tico computer list, tico computer restart? To find a command, run: tico find \"<what you want to do>\"",
   "exit": 64
  },
  {
@@ -175,7 +175,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "Example: tico computer turns-at-once <computer> <limit>\ncomputer: Computer id\nlimit: 1-256 turns at once, or null (`automatic` on a command line) for its own capacity\ntico computer turns-at-once: error: the following arguments are required: computer, limit",
+  "stderr": "Example: tico computer turns-at-once <computer> <limit>\ncomputer: Computer id\nlimit: 0-256 turns at once (0 pauses the computer; 2 or more keeps 1 for people's messages, so routine work gets 1 fewer), or null (`automatic` on a command line) for its own capacity\ntico computer turns-at-once: error: the following arguments are required: computer, limit",
   "exit": 64
  },
  {

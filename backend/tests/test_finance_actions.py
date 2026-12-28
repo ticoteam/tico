@@ -286,7 +286,7 @@ def test_a_dev_copy_empties_finances_provider_rows_even_with_one_of_its_tables_m
     """The scrub runs with foreign keys on, and a dev copy built from a store missing one of the emptied tables still
     empties and reports the rest."""
     store = Store(Settings(db_path=tmp_path / "scrub" / "hub.sqlite"))
-    store.initialize(seed_market=False)
+    store.initialize()
     with closing(sqlite3.connect(store.settings.db_path)) as c:
         c.execute("PRAGMA foreign_keys=ON")
         _provider_rows(c)
@@ -295,7 +295,7 @@ def test_a_dev_copy_empties_finances_provider_rows_even_with_one_of_its_tables_m
         assert [t for t in FA.DEV_COPY_EMPTIED if _count(c, t)] == []
         c.commit()
     source = Store(Settings(db_path=tmp_path / "live" / "hub.sqlite"))
-    source.initialize(seed_market=False)
+    source.initialize()
     with closing(sqlite3.connect(source.settings.db_path)) as c:
         c.execute("PRAGMA foreign_keys=ON")
         _provider_rows(c)

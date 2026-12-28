@@ -45,7 +45,7 @@ async function show(props: Partial<MenuProps> = {}, at = '/tasks') {
 describe('Menu', () => {
   it('draws its rows as links, with no Meetings row; the head is the company and you, with no foot under the list @s1188', async () => {
     const nav = await show();
-    for (const name of ['Tasks', 'Alignment', 'Permissions', 'Limits', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
+    for (const name of ['Tasks', 'Alignment', 'Automations', 'Calendar', 'Library', 'Company']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
     expect(within(nav).queryByRole('link', { name: /Meetings/ })).toBeNull();
     // Threads and Updates are no rows: conversations are the area's tabs, updates cards in a team's thread
     expect(within(nav).queryByRole('link', { name: /^(Threads|Updates)/ })).toBeNull();
@@ -108,26 +108,49 @@ describe('Menu', () => {
     fireEvent.click(q);
     expect(help).toHaveBeenCalledOnce();
     document.body.innerHTML = '';
-    nav = await show({ counts: { support: 3 }, folded: true });
+    nav = await show({ counts: { support: 3 }, folded: true, onHelp: help });
     expect(within(nav).getByRole('button', { name: 'Tico support, 3 unread' }).parentElement?.querySelector('.slot-n')?.textContent).toBe('3');
     document.body.innerHTML = '';
-    nav = await show();
+    nav = await show({ onHelp: help });
     expect(within(nav).getByRole('button', { name: 'Tico support' }).parentElement?.querySelector('.slot-n')).toBeNull();
+  });
+
+  it('draws no Help, open or folded, when there is no support to open', async () => {
+    for (const folded of [false, true]) {
+      const nav = await show({ folded });
+      expect(within(nav).queryByRole('button', { name: /^Tico support/ })).toBeNull();
+      cleanup();
+    }
   });
 
   it('opens the Company fold on a company page, with its pages, and keeps the Library shut @s1198', async () => {
     const nav = await show({}, '/company/finance');
-    for (const name of ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Usage'])
+    expect(within(nav).getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
+    for (const name of ['Finance', 'Products', 'Risk', 'Usage'])
       expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/company/${name.toLowerCase()}`);
-    expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
+    // Routines and Listening are Automations', Rules Alignment's
+    for (const name of ['Routines', 'Listening', 'Rules']) expect(within(nav).queryByRole('link', { name })).toBeNull();
     expect(within(nav).getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
+    expect(within(nav).getByRole('link', { name: 'Overview' }).getAttribute('aria-current')).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
+  });
+
+  it('opens Alignment on Changes', async () => {
+    const nav = await show({}, '/improve');
+    expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true })).toBeTruthy();
+    expect(within(nav).getByRole('link', { name: 'Goals & Plans' }).getAttribute('href')).toBe('/alignment');
+    expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
+    expect(within(nav).getByRole('link', { name: 'Access & Budgets' }).getAttribute('href')).toBe('/permissions');
+    expect(within(nav).queryByRole('link', { name: 'Limits' })).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'Changes' }).getAttribute('aria-current')).toBe('page');
   });
 
   it('opens the Library fold on a library page, leaving out what the person cannot open @s1199', async () => {
     const nav = await show({ can: page => page !== 'library/tools' }, '/library/files');
-    for (const name of ['Files', 'Skills', 'Contacts']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
+    for (const name of ['Files', 'Skills']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
+    expect(within(nav).queryByRole('link', { name: 'Apps' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Tools' })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Contacts' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Pages' })).toBeNull();
     expect(within(nav).getByRole('link', { name: 'Files' }).getAttribute('aria-current')).toBe('page');
@@ -164,24 +187,27 @@ describe('Menu', () => {
       return { router, view, go, nav, shape };
     }
 
-    it('opening a routine, a doc or a strategy page changes nothing in the menu', async () => {
+    it('opening a routine or a doc changes nothing in the menu', async () => {
       const m = await at('/company/routines');
       const before = m.shape();
       await m.go('/company/routines?panel=builtin%3Amaintenance');
       expect(m.shape()).toEqual(before);
       await m.go('/company/routines/r1');
-      expect(m.shape().filter((r) => !r.includes('Routines'))).toEqual(before.filter((r) => !r.includes('Routines')));
-      expect(m.nav().getByRole('button', { name: 'Company', expanded: true })).toBeTruthy();
+      expect(m.shape().filter((r) => !r.includes('Automations'))).toEqual(before.filter((r) => !r.includes('Automations')));
+      expect(m.nav().getByRole('button', { name: 'Automations', expanded: true })).toBeTruthy();
+      expect(m.nav().getByRole('link', { name: 'Routines' }).getAttribute('aria-current')).toBe('page');
+      // Company holds no Automations page, so it is not lit there
+      expect(m.nav().getByRole('link', { name: 'Company' }).getAttribute('aria-current')).toBeNull();
     });
 
     it('a section the person shut stays shut on a deeper page, which only marks it', async () => {
-      const m = await at('/company/strategy');
+      const m = await at('/company/products');
       fireEvent.click(await m.nav().findByRole('button', { name: 'Company', expanded: true }));
       const before = m.shape();
-      expect(m.nav().queryByRole('link', { name: 'Strategy' })).toBeNull();
-      await m.go('/company/market');
+      expect(m.nav().queryByRole('link', { name: 'Products' })).toBeNull();
+      await m.go('/company/risk/disputes');
       expect(m.nav().getByRole('button', { name: 'Company', expanded: false }).getAttribute('aria-current')).toBe('page');
-      expect(m.nav().queryByRole('link', { name: 'Strategy' })).toBeNull();
+      expect(m.nav().queryByRole('link', { name: 'Risk' })).toBeNull();
       expect(m.shape()).toEqual(before);
     });
 
@@ -307,8 +333,8 @@ describe('Menu', () => {
   });
 
   /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team opening in place, Help, then
-     the pick at its foot; threads are the Inbox's. Search and the page owner's chat sit over it (PhoneCards). */
-  it('on a phone, ≡ is the rail: Inbox, Tasks and Company (lit on each of its pages), then Team and Help, the pick at its foot', async () => {
+     the pick at its foot; threads are the Inbox's. PhoneCards puts Search over it. */
+  it('on a phone, ≡ is the rail: Home, Inbox, Tasks and the sections (each lit on its pages), then Team and Help, the pick at its foot', async () => {
     localStorage.clear();
     const help = vi.fn();
     // Ops was written with last, then QA Owner: Recent puts them first, the rest in the chart's order
@@ -325,11 +351,14 @@ describe('Menu', () => {
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
     const shown = [...nav.querySelectorAll('.nav-label')].map((el) => el.textContent?.trim());
-    expect(shown).toEqual(['Inbox', 'Tasks', 'Company', 'Team', 'Help']);
-    // Company's pages are its strip over each of them, so Company is lit on Rules and opens no list of them here
-    const company = within(nav).getByRole('link', { name: 'Company' });
-    expect(company.getAttribute('aria-current')).toBe('page');
-    expect(company.getAttribute('aria-expanded')).toBeNull();
+    expect(shown).toEqual(['Home', 'Inbox', 'Tasks', 'Alignment', 'Automations', 'Calendar', 'Library', 'Company', 'Team', 'Help']);
+    expect(within(nav).getByRole('link', { name: 'Home' }).getAttribute('href')).toBe('/fleet');
+    // a section's pages are its strip over each of them, so Alignment is lit on Rules and opens no list of them here
+    const alignment = within(nav).getByRole('link', { name: 'Alignment' });
+    expect(alignment.getAttribute('aria-current')).toBe('page');
+    expect(alignment.getAttribute('aria-expanded')).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Rules' })).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'Company' }).getAttribute('aria-current')).toBeNull();
     expect(within(card).getByRole('button', { name: 'Search' })).toBeTruthy();
     // Team opens in place, with Org | Recent, Message and Call
     fireEvent.click(within(nav).getByRole('button', { name: 'Team' }));

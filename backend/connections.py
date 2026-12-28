@@ -1,5 +1,5 @@
 """Connections: every way the outside world reaches this company, gathered for Tools (backend/api_tools.py
-`GET /api/v2/tool-index`, which replaced Library › Connections and its `/api/v2/connections`).
+`GET /api/v2/tool-index`, which replaced the Connections page and its `/api/v2/connections`).
 
 The sources gather rows from where each connection already lives: the Slack app, the GitHub App, the
 mailboxes the server reads, Tico addresses and numbers, the meeting importers, incoming webhooks (triggers), outgoing
@@ -24,14 +24,14 @@ no row is lost past a page and no page is empty while more follow.
 from .store import H, Problem, encode
 
 LIMIT_MAX = 100
-BYTES_MAX = 96 * 1024
+BYTES_MAX = 256 * 1024
 BOTS_MAX = 20  # bots named on one row; `more_bots` counts the rest
 SCAN_MAX = 500  # bots read for one row (GitHub repository access)
 KINDS = ("slack", "github", "mailbox", "inbox", "meetings", "trigger", "webhook", "postal", "listening", "slack_link")
 
 
 def table(c, name):
-    return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+    return H._has_table(c, name)
 
 
 def columns(c, name):

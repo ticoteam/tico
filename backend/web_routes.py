@@ -16,15 +16,18 @@ without sign-in, as the build's own static files, the page under a policy that r
 network, and the scripts with `Access-Control-Allow-Origin: *`, since a module script from an opaque origin is a CORS
 request.
 
-The service worker browsers installed for this origin (scope /) asks /sw.js for its updates: it is the build's
-sw.js (web/public/sw.js), which shows Web Push.
+A browser that takes Web Push registers /sw.js for this origin (scope /) and asks it for its updates: it is the build's
+sw.js (web/public/sw.js).
 
 `router` goes before any route that could answer /next; `page_router` goes after every other route and mount.
 """
 
+from collections import OrderedDict
 import hashlib
 import json
 import mimetypes
+import os
+import threading
 from typing import cast
 from pathlib import Path
 
@@ -35,6 +38,7 @@ from starlette.exceptions import HTTPException
 from . import api_routing
 from .config import Settings
 from .deps import Injected
+from .json_response import accepted_encodings
 from .store import Problem
 
 OLD_PREFIX = "/next"
@@ -71,33 +75,111 @@ SERVER = frozenset(
 )
 
 
-# Each sent file's ETag, by path, while its size and modified time stay the same.
+# Each sent file's ETag and (for small build assets) bytes, by path, while its size and modified time stay the same.
+_CACHE_LOCK = threading.Lock()
 _ETAGS: dict[Path, tuple[tuple[int, int], str]] = {}
+_BYTES: OrderedDict[Path, tuple[tuple[int, int], bytes]] = OrderedDict()
+_BYTES_TOTAL = 0
+_BYTES_FILE_MAX = 4 * 1024 * 1024
+_BYTES_CACHE_MAX = 32 * 1024 * 1024
+# The copies the web build writes beside each compressible file (web/vite.config.ts), by preference on a tie.
+SIDECARS = (("br", ".br"), ("gzip", ".gz"))
+
+
+def _cache_bytes(path: Path, key: tuple[int, int], raw: bytes) -> None:
+    global _BYTES_TOTAL
+    with _CACHE_LOCK:
+        old = _BYTES.pop(path, None)
+        if old is not None:
+            _BYTES_TOTAL -= len(old[1])
+        if len(raw) > _BYTES_FILE_MAX:
+            return
+        while _BYTES and _BYTES_TOTAL + len(raw) > _BYTES_CACHE_MAX:
+            _, (_, evicted) = _BYTES.popitem(last=False)
+            _BYTES_TOTAL -= len(evicted)
+        _BYTES[path] = (key, raw)
+        _BYTES_TOTAL += len(raw)
+
+
+def _cached_bytes(path: Path, key: tuple[int, int]) -> bytes | None:
+    with _CACHE_LOCK:
+        entry = _BYTES.get(path)
+        if entry is not None and entry[0] == key:
+            _BYTES.move_to_end(path)
+            return entry[1]
+    return None
+
+
+def _tag(path: Path, stat: os.stat_result) -> tuple[str, bytes | None]:
+    """The strong ETag of `path`'s bytes, and those bytes when they had to be read for it."""
+    key = (stat.st_mtime_ns, stat.st_size)
+    with _CACHE_LOCK:
+        entry = _ETAGS.get(path)
+    if entry and entry[0] == key:
+        return entry[1], None
+    raw = path.read_bytes()
+    tag = f'"{hashlib.sha256(raw).hexdigest()[:32]}"'
+    with _CACHE_LOCK:
+        _ETAGS[path] = (key, tag)
+    _cache_bytes(path, key, raw)
+    return tag, raw
+
+
+def _sidecars(
+    request: Request, path: Path, stat: os.stat_result
+) -> tuple[bool, tuple[str, Path, os.stat_result] | None]:
+    """Whether `path` has a precompressed copy, and the one to send (its encoding, path and stat) when the request
+    accepts one. A copy older than the file is another build's and is never sent."""
+    accepted = accepted_encodings(request.headers)
+    found = False
+    best: tuple[float, str, Path, os.stat_result] | None = None
+    for encoding, suffix in SIDECARS:
+        sidecar = path.with_name(path.name + suffix)
+        try:
+            side = sidecar.stat()
+        except OSError:
+            continue
+        if side.st_mtime_ns < stat.st_mtime_ns:
+            continue
+        found = True
+        quality = accepted.get(encoding, accepted.get("*", 0))
+        if 0 < quality <= 1 and (best is None or quality > best[0]):
+            best = (quality, encoding, sidecar, side)
+    return found, (best[1:] if best else None)
 
 
 def file_reply(request: Request, path: Path, media_type: str, cache_control: str | None = None) -> Response:
-    """The file at `path` with a strong ETag of its content (read again when it changes), and a 304 for a matching
-    If-None-Match (a weak form too: Cloudflare sends one)."""
-    source = path
+    """The file at `path` with a strong ETag of the bytes sent (read again when they change), and a 304 for a matching
+    If-None-Match (a weak form too: Cloudflare sends one). A client that accepts br or gzip gets the build's
+    precompressed copy when there is one: its own bytes, so its own ETag, and `Vary: Accept-Encoding` on every answer
+    for that file so no cache hands one encoding to a client that asked for another. Sending a copy costs no CPU, so
+    it is sent behind Cloudflare too (unlike API JSON, backend/json_response.py)."""
     try:
-        stat = source.stat()
+        stat = path.stat()
     except OSError:
         raise Problem("not_found", "Not found", 404) from None
+    varies, sidecar = _sidecars(request, path, stat)
+    send, sent = (sidecar[1], sidecar[2]) if sidecar else (path, stat)
     # A known file unchanged on disk answers its 304 and its HEAD from the stat alone; its bytes are read to send them.
-    raw: bytes | None = None
-    entry = _ETAGS.get(source)
-    if not entry or entry[0] != (stat.st_mtime_ns, stat.st_size):
-        raw = source.read_bytes()
-        entry = _ETAGS[source] = ((stat.st_mtime_ns, stat.st_size), f'"{hashlib.sha256(raw).hexdigest()[:32]}"')
-    etag = entry[1]
+    etag, raw = _tag(send, sent)
     headers = {"ETag": etag}
     if cache_control:
         headers["Cache-Control"] = cache_control
+    if varies:
+        headers["Vary"] = "Accept-Encoding"
     if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
         return Response(status_code=304, headers=headers)
+    if sidecar:
+        headers["Content-Encoding"] = sidecar[0]
     if request.method == "HEAD":
-        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(stat.st_size)})
-    return Response(source.read_bytes() if raw is None else raw, media_type=media_type, headers=headers)
+        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(sent.st_size)})
+    key = (sent.st_mtime_ns, sent.st_size)
+    if raw is None:
+        raw = _cached_bytes(send, key)
+        if raw is None:
+            raw = send.read_bytes()
+            _cache_bytes(send, key, raw)
+    return Response(raw, media_type=media_type, headers=headers)
 
 
 # The diagram frame's files, by manifest, while its size and modified time stay the same.
@@ -121,7 +203,8 @@ def sandbox_files(root: Path) -> frozenset[str]:
     except OSError:
         return frozenset()
     key = (stat.st_mtime_ns, stat.st_size)
-    entry = _SANDBOX.get(manifest)
+    with _CACHE_LOCK:
+        entry = _SANDBOX.get(manifest)
     if entry and entry[0] == key:
         return entry[1]
     try:
@@ -143,7 +226,8 @@ def sandbox_files(root: Path) -> frozenset[str]:
         files.update(_strings(chunk.get("css")) + _strings(chunk.get("assets")))
         todo += _strings(chunk.get("imports")) + _strings(chunk.get("dynamicImports"))
     found: frozenset[str] = frozenset(files | {SANDBOX_PAGE}) if SANDBOX_PAGE in seen else frozenset()
-    _SANDBOX[manifest] = (key, found)
+    with _CACHE_LOCK:
+        _SANDBOX[manifest] = (key, found)
     return found
 
 
@@ -161,7 +245,8 @@ def build_name(settings: Settings) -> str:
     except OSError:
         return ""
     key = (stat.st_mtime_ns, stat.st_size)
-    entry = _BUILDS.get(manifest)
+    with _CACHE_LOCK:
+        entry = _BUILDS.get(manifest)
     if entry and entry[0] == key:
         return entry[1]
     try:
@@ -169,7 +254,8 @@ def build_name(settings: Settings) -> str:
     except (OSError, ValueError):
         file = None
     name = OLD_PREFIX + "/" + file if isinstance(file, str) and file else ""
-    _BUILDS[manifest] = (key, name)
+    with _CACHE_LOCK:
+        _BUILDS[manifest] = (key, name)
     return name
 
 
@@ -200,11 +286,14 @@ def moved(request: Request) -> str:
 router = api_routing.router()
 
 
-@router.api_route(OLD_PREFIX, methods=["GET", "HEAD"], include_in_schema=False)
-@router.api_route(OLD_PREFIX + "/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
-def web_file(request: Request, deps: Injected, rest: str = "") -> Response:
+def _serve_web_file(request: Request, deps: Injected, rest: str = "") -> Response:
+    if "\x00" in rest:
+        raise Problem("not_found", "Not found", 404)
     root = Path(deps.settings.web_dir).resolve()
-    path = (root / rest).resolve()
+    try:
+        path = (root / rest).resolve()
+    except ValueError:
+        raise Problem("not_found", "Not found", 404) from None
     if rest and root in path.parents and path.is_file():
         hashed = request.url.path.startswith(ASSETS_PREFIX)
         media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
@@ -225,8 +314,13 @@ def web_file(request: Request, deps: Injected, rest: str = "") -> Response:
     return RedirectResponse(moved(request), status_code=308)
 
 
-@router.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
-def service_worker(request: Request, deps: Injected) -> Response:
+@router.api_route(OLD_PREFIX, methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route(OLD_PREFIX + "/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def web_file(request: Request, deps: Injected, rest: str = "") -> Response:
+    return _serve_web_file(request, deps, rest)
+
+
+def _serve_service_worker(request: Request, deps: Injected) -> Response:
     # Revalidated on every update check (the middleware's private, no-cache), whatever its ?v=.
     worker = Path(deps.settings.web_dir).resolve() / "sw.js"
     if not worker.is_file():
@@ -234,12 +328,17 @@ def service_worker(request: Request, deps: Injected) -> Response:
     return file_reply(request, worker, "text/javascript; charset=utf-8")
 
 
+@router.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
+async def service_worker(request: Request, deps: Injected) -> Response:
+    return _serve_service_worker(request, deps)
+
+
 # After every other route and mount: every address nothing above answered.
 page_router = api_routing.router()
 
 
 @page_router.api_route("/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
-def web_page(request: Request, deps: Injected, rest: str = "") -> Response:
+async def web_page(request: Request, deps: Injected, rest: str = "") -> Response:
     if rest.split("/", 1)[0] in SERVER:
         # The plain 404 an address no route answers gets, as before this route existed (the CLI and MCP read it so).
         raise HTTPException(404)

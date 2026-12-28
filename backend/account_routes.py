@@ -1,5 +1,7 @@
 """Account routes: onboarding, local sign-in, sign-out, the manifest, personal tokens, agent skill."""
 
+import asyncio
+import contextvars
 import re
 from typing import TYPE_CHECKING
 
@@ -7,7 +9,7 @@ from clients.agent_skill import WHO_NEEDS_ME
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from urllib.parse import urlparse
-from . import api_routing, models as M, personal_tokens
+from . import api_routing, models as M, personal_tokens, setup_brief
 from .auth import LOCAL_COOKIE, LOCAL_COOKIE_DAYS, LOCAL_SIGNIN_PATH, LOGOUT_PATH
 from .observability import browser_config, staff_display_name
 from .store import H, Problem, encode
@@ -26,8 +28,9 @@ MANIFEST = {
     "scope": "/",
     "display": "standalone",
     "orientation": "any",
-    "theme_color": "#172221",
-    "background_color": "#172221",
+    # The dark page ground, as the page's own theme-color (web/index.html): opening the app does not flash another.
+    "theme_color": "#0B0B0B",
+    "background_color": "#0B0B0B",
     "icons": [
         {"src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
         {"src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
@@ -49,25 +52,6 @@ def catalog(request: Request, deps: Injected):
         return {"cards": onboarding.catalog(c)}
 
 
-@router.get(
-    "/api/v2/strategy-bot",
-    **api_v2(
-        "Goals",
-        "getStrategyBot",
-        "The Strategy Owner's name",
-        "StrategyBotView",
-    ),
-)
-def strategy_bot_settings(request: Request, deps: Injected):
-    """The Strategy Owner's name (backend/strategy_bot.py)."""
-    auth = deps.auth
-    auth.domain(request.state.identity)
-    from . import strategy_bot
-
-    with deps.store.read() as c:
-        return strategy_bot.view(c)
-
-
 @router.get("/api/v2/setup")
 def onboarding_record(request: Request, deps: Injected):
     store = deps.store
@@ -84,6 +68,28 @@ def onboarding_save(request: Request, body: M.OnboardingDraft, deps: Injected):
     onboarding: Onboarding = request.app.state.onboarding
     who = request.state.identity
     return mutate(request, body, lambda c: onboarding.save(c, who, body))
+
+
+@router.put("/api/v2/setup/tools")
+def onboarding_tools(request: Request, body: M.SetupTools, deps: Injected):
+    """Setup's "What tools do you use?" step: the names the owner gave, or Skip (backend/setup_tools.py)."""
+    mutate = deps.mutate
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+    onboarding.refuse_tool_keys(who, body)
+    return mutate(request, body, lambda c: onboarding.name_tools(c, who, body))
+
+
+@router.post("/api/v2/setup/brief")
+# The brief's own cap (backend/setup_brief.py), with room for the {"brief": ...} around it.
+@api_routing.guarded(body_limit=api_routing.BodyLimit(setup_brief.MAX_BYTES + 64))
+def onboarding_brief(request: Request, body: M.SetupBrief, deps: Injected):
+    """The onboarding brief this company is built from when setup completes (backend/setup_brief_apply.py): the owner
+    only, once. The same brief again changes nothing; a different one, or any after setup is complete, is a 409."""
+    mutate = deps.mutate
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+    return mutate(request, body, lambda c: onboarding.give_brief(c, who, body.brief))
 
 
 @router.post("/api/v2/setup/complete")
@@ -189,9 +195,12 @@ def manifest(deps: Injected):
 @session_router.get("/api/v2/openapi.json", **api_v2("Session", "getOpenApi", "This document"))
 def contract(request: Request):
     """The stable v2 contract for a frontend (backend/openapi_v2.py); signed-in callers only."""
-    from .openapi_v2 import spec
+    from .fast_json import JsonAnswer
+    from .openapi_v2 import served
 
-    return spec(request.app)
+    answer = JsonAnswer(request.app, encode=served)
+    answer.named = True  # it describes answers and names nobody
+    return answer
 
 
 @session_router.get("/api/v2/observability")
@@ -211,18 +220,30 @@ def observability_config(request: Request, deps: Injected):
 
 
 @session_router.get("/api/v2/me", **api_v2("Session", "getMe", "The signed-in caller", "Me"))
-def me(request: Request, deps: Injected):
+async def me(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
-    from .mcp import caller_kind, tool_profile
+    from .mcp import caller_kind, tool_packs
 
     who = request.state.identity
-    slug = None
-    profile = ""
-    if who.role == "bot":  # the bot's label beside its id (the actor), for a client that shows it
+
+    def _read():
+        slug = None
         with store.read() as c:
-            slug = (H.bot(c, H.actor_id(who.actor)) or {}).get("slug")
-            profile = tool_profile(c, auth, who)
+            if who.role == "bot":  # the bot's label beside its id (the actor), for a client that shows it
+                slug = (H.bot(c, H.actor_id(who.actor)) or {}).get("slug")
+            packs = tool_packs(c, auth, who)
+        return slug, packs
+
+    pool = getattr(request.app.state, "auth_pool", None)
+    if pool is not None:
+        ctx = contextvars.copy_context()
+        try:
+            slug, packs = await asyncio.get_running_loop().run_in_executor(pool, ctx.run, _read)
+        except RuntimeError:
+            slug, packs = await asyncio.to_thread(_read)
+    else:
+        slug, packs = await asyncio.to_thread(_read)
     return {
         "actor": who.actor,
         "role": who.role,
@@ -232,10 +253,65 @@ def me(request: Request, deps: Injected):
         "agent": who.agent,
         "kind": caller_kind(auth, who),
         **({"slug": slug} if slug else {}),
-        # The tool list this caller's MCP server offers: `developer` for a code bot, `feature` for a Feature Owner
-        # (backend/mcp.py tool_profile).
-        **({"tool_profile": profile} if profile else {}),
+        "tool_packs": packs,
     }
+
+
+def _own_person_session(who):
+    """Only the person acting with their own credential."""
+    if not who.is_person_self():
+        raise Problem("person_only", "Only the person, signed in themselves, can change this setting", 403)
+
+
+@session_router.get(
+    "/api/v2/me/assistant",
+    **api_v2(
+        "Session",
+        "getMyAssistantSettings",
+        "The signed-in person's own Assistant settings",
+        "MyAssistantSettings",
+        responses={"403": error("person_only: only a person signed in themselves")},
+    ),
+)
+def my_assistant_settings(request: Request, deps: Injected):
+    who = request.state.identity
+    deps.auth.domain(who)
+    _own_person_session(who)
+    with deps.store.read() as c:
+        return _my_assistant(c, who.actor)
+
+
+def _my_assistant(c, actor):
+    from . import assistant
+
+    return {"ask_first": assistant.ask_first_for(c, actor)}
+
+
+@session_router.put(
+    "/api/v2/me/assistant",
+    **api_v2(
+        "Session",
+        "setMyAssistantSettings",
+        "Update the signed-in person's own Assistant settings",
+        "MyAssistantSettings",
+        responses={"403": error("person_only: only a person signed in themselves")},
+    ),
+)
+def set_my_assistant_settings(request: Request, body: M.MyAssistantSettingsUpdate, deps: Injected):
+    from . import assistant
+
+    who = request.state.identity
+    deps.auth.domain(who)
+    _own_person_session(who)
+    if body.ask_first is None and body.inbox_tidy is None:
+        raise Problem("validation", "Give ask_first", 422)
+
+    def run(c):
+        if body.ask_first is not None:
+            assistant.set_ask_first(c, who.actor, body.ask_first)
+        return _my_assistant(c, who.actor)
+
+    return deps.mutate(request, body, run)
 
 
 # A person's own API tokens (backend/personal_tokens.py). Made only from a browser sign-in: a token is that

@@ -21,6 +21,8 @@ export interface PictureViewerProps {
   onAtChange: (at: number | null) => void;
   /** Pictures this page made itself (a diagram drawn in a chat) as `blob:` addresses of its own; only those, then. */
   local?: boolean;
+  /** The open picture is in the address (kit/Viewer `inAddress`). */
+  inAddress?: boolean;
 }
 
 const OWN = /^\/api\//i;
@@ -55,7 +57,7 @@ const mid = (a: Pt, b: Pt) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
  * dim closes. It zooms with a pinch or a double tap, the wheel, the bar's − and +, or a click (fit ⇄ actual size), and
  * a drag pans it; it opens each picture at fit.
  */
-export function PictureViewer({ pictures, at, onAtChange, local = false }: PictureViewerProps) {
+export function PictureViewer({ pictures, at, onAtChange, local = false, inAddress }: PictureViewerProps) {
   const list = ownPictures(pictures, local);
   const i = at == null ? -1 : Math.min(at, list.length - 1);
   const p = i >= 0 ? list[i] : undefined;
@@ -212,6 +214,13 @@ export function PictureViewer({ pictures, at, onAtChange, local = false }: Pictu
       else if (isFit(z)) onAtChange(null);
       return;
     }
+    // a finger on the dim beside the picture at fit closes it, as a click there does (on a phone the stage fills the
+    // screen, so the dim round the picture is the stage's); a tap on the picture waits for a double tap
+    if (!g.onImg && isFit(z)) {
+      lastTap.current = null;
+      onAtChange(null);
+      return;
+    }
     const tap = lastTap.current;
     if (tap && e.timeStamp - tap.t < DOUBLE_MS && dist(tap.at, pt) < DOUBLE_PX) {
       lastTap.current = null;
@@ -227,6 +236,7 @@ export function PictureViewer({ pictures, at, onAtChange, local = false }: Pictu
       title={p?.name ?? 'Picture'}
       meta={many ? `${i + 1} of ${list.length}` : undefined}
       look="bare"
+      inAddress={inAddress}
       onKeyDown={onKeyDown}
       actions={
         <>

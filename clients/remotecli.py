@@ -16,7 +16,7 @@ if __package__ in (None, ""):  # imported by a script run from anywhere
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clients import cli_spec, hubcli_pipelines
 from clients.commands.calls import calendar_names, calendar_notes, calendar_text
-from clients.renderers import contacts_text as contacts_text, growth_text as growth_text
+from clients.renderers import contacts_text as contacts_text
 from clients.tico import APIError, Client, tool_mark
 
 
@@ -238,10 +238,8 @@ def run(args, who=None):
         if browsing
         else 45
         if args.cmd in ("decision", "gateway")
-        else 30
-        if args.cmd == "sql"
         else 120
-        if args.cmd == "listening" or args.fn == "market import"
+        if args.cmd == "listening"
         else 130
         if args.cmd == "inbound"
         else 15,
@@ -319,8 +317,6 @@ def run(args, who=None):
             return hubtools.BY_NAME["tico_run_export"]["fn"](client, {"run": args.run})
         found = hubtools.run_export_full(client, args.run)
         return {"written": hubtools.write_fixture(found, Path(args.out or "."))}
-    if fn == "roadmap tasks":
-        return via_tool(client, args)
     if args.cmd == "chat":
         return via_tool(client, args)
     if fn == "audit":
@@ -367,6 +363,11 @@ def run(args, who=None):
         if fn == "service-key revoke":
             return client.post("service-keys/" + args.id + "/revoke", {}, key=os.environ.get("HUB_OPERATION_ID"))
         return client.get("service-keys")["keys"]
+    if args.cmd == "availability":
+        from clients.commands import availability
+
+        if fn in availability.COMMANDS:
+            return availability.run(client, args)
     if args.cmd == "ok":
         return unwrap(via_tool(client, args))
     identity = []  # GET /me, read the first time a command needs the caller: most of these never do
@@ -404,12 +405,14 @@ def run(args, who=None):
                 "to": args.to,
                 "text": args.text,
                 "fyi": args.fyi,
+                "dry_run": args.dry_run,
                 "conversation_id": args.conversation,
                 "refs": args.ref or [],
                 **({"shows": args.show} if getattr(args, "show", None) else {}),
                 "command": getattr(args, "command", False),
                 "steer": getattr(args, "steer", False),
                 "needs_action": getattr(args, "needs_action", False),
+                **({"wait_s": args.wait_s} if getattr(args, "wait_s", 0) else {}),
                 "operation_id": key,
                 **_delivery(args),
                 **({"visuals": attached} if (attached := message_files(args)) else {}),
@@ -496,10 +499,12 @@ def run(args, who=None):
             from clients.task_review import attachment
 
             references = list(getattr(args, "file", None) or [])
+            if args.dry_run and (references or args.attach or args.visual):
+                raise ValueError("Check the comment without attachments in a dry run")
             for index, path in enumerate(getattr(args, "attach", None) or []):
                 made = post(f"tasks/{args.id}/files", attachment(path), suffix=f":attachment:{index}")
                 references.append(f"{made['file_id']}@{made['version']}")
-            fields = {"id": args.id, "text": args.text, **_delivery(args)}
+            fields = {"id": args.id, "text": args.text, "dry_run": args.dry_run, **_delivery(args)}
             if references:
                 fields["attachments"] = references
             if getattr(args, "visual", None):
@@ -590,10 +595,6 @@ def run(args, who=None):
                 "add_meet": not args.no_meet,
                 "operation_id": key,
             },
-        )
-    if cmd == "sql":
-        return unwrap(
-            call_tool("tico_sql", {"sql": args.sql, "params": sql_params(args.param), "max_rows": args.max_rows})
         )
     raise APIError("unsupported", "This command is not supported by the remote API")
 
@@ -906,22 +907,6 @@ def judge(client, args):
         raise APIError(exc.code, exc.detail, exc.status, exc.retryable) from exc
 
 
-def sql_params(pairs):
-    """`--param key=value` pairs as the named bindings the API takes; numbers bind as numbers."""
-    params = {}
-    for pair in pairs or []:
-        key, sep, value = pair.partition("=")
-        if not sep or not key:
-            raise APIError("usage", "--param takes key=value")
-        if re.fullmatch(r"-?\d+", value):
-            params[key] = int(value)
-        elif re.fullmatch(r"-?\d+\.\d+", value):
-            params[key] = float(value)
-        else:
-            params[key] = value
-    return params
-
-
 def sql_table(result, width=60):
     """A compact aligned table, one value per cell, with a trailing count line."""
     columns, rows = result["columns"], result["rows"]
@@ -959,6 +944,8 @@ def main(args, who=None, fields=None, after=None):
     from clients import cli_plumbing, hubtools
     from clients.commands import connections as hubtools_connections
 
+    if fields:
+        args.json = True  # picked from the whole answer: a command that reads less for its text reads it all
     try:
         result = run(args, who)
         if isinstance(result, dict) and result.get("private_readers"):
@@ -970,8 +957,6 @@ def main(args, who=None, fields=None, after=None):
             print(json.dumps(profiles.pick(result, fields), indent=2, default=str))
         elif (spec := cli_spec.of(args)) is not None and spec.render and not args.json:
             print(spec.render(args, result))
-        elif args.cmd == "sql" and not args.json:
-            print(sql_csv(result) if args.csv else sql_table(result))
         elif args.cmd == "db" and not args.json:
             from clients import dbquery
 

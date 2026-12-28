@@ -16,7 +16,6 @@
 .pal-pill{flex:none;height:28px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-chip);background:none;box-shadow:inset 0 0 0 1px var(--line-strong);font-family:inherit;font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap;cursor:pointer}
 .pal-pill[aria-pressed="true"]{background:var(--raised-hover);color:var(--ink);box-shadow:none}
 .pal-pill i{font-style:normal;color:var(--muted)}
-.pal-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* the list and the foot scroll together, the foot held at the bottom while there is more above it: on a short
    viewport (a phone's keyboard up) it never squeezes the results */
 .pal-body{min-height:0;overflow:auto;scrollbar-width:none}
@@ -30,14 +29,17 @@
 /* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
 .sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 /* a task's number or kept tag only when searched for, a pipeline only when two rows share a title: muted beside it */
-.pal-num,.pal-aside,.pal-mark{color:var(--muted)}
+.pal-num,.pal-aside,.pal-mark,.pal-excerpt{color:var(--muted)}
 /* done and closed tasks, after the open ones under a thin divider: muted, done with its ✓ */
 .pal-rule{height:1px;margin:var(--s-1) var(--s-2);background:var(--line-strong)}
 .sr:is(.is-done,.is-closed),.sr:is(.is-done,.is-closed) mark{color:var(--muted)}
 /* "＋ New · Ask Tico": buttons of their own, out of the results Enter and the arrows move over; ↵ says what Enter does */
 .pal-foot{position:sticky;bottom:0;display:flex;align-items:center;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-top:1px solid var(--line-strong);background:var(--raised);font-size:var(--t-sm)}
 .pal-act{display:inline-flex;align-items:center;gap:var(--s-1h);padding:0;border:0;background:none;font-family:inherit;font-size:inherit;font-weight:var(--w-strong);color:var(--ink);cursor:pointer}
-.pal-act:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+/* a thumb gets the strip each stands in, not only the word */
+html[data-layout="cards"] :is(.pal-pill,.pal-act){position:relative}
+html[data-layout="cards"] :is(.pal-pill,.pal-act)::before{content:"";position:absolute;inset:-8px 0 -4px}
+html[data-layout="cards"] .pal-act::before{inset:-8px -4px}
 .pal-dot{color:var(--muted)}
 .pal-enter{margin-left:auto;color:var(--muted)}
 .pal .sr-none{padding:calc(var(--s-6) + var(--s-1)) var(--s-2) calc(var(--s-5) + var(--s-0))}
@@ -52,8 +54,8 @@
    and top), inside the window's gutters. With nothing typed it is wider, for Recent, Go to and Team side by side. */
 /* its width is capped at twice the room from that centre to the nearer gutter, so it stays centred under the search
    (the Mac's window buttons push the search right of the window's middle); never under 320px, and never out of the
-   window (SearchDialog measures again on a resize). Columns (nothing typed, or All with words typed) widen it by how
-   many there are (--cols): 720px for two, 900px for three. */
+   window (SearchDialog measures again on a resize). Columns widen it by --cols: 720px for two, 900px for three. All
+   with words typed is always three wide: its last kind takes the room left, so the next to arrive moves none. */
 .pal.is-drop.is-under{--pal-room:max(0px,min(100vw - 2 * var(--gap-pane),2 * (var(--pal-cx) - var(--gap-pane)),2 * (100vw - var(--gap-pane) - var(--pal-cx))));
   --pal-min:min(320px,100vw - 2 * var(--gap-pane));--pal-w:max(var(--pal-min),min(600px,var(--pal-room)));
   left:clamp(var(--gap-pane),calc(var(--pal-cx) - var(--pal-w) / 2),calc(100vw - var(--gap-pane) - var(--pal-w)));right:auto;width:var(--pal-w);max-width:none;transform-origin:50% 0}
@@ -61,7 +63,6 @@
 /* pressed open, it grows from the search box; from the keyboard it is simply there (no is-grow). Motion Off: a fade. */
 .pal.is-grow{transition:opacity 180ms cubic-bezier(.23,1,.32,1),scale 180ms cubic-bezier(.23,1,.32,1)}
 .pal.is-grow[data-starting-style]{opacity:0;scale:var(--pop)}
-@media (prefers-reduced-motion:reduce){.pal.is-grow[data-starting-style]{scale:1}}
 /* the columns: each scrolls on its own; a page under a section is set in by its empty lead */
 .pal-body:has(>.pal-list.is-cols){display:flex;flex-direction:column;overflow:hidden}
 .pal-list.is-cols{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:var(--s-2)}
@@ -69,8 +70,10 @@
    one kind (the third, with words typed) names each where it starts, and that name sticks while it scrolls */
 .pal-col{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-1h);scroll-padding-top:38px}
 .pal-col .pal-group{position:sticky;top:0;z-index:var(--z-stick);background:var(--raised)}
-.pal-col .sr em{display:none}
-.pal-col .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
+.pal-col:first-child:last-child,.pal-list.is-cols>:is(.sr,.sr-none){grid-column:1/-1}
+.pal-col:nth-child(2):last-child{grid-column:2/-1}
+.pal-col:not(:only-child) .sr em{display:none}
+.pal-col:not(:only-child) .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
 /* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */
 :where(html[data-layout="cards"]){
   /* a phone's keyboard has its own Enter key: no hint for one */

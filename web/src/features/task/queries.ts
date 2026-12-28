@@ -1,7 +1,7 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
-import { answered, ApiError, api, operation, toError, type OperationInput } from '@/api/client';
-import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
-import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
+import { answered, ApiError, api, operation, saved, toError, type OperationInput } from '@/api/client';
+import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskFollowers, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
+import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, retryOnce, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { flowQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou, snoozeForYou } from '@/features/tasks/routing';
 import type { TaskFileResult, TaskFileView } from '@/api/schema';
@@ -45,6 +45,8 @@ export type TaskData = TaskDetail['task'] & {
   own_thread?: boolean;
   /** The conversation `own_thread` was said of: the read's own. A copy whose conversation moved since holds no word. */
   own_thread_of?: string | null;
+  /** The reader's own Assistant thread the task was made from (its From row): the read names it to that person alone. */
+  origin_thread?: { id: string; title: string } | null;
 };
 
 /** An agent on the task with its session view; `last_seq`, the newest message that view shows (null before one). */
@@ -203,8 +205,8 @@ const patch =
 /** The server's answer in place of what was shown: the task as it is now. */
 const settled = (id: string) => (cur: unknown, answer: TaskResult) => patch(id, answer.task as Fields)(cur);
 
-function change(id: string, fields: Fields | ((t: TaskData) => Fields), send: (idem: string) => Promise<TaskResult>): Promise<TaskResult> {
-  return write<TaskResult>({ key: shownIn(id), optimistic: patch(id, fields), send, settle: settled(id) });
+function change<R extends TaskResult = TaskResult>(id: string, fields: Fields | ((t: TaskData) => Fields), send: (idem: string) => Promise<R>): Promise<R> {
+  return write<R>({ key: shownIn(id), optimistic: patch(id, fields), send: async (idem) => saved(await send(idem)), settle: settled(id) });
 }
 
 /** A field edit (POST /api/v2/tasks/{tid}) under the write's key. */
@@ -222,8 +224,8 @@ export function setTaskDue(id: string, due: string | null) {
 export const tagTask = (id: string, labels: string[]) => change(id, { labels }, (idem) => update(id, { labels }, idem));
 
 /** `to`: a stage's id, or next, done, closed or reopen. `why` moves it past what is missing. `undo` with reopen: a
- *  Close's own Undo, which gets the closed visit back (backend task_engine.move). */
-export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
+ *  Close's or Done's own Undo, which gets the ended visit back (`version`: the done receipt's version, backend task_engine.move). */
+export function moveTask(id: string, to: string, why?: string, undo?: boolean, version?: number) {
   const pipelines = queryClient.getQueryData(pipelinesQuery.queryKey);
   const shown = (t: TaskData): Fields => {
     const stages = pipelines?.find((p) => p.id === t.pipeline_id)?.stages ?? queryClient.getQueryData(retiredStagesQuery(t.pipeline_id ?? '').queryKey);
@@ -235,7 +237,11 @@ export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
     return {};
   };
   return change(id, shown, (idem) =>
-    operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to, ...(why && { why }), ...(undo && { undo }) } }, { idempotencyKey: idem }),
+    operation(
+      'POST /api/v2/tasks/{tid}/move',
+      { path: { tid: id }, body: { to, ...(why && { why }), ...(undo && { undo }), ...(version !== undefined && { version }) } },
+      { idempotencyKey: idem },
+    ),
   );
 }
 
@@ -278,6 +284,15 @@ export const snoozeTask = (id: string, until: string | null) =>
     ? change(id, { snoozed: true }, (idem) => operation('POST /api/v2/tasks/{tid}/snooze', { path: { tid: id }, body: { until } }, { idempotencyKey: idem }))
     : change(id, { snoozed: false, snooze: null }, (idem) => operation('POST /api/v2/tasks/{tid}/unsnooze', { path: { tid: id }, body: {} }, { idempotencyKey: idem }));
 
+/** Opt in or out of receiving this task's closing Done line in Inbox (PUT /api/v2/tasks/{tid}/followers). */
+export const setTaskNotifyDone = (id: string, on: boolean): Promise<TaskFollowers> =>
+  write<TaskFollowers>({
+    key: shownIn(id),
+    optimistic: patch(id, { notify_done: on }),
+    send: (idem) => operation('PUT /api/v2/tasks/{tid}/followers', { path: { tid: id }, body: { following: on } }, { idempotencyKey: idem }),
+    settle: (cur, answer) => patch(id, { notify_done: answer.following })(cur),
+  });
+
 /** Approve or ask changes on one requirement. The row leaves Needs you at once and comes back if the server refuses.
     `shown` is the hash of what the person was shown (decisionShownQuery): an OK bound to it is given with it; null
     answers a stage's own OK, which has no grant, with the page version it was asked on (ui/app/decide.ts). */
@@ -318,11 +333,19 @@ export function answerAsk(id: string, rid: string, value: 'ok' | 'no', note?: st
     submission's key for several pages) and the visit it is asked on (a document approval's, else the task's `visit`).
     Undefined for a requirement with no page. */
 export type AnswerKey = { page_version: string; visit_id?: string };
-export function answerKey(req: TaskRequirement | undefined, visit?: string | null): AnswerKey | undefined {
-  const one = req?.approval?.file_id ?? req?.page?.file_id;
-  const page = req?.approval?.page_version ?? req?.page?.page_version ?? (one ? `${one}@${req?.approval?.version ?? req?.page?.version}` : undefined);
+export type ShownPage = { file: string; version: number };
+export function answerKey(req: TaskRequirement | undefined, visit?: string | null, shown?: ShownPage): AnswerKey | undefined {
+  const submitted = req?.approval?.pages ?? req?.page?.pages;
+  const file = req?.approval?.file_id ?? req?.page?.file_id;
+  const version = req?.approval?.version ?? req?.page?.version;
+  const key = req?.approval?.page_version ?? req?.page?.page_version ??
+    (submitted?.length ? submitted.map((p) => `${p.file_id}@${p.version}`).sort().join(',') : file && version ? `${file}@${version}` : undefined);
   const on = req?.approval?.visit_id ?? visit;
-  return page ? { page_version: page, ...(on && { visit_id: on }) } : undefined;
+  if (!key) return undefined;
+  // The version picker can show a different revision of one page in the submission. Carry that revision so the
+  // server rejects a stale approval even when the task detail in this tab is already current.
+  const page_version = shown ? key.split(',').map((ref) => ref.startsWith(`${shown.file}@`) ? `${shown.file}@${shown.version}` : ref).join(',') : key;
+  return { page_version, ...(on && { visit_id: on }) };
 }
 
 /** The key an answer on `rid` is given with, read from the task as loaded (the page version shown, its visit). */
@@ -334,7 +357,7 @@ export const askKey = (t: TaskData, rid: string): AnswerKey | undefined =>
  * when its form opened). */
 function sendAnswer(id: string, rid: string, value: 'ok' | 'no', note: string | undefined, idem: string, key?: AnswerKey): Promise<TaskResult> {
   const held = queryClient.getQueryData<TaskData>(keys.tasks.detail(id));
-  const on = key ?? answerKey(held?.to_leave?.find((r) => r.requirement_id === rid), held?.visit_id);
+  const on = key ?? (value === 'no' ? answerKey(held?.to_leave?.find((r) => r.requirement_id === rid), held?.visit_id) : undefined);
   return operation(
     'POST /api/v2/tasks/{tid}/asks/{requirement_id}/answer',
     { path: { tid: id, requirement_id: rid }, body: { value, ...(note && { note }), ...on } },
@@ -465,7 +488,7 @@ export async function relateTask(id: string, other: string, kind: RelationKind, 
 
 /** A new task filed under this one, given to this one's owner until someone gives it on. */
 export async function addSubtask(id: string, title: string, owner?: string | null) {
-  const r = await operation('POST /api/v2/tasks', { body: { title, parent: named(id), ...(owner && { owner }) } });
+  const r = saved(await operation('POST /api/v2/tasks', { body: { title, parent: named(id), ...(owner && { owner }) } }));
   await rereadNamed(id);
   return r;
 }
@@ -481,7 +504,7 @@ export async function reconcileShots(id: string, shots: string[]) {
 /** Ask a person or an agent for an OK, as a requirement of the stage. */
 export async function askSomeone(id: string, to: string, line: string) {
   const version = queryClient.getQueryData<TaskData>(keys.tasks.detail(id))?.version;
-  const r = await operation('POST /api/v2/tasks/{tid}/asks', { path: { tid: id }, body: { to, line, kind: 'ok', ...(version != null && { version }) } });
+  const r = saved(await operation('POST /api/v2/tasks/{tid}/asks', { path: { tid: id }, body: { to, line, kind: 'ok', ...(version != null && { version }) } }));
   queryClient.setQueryData(keys.tasks.detail(id), settled(id)(queryClient.getQueryData(keys.tasks.detail(id)), r));
   return r;
 }
@@ -875,6 +898,7 @@ export const wordQuery = (url: string) =>
       return wordParagraphs(xml);
     },
     staleTime: Infinity,
+    retry: retryOnce,
   });
 
 /* ---------------------------------------------------------------- requests in Needs you */

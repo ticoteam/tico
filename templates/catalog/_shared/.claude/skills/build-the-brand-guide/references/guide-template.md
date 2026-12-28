@@ -1,4 +1,4 @@
-# The brand guide: sections, bars and the Brand card
+# The brand guide: sections, bars and the brand guide
 
 Each section has what it holds and a bar it must clear. Stop at the bar, not at the end of the template. A section
 nobody can answer stays open with a note and an owner.
@@ -84,26 +84,6 @@ at least three misuse rules, each shown (stretched, recoloured, on a busy photo)
 
 If a hex code, a font or a logo file cannot be found, the cell says "open" with an owner. It is never filled with a
 likely value.
-
-## The Brand card proposal
-
-`tico proposal create --kind brand_draft` takes a payload `{"sections": {...}}`. Use only these sections and limits. The
-card refuses anything else, and what does not fit stays in `knowledge/brand.md` and on the guide page.
-
-| Card section | Shape | From guide section |
-|---|---|---|
-| `name` | text, 60 characters at most | Names |
-| `positioning` | text, 120 characters at most | Promise |
-| `voice` | list of `{trait, do, dont}` | Voice: we are, sounds like, but not |
-| `tone` | list of `{situation, guide}`, guide 300 characters at most | Tone matrix: the dial and the example line |
-| `words` | `{use: [{word, not}], avoid: [{word, why, level}]}`, level is `warn` or `block` | Words |
-| `naming` | list of `{name, rule, wrong: [forms seen]}` | Names |
-| `visual` | `{colors: [{name, hex}], fonts: ["family (role)"], logo_files: [...], imagery}`, imagery 1000 characters at most | Look |
-| `claims` | `{allowed: [{claim, proof, check, status}], never: [claim]}`, check is the owner and review date, status is `proven` or `due` | Claims |
-| `examples` | list of `{text, verdict, why}`, verdict is `on` or `off` | On and off brand |
-
-Check the current shape with `tico brand show` before you send: the card may have gained sections since this was
-written (2026-11-18).
 
 ## Versions and change log
 

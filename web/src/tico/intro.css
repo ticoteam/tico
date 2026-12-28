@@ -7,4 +7,4 @@
 .intro-spot-label[data-in]{top:auto;bottom:var(--s-2);left:var(--s-2)}
 .intro-spot-label[data-end]{left:auto;right:0}
 .intro-spot-label[data-in][data-end]{right:var(--s-2)}
-@media (prefers-reduced-motion:reduce){.intro-spot{transition:none}}
+[data-motion="off"] .intro-spot{transition:none}

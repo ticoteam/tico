@@ -66,23 +66,12 @@ PEOPLE = ("owner", "admin", "member")  # a human, however it connects (a persona
 BOTS = ("bot", "botops", "agent")  # a bot's own runs; `agent` is an external agent run by a bot (a Hermes profile)
 
 
-KINDS = PEOPLE + BOTS + ("assistant",)  # the Assistant: a human's private room, which may only propose what matters
-
-
-NOT_ASSISTANT = PEOPLE + BOTS
-
+KINDS = PEOPLE + BOTS + ("assistant",)  # all caller kinds
 
 AGENT_OPS = ("botops",)
 
-
 # `_as_person` tools: a human's own rights, or Agent Ops's as the human who asked it (the server refuses any other bot).
 REQUESTER = PEOPLE + AGENT_OPS
-
-
-REQUESTER_READ = REQUESTER + ("assistant",)
-
-
-HUMANS_AND_ASSISTANT = PEOPLE + ("assistant",)  # views.human_only: bots are refused
 
 
 def kind_of(me):

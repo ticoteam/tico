@@ -30,9 +30,11 @@ its own text (see [sessions](sessions.md)).
 
 ## Memory reports from older computers
 
-Runners before the Improve release report memory commits after each run (`POST /api/v2/bots/{bot}/memory/report`).
-The server no longer keeps a memory history: the route answers `{"recorded": 0}` to the computer the bot is assigned
-to, so an older runner never logs a failed report, and 403 to anyone else. A newer runner need not call it.
+Runners up to v0.6.584 report memory commits after each run and every five minutes
+(`POST /api/v2/bots/{bot}/memory/report`); newer ones send nothing. The server keeps no memory history: the route
+answers `{"recorded": 0}` to the computer the bot is assigned to, so an older runner never logs a failed report, and
+403 to anyone else. It can go once every runner the server gives work to is newer
+([Runner wire contract](runner-wire-contract.md#a-runner-older-than-the-server-takes)).
 
 ## API
 
@@ -76,7 +78,7 @@ under Settings > General > Privacy. It starts off and cannot be enabled on a pla
 install or Tico Gateway connection is required, and fetching also needs the install's Gateway key. Demo and rehearsal
 installs send nothing. This consent is separate from the anonymous usage count.
 
-At most once every 24 hours, Suggest posts `snapshot_version: 1`, active bot counts (total and by Agent Ops, Strategy Owner,
+At most once every 24 hours, Suggest posts `snapshot_version: 1`, active bot counts (total and by Agent Ops, the retired Strategy Owner,
 Engineering Lead and Finance template), the open task count and enabled custom automation count to the Gateway's
 `/v1/suggestions`. Spend is never sent: when a company monthly usage pool cap is set, its spend and cap are read only by the
 local condition check at delivery.

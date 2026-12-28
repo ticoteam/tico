@@ -7,7 +7,7 @@ import { FilterRow, type FilterChip } from '@/pagekinds';
 import { DUE_NAMES } from './FilterMenu';
 import type { Filters } from './queries';
 
-/* The search field and the filter chips, shared by a pipeline's board, the Roadmap and the list beside an open task
+/* The search field and the filter chips, shared by a pipeline's board and the list beside an open task
    (ListTools), in a file of their own so that list loads them without the board. */
 
 /** The head's search (the page kind's `search` slot): the field, as the kit draws it; on a phone it has its own line

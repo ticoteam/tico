@@ -23,17 +23,22 @@ It also comes back when the ask is asked again or asks something else: the snooz
 the ask's `since` and its words and each page it shows at the same version (`waiting_on.ask_version`). An ask on a task also ends early once its bot writes on the task's thread after the snooze (`state_at`, backend/waiting_on.py).
 
 A row without a task snoozes the same way, keyed on its Needs-you id (`<kind>:<id>`): an access request, a key card, a
-key proposal, a goal's decision and a Confirm card (TASKLESS). It holds only while the row is the same occurrence
-(`occurrence`: when it was asked, and what it asks), so a request asked again, a goal decision filed again or a new
-card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so clearing the snooze
+key proposal and a Confirm card (TASKLESS). It holds only while the row is the same occurrence (`occurrence`: when it
+was asked, and what it asks), so a request asked again or a new card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so clearing the snooze
 brings nothing of it back. A pin on the same row stays when the snooze ends.
 
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. No one reads or changes another person's marks, and a bot
 never does.
 
-`collect` removes the rows that hold nothing any more: an unpinned row whose snooze has ended, whose version moved on, or
-whose thread closed over GONE_DAYS ago. A current Done on a thread that still mentions the person always stays.
+Clearing a state (`clear_state`: Undo, or bringing a snooze or a Done back) keeps the item at the version it is now
+(`kept_version`): while it is that version, no rule hides it and no cleaner clears it again (inbox_rank.held), so an
+undo sticks until something new happens.
+
+`collect` removes the rows that hold nothing any more: an unpinned row whose snooze has ended (a thread's or mail's
+WOKEN_DAYS after, so the woken item stays listed and held), whose version moved on, or whose thread closed over
+GONE_DAYS ago; an undo on anything but a thread GONE_DAYS after it was made. A current Done on a thread that still
+mentions the person always stays.
 """
 
 from collections.abc import Callable, Iterable
@@ -47,6 +52,7 @@ from . import api_routing
 from .api_answers import inbox as answers
 from .api_contract import api_v2
 from .deps import Injected
+from .inbox_rank import WOKEN_DAYS
 from .models import Contract
 from .store import H, Problem
 
@@ -66,7 +72,7 @@ MAX_DAYS = 366  # the latest a snooze may end: a year on (a leap year's day incl
 NOT_YOURS = "Only a person this ask waits on snoozes it, for themselves"
 # The Needs-you rows without a task a person snoozes for themselves, and every kind they may snooze. A task they must
 # share, a Paused cause and a notice are not snoozed here: each clears only when its cause does.
-TASKLESS = ("access", "key", "key_drop", "goal", "tico_ok")
+TASKLESS = ("access", "key", "key_drop", "tico_ok")
 SNOOZABLE = ("ask", *TASKLESS)
 
 
@@ -129,12 +135,9 @@ def may_snooze(who: Any) -> bool:
 
 
 def occurrence(item: Item) -> tuple[str, str]:
-    """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A goal's
-    decision is the one filed at its ask's `created_at` (the row's `since`); a Confirm card is its own card id; a
-    request is its words (`line`), which name the level, key or rows it asks for."""
+    """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A
+    Confirm card is its own card id; a request is its words (`line`), which name the level, key or rows it asks for."""
     since = str(item.get("since") or "")
-    if item["kind"] == "goal":
-        return since, since
     if item["kind"] == "tico_ok":
         return since, str(cast(Item, item.get("tico_ok") or {}).get("id") or item["id"])
     from hashlib import sha1
@@ -251,7 +254,9 @@ def lane_of(c, auth, who, item_ref):
         return "threads", version
     if kind == "mail":
         mailbox_id, _, thread_id = rest.partition(":")
-        if not thread_id or not channel_hooks.mail().inbox_mail_owns(c, who, mailbox_id):
+        if not thread_id or not channel_hooks.mail().inbox_mail_owns(
+            c, who, mailbox_id, modes=inbox.sources_of(c, str(who.actor))
+        ):
             raise Problem("not_found", "No such mail in your Inbox", 404)
         return "mail", None  # its version is Gmail's, read before the write (`put`)
     if item_ref.startswith(ASK_REF):
@@ -278,10 +283,15 @@ def marks(c, person, refs=None):
 
 
 def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinned=...):
-    """Set the row's state (`state` given: None clears it) and pin (`pinned` given); a row left holding nothing goes."""
+    """Set the row's state (`state` given: None clears it, keeping the item at `version`, `kept_version`) and pin
+    (`pinned` given); a row left holding nothing goes."""
     now = H.now()
     row = c.execute("SELECT * FROM inbox_marks WHERE person_id=? AND item_ref=?", (person, item_ref)).fetchone()
-    current = dict(row) if row else {"state": None, "until": None, "at_version": None, "state_at": None, "pinned": 0}
+    current = (
+        dict(row)
+        if row
+        else {"state": None, "until": None, "at_version": None, "state_at": None, "pinned": 0, "kept_version": None}
+    )
     if state is not ...:
         # When the state was set; a pin alone keeps it (Needs you's early wake reads it, backend/waiting_on.py).
         current.update(
@@ -289,21 +299,23 @@ def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinn
             until=until if state == "snoozed" else None,
             at_version=version if state else None,
             state_at=now if state else None,
+            kept_version=None if state else version,
         )
     if pinned is not ...:
         current["pinned"] = 1 if pinned else 0
-    if not current["state"] and not current["pinned"]:
+    if not current["state"] and not current["pinned"] and current["kept_version"] is None:
         c.execute("DELETE FROM inbox_marks WHERE person_id=? AND item_ref=?", (person, item_ref))
         return None
     c.execute(
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
-        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE "
-        "SET state=excluded.state, until=excluded.until, at_version=excluded.at_version, state_at=excluded.state_at, "
-        "pinned=excluded.pinned, by=excluded.by, updated_at=excluded.updated_at",
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, kept_version, by, "
+        "created_at, updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, "
+        "item_ref) DO UPDATE SET state=excluded.state, until=excluded.until, at_version=excluded.at_version, "
+        "state_at=excluded.state_at, pinned=excluded.pinned, kept_version=excluded.kept_version, by=excluded.by, "
+        "updated_at=excluded.updated_at",
         (
             person,
             item_ref,
-            *(current[k] for k in ("state", "until", "at_version", "state_at", "pinned")),
+            *(current[k] for k in ("state", "until", "at_version", "state_at", "pinned", "kept_version")),
             by,
             now,
             now,
@@ -414,30 +426,59 @@ def _read_to(c, auth, who, lane, ref, read_marks):
 def collect(c, person=None):
     """Remove the unpinned rows that hold nothing now (see the module's docstring), the person's or everyone's. How
     many went."""
-    from . import inbox_threads
+    from . import inbox, inbox_threads
 
     now = H.now()
     who = "AND person_id=?" if person else ""
     args = (person,) if person else ()
+    old = H.shift(now, days=-GONE_DAYS)
+    # A thread's or mail's snooze stays WOKEN_DAYS after it ends: the woken item stays listed and held (inbox_rank.held).
+    # A thread's undo goes when the thread moves (below); any other item's GONE_DAYS after it was made.
     gone = c.execute(
-        f"DELETE FROM inbox_marks WHERE pinned=0 {who} AND (state IS NULL OR (state='snoozed' AND until<=?))",
-        (*args, now),
+        f"DELETE FROM inbox_marks WHERE pinned=0 {who} AND ((state IS NULL AND (kept_version IS NULL OR "
+        "(item_ref NOT LIKE 'thread:%' AND updated_at<=?))) OR (state='snoozed' AND until<=? AND "
+        "(until<=? OR (item_ref NOT LIKE 'thread:%' AND item_ref NOT LIKE 'mail:%'))))",
+        (*args, old, now, H.shift(now, days=-WOKEN_DAYS)),
     ).rowcount
     rows = c.execute(
-        f"SELECT person_id, item_ref, state, at_version FROM inbox_marks WHERE pinned=0 {who} AND item_ref LIKE 'thread:%'",
+        "SELECT person_id, item_ref, state, coalesce(at_version, kept_version) AS at_version FROM inbox_marks "
+        f"WHERE pinned=0 {who} AND item_ref LIKE 'thread:%'",
         args,
     ).fetchall()
     if not rows:
         return gone
-    current = inbox_threads.versions(c, {str(r["item_ref"]).partition(":")[2] for r in rows})
-    old = H.shift(now, days=-GONE_DAYS)
+    root_ids = {str(r["item_ref"]).partition(":")[2] for r in rows}
+    current = inbox_threads.versions(c, root_ids)
+    sourced = inbox_threads._source_roots(c, root_ids)
+    closed_by_root: dict[str, str] = {}
+    for part in H.chunks(sorted(root_ids)):
+        marks = ",".join("?" * len(part))
+        for row in c.execute(f"SELECT id, closed_at, archived_at FROM conversations WHERE id IN ({marks})", part):
+            closed_by_root[str(row["id"])] = str(row["closed_at"] or row["archived_at"] or "")
+    modes_by_person: dict[str, dict[str, str]] = {}
+    to_delete: dict[str, list[str]] = {}
     for r in rows:
         root = str(r["item_ref"]).partition(":")[2]
-        closed = inbox_threads.gone_since(c, r["item_ref"])
+        closed = closed_by_root.get(root, "1970-01-01T00:00:00.000000Z")
         moved = current.get(root) is not None and current[root] != r["at_version"]
+        # Keep Done and snooze marks on mentions-mode external sources (e.g. mirrored Slack channels) even when unrelated
+        # messages advance channel activity: their card's version is its newest @ (inbox_threads.mention_versions), and
+        # a Done mark's at_version is the handled-mentions watermark.
+        if moved and root in sourced:
+            pid = str(r["person_id"])
+            if pid not in modes_by_person:
+                modes_by_person[pid] = inbox.sources_of(c, pid)
+            sid, default_mode = sourced[root]
+            if modes_by_person[pid].get(sid, default_mode) == "mentions":
+                moved = False
         if moved or (closed and closed <= old):
+            to_delete.setdefault(str(r["person_id"]), []).append(str(r["item_ref"]))
+    for pid, refs in to_delete.items():
+        for part in H.chunks(refs):
+            marks = ",".join("?" * len(part))
             gone += c.execute(
-                "DELETE FROM inbox_marks WHERE person_id=? AND item_ref=? AND pinned=0", (r["person_id"], r["item_ref"])
+                f"DELETE FROM inbox_marks WHERE person_id=? AND pinned=0 AND item_ref IN ({marks})",
+                (pid, *part),
             ).rowcount
     return gone
 
@@ -447,17 +488,18 @@ def _live_mail_version(store, who, ref, *, fresh):
     the person's inbox. Gmail is read before the write, never inside it: from the kept read when the thread is in it and
     `fresh` is not asked (a snooze, whose version check catches a change), else live (a pin or a clear holds no version,
     so only a live read proves the thread is still there)."""
-    from . import channel_hooks
+    from . import channel_hooks, inbox
 
     demo = bool(store.settings.demo)
     for refresh in (True,) if fresh else (False, True):
         with store.read() as c:
-            found = channel_hooks.mail().inbox_mail(c, who, demo=demo, refresh=refresh)
-        if found.get("status") not in ("ok", "unconfigured"):
-            raise Problem("mail_unavailable", "Gmail did not answer: try again", 503, retryable=True)
+            modes = inbox.sources_of(c, str(who.actor))
+            found = channel_hooks.mail().inbox_mail(c, who, demo=demo, refresh=refresh, modes=modes)
         version = next((t["item_version"] for t in found.get("threads", []) if t["item_ref"] == ref), None)
         if version is not None:
             return version
+        if found.get("status") not in ("ok", "unconfigured"):
+            raise Problem("mail_unavailable", "Gmail did not answer: try again", 503, retryable=True)
     return None
 
 

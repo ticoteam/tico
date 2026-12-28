@@ -18,13 +18,15 @@ import json
 import time
 from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from fastapi import Request
 
 from . import api_routing
 from . import models as M
 from .deps import Injected
+from .fast_json import answering_json
 from .runs import state as run_state
-from .store import H, Problem
+from .store import H, Problem, SWEEP_BATCH
 
 if TYPE_CHECKING:
     from .execution import Execution
@@ -111,7 +113,7 @@ def ingest(c, runner_id, samples, now=None):
             continue
         kept += 1
         if at >= stored:
-            readings.append((at, _pct(s.mem_used, s.mem_total)))
+            readings.append((at, _pct(s.mem_used, s.mem_total), s.mem_psi, s.io_psi))
         ts = at // MINUTE * MINUTE
         if not minutes or minutes[-1] != ts:
             minutes.append(ts)
@@ -210,20 +212,26 @@ def ingest(c, runner_id, samples, now=None):
                 c, runner_id, MINUTE, ts, "proc", p.name, "", "", s.interval_s // SAMPLE_S, p.cpu, p.cpu, p.mem, p.mem
             )
     if readings:
-        # The readings in time order set the computer's memory hold (start_places.computer_hold): at 85% or more it
-        # holds, below 80% it clears, and in between it keeps the state the earlier reading left. Replaying the batch
-        # in order means 86% then 82% holds, and 79% then 82% releases, whichever way the batch was delivered.
+        # The readings in time order set the computer's memory hold bitmask (start_places.computer_hold):
+        # bit 1 = memory at 85% or more (clears below 80%), bit 2 = Linux PSI memory pressure at 10% or more
+        # (clears below 5%), bit 4 = a busy disk (start_places.disk_busy), which holds no start. Each latch updates
+        # independently so memory and PSI hysteresis never cross-contaminate.
         held = (c.execute("SELECT memory_hold FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone() or [0])[0]
-        for _, mem in readings:
-            if mem is not None and mem >= MEM_HOLD_AT:
-                held = 1
-            elif mem is not None and mem < MEM_HOLD_CLEAR:
-                held = 0
+        for _, mem, psi, io in readings:
+            busy = io is not None and (io >= IO_BUSY_AT or (bool(held & 4) and io >= IO_BUSY_CLEAR))
+            held = (held & 3) | (4 if busy else 0)
+            if mem is None and psi is None:
+                continue
+            mem_held = (
+                bool(held & 1) if mem is None else mem >= MEM_HOLD_AT or (bool(held & 1) and mem >= MEM_HOLD_CLEAR)
+            )
+            psi_held = False if psi is None else psi >= PSI_HOLD_AT or (bool(held & 2) and psi >= PSI_HOLD_CLEAR)
+            held = (1 if mem_held else 0) | (2 if psi_held else 0) | (held & 4)
         c.execute(
             "INSERT INTO runner_states(runner_id,memory_hold,last_sampled_at) VALUES(?,?,?) "
             "ON CONFLICT(runner_id) DO UPDATE SET memory_hold=excluded.memory_hold,"
             "last_sampled_at=max(coalesce(runner_states.last_sampled_at,0),excluded.last_sampled_at)",
-            (runner_id, held, max(at for at, _ in readings)),
+            (runner_id, held, max(at for at, *_ in readings)),
         )
     for ts in sorted(set(minutes)):  # each minute in turn: a backlog's calm minute ends an overload
         detect(c, runner_id, ts)
@@ -268,6 +276,8 @@ def _add_usage(c, runner_id, span, ts, kind, key, bot, harness, n, cpu, cpu_max,
 # ------------------------------------------------------------------------------------------------ simple load
 LOAD_FRESH_S = 120
 MEM_HOLD_AT, MEM_HOLD_CLEAR = 85.0, 80.0  # new starts wait at this memory, and start again below the lower one
+PSI_HOLD_AT, PSI_HOLD_CLEAR = 10.0, 5.0  # Linux PSI `some avg10` holds at 10% and clears below 5%
+IO_BUSY_AT, IO_BUSY_CLEAR = 50.0, 25.0  # Linux PSI `full avg300`: the disk is what slows this computer
 
 
 def load_status(c, runner_id, now=None, *, include_memory=True):
@@ -299,31 +309,29 @@ def load_statuses(c, runner_ids, now=None, *, include_memory=True):
 
 
 DISK_FRESH_S = 10 * 60
+LATEST_DISKS_SQL = (
+    "SELECT p.runner_id,p.disk_free,p.disk_total,p.created_at FROM json_each(?1) k CROSS JOIN perf_points p "
+    "ON p.runner_id=k.value AND p.span=?2 AND p.created_at=(SELECT n.created_at FROM perf_points n "
+    "WHERE n.runner_id=k.value AND n.span=?2 AND n.created_at>=?3 AND n.disk_total>0 "
+    "ORDER BY n.created_at DESC LIMIT 1)"
+)
 
 
 def latest_disks(c, runner_ids, now=None, within=DISK_FRESH_S):
     """{runner_id: {free_bytes, total_bytes, at}}: each computer's fullest volume in its newest one-minute point of the
     last `within` seconds, for those that have one. The readiness report's disk is sent again only when something
-    else in it changes (runner.rs VOLATILE), so it can be hours old; these points come every minute. One seek per
-    computer on (runner_id, span, created_at)."""
+    else in it changes (runner.rs VOLATILE), so it can be hours old; these points come every minute. One statement
+    however many computers, with one seek for each on (runner_id, span, created_at)."""
     now = int(time.time() if now is None else now)
-    ids, out = sorted(set(runner_ids)), {}
-    for start in range(0, len(ids), 200):
-        part = ids[start : start + 200]
-        sql = " UNION ALL ".join(
-            "SELECT * FROM (SELECT runner_id,disk_free,disk_total,created_at FROM perf_points "
-            "WHERE runner_id=? AND span=? AND created_at>=? AND disk_total>0 "
-            "ORDER BY created_at DESC LIMIT 1)"
-            for _ in part
-        )
-        for row in c.execute(sql, [v for rid in part for v in (rid, MINUTE, now - within)]):
-            if row["disk_free"] is not None:
-                out[row["runner_id"]] = {
-                    "free_bytes": row["disk_free"],
-                    "total_bytes": row["disk_total"],
-                    "at": row["created_at"],
-                }
-    return out
+    return {
+        row["runner_id"]: {
+            "free_bytes": row["disk_free"],
+            "total_bytes": row["disk_total"],
+            "at": row["created_at"],
+        }
+        for row in c.execute(LATEST_DISKS_SQL, (json.dumps(sorted(set(runner_ids))), MINUTE, now - within))
+        if row["disk_free"] is not None
+    }
 
 
 def _newest_samples(c, runner_ids, since):
@@ -546,9 +554,10 @@ def _iso(ts):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + ".000000Z"  # sorts with H.now() stamps
 
 
-def _runs(c, runner_id, start, end, limit=500):
+def _runs(c, runner_id, start, end, limit=500, person=False):
     """The turns this computer ran that overlap [start, end), oldest first: this server's own record. A busy window
-    keeps its newest `limit`. `runner_id` may be a list: the computer and the ones it replaced (`earlier`)."""
+    keeps its newest `limit`. `runner_id` may be a list: the computer and the ones it replaced (`earlier`). `person`
+    adds whether each turn answered a person (start_places.from_person), two primary-key reads a turn."""
     # A leased turn counts from its lease: the runner reports `started_at` once its harness is up. Only the turns still
     # open or finished since `start` are read (attempts_runner_finished, two index ranges): an open overload runs this
     # under the write lock on every post, and visiting each turn the computer ever ran held that lock ~100 s on a slow
@@ -556,8 +565,14 @@ def _runs(c, runner_id, start, end, limit=500):
     ids = [runner_id] if isinstance(runner_id, str) else list(runner_id)
     marks = ",".join("?" * len(ids))
     return c.execute(
-        "SELECT a.id,a.bot_id,coalesce(a.started_at,a.created_at) started_at,a.finished_at,a.state,a.usage_model AS model "
-        f"FROM attempts a WHERE a.rowid IN (SELECT rowid FROM attempts WHERE runner_id IN ({marks}) "
+        "SELECT a.id,a.bot_id,coalesce(a.started_at,a.created_at) started_at,a.finished_at,a.state,a.usage_model AS model"
+        + (
+            ",EXISTS(SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=a.job_id "
+            f"AND {H.in_person_name_sql()}) person "
+            if person
+            else " "
+        )
+        + f"FROM attempts a WHERE a.rowid IN (SELECT rowid FROM attempts WHERE runner_id IN ({marks}) "
         f"AND finished_at>=? UNION ALL SELECT rowid FROM attempts WHERE runner_id IN ({marks}) AND finished_at IS NULL) "
         "AND coalesce(a.started_at,a.created_at)<? ORDER BY coalesce(a.started_at,a.created_at) DESC LIMIT ?",
         (*ids, _iso(start), *ids, _iso(end), limit),
@@ -573,14 +588,17 @@ def ran(c, runner_id, start, end):
     return [{"bot": b, "model": m, "runs": n} for (b, m), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
-def at_once(c, runner_id, start, end, since=None):
+def at_once(c, runner_id, start, end, since=None, lane=False):
     """Who ran during [start, end): each bot once, with the most of its turns that ran at the same moment, most first.
     `ran` counts every turn of the window and splits a bot by model (a turn still running has none yet), so a bot
     limited to 3 turns at once read "x4, x4". With `since` ({bot: stamp}), only those bots are read, counting only
-    their turns that started at or after their stamp."""
+    their turns that started at or after their stamp. `lane` counts each moment past the bot's person lane: one turn
+    fewer while exactly one of its turns then answers a person (start_places.allowed_turns), what its limit is held to."""
+    from .start_places import PERSON_LANE
+
     edges = {}
     lo = _iso(start)
-    for r in _runs(c, runner_id, start, end):
+    for r in _runs(c, runner_id, start, end, person=lane):
         name = r["bot_id"].removeprefix("bot:")
         if since is not None and (name not in since or r["started_at"] < since[name]):
             continue
@@ -588,27 +606,30 @@ def at_once(c, runner_id, start, end, since=None):
         if r["finished_at"] and r["finished_at"] <= lo:
             continue
         bot = edges.setdefault(name, [])
-        bot.append((max(r["started_at"], lo), 1))
+        person = int(bool(lane and r["person"]))
+        bot.append((max(r["started_at"], lo), 1, person))
         # A turn with no end runs to the window's end, even a lease that lapsed and is not yet swept, which
         # start_places.bot_held no longer counts: the alert may read one turn high for a sweep interval at most.
         if r["finished_at"]:
-            bot.append((r["finished_at"], -1))
+            bot.append((r["finished_at"], -1, -person))
     peaks = {}
     for bot, marks in edges.items():
-        now = peak = 0
-        for _, step in sorted(marks):  # an end (-1) sorts before a start at the same instant: never side by side
+        now = persons = peak = 0
+        # An end (-1) sorts before a start at the same instant: never side by side.
+        for _, step, person in sorted(marks):
             now += step
-            peak = max(peak, now)
+            persons += person
+            peak = max(peak, now - (PERSON_LANE if persons == 1 else 0))
         peaks[bot] = peak
     return [{"bot": b, "runs": n} for b, n in sorted(peaks.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
 def with_limits(c, runner_id, start, end, seen=()):
     """The overload's busiest bots (`at_once`, eight at most), each with its "Turns at once" as `limit` when it has one,
-    and `over` when it broke that limit. Only the bot's turns that started after its settings last changed count
-    towards `over`: a turn started before a limit was set or lowered started under no limit or a higher one. The
-    settings' last change stands in for when the limit was set, so a later, unrelated change can hide a breach, but
-    none is ever invented. `seen` is the overload's rows so far: a bot once found over keeps that limit and `over`, so
+    and `over` when it broke that limit past its person lane. Only the bot's turns that started after its settings last
+    changed count towards `over`: a turn started before a limit was set or lowered started under no limit or a higher
+    one. The settings' last change stands in for when the limit was set, so a later, unrelated change can hide a
+    breach, but none is ever invented. `seen` is the overload's rows so far: a bot once found over keeps that limit and `over`, so
     raising the limit while the overload is open does not erase the breach."""
     from . import bot_settings as BS
     from .start_places import bot_limit
@@ -626,7 +647,7 @@ def with_limits(c, runner_id, start, end, seen=()):
         if limit is not None:
             limits[b["bot"]] = limit
             since[b["bot"]] = row["updated_at"] or ""
-    under = {r["bot"]: r["runs"] for r in at_once(c, runner_id, start, end, since)} if since else {}
+    under = {r["bot"]: r["runs"] for r in at_once(c, runner_id, start, end, since, lane=True)} if since else {}
     out = []
     for b in bots:
         if b["bot"] in kept:
@@ -773,20 +794,22 @@ def summary(overloads, days, label=lambda b: b):
     return text + ("; each time " + " and ".join(common) if common else "; no single cause ran every time") + "."
 
 
-def advice(overloads, bots):
+def advice(overloads, bots, pooled=False):
     """What to do about repeated overloads on a computer several bots share: {"text", "bots"} naming the bots (two at
-    most, busiest first in the newest, by the names in `overloads`) that ran in every one of 2 or more overloads, to give their own Large machine
-    rather than a bigger one; None when there are fewer overloads, no bot in all of them, or no other bot ran here in
-    the window (`bots`, Busiest bots), since a machine of its own is what such a bot has already."""
+    most, busiest first in the newest, by the names in `overloads`) that ran in every one of 2 or more overloads. In a
+    Pool (`pooled`) their heavy commands go to its other computers, which are paid for already; elsewhere they get their
+    own Large machine rather than a bigger one. None when there are fewer overloads, no bot in all of them, or no other
+    bot ran here in the window (`bots`, Busiest bots), since a machine of its own is what such a bot has already."""
     if len(overloads) < 2:
         return None
     common = set.intersection(*[{b["bot"] for b in o["bots"] if b["bot"]} for o in overloads])
     every = [b["bot"] for b in overloads[-1]["bots"] if b["bot"] in common][:2]  # the newest one's busiest first
     if not every or not {b["bot"] for b in bots if b["bot"]} - set(every):
         return None
-    if len(every) == 1:
-        return {"text": f"Give {every[0]} its own Large machine.", "bots": every}
-    return {"text": f"Give {every[0]} and {every[1]} their own Large machine.", "bots": every}
+    who, whose = " and ".join(every), "its" if len(every) == 1 else "their"
+    if pooled:
+        return {"text": f"Have {who} run {whose} heavy commands on the Pool: `tico compute run`.", "bots": every}
+    return {"text": f"Give {who} {whose} own Large machine.", "bots": every}
 
 
 # ------------------------------------------------------------------------------------------------ reading
@@ -927,7 +950,11 @@ def view(c, runner_id, hours, now=None, label=lambda b: b, access=None):
         "busiest": {"bots": bots, "processes": procs},
         "overloads": overloads,
         "summary": summary(overloads, hours / 24, lambda b: b or "another bot"),
-        "advice": advice(overloads, bots),
+        "advice": advice(
+            overloads,
+            bots,
+            bool(c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (runner_id,)).fetchone()),
+        ),
     }
 
 
@@ -966,10 +993,30 @@ def earlier(c, runner_id):
         out.append(runner_id)
 
 
+def _drain_pk_batches(store, select_sql, delete_sql, params, batch):
+    """Delete WITHOUT ROWID rows by primary-key tuple in short transactions so retention sweeps never hold the writer."""
+    while True:
+        with store.transaction() as c:
+            keys = [tuple(row) for row in c.execute(select_sql, (*params, batch)).fetchall()]
+            if keys:
+                c.executemany(delete_sql, keys)
+        if len(keys) < batch:
+            return
+
+
+def _drain_rowid_batches(store, delete_sql, params, batch):
+    """Delete rowid-table rows in short transactions until fewer than `batch` match."""
+    while True:
+        with store.transaction() as c:
+            took = c.execute(delete_sql, (*params, batch)).rowcount
+        if took < batch:
+            return
+
+
 # ------------------------------------------------------------------------------------------------ retention
-def sweep(store, now=None):
+def sweep(store, now=None, batch=SWEEP_BATCH):
     """Minutes older than 48 hours become ten-minute points; everything older than 14 days goes. Each hour of
-    minutes is its own short transaction."""
+    minutes and each retention batch is its own short transaction."""
     now = int(now or time.time())
     cutoff = now - MINUTE_HOURS * 3600
     while True:
@@ -992,25 +1039,103 @@ def sweep(store, now=None):
             c.execute("DELETE FROM perf_points WHERE span=? AND created_at>=? AND created_at<?", (MINUTE, hour, end))
             c.execute("DELETE FROM perf_usage WHERE span=? AND created_at>=? AND created_at<?", (MINUTE, hour, end))
     old = now - KEEP_DAYS * 86400
+    _drain_pk_batches(
+        store,
+        "SELECT runner_id, created_at FROM runner_load_samples WHERE created_at<? LIMIT ?",
+        "DELETE FROM runner_load_samples WHERE runner_id=? AND created_at=?",
+        (cutoff,),
+        batch,
+    )
+    for span in (MINUTE, TEN):
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at FROM perf_points WHERE span=? AND created_at<? LIMIT ?",
+            "DELETE FROM perf_points WHERE runner_id=? AND span=? AND created_at=?",
+            (span, old),
+            batch,
+        )
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at, kind, key FROM perf_usage WHERE span=? AND created_at<? LIMIT ?",
+            "DELETE FROM perf_usage WHERE runner_id=? AND span=? AND created_at=? AND kind=? AND key=?",
+            (span, old),
+            batch,
+        )
+    _drain_rowid_batches(
+        store,
+        "DELETE FROM perf_overloads WHERE id IN (SELECT id FROM perf_overloads "
+        "WHERE coalesce(ended_at,last_seen_at)<? LIMIT ?)",
+        (old,),
+        batch,
+    )
+    from .cloud_machines import REPLACES_KEY
+
     with store.transaction() as c:
-        c.execute("DELETE FROM runner_load_samples WHERE created_at<?", (cutoff,))
-        c.execute("DELETE FROM perf_points WHERE created_at<?", (old,))
-        c.execute("DELETE FROM perf_usage WHERE created_at<?", (old,))
-        c.execute("DELETE FROM perf_overloads WHERE coalesce(ended_at,last_seen_at)<?", (old,))
         # A computer that stopped reporting mid-overload: it ends where its samples did.
         c.execute(
             "UPDATE perf_overloads SET ended_at=last_seen_at+? WHERE ended_at IS NULL AND last_seen_at<?",
             (MINUTE, now - STALE_S),
         )
-        from .cloud_machines import REPLACES_KEY
-
         # A cloud machine made again keeps its old computer's history until the new one signs in (`carry_over`).
-        gone = (
-            "SELECT id FROM runners WHERE revoked_at IS NOT NULL AND id NOT IN (SELECT j.value FROM registry_metadata "
-            "m, json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '[]' END) j WHERE m.key>=? AND m.key<?)"
+        # Filter per table so already-cleaned revoked runners open zero write transactions on later hourly sweeps.
+        gone_sql = (
+            "SELECT r.id FROM runners r WHERE r.revoked_at IS NOT NULL AND r.id NOT IN "
+            "(SELECT j.value FROM registry_metadata m, "
+            "json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '[]' END) j "
+            "WHERE m.key>=? AND m.key<?)"
         )
-        for table in ("perf_points", "perf_usage", "perf_overloads", "runner_load_samples"):
-            c.execute(f"DELETE FROM {table} WHERE runner_id IN ({gone})", (REPLACES_KEY, REPLACES_KEY + "\uffff"))
+        gone_args = (REPLACES_KEY, REPLACES_KEY + "\uffff")
+        gone_points = [
+            r[0]
+            for r in c.execute(gone_sql + " AND EXISTS(SELECT 1 FROM perf_points t WHERE t.runner_id=r.id)", gone_args)
+        ]
+        gone_usage = [
+            r[0]
+            for r in c.execute(gone_sql + " AND EXISTS(SELECT 1 FROM perf_usage t WHERE t.runner_id=r.id)", gone_args)
+        ]
+        gone_overloads = [
+            r[0]
+            for r in c.execute(
+                gone_sql + " AND EXISTS(SELECT 1 FROM perf_overloads t WHERE t.runner_id=r.id)", gone_args
+            )
+        ]
+        gone_samples = [
+            r[0]
+            for r in c.execute(
+                gone_sql + " AND EXISTS(SELECT 1 FROM runner_load_samples t WHERE t.runner_id=r.id)", gone_args
+            )
+        ]
+    for runner_id in gone_points:
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at FROM perf_points WHERE runner_id=? LIMIT ?",
+            "DELETE FROM perf_points WHERE runner_id=? AND span=? AND created_at=?",
+            (runner_id,),
+            batch,
+        )
+    for runner_id in gone_usage:
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at, kind, key FROM perf_usage WHERE runner_id=? LIMIT ?",
+            "DELETE FROM perf_usage WHERE runner_id=? AND span=? AND created_at=? AND kind=? AND key=?",
+            (runner_id,),
+            batch,
+        )
+    for runner_id in gone_overloads:
+        _drain_rowid_batches(
+            store,
+            "DELETE FROM perf_overloads WHERE id IN (SELECT id FROM perf_overloads WHERE runner_id=? LIMIT ?)",
+            (runner_id,),
+            batch,
+        )
+    for runner_id in gone_samples:
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, created_at FROM runner_load_samples WHERE runner_id=? LIMIT ?",
+            "DELETE FROM runner_load_samples WHERE runner_id=? AND created_at=?",
+            (runner_id,),
+            batch,
+        )
 
 
 def _roll(c, runner_id, start, end):
@@ -1124,8 +1249,14 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/runners/performance")
-def report(request: Request, body: M.PerformanceBatch, deps: Injected):
+async def report(request: Request, body: M.PerformanceBatch, deps: Injected):
     """A runner's performance samples, while its computer has them on (409 when off: the runner drops them)."""
+    return await anyio.to_thread.run_sync(
+        answering_json(_report), request, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _report(request: Request, body: M.PerformanceBatch, deps: Injected):
     store = deps.store
     execution: Execution = request.app.state.execution
     who = request.state.identity

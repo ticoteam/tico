@@ -50,8 +50,6 @@ from .deps import Injected
 
 MIN_RUNNER_VERSION = (0, 2, 0)
 DOC_BOT = "doc-updater"  # the documentation agent: docs questions and doc PR reviews
-# the Strategy Owner (backend/strategy_bot.py SLUG): of people, only the owner chats with it
-STRATEGY_BOT = "strategy-owner"
 
 
 def runner_version_supported(value: Any):
@@ -85,15 +83,17 @@ def prime_attempt_details(c, ids):
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
         marks = ",".join("?" * len(chunk))
+        cols = ("state", "started_at", "result", "finished_at")
         attempts = {
-            row["id"]: row
+            row["id"]: read_cache.projected(row, cols)
             for row in c.execute(
                 f"SELECT id,state,started_at,result,finished_at FROM attempts WHERE id IN ({marks})", chunk
             )
         }
         read_cache.prime(c, ATTEMPT_DETAIL_SQL, {(aid,): attempts.get(aid) for aid in chunk})
+        cols = ("end_reason", "ended_at", "last_event", "last_event_at", "heartbeat_at", "stalled_at")
         diags = {
-            row["attempt_id"]: row
+            row["attempt_id"]: read_cache.projected(row, cols)
             for row in c.execute(
                 "SELECT attempt_id,end_reason,ended_at,last_event,last_event_at,heartbeat_at,stalled_at "
                 f"FROM attempt_diagnostics WHERE attempt_id IN ({marks})",
@@ -107,7 +107,7 @@ def prime_attempt_details(c, ids):
             {(aid,): diags.get(aid) for aid in chunk},
         )
         snaps = {
-            row["attempt_id"]: row
+            row["attempt_id"]: read_cache.projected(row, ("at_start", "at_end"))
             for row in c.execute(
                 f"SELECT attempt_id,at_start,at_end FROM attempt_load_snapshots WHERE attempt_id IN ({marks})", chunk
             )
@@ -273,8 +273,12 @@ def assignments_by_runner(c):
     return ordered, active
 
 
+def ops_health_reader(who):
+    return who.role == "bot" and who.actor in (H.bot_actor(H.FLEET_MAINTAINER), H.bot_actor(H.HEALTH_MONITOR))
+
+
 def team_services(c, who, auth):
-    if who.role != "owner" and not auth.bot_admin(who):
+    if not (auth.bot_admin(who) or ops_health_reader(who)):
         return []
     return [
         {
@@ -314,11 +318,8 @@ def seat_parents(c, settings, auth, who):
     """{open seat id: where it hangs on the team chart for this caller}, as GET /api/humans draws it
     (backend/lifecycle.py `chart_seats`): GET /api/v2/seats carries the same, so a client that refreshes the seats from
     there still hangs a seat under a closed seat where that seat answered to."""
-    from . import strategy_bot
-
-    r, configs = roster(c), entries(c)
+    r, chart = roster(c), entries(c)
     archived = H.archived_bots(c)
-    chart = strategy_bot.chart_entries(c, settings, r, configs, archived, hidden=strategy_bot.hidden_for(c, who))
     access = auth.bot_accesses(c, who)
     return {
         seat["id"]: seat["org_parent"]
@@ -387,29 +388,15 @@ def may_chat(c, auth, who, bot):
         return True
     # The assistant is chatted with in one place only: each person's own Assistant room, through
     # /api/v2/assistant (backend/assistant.py). It has no chat with anyone else and no shared or
-    # per-bot chat, so every other route that asks "may I chat with it" says no. The Strategy Owner the
-    # same: no person chats with it, their Assistant hands it work; an earlier chat with it anyone had
-    # stays readable, read-only.
-    return bot not in (auth.settings.assistant_bot, STRATEGY_BOT)
+    # per-bot chat, so every other route that asks "may I chat with it" says no.
+    return bot != auth.settings.assistant_bot
 
 
 def require_chat(c, auth, who, bot):
     """Write on the bot, and a bot that has a chat of its own (the Assistant has only the room
-    /api/v2/assistant gives each person, and no person chats with the Strategy Owner)."""
+    /api/v2/assistant gives each person)."""
     auth.require_write(c, who, bot)
     if not may_chat(c, auth, who, bot):
-        if bot == STRATEGY_BOT:
-            from . import strategy_bot
-
-            raise Problem(
-                "forbidden",
-                "Nobody chats with the "
-                + strategy_bot.name(c)
-                + " directly; ask your "
-                + auth.settings.assistant_name
-                + " (/api/v2/assistant), which hands it the work",
-                403,
-            )
         raise Problem(
             "forbidden",
             auth.settings.assistant_name + " chats only in your own Assistant "
@@ -564,9 +551,10 @@ def prime_list_origins(c, visible_sql, rows):
     if read_cache.cache(c) is None or not rows:
         return
     read_cache.prime(c, _VISIBLE_TASK_SQL % visible_sql, {(row["id"],): row for row in rows})
-    TR.prime_ancestry(c, [row["id"] for row in rows])
     # Only rows whose requester is not a person walk their ancestors (person_origin).
-    chain = {tid for row in rows if not H.is_human(row.get("requester_id")) for tid in TR.ancestors(c, row["id"])}
+    walked = [row["id"] for row in rows if not H.is_human(row.get("requester_id"))]
+    TR.prime_ancestry(c, walked)
+    chain = {tid for start in walked for tid in TR.ancestors(c, start)}
     _prime_person_origins(c, visible_sql, chain - {row["id"] for row in rows})
 
 
@@ -594,6 +582,14 @@ def person_origin(c, row, visible_sql, me=None):
         if H.is_human(parent["requester_id"]):
             return parent["requester_id"]
     return None
+
+
+# Every live attempt, newest first. `+created_at` keeps it on attempts_live_lease, the few live ones, even before
+# ANALYZE: ordered by attempts_created_id it walked every attempt ever made.
+LIVE_ATTEMPTS_SQL = (
+    "SELECT id,bot_id,state,started_at,lease_until,created_at FROM attempts "
+    "WHERE state IN ('leased','running') AND lease_until>? ORDER BY +created_at DESC"
+)
 
 
 def fleet_snapshot(c, auth, identity, task_view):
@@ -628,11 +624,7 @@ def fleet_snapshot(c, auth, identity, task_view):
     # One pass for every live attempt: the per-bot SELECT below used to pay once per writable bot.
     now = H.now()
     live_by_bot = {}
-    for row in c.execute(
-        "SELECT id,bot_id,state,started_at,lease_until,created_at FROM attempts "
-        "WHERE state IN ('leased','running') AND lease_until>? ORDER BY created_at DESC",
-        (now,),
-    ):
+    for row in c.execute(LIVE_ATTEMPTS_SQL, (now,)):
         live_by_bot.setdefault(row["bot_id"], []).append(row)
     # machine() / presence used to re-SELECT assignment+agent rows once per readable bot; Health already primes.
     shown = [row["id"] for row in bot_list if row["id"] in allowed and access.get(row["id"], auth.FULL)["read"]]
@@ -745,6 +737,13 @@ def _visible_turns(c, auth, who, bot=None, limit=200, failed_since=None):
     else:
         failed = {r["id"] for r in runs.failed(c, failed_since, limit=limit)[1]}
         turns = [turn for turn in (H.turn(c, aid) for aid in failed) if turn and bot in (None, turn["bot"])]
+    if turns:
+        stored = H.prime_messages(c, [turn["message_id"] for turn in turns])
+        privacy.prime_messages(c, list(stored.values()))
+        from . import threads
+
+        threads.prime_members(c, who, [row["conversation_id"] for row in stored.values()])
+        privacy.prime_attempts(c, [turn["id"] for turn in turns])
     for turn in turns:
         if readable is not None and turn["bot"] not in readable:
             continue
@@ -811,8 +810,9 @@ def _employee_rows(c, store, auth, who):
     company = providers.load(c, store.settings)
     from . import cloud_machines
 
-    # Each bot's cloud machine, own or shared, Tico Cloud only (backend/cloud_machines.py): one read for every bot.
+    # Each bot's cloud machine, own or shared, where HQ offers them (backend/cloud_machines.py): one read for every bot.
     cloud_rows = cloud_machines.visible_rows(c) if cloud_machines.offered(c, store.settings) else None
+    local_first = not cloud_machines.hosted_offered(c, store.settings)
     # Each bot's last finished run, one attempts_bot_settled seek per bot rather than a sort of every run there is.
     latest_run = {
         slug: tid
@@ -860,13 +860,7 @@ def _employee_rows(c, store, auth, who):
     from .onboarding import helper_templates, template_icons
 
     icons, helpers = template_icons(store.settings), helper_templates(store.settings)
-    # Where each bot hangs on the chart; the Strategy Owner switch moves it there and nowhere else
-    # (backend/strategy_bot.py). A person who hid the Strategy Owner from their chart sees nothing moved, and its row
-    # says so (`chart_hidden`).
-    from . import strategy_bot
-
-    hide_strategy = strategy_bot.hidden_for(c, who)
-    chart = strategy_bot.chart_entries(c, store.settings, people, configs, archived, hidden=hide_strategy)
+    chart = configs  # where each bot hangs on the chart
     bare = True  # a bot's bare person id in reports_to is that person (backend/people.py)
 
     def icon_of(config):
@@ -918,20 +912,20 @@ def _employee_rows(c, store, auth, who):
                     "private_tasks_default": H.private_tasks_default(c, "bot:" + slug, declared),
                     "team": P.team_of(slug, configs, people),
                     "org_parent": P.org_parent("bot", slug, people, chart, archived, bare),
-                    **strategy_bot.chart_hidden_row(slug, hide_strategy),
                     "report_position": places.get("bot:" + slug),
                     "owner_id": registry["owner_id"] if registry else None,
                     "is_branch": bool((configs.get(slug) or {}).get("shared_from")),
                     "users": [P.brief(p) for p in P.primary_users(slug, people, configs)],
                     "icon": icon_of(configs.get(slug, {}) or {}),
                     "helper": helper(configs.get(slug, {}) or {}),
-                    "can_chat": level["write"] and slug not in (auth.settings.assistant_bot, STRATEGY_BOT),
+                    "can_chat": level["write"] and slug != auth.settings.assistant_bot,
                 }
             )
             continue
         config = configs.get(slug, {})
-        # Configuration contains connector requirements, never connector credentials.
-        config = {k: v for k, v in config.items() if k not in ("cwd", "env", "token", "secrets")}
+        # Configuration contains connector requirements, never connector credentials. Its instructions are read on
+        # their own (GET /api/v2/bots/{bot}/instructions): every bot's together were half of this answer.
+        config = {k: v for k, v in config.items() if k not in ("cwd", "env", "token", "secrets", "instructions")}
         location = machine(c, slug)
         # Read-only, for the quiet runtime label beside a bot's name; empty when nothing resolves.
         try:
@@ -978,7 +972,6 @@ def _employee_rows(c, store, auth, who):
                 "turns_at_once": start_places.bot_limit(config),
                 "team": P.team_of(slug, configs, people),
                 "org_parent": P.org_parent("bot", slug, people, chart, archived, bare),
-                **strategy_bot.chart_hidden_row(slug, hide_strategy),
                 "report_position": places.get("bot:" + slug),
                 "owner_id": registry["owner_id"] if registry else None,
                 "revision": registry["revision"] if registry else None,
@@ -994,7 +987,7 @@ def _employee_rows(c, store, auth, who):
                 "profile": profiles.effective(config),
                 "my_access": mine_level,
                 **policy,
-                "can_chat": level["write"] and slug not in (auth.settings.assistant_bot, STRATEGY_BOT),
+                "can_chat": level["write"] and slug != auth.settings.assistant_bot,
                 # Onboarding or Active, and whether this person may mark onboarding complete (backend/lifecycle.py).
                 "stage": lifecycle.stage(config.get("onboarding_state")),
                 "can_complete_onboarding": (
@@ -1004,7 +997,10 @@ def _employee_rows(c, store, auth, who):
                 "cloud_machine": None
                 if cloud_rows is None or location.get("agent")
                 else cloud_machines.shown(
-                    slug, cloud_rows.get(slug), bool(location.get("machine")), cloud_rows.get(cloud_machines.SHARED)
+                    slug,
+                    cloud_rows.get(slug),
+                    local_first or bool(location.get("machine")),
+                    cloud_rows.get(cloud_machines.SHARED),
                 ),
             }
         )
@@ -1020,16 +1016,16 @@ def me(request: Request, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     person_or_view(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         r = roster(c)
         person = P.person(H.actor_id(who.actor), r) or {}
         # Sign-in needs chat choices, not every bot's routines, machine and setup state.
         access = auth.bot_accesses(c, who)
         bots = [
             row["id"]
-            for row in H.bots(c)
+            for row in H.bot_roster(c)
             if row["state"] != "archived"
-            and row["id"] not in (store.settings.assistant_bot, STRATEGY_BOT)
+            and row["id"] != store.settings.assistant_bot
             and access.get(row["id"], auth.FULL)["see"]
             and access.get(row["id"], auth.FULL)["write"]
         ]
@@ -1060,7 +1056,7 @@ def me(request: Request, deps: Injected):
             "config": {**config_view(c, store.settings, who), "features": client_features(request.app)},
             "credential_admin": administrator(c, who, admins),
             # The SQL page: the owner's, and the Admins' unless the owner's rule says otherwise.
-            "can_see_sql": who.role == "owner" or (auth.bot_admin(who) and team_rules.load(c)["admin_sql"]),
+            "can_see_sql": who.role == "owner" or (auth.bot_admin(who) and rules["admin_sql"]),
             "can_create_tokens": personal_tokens.can_create(c, auth, who),
             "has_tokens": personal_tokens.has_live(c, who),
             "proxy_session": who.via_proxy,
@@ -1098,22 +1094,14 @@ def people(request: Request, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     person_or_view(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         r, configs = roster(c), entries(c)
         from . import people_photos
 
         archived = H.archived_bots(c)
         bare = True  # a bot's bare person id in reports_to is that person (backend/people.py)
         view = P.org_view(r, configs, archived, bare_people=bare)
-        # The Strategy Owner switch hangs the Heads' groups under it on the chart (backend/strategy_bot.py).
-        from . import strategy_bot
-
-        # this person hid it from their chart: nothing moves
-        hide_strategy = strategy_bot.hidden_for(c, who)
-        chart = strategy_bot.chart_entries(c, store.settings, r, configs, archived, hidden=hide_strategy)
-        view["org_groups"] = strategy_bot.chart_groups(
-            r, configs, chart, view["org_groups"], archived, hidden=hide_strategy
-        )
+        chart = configs
         access = auth.bot_accesses(c, who)
         from .report_order import positions
 
@@ -1245,12 +1233,15 @@ def operations(request: Request, deps: Injected):
         repo_status = computer_repositories(c)
         from . import cloud_machines
 
-        # {runner: {bot, shared, size, state}} for computers that are a cloud machine: a bot's own (`bot`), or the
-        # company's shared one (`shared`, bot None).
+        # {runner: {bot, shared, size, state}} for computers that are a cloud machine: a bot's own (`bot`), the
+        # company's shared Bases (`shared`, bot None), or an overflow pool machine (`overflow`, bot None).
+        overflow_ids = cloud_machines.overflow_runner_ids(c)
         cloud_of = {
             r["runner_id"]: {
-                "bot": None if r["bot"] == cloud_machines.SHARED else r["bot"],
-                "shared": r["bot"] == cloud_machines.SHARED,
+                "bot": None
+                if (cloud_machines.shared_key(r["bot"]) or cloud_machines.burst_key(r["bot"]))
+                else r["bot"],
+                "shared": cloud_machines.shared_key(r["bot"]),
                 "size": r["machine_size"] or r["size"],
                 "state": r["state"],
             }
@@ -1317,6 +1308,7 @@ def operations(request: Request, deps: Injected):
             }
             for report in value["readiness"].get("bots", {}).values():
                 report.pop("tools", None)
+                report.pop("commands", None)
             # A computer installs only what its bots run on, so only those are its business; with no bot yet,
             # the company's one default, which it installs for its first sign-in (config_view default_runtime).
             # `bot_runtimes` adds the bots' fallbacks: what it installs for them, so their on/off stays locked.
@@ -1394,6 +1386,7 @@ def operations(request: Request, deps: Injected):
                     "harness_actions": harness_recent.get(row["id"]) or [],
                     "harness_choices": harness_choice.get(row["id"]) or {},
                     "cloud_machine": cloud_of.get(row["id"]),
+                    "overflow": row["id"] in overflow_ids,
                 }
             )
         health = [
@@ -1402,10 +1395,10 @@ def operations(request: Request, deps: Injected):
         ]
         from .agents import listing as agent_listing
 
-        # `machines` is the older name of `computers`, kept for older clients.
         return {
             "computers": machines,
-            "machines": machines,
+            # What `python3 -m setup doctor` reads (setup/contract.py COMPUTERS_PATH), not every computer a second time.
+            "machines": [{k: m[k] for k in ("id", "label", "last_seen_at", "revoked_at")} for m in machines],
             # Cloud machines not enrolled yet (being made, starting, failed): listed before they are computers.
             "cloud_coming": [
                 row
@@ -1499,10 +1492,11 @@ def runs_list(request: Request, deps: Injected, bot: str | None = None, failed: 
     auth = deps.auth
     human_only(request.state.identity)
     since = H.shift(H.now(), hours=-runs.FAILED_HOURS) if failed else None
-    with store.read() as c:
+    with store.read_transaction() as c:
         if bot:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         rows = [turn for turn, _ in _visible_turns(c, auth, request.state.identity, bot, failed_since=since)]
+        prime_attempt_details(c, [turn["id"] for turn in rows])
         made = ran_on(c, [turn["id"] for turn in rows])
         return [_run_view(turn, c, made[turn["id"]]) for turn in rows]
 
@@ -1513,7 +1507,7 @@ def run_log(request: Request, run_id: str, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         turn = H.turn(c, run_id)
         if not turn:
             turn = next((r for r in failed_attempts(c, who, auth) if r["id"] == run_id), None)
@@ -1583,13 +1577,14 @@ def changelog(
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         read = CL.read_ids(c, who.actor)
         products = [{**row, "unread": row["id"] not in read} for row in CL.products(c, store.settings)]
         entries = []
         # Newest readable bot-owned done tasks with a long enough note: what the owner said when it said done (its
         # standing answer to the stage's "owner says done"), else the task's last note. Filter with task_sql in
-        # one pass (not auth.task per candidate); 120 is the activity cap beside product updates.
+        # one pass (not auth.task per candidate); 120 is the activity cap beside product updates. MATERIALIZED, because
+        # SQLite flattens a plain subquery and then works `said` out twice, for the length test and for the note.
         said = (
             "COALESCE((SELECT a.notes FROM answers a JOIN visits v ON v.id=a.visit_id "
             "JOIN requirements r ON r.id=a.requirement_id WHERE v.task_id=tasks.id AND r.kind='owner_done' "
@@ -1600,8 +1595,9 @@ def changelog(
             [
                 dict(r)
                 for r in c.execute(
-                    f"SELECT id,title,owner_id,{said} AS note,done_at,updated_at FROM tasks WHERE status='done' "
-                    f"AND substr(owner_id,1,4)='bot:' AND length({said})>=20 AND ({auth.task_sql(c, who)}) "
+                    f"WITH finished AS MATERIALIZED (SELECT id,title,owner_id,{said} AS note,done_at,updated_at "
+                    f"FROM tasks WHERE status='done' AND substr(owner_id,1,4)='bot:' AND ({auth.task_sql(c, who)})) "
+                    "SELECT * FROM finished WHERE length(note)>=20 "
                     "ORDER BY COALESCE(NULLIF(done_at,''),updated_at) DESC LIMIT 120"
                 )
             ]
@@ -1650,7 +1646,6 @@ def changelog(
         }
 
 
-@router.post("/api/changelog/read")
 @router.post(
     "/api/v2/changelog/read",
     **api_v2(
@@ -1762,7 +1757,7 @@ def bot_session(request: Request, bot: str, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         rows = list(reversed(_visible_turns(c, auth, who, bot, limit=100)))
         turns = []
@@ -1821,7 +1816,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     human_only(who)
     days, limit = max(1, min(int(days), 90)), max(1, min(int(limit), 30))
     since = H.shift(H.now(), days=-days)
-    with store.read() as c:
+    with store.read_transaction() as c:
         return {
             "actor": who.actor,
             "since": since,
@@ -1834,7 +1829,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     **api_v2(
         "Needs you",
         "getNeedsYou",
-        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in a fixed order (what waits longest first), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
+        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in a fixed order (what waits longest first), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
         "NeedsYou",
     ),
 )
@@ -2059,7 +2054,7 @@ def snapshot(request: Request, cid: str, deps: Injected, limit: int | None = Non
         snap = conversation_snapshot(
             c, cid, request.state.identity, auth.settings, page_options(limit, max_bytes), auth=auth, room=room
         )
-        turns.annotate(c, auth, request.state.identity, snap["messages"])
+        turns.annotate(c, auth, request.state.identity, snap["messages"], filtered=True)
         visuals.for_reader(request.app, auth.settings, c, request.state.identity, snap["messages"])
         return snap
 
@@ -2077,7 +2072,7 @@ def runnable_choices(c, who, auth, settings):
     harnesses = sorted(
         {
             h
-            for model in providers.MODEL_CATALOG
+            for model in providers.offered(c).values()
             if not model.get("deprecated")
             and (not enabled or not model.get("provider") or model["provider"] in enabled)
             for h in model.get("harnesses") or ()
@@ -2099,19 +2094,28 @@ def runnable_choices(c, who, auth, settings):
     # computer, shared by its bots) and each bot's config are read once here, not once per check.
     for row in c.execute("SELECT bot,runner_id FROM assignments").fetchall():
         read_cache.prime(c, PLACED_SQL, {(row["bot"],): read_cache.one(c, RUNNER_SQL, (row["runner_id"],))})
-    rows = c.execute(
-        f"SELECT a.bot,{BS.CONFIG} AS config,bc.bot AS configured FROM assignments a JOIN bots b ON b.id=a.bot "
-        f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN} WHERE b.state<>'archived' ORDER BY a.bot"
-    ).fetchall()
-    agent_subscriptions.prime(c, [row["bot"] for row in rows])
-    # A bot with no bot_config row has no config, as CONFIG_SQL answers for it alone (None, not the JOIN's "{}").
-    read_cache.prime(c, CONFIG_SQL, {(row["bot"],): row if row["configured"] else None for row in rows})
-    for row in rows:
-        bot = row["bot"]
+    configs = roster_clock.configs(c)
+    if configs is None:
+        rows = c.execute(
+            f"SELECT a.bot,{BS.CONFIG} AS config,bc.bot AS configured FROM assignments a JOIN bots b ON b.id=a.bot "
+            f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN} WHERE b.state<>'archived' ORDER BY a.bot"
+        ).fetchall()
+        # A bot with no bot_config row has no config, as CONFIG_SQL answers for it alone (None, not the JOIN's "{}").
+        found = {(row["bot"],): BS.OneRow((row["config"],)) if row["configured"] else None for row in rows}
+        read_cache.prime(c, CONFIG_SQL, found)
+        declared = {row["bot"]: row["config"] for row in rows}
+    else:
+        # Nothing to prime: `can_run`'s CONFIG_SQL reads come from this same shared map (read_cache.one, BS.one).
+        rows = c.execute(
+            "SELECT a.bot FROM assignments a JOIN bots b ON b.id=a.bot WHERE b.state<>'archived' ORDER BY a.bot"
+        )
+        declared = {row["bot"]: configs.get(row["bot"]) for row in rows}
+    agent_subscriptions.prime(c, list(declared))
+    for bot, config in declared.items():
         if not auth.bot_manager(c, who, bot):
             continue
         # The bot's own harness too: the picker keeps it shown when its provider is no longer offered.
-        own = resolve_harness(H._json(row["config"], {}) or {}, None)
+        own = resolve_harness(H._json(config, {}) or {}, None)
         for harness in sorted(
             set(harnesses) | ({own} if own in HARNESS_BY_ID and not HARNESS_BY_ID[own].get("external") else set())
         ):
@@ -2147,7 +2151,10 @@ from .views_machines import (
     free_turn as free_turn,
     cloud_machine_wait as cloud_machine_wait,
     queued_label as queued_label,
+    SHORT_QUEUE as SHORT_QUEUE,
+    queue_is_long as queue_is_long,
     TASK_WAIT_SQL as TASK_WAIT_SQL,
+    TASK_WAIT_LONG_QUEUE_SQL as TASK_WAIT_LONG_QUEUE_SQL,
     task_wait as task_wait,
     CHECKOUT_BEHIND_HOURS as CHECKOUT_BEHIND_HOURS,
     runner_busy as runner_busy,
@@ -2178,7 +2185,6 @@ from .views_needs import (
     REQUEST_KINDS as REQUEST_KINDS,
     request_items as request_items,
     TASKLESS_KINDS as TASKLESS_KINDS,
-    goal_items as goal_items,
     tico_items as tico_items,
     notice_items as notice_items,
     needs_wake as needs_wake,

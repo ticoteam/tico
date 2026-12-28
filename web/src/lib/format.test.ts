@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtAge, fmtDate, fmtMoney, fmtWhen } from './format';
+import { fmtAge, fmtDate, fmtMoney, fmtStamp, fmtWhen } from './format';
 
 // Local times, so the cases hold in any time zone. "now" is Thu, Nov 19, 2026, 10:00 AM.
 const now = new Date(2026, 10, 19, 10, 0, 0);
@@ -32,6 +32,12 @@ describe('fmtWhen', () => {
   });
 });
 
+it('fmtStamp says the exact time, with the year when it is another one', () => {
+  expect(plain(fmtStamp(at(2026, 10, 19, 9, 21), now))).toBe('Thu, Nov 19, 9:21 AM');
+  expect(plain(fmtStamp(at(2025, 10, 6, 9), now))).toBe('Thu, Nov 6, 2025, 9:00 AM');
+  expect([null, undefined, '', '20261130T100000Z'].map((x) => fmtStamp(x, now))).toEqual(['', '', '', '']);
+});
+
 describe('fmtAge (ui/app/format.ts:60 ago)', () => {
   it.each([
     ['under a minute', at(2026, 10, 19, 9, 59, 30), 'now'], // format.ts:66
@@ -44,6 +50,16 @@ describe('fmtAge (ui/app/format.ts:60 ago)', () => {
     ['unreadable', 'soon', ''], // format.ts:64
   ] as const)('%s', (_, value, want) => {
     expect(fmtAge(value, now)).toBe(want);
+  });
+
+  it('leaves the year out for half a year either way, so a row reads the same across New Year', () => {
+    const january = new Date(2027, 0, 6, 10);
+    expect(fmtAge(at(2026, 11, 23, 9), january)).toBe('Dec 23');
+    expect(fmtAge('2026-12-23', january)).toBe('Dec 23');
+    expect(fmtAge(at(2026, 6, 8, 9), january)).toBe('Jul 8');
+    expect(fmtAge(at(2026, 6, 6, 9), january)).toBe('Jul 6, 2026');
+    expect(plain(fmtAge(at(2027, 0, 6, 9), at(2026, 11, 23)))).toBe('Wed, Jan 6, 9:00 AM');
+    expect(fmtDate(at(2026, 11, 23, 9), january)).toBe('Dec 23, 2026');
   });
 
   it('says when, for a time ahead (format.ts:65, 56)', () => {

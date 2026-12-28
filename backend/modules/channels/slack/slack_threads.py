@@ -19,7 +19,7 @@ A Slack channel is linked to one Tico thread, and the two talk both ways.
 - Every inbound write goes through the org rule check as the person (`org_rule_check.inbound`, held as that person,
   with its provenance: the Slack channel and ts). A Block holds it; Send anyway can release it (`replay_held`).
 - History is opt-in: the last 30 days, at most 5,000 messages, written with `refs.import`, so nothing wakes.
-- A read-only link (`read_only`) is how bots read a channel (Settings > Tools > Slack, `readers`): the channel's
+- A read-only link (`read_only`) is how bots read a channel (Library > Apps > Slack, `readers`): the channel's
   messages come into a members thread of its readers and the admin who listed it, and nothing goes back to Slack, so
   the channel's members are not mapped and one who is not on the roster suspends nothing (their messages are skipped).
   Each reader follows the thread at `digest`, and the hourly bot digest (`thread_bot_digest`) wakes it.
@@ -47,6 +47,7 @@ from backend import task_text_keys
 from . import slack_errors as SE
 from . import slack_gateway as G
 from backend.auth import Identity
+from backend.plain_time import counted
 from backend.store import Problem
 from backend.api_contract import api_v2
 from backend.deps import Injected
@@ -91,8 +92,8 @@ CATCH_UP_SECONDS = 3600  # a read-only link asks Slack for what its socket may h
 CATCH_UP_CHECK = 60  # how often the gateway looks for a read-only link whose catch-up is due
 PERSON_TRIES = 5  # users.info failures (a rate limit, no answer) one event waits through before it counts as unmapped
 PERSON_RETRY = 60  # seconds before the next try, times the tries so far
-# The read-only links a catch-up pass looks at, by the partial index on read_only (slack_thread_links_read_only).
-CATCH_UP_SQL = "SELECT * FROM slack_thread_links WHERE read_only=1 AND state='active' LIMIT 200"
+# Active links a catch-up pass looks at, by the partial index on active links (slack_thread_links_active).
+CATCH_UP_SQL = "SELECT * FROM slack_thread_links WHERE state='active' AND channel_id<>'' LIMIT 200"
 GONE_USERS = frozenset({"user_not_found", "user_not_visible", "account_inactive"})  # users.info's definite answers
 
 
@@ -142,7 +143,9 @@ def _linked(c, channel_id):
 
 def _seen(c, channel_id, ts):
     return (
-        c.execute("SELECT 1 FROM slack_message_links WHERE channel_id=? AND ts=?", (channel_id, ts)).fetchone()
+        c.execute(
+            "SELECT 1 FROM slack_message_links WHERE channel_id=? AND ts=? AND ts<>''", (channel_id, ts)
+        ).fetchone()
         is not None
     )
 
@@ -178,6 +181,7 @@ def _due(c, channel_id, limit=SEND_BATCH):
         for r in c.execute(
             "SELECT d.*, m.body, m.sender_id, m.origin_id, m.deleted_at, m.conversation_id FROM message_deliveries d "
             "JOIN messages m ON m.id=d.message_id WHERE d.recipient=? AND d.state='pending' "
+            "AND d.state IN ('pending','delivered','capped','held') "
             "AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?) ORDER BY d.created_at LIMIT ?",
             (outside_recipient(channel_id), H.now(), max(1, min(int(limit), 500))),
         )
@@ -236,6 +240,23 @@ def failure_item(c, link_id, code):
         c.execute("UPDATE slack_thread_links SET failure_task_id=? WHERE id=?", (created["id"], link_id))
     except H.Refused:
         LOG.warning("Could not file the Needs-you item for a failed Slack send")
+
+
+def _keep_members(c, link_id, persons):
+    """Makes a link's stored members `persons` (person id -> Slack user id), writing only the rows that differ."""
+    now = {(uid, pid) for pid, uid in persons.items()}
+    stored = {
+        (r[0], r[1])
+        for r in c.execute("SELECT slack_user_id, person_id FROM slack_link_members WHERE link_id=?", (link_id,))
+    }
+    c.executemany(
+        "DELETE FROM slack_link_members WHERE link_id=? AND slack_user_id=?",
+        [(link_id, uid) for uid, _ in sorted(stored - now)],
+    )
+    c.executemany(
+        "INSERT INTO slack_link_members (link_id,slack_user_id,person_id,created_at) VALUES (?,?,?,?)",
+        [(link_id, uid, pid, H.now()) for uid, pid in sorted(now - stored)],
+    )
 
 
 def _members(c, link_id):
@@ -446,43 +467,66 @@ def list_links(store, who, thread_id="", limit=50, cursor="", auth=None):
     }
 
 
-# ----------------------------------------------------------------------------- read-only links (the channels bots read)
+# ----------------------------------------------------------------------------- channel-list links (default two-way)
 def channel_link(c, key, channel_id=""):
     """A listed channel's link that is not over: by the reference it was asked with (`slack_channels.key`), else by
-    its channel id once the gateway found it. A refused read-only link counts, so adding readers asks it again."""
+    its channel id once the gateway found it. A refused managed/read-only link counts, so updating the channel asks it again."""
     row = _one(
         c,
         "SELECT * FROM slack_thread_links WHERE channel_ref=? AND state IN ('requested','active','suspended','refused') "
         "ORDER BY CASE state WHEN 'refused' THEN 1 ELSE 0 END, created_at DESC LIMIT 1",
         (key,),
     )
-    if row and row["state"] == "refused" and not row["read_only"]:
+    if row and row["state"] == "refused" and not row["read_only"] and not row.get("managed"):
         row = None
     return row or (_linked(c, channel_id) if channel_id else None)
 
 
-def add_readers(c, who, key, name, channel_id, bots):
-    """The bots follow the listed channel's thread at `digest`, so the hourly bot digest wakes them with what the
-    channel said. A channel with no link gets a read-only one: a members thread named for it, owned by `who`, that only
-    takes in what Slack says. A refused read-only link is asked again."""
+def add_readers(c, who, key, name, channel_id, bots, *, read_only=None):
+    """Ensure a listed channel has a linked thread (two-way by default, or read-only when `read_only=True`) and have
+    `bots` follow it at `digest`, so the hourly bot digest wakes them with what the channel said. A channel with no
+    link gets a managed thread named for it, owned by `who`; the gateway sets its audience from Slack (company for a
+    public channel, members for a private one). Passing `read_only` on an existing link switches its mode."""
     core = _core()
     link = channel_link(c, key, channel_id)
     if link is None:
+        ro = 1 if read_only else 0
         thread_id = core.create(c, who.actor, title="#" + (name or channel_id), audience="members")["id"]
         core.unfollow(c, core.actor_viewer(c, who.actor), thread_id)  # they read it; every message is not news to them
         now, link_id = H.now(), H.new_id()
+        audience = "members" if ro else ""
         c.execute(
             "INSERT INTO slack_thread_links (id,thread_id,channel_ref,channel_name,audience,state,history_state,"
-            "linked_by,read_only,created_at,updated_at) VALUES (?,?,?,?,'members','requested','off',?,1,?,?)",
-            (link_id, thread_id, key, name, who.actor, now, now),
+            "linked_by,read_only,managed,created_at,updated_at) VALUES (?,?,?,?,?,'requested','off',?,?,1,?,?)",
+            (link_id, thread_id, key, name, audience, who.actor, ro, now, now),
         )
-        H.event(c, who.actor, "slack.link.request", link_id, {"thread": thread_id, "read_only": True})
-        _audit(c, who, link_id, None, {"thread": thread_id, "channel": key, "read_only": True})
+        H.event(c, who.actor, "slack.link.request", link_id, {"thread": thread_id, "read_only": bool(ro)})
+        _audit(c, who, link_id, None, {"thread": thread_id, "channel": key, "read_only": bool(ro)})
         link = _link(c, link_id)
-    elif link["state"] == "refused":
-        c.execute(
-            "UPDATE slack_thread_links SET state='requested', reason='', updated_at=? WHERE id=?", (H.now(), link["id"])
-        )
+    else:
+        if read_only is not None and bool(link["read_only"]) != bool(read_only):
+            now = H.now()
+            if read_only:
+                c.execute("UPDATE slack_thread_links SET read_only=1, updated_at=? WHERE id=?", (now, link["id"]))
+                if link["channel_id"]:
+                    _sweep(core, c, link["channel_id"])
+                    for node in _subtree(c, link["thread_id"]):
+                        core.remove_outside_member(c, H.TICO_ACTOR, node, outside_recipient(link["channel_id"]))
+            else:
+                audience = "" if link.get("managed") else link["audience"]
+                c.execute(
+                    "UPDATE slack_thread_links SET read_only=0, audience=?, state='requested', reason='', "
+                    "activated_at='', updated_at=? WHERE id=?",
+                    (audience, now, link["id"]),
+                )
+            _audit(c, who, link["id"], {"read_only": bool(link["read_only"])}, {"read_only": bool(read_only)})
+            link = _link(c, link["id"])
+        elif link["state"] == "refused" and (link["read_only"] or link.get("managed")):
+            c.execute(
+                "UPDATE slack_thread_links SET state='requested', reason='', updated_at=? WHERE id=?",
+                (H.now(), link["id"]),
+            )
+            link = _link(c, link["id"])
     assert link is not None  # found above, or just made
     for bot in bots:
         actor = "bot:" + bot
@@ -497,7 +541,7 @@ def add_readers(c, who, key, name, channel_id, bots):
 
 def remove_reader(c, who, link, bot):
     """The bot stops following the channel's thread. On a read-only link it leaves the thread too, and the link ends
-    with its last reader."""
+    with its last reader; a two-way link stays active for humans even with no bot readers."""
     core, actor = _core(), "bot:" + bot
     if link["read_only"]:
         core.remove_member(c, H.TICO_ACTOR, link["thread_id"], actor)
@@ -510,11 +554,13 @@ def remove_reader(c, who, link, bot):
     viewer = core.actor_viewer(c, actor)
     if viewer is not None and core.readable(c, viewer, link["thread_id"]):
         core.unfollow(c, viewer, link["thread_id"])
+    if link.get("managed") and link.get("audience") == "members":
+        core.remove_member(c, H.TICO_ACTOR, link["thread_id"], actor)
 
 
 def drop_channel(c, who, link):
-    """A channel taken off the list: its read-only link ends. A two-way link is the thread's, and stays."""
-    if link and link["read_only"] and link["state"] != "unlinked":
+    """A channel taken off the list: its managed/read-only link ends. A manually linked thread's link stays."""
+    if link and (link["read_only"] or link.get("managed")) and link["state"] != "unlinked":
         _unlink(c, _core(), who, link)
 
 
@@ -583,9 +629,10 @@ class Bridge:
         self._verified = {}  # link id -> epoch seconds until its Slack side is trusted (SEND_CHECK_SECONDS)
         self._drain_guard = threading.Lock()
         self._drain_locks = {}  # link id -> [Lock, refcount] serializing drain across Socket Mode and tick threads
-        self._caught_up = {}  # read-only link id -> ISO time its next catch-up is due (absent = now)
+        self._caught_up = {}  # active link id -> ISO time its next catch-up is due (absent = now)
         self._catch_up_check = ""  # ISO time the gateway next looks for a due catch-up ("" = now)
         self._waiting = {}  # queued event key -> (users.info failures, ISO time of the next try)
+        self._unmapped = {}  # channel id -> count of unmapped internal humans on the latest member check
 
     # --- seams
     def core(self):
@@ -619,14 +666,19 @@ class Bridge:
     def lookup(self, c, slack_user_id):
         """(person, reason, later): `person_for`, and whether Slack could not say yet (a rate limit, no answer), so the
         sender is not known to be unmapped and a message from them is tried again."""
+        person, _user, reason, later = self.lookup_with_user(c, slack_user_id)
+        return person, reason, later
+
+    def lookup_with_user(self, c, slack_user_id):
+        """(person, user, reason, later): `lookup` plus the Slack user object when Slack answered."""
         try:
             user = self.slack_user(slack_user_id)
         except G.SlackError as exc:
-            return None, f"users.info: {exc.code}", exc.code not in GONE_USERS
+            return None, None, f"users.info: {exc.code}", exc.code not in GONE_USERS
         except G.SlackUnreachable:
-            return None, "users.info: unreachable", True
-        person, _user, reason = self.gw.check_user(c, user)
-        return person, reason, False
+            return None, None, "users.info: unreachable", True
+        person, user, reason = self.gw.check_user(c, user)
+        return person, user, reason, False
 
     def slack_user(self, slack_user_id):
         """A Slack user's users.info answer, reused for USER_CACHE_SECONDS: membership is checked on every link check
@@ -641,17 +693,35 @@ class Bridge:
 
     def resolve_members(self, channel_id):
         """(persons, problems): each channel member who maps to a roster person (person id -> Slack user id), and why
-        any other member does not. The bot's own user is not a member for this purpose."""
-        persons, problems = {}, []
+        any blocked member (outside the workspace or a guest) cannot be in a linked channel. Other Slack bots/apps,
+        deactivated users, and internal workspace teammates not yet on Tico's roster are allowed; `self._unmapped`
+        records whether any unmapped internal human is present so restricted messages fail closed."""
+        persons, problems, unmapped = {}, [], 0
         for uid in self.slack.conversations_members(channel_id):
             if uid == self.gw.bot_user_id:
                 continue
+            try:
+                user = self.slack_user(uid)
+            except G.SlackError as exc:
+                if exc.code in GONE_USERS:
+                    continue
+                problems.append(f"users.info: {exc.code}")
+                continue
+            if user.get("is_bot") or user.get("id") == "USLACKBOT" or user.get("deleted"):
+                continue
+            if str(user.get("team_id") or "") != self.gw.team_id:
+                problems.append("sender is outside the workspace")
+                continue
+            if G.is_guest(user):
+                problems.append("sender is a guest")
+                continue
             with self.store.read() as c:
-                person, reason = self.person_for(c, uid)
+                person, _user, _reason = self.gw.check_user(c, user)
             if person:
                 persons[person["id"]] = uid
             else:
-                problems.append(reason or "not a roster person")
+                unmapped += 1
+        self._unmapped[channel_id] = unmapped
         return persons, problems
 
     def can_read(self, c, thread, person_id):
@@ -679,7 +749,7 @@ class Bridge:
     def gate(self, link):
         """Check a requested link and activate it, or refuse it with the reason. Returns the state after the check."""
         try:
-            info, why = self.channel_info(link["channel_ref"])
+            info, why = self.channel_info(link.get("channel_id") or link["channel_ref"])
             if info is None:
                 return self._refuse(link, why)
             if info.get("is_im") or info.get("is_mpim"):
@@ -696,7 +766,8 @@ class Bridge:
                 return self._refuse(link, "The thread no longer exists")
             if link.get("read_only"):  # nothing goes back to Slack, so who is in the channel is not checked
                 return self._activate(link, info, {}, thread.get("audience") or "members")
-            if thread.get("audience") != need:
+            managed = bool(link.get("managed"))
+            if not managed and thread.get("audience") != need:
                 want = "a company thread" if need == "company" else "a members thread"
                 return self._refuse(
                     link,
@@ -707,13 +778,13 @@ class Bridge:
             if problems:
                 return self._refuse(
                     link,
-                    f"{len(problems)} channel member(s) don't map to a roster person who can read "
-                    f"the thread ({problems[0]})",
+                    f"{counted(len(problems), 'channel member')} cannot be in a linked channel ({problems[0]})",
                 )
-            with self.store.read() as c:
-                unreadable = [pid for pid in persons if not self.can_read(c, thread, pid)]
-            if unreadable:
-                return self._refuse(link, f"{len(unreadable)} channel member(s) can't read the thread")
+            if not managed:
+                with self.store.read() as c:
+                    unreadable = [pid for pid in persons if not self.can_read(c, thread, pid)]
+                if unreadable:
+                    return self._refuse(link, f"{counted(len(unreadable), 'channel member')} can't read the thread")
             return self._activate(link, info, persons, need)
         except (G.SlackError, G.SlackUnreachable) as exc:
             LOG.warning(
@@ -754,13 +825,16 @@ class Bridge:
                 ).rowcount
                 if not moved:
                     return "unlinked"  # it was unlinked while it was being checked
-                c.execute("DELETE FROM slack_link_members WHERE link_id=?", (link["id"],))
-                for pid, uid in persons.items():
-                    c.execute(
-                        "INSERT INTO slack_link_members (link_id,slack_user_id,person_id,created_at) VALUES (?,?,?,?)",
-                        (link["id"], uid, pid, now),
-                    )
+                _keep_members(c, link["id"], persons)
                 if not link.get("read_only"):
+                    if link.get("managed"):
+                        if need == "company":
+                            c.execute(
+                                "UPDATE conversations SET audience='company', updated_at=? WHERE id=?",
+                                (now, link["thread_id"]),
+                            )
+                        else:
+                            self._join(c, link["thread_id"], persons)
                     for node in _subtree(c, link["thread_id"]):  # the sub-threads made before the link too
                         self.core().add_outside_delivery(c, node, outside_recipient(info["id"]))
                 H.event(
@@ -827,27 +901,34 @@ class Bridge:
             return "the channel's privacy changed", {}
         persons, problems = self.resolve_members(link["channel_id"])
         if problems:
-            return f"a channel member doesn't map to a roster person who can read the thread ({problems[0]})", {}
+            return f"a channel member cannot be in a linked channel ({problems[0]})", {}
         with self.store.read() as c:
             thread = _thread(c, link["thread_id"])
             if not thread or thread.get("audience") != link["audience"]:
                 return "the thread's audience changed", {}
-            for pid in persons:
-                if not self.can_read(c, thread, pid):
-                    return "a linked member can no longer read the thread", {}
+            if not link.get("managed"):
+                for pid in persons:
+                    if not self.can_read(c, thread, pid):
+                        return "a linked member can no longer read the thread", {}
         return None, persons
 
     def _snapshot(self, link_id, persons):
-        """Replaces the stored members of a link with the ones a passing check just read from Slack. Restricted messages
-        are decided against this table (`blocked_for`), so it is kept to what Slack says now."""
-        now = H.now()
+        """Keeps the stored members of a link to the ones a passing check just read from Slack. Restricted messages
+        are decided against this table (`blocked_for`), so it is kept to what Slack says now. Checks come every minute
+        while a channel is in use and its members seldom change, so only what changed is written."""
         with self.store.transaction() as c:
-            c.execute("DELETE FROM slack_link_members WHERE link_id=?", (link_id,))
-            for pid, uid in persons.items():
-                c.execute(
-                    "INSERT INTO slack_link_members (link_id,slack_user_id,person_id,created_at) VALUES (?,?,?,?)",
-                    (link_id, uid, pid, now),
-                )
+            link = _link(c, link_id)
+            _keep_members(c, link_id, persons)
+            if link and link.get("managed") and link.get("audience") == "members":
+                self._join(c, link["thread_id"], persons)
+
+    def _join(self, c, thread_id, persons):
+        """Adds the channel's people to a members thread. One already in it is left as they are: adding them again would
+        make its owner a plain member."""
+        inside = {r[0] for r in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (thread_id,))}
+        for pid in persons:
+            if H.human_actor(pid) not in inside:
+                self.core().add_member(c, H.TICO_ACTOR, thread_id, H.human_actor(pid))
 
     def check_links(self):
         """Every few minutes each active link is checked; a broken one is suspended. A Slack error skips the link."""
@@ -884,8 +965,10 @@ class Bridge:
             link = _linked(c, event["channel"])
         if not link:
             return "unlinked"
-        if event["op"] == "store" and event.get("author") != "human" and (not link["read_only"] or self._own(event)):
-            return "bot"  # Tico's own posts are never carried in; other apps' only into a read-only link
+        if event["op"] == "store" and event.get("author") != "human" and self._own(event):
+            return (
+                "bot"  # Tico's own posts are never carried in; other apps' posts are carried into every linked channel
+            )
         with self.store.transaction() as c:
             told = self._queue(c, link, event)
         self._tell_masked(link, told)
@@ -922,7 +1005,7 @@ class Bridge:
             found = c.execute(
                 "SELECT m.slack_user_id FROM slack_message_links l JOIN slack_link_members m "
                 "ON m.link_id=? AND 'human:' || m.person_id=l.actor "
-                "WHERE l.channel_id=? AND l.ts=? AND l.direction='in' LIMIT 1",
+                "WHERE l.channel_id=? AND l.ts=? AND l.ts<>'' AND l.direction='in' LIMIT 1",
                 (link["id"], event.get("channel"), event.get("ts")),
             ).fetchone()
             user = str(found[0]) if found else ""
@@ -1081,18 +1164,21 @@ class Bridge:
         return bool(OR.R.matching(c, actor, now, OR.place_for(c, actor, now, thread_id)))
 
     def post_in(self, event, link):
-        """One channel message, carried into the thread as its person. A Slack thread reply becomes a sub-thread. On a
-        read-only link another app's post (an alert, a deploy) is carried in by Tico itself, under the app's name."""
+        """One channel message, carried into the thread as its person. A Slack thread reply becomes a sub-thread.
+        Another app's post (an alert, a deploy) or a non-roster internal workspace teammate's post is carried in by
+        Tico itself, under their name; guests and outside-workspace users suspend a two-way link."""
         channel, ts, key = event["channel"], event["ts"], _event_key(event)
-        app = bool(link.get("read_only")) and event.get("author") == "bot"
+        app = event.get("author") == "bot"
         waiting = self._waiting.get(key)
         if waiting and self.clock() < waiting[1]:
             return "retry"
         with self.store.read() as c:
             if _seen(c, channel, ts):
                 return "duplicate"
-            person, reason, later = (None, "", False) if app else self.lookup(c, event["user_id"])
-            parent = self.parent_for(c, event) if person or app else None
+            person, user_obj, reason, later = (
+                (None, None, "", False) if app else self.lookup_with_user(c, event["user_id"])
+            )
+            parent = self.parent_for(c, event)
         if later:
             tries = (waiting[0] if waiting else 0) + 1
             LOG.warning(
@@ -1102,18 +1188,29 @@ class Bridge:
                 self._waiting[key] = (tries, H.shift(self.clock(), seconds=PERSON_RETRY * tries))
                 return "retry"  # the event stays queued: Slack could not say who sent it yet
         self._waiting.pop(key, None)
-        if not person and not app and link.get("read_only"):
-            return "skipped"  # a read-only thread carries roster people only; nothing else depends on who is there
+        unmapped_label = ""
         if not person and not app:
-            with self.store.transaction() as c:
-                self.suspend(
-                    c, link["id"], f"a message came from someone who doesn't map to a roster person ({reason})"
-                )
-            return "denied"  # the event stays queued until the link is checked again
-        actor = H.TICO_ACTOR if app or person is None else H.human_actor(person["id"])
+            if reason in ("sender is a guest", "sender is outside the workspace"):
+                if link.get("read_only"):
+                    return "skipped"
+                with self.store.transaction() as c:
+                    self.suspend(c, link["id"], f"a message came from someone outside the company ({reason})")
+                return "denied"  # the event stays queued until the link is checked again
+            if reason == "sender is a bot":
+                app = True
+            elif not link.get("read_only") and user_obj is not None and not user_obj.get("deleted"):
+                unmapped_label = G.slack_name(user_obj) or str(event.get("user_id") or "")
+            else:
+                return "skipped"
+        actor = H.TICO_ACTOR if (app or unmapped_label or person is None) else H.human_actor(person["id"])
         text = self.body_for(event["text"])
         if app:
-            text = f"*{event.get('author_name') or event['user_id']}*: {text}"  # who posted it, as the thread shows it
+            label = event.get("author_name") or (G.slack_name(user_obj) if user_obj else "") or event["user_id"]
+            text = f"*{label}*: {text}"  # who posted it, as the thread shows it
+            event = {**event, "author": "bot", "author_name": label}
+        elif unmapped_label:
+            text = f"*{unmapped_label}*: {text}"
+            event = {**event, "author_name": unmapped_label}
         if screening.screen(self.store, "slack", text, actor=actor, role="human", key=ts).get("action") == "hold":
             return self._held(event, link, actor, "screening hold")
         thread_id = parent["conversation_id"] if parent else link["thread_id"]
@@ -1126,11 +1223,7 @@ class Bridge:
         channel, ts = event["channel"], event["ts"]
         origin_id = f"{H.new_id()}@slack:{self.gw.team_id}"
         origin = {"origin_id": origin_id, "revision": 0, "install": f"slack:{self.gw.team_id}", "actor": actor}
-        refs = {"slack": {"channel": channel, "ts": ts, "team": self.gw.team_id}}
-        if event.get("author") == "bot" and event.get("author_name"):
-            refs["slack"]["name"] = event["author_name"]  # an app's post: the name it posts under
-        if actor == H.TICO_ACTOR:
-            refs["slack"]["app"] = event.get("user_id") or True  # another app's post: a plain line, not a system one
+        refs = slack_refs(event, actor, self.gw.team_id)
         if carry_import:
             refs["import"] = True
         held, keyed, posted_now = False, False, False
@@ -1165,12 +1258,12 @@ class Bridge:
                     _record(c, link, event, "in", "held", origin_id=origin_id, actor=actor, error="org rule hold")
                     held = True
                 else:
-                    if link.get("read_only") and parent:
+                    if parent:
                         self._readers_follow(c, link, parent["message_id"], actor)
                     posted_now = True
                     posted = self.core().post(
                         c,
-                        actor if link.get("read_only") else self.viewer(c, actor),
+                        actor if (link.get("read_only") or actor == H.TICO_ACTOR) else self.viewer(c, actor),
                         thread_id,
                         OR.warned_text(verdict, text),
                         kind="say",
@@ -1224,7 +1317,7 @@ class Bridge:
         return _one(
             c,
             "SELECT m.id AS message_id, m.conversation_id AS conversation_id FROM slack_message_links l "
-            "JOIN messages m ON m.id = l.message_id WHERE l.channel_id=? AND l.ts=? AND l.state='sent'",
+            "JOIN messages m ON m.id = l.message_id WHERE l.channel_id=? AND l.ts=? AND l.ts<>'' AND l.state='sent'",
             (event["channel"], thread_ts),
         )
 
@@ -1234,7 +1327,7 @@ class Bridge:
         with self.store.read() as c:
             row = _one(
                 c,
-                "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND direction='in'",
+                "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND ts<>'' AND direction='in'",
                 (event["channel"], event["ts"]),
             )
             msg = (
@@ -1406,6 +1499,8 @@ class Bridge:
         is not sent."""
         if not msg.get("restricted"):
             return None
+        if self._unmapped.get(link["channel_id"]):
+            return "a channel member can't read this message"
         members = _members(c, link["id"])
         if not members:
             return "no channel member can read this message"
@@ -1520,8 +1615,9 @@ class Bridge:
         lines = [f"*{G.slack_escape(self.author_name(c, msg.get('sender_id')))}* · via Tico"]
         if prefix:
             lines.append(G.slack_escape(prefix))
-        lines.append(G.slack_escape(msg.get("body") or ""))
-        return "\n".join(lines)[: G.POST_CHARS]
+        body = G.clip(msg.get("body"))
+        lines.append(G.slack_text(body, G.slack_names(c, body), self.settings.public_url))
+        return "\n".join(lines)
 
     def send_one(self, link, d):
         """One delivery, after the local check: a narrowed audience, a removed member or an inactive link stops it here,
@@ -1977,6 +2073,17 @@ def slack_audience(c, bot, replay):
     )
 
 
+def slack_refs(event, actor, team):
+    """`refs.slack` for a carried message, as it is written live or released from a hold: an app's or unmapped
+    teammate's post (under Tico's id) keeps the name Slack showed (names.slack_sender) and is a plain line."""
+    slack = {"channel": event["channel"], "ts": event["ts"], "team": team}
+    if event.get("author_name"):
+        slack["name"] = event["author_name"]
+    if actor == H.TICO_ACTOR:
+        slack["app"] = event.get("user_id") or True
+    return {"slack": slack}
+
+
 @OR.replayer("slack_message", audience=slack_audience)
 def replay_held(c, bot, hold, replay, ingest, gate=None):
     """Send anyway for a held Slack message or edit: the write the bridge makes, as the person it is held for. The
@@ -1989,7 +2096,7 @@ def replay_held(c, bot, hold, replay, ingest, gate=None):
     text = OR.warned_text(gate, replay.get("text") or "")
     row = _one(
         c,
-        "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND direction='in'",
+        "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND ts<>'' AND direction='in'",
         (event.get("channel"), event.get("ts")),
     )
     core = _core()
@@ -2003,12 +2110,12 @@ def replay_held(c, bot, hold, replay, ingest, gate=None):
         }
     if not row or row["state"] != "held":
         raise Problem("conflict", "That Slack message is not held", 409)
-    refs = {"slack": {"channel": event["channel"], "ts": event["ts"], "team": team}}
+    refs = slack_refs(event, row["actor"], team)
     if replay.get("import"):
         refs["import"] = True
     posted = core.post(
         c,
-        row["actor"] if link.get("read_only") else core.viewer(None, bot),
+        row["actor"] if (link.get("read_only") or row["actor"] == H.TICO_ACTOR) else core.viewer(None, bot),
         replay["thread_id"],
         text,
         kind="say",

@@ -26,6 +26,10 @@ def clean(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TICO_UPDATE_CHECK", "on")
     monkeypatch.setenv("TICO_VERSION", "0.2.13")
+    # Config reads the cached release. These tests run their release checks synchronously against a fake transport.
+    checker = releases.Checker(clock=lambda: 1.0)
+    checker.checked = checker.clock()
+    monkeypatch.setattr(releases, "CHECKER", checker)
 
 
 def counting(api):
@@ -59,7 +63,7 @@ def test_the_payload_is_exactly_the_allowed_fields(environment):
     # The owner's own request just now is a person using the app; no bot has finished a turn.
     assert first["active_people"] is True and first["active_bots"] is False and first["first_result"] is False
     assert len(first["install_id"]) == 36 and first["version"] == "0.2.13"
-    for bot in ("assistant", "botops", "librarian", "strategy-owner"):  # every built-in bot answering
+    for bot in ("assistant", "botops", "librarian", "general-manager"):  # every built-in bot answering
         complete_a_bot_turn(api, H.now(), bot=bot)
     with api.app.state.store.read() as read:
         second = c.payload(read, "0.2.13")
@@ -103,6 +107,20 @@ def test_when_off_the_check_goes_to_github_with_no_id(environment, monkeypatch, 
     assert [r.url.host for r in seen] == ["api.github.com"]
     assert not seen[0].url.query and "install" not in str(seen[0].headers)
     assert checker.view("0.2.13")["latest"] == "0.3.0"  # the update check itself still works
+
+
+@pytest.mark.parametrize("value", ["off", "0", "False", " no "])
+def test_the_update_check_off_says_the_count_is_off_and_by_what(environment, monkeypatch, value):
+    """The count rides on the release check: with that off nothing is sent, so the switch must not read as on."""
+    api = environment()
+    counting(api)
+    assert api.get("/api/v2/system/usage-count", headers=signed_in()).json()["enabled"] is True
+    monkeypatch.setenv("TICO_UPDATE_CHECK", value)
+    seen = api.get("/api/v2/system/usage-count", headers=signed_in()).json()
+    assert (seen["enabled"], seen["off_by"]) == (False, "TICO_UPDATE_CHECK")
+    # Turning it on here changes nothing the environment holds off.
+    seen = api.put("/api/v2/system/usage-count", json={"enabled": True}, headers=signed_in()).json()
+    assert (seen["enabled"], seen["off_by"]) == (False, "TICO_UPDATE_CHECK")
 
 
 def test_when_on_hq_gets_the_five_fields_and_a_dead_hq_falls_back_silently(environment, monkeypatch):

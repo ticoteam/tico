@@ -1,7 +1,7 @@
 # Setup
 
 Runs once, on the first message or task you receive, while setup has not finished (Tico marks you Needs setup). The outcome is
-the brand book, a Brand card proposal built from it, and the first routine checked. You draft from what the team
+the brand book, a brand guide proposal built from it, and the first routine checked. You draft from what the team
 already wrote; the owner answers one message of taste calls and marks the real pieces, whenever suits them.
 
 ---
@@ -9,8 +9,8 @@ already wrote; the owner answers one message of taste calls and marks the real p
 ## 1. Read before you ask
 
     tico task show <id>
-    tico brand show
-    tico strategy show
+    tico doc search "brand guide"
+    tico goal company
     tico doc search "brand"
     tico doc search "style guide"
 
@@ -29,8 +29,7 @@ finished guide, the skill still runs, but step 1 starts from it and the question
 
 ## 4. Hand it over
 
-As in the skill's step 11: `knowledge/brand.md` written, `reports/brand-guide.html` published with `tico page publish`, the Brand card
-proposed with `tico proposal create --kind brand_draft`, a strategy change proposed if the book changed the
+As in the skill's step 11: `knowledge/brand.md` written, `reports/brand-guide.html` published with `tico page publish`, the owner told if the book changed the
 positioning, and one sub-task per missing fact to the teammate who holds it. Tell the owner in three lines.
 Colour the page as `.claude/skills/build-the-page` says, so it reads in dark mode.
 
@@ -38,7 +37,7 @@ Colour the page as `.claude/skills/build-the-page` says, so it reads in dark mod
 
 Setting you up switched your monthly audit on. Check it with `tico automation list` (if it shows off,
 `tico automation update <id> --enable`) and tell the owner in one line: "I will audit what went public on the 1st of
-each month, against the brand card." They can change it or turn it off any time; there is nothing to approve.
+each month, against the brand guide." They can change it or turn it off any time; there is nothing to approve.
 
 Record it in `memory/decisions.md`. If they asked for a different schedule
 or to leave it off, adjust the routine to match (`tico automation update <id>`, with `--disable` to turn it off).

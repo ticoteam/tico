@@ -9,8 +9,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 
 use crate::env::Env;
+
+const TERM_GRACE: Duration = Duration::from_secs(2);
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static RUNNING: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
@@ -124,6 +127,50 @@ async fn run_as(argv: &[String], env: &Env, cwd: Option<&Path>, timeout_s: u64, 
     ran
 }
 
+/// The most of git's output kept: stdout past it fails the call (`Fault::Io`), stderr past it is cut. Either way git is
+/// read to its end, so it never blocks on a full pipe, and the runner never holds more than this of one call.
+const MAX_STDOUT: usize = 256 * 1024 * 1024;
+const MAX_STDERR: usize = 1024 * 1024;
+
+/// The pipe's bytes, at most `cap`: past it, the rest is read and dropped, and Err when `fail_past` (else the first
+/// `cap` bytes).
+async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<&mut R>,
+    cap: usize,
+    fail_past: bool,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    if let Some(reader) = pipe {
+        let kept = (&mut *reader)
+            .take(cap as u64)
+            .read_to_end(&mut buf)
+            .await?;
+        if kept == cap {
+            let mut rest = vec![0u8; 8192];
+            let mut past = false;
+            while reader.read(&mut rest).await? > 0 {
+                past = true;
+            }
+            if past && fail_past {
+                return Err(std::io::Error::other(format!(
+                    "git wrote more than {} MiB",
+                    cap >> 20
+                )));
+            }
+        }
+    }
+    Ok(buf)
+}
+
+async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<&mut R>) {
+    if let Some(reader) = pipe {
+        // Heap buffer so `drain_pipe` does not bloat `run_once` / caller async state machines.
+        let mut buf = vec![0u8; 4096];
+        while matches!(reader.read(&mut buf).await, Ok(n) if n > 0) {}
+    }
+    std::future::pending::<()>().await;
+}
+
 async fn run_once(
     argv: &[String],
     env: &Env,
@@ -137,7 +184,10 @@ async fn run_once(
     let mut cmd = if bot {
         crate::isolation::command(&argv[0])
     } else {
-        tokio::process::Command::new(&argv[0])
+        tokio::process::Command::new(match argv[0].as_str() {
+            "git" => crate::safegit::program(env),
+            program => program.into(),
+        })
     };
     cmd.args(&argv[1..])
         .env_clear()
@@ -148,7 +198,7 @@ async fn run_once(
         .stderr(std::process::Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| Fault::Io(format!("{}: {e}", argv[0])))?;
     let pgid = child.id().map(|p| p as i32).unwrap_or(0);
@@ -160,35 +210,70 @@ async fn run_once(
             .insert(pgid);
     }
     let mut group = Group { pgid, ended: false };
-    let waited =
-        tokio::time::timeout(Duration::from_secs(timeout_s), child.wait_with_output()).await;
-    if pgid > 0 {
-        if let Some(s) = RUNNING.lock().unwrap().as_mut() {
-            s.remove(&pgid);
-        }
-    }
-    if waited.is_ok() {
-        group.ended = true;
-    }
+    // Keep pipe handles alive across the timeout so SIGTERM cleanup output never triggers SIGPIPE.
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let waited = tokio::time::timeout(Duration::from_secs(timeout_s), async {
+        let (status, out, err) = tokio::join!(
+            child.wait(),
+            read_pipe(stdout.as_mut(), MAX_STDOUT, true),
+            read_pipe(stderr.as_mut(), MAX_STDERR, false),
+        );
+        Ok::<_, std::io::Error>((status?, out?, err?))
+    })
+    .await;
     match waited {
-        Ok(Ok(out)) => {
-            if stopping() && out.status.code().is_none() {
+        Ok(Ok((status, raw, err))) => {
+            if pgid > 0 {
+                if let Some(s) = RUNNING.lock().unwrap().as_mut() {
+                    s.remove(&pgid);
+                }
+            }
+            group.ended = true;
+            if stopping() && status.code().is_none() {
                 return Err(Fault::Stopped);
             }
-            let raw = out.stdout;
             Ok(Out {
-                code: out.status.code().unwrap_or(-1),
+                code: status.code().unwrap_or(-1),
                 stdout: String::from_utf8_lossy(&raw).into_owned(),
                 raw,
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                stderr: String::from_utf8_lossy(&err).into_owned(),
             })
         }
-        Ok(Err(e)) => Err(Fault::Io(e.to_string())),
+        Ok(Err(e)) => {
+            if pgid > 0 {
+                if let Some(s) = RUNNING.lock().unwrap().as_mut() {
+                    s.remove(&pgid);
+                }
+            }
+            group.ended = true;
+            Err(Fault::Io(e.to_string()))
+        }
         Err(_) => {
             if pgid > 0 {
-                group_signal(pgid, libc::SIGTERM);
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                group_signal(pgid, libc::SIGKILL);
+                // Box the rare timeout teardown so its `select!` state does not grow `run_once`'s future
+                // across deep caller frames (debug threads have a 2 MiB stack).
+                Box::pin(async {
+                    // Keep `child` alive and pipes draining across SIGTERM so Git's own signal handler can
+                    // unlink `.git/*.lock` without hitting SIGPIPE or blocking on a full pipe buffer.
+                    group_signal(pgid, libc::SIGTERM);
+                    let _ = tokio::time::timeout(TERM_GRACE, async {
+                        tokio::select! {
+                            _ = child.wait() => {}
+                            _ = drain_pipe(stdout.as_mut()) => {}
+                            _ = drain_pipe(stderr.as_mut()) => {}
+                        }
+                    })
+                    .await;
+                    group_signal(pgid, libc::SIGKILL);
+                    drop(stdout);
+                    drop(stderr);
+                    let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                    if let Some(s) = RUNNING.lock().unwrap().as_mut() {
+                        s.remove(&pgid);
+                    }
+                })
+                .await;
             }
             group.ended = true;
             Err(Fault::Timeout(timeout_s))
@@ -337,6 +422,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn output_past_its_cap_is_cut_or_fails_and_is_read_to_its_end() {
+        let mut fits: &[u8] = b"0123456789";
+        assert_eq!(
+            read_pipe(Some(&mut fits), 10, true).await.unwrap(),
+            b"0123456789"
+        );
+        let mut cut: &[u8] = b"0123456789abc";
+        assert_eq!(
+            read_pipe(Some(&mut cut), 10, false).await.unwrap(),
+            b"0123456789"
+        );
+        assert!(
+            cut.is_empty(),
+            "the rest is read, so the writer never blocks"
+        );
+        let mut over: &[u8] = b"0123456789abc";
+        assert!(read_pipe(Some(&mut over), 10, true).await.is_err());
+        assert!(over.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_timed_out_command_takes_its_whole_group_with_it() {
         let mut env = Env::new();
         env.insert("PATH".into(), "/usr/bin:/bin".into());
@@ -385,6 +491,31 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(!marker.exists());
         let _ = std::fs::remove_file(pidfile);
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_command_receives_sigterm_before_sigkill_so_it_can_clean_up_locks() {
+        let mut env = Env::new();
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let lock = std::env::temp_dir().join(format!("tico-gitrun-{tag}.lock"));
+        let ready = std::env::temp_dir().join(format!("tico-gitrun-{tag}.ready"));
+        let script = format!(
+            "touch '{lock}'; touch '{ready}'; trap 'rm -f \"{lock}\"; exit 0' TERM; while true; do sleep 0.1; done",
+            lock = lock.display(),
+            ready = ready.display()
+        );
+        let argv: Vec<String> = vec!["/bin/sh".into(), "-c".into(), script];
+        assert!(matches!(
+            run(&argv, &env, None, 1).await,
+            Err(Fault::Timeout(1))
+        ));
+        assert!(ready.exists(), "child never started");
+        assert!(
+            !lock.exists(),
+            "SIGTERM handler did not run before SIGKILL to remove the lock file"
+        );
+        let _ = std::fs::remove_file(ready);
     }
 
     #[test]

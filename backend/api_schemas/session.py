@@ -23,6 +23,11 @@ SCHEMAS.update(
                 "role": "s",
                 "email": "s",
                 "slug": {"type": "string", "description": "A bot caller: its slug (a label; the actor holds its id)."},
+                "tool_packs": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string"},
+                    "description": "MCP tool packs for this caller ([] lists no tools), or null for the full listing.",
+                },
             },
             required=["actor", "role", "email"],
         ),
@@ -51,5 +56,14 @@ SCHEMAS.update(
             }
         ),
         "PersonalTokenRevoked": obj({"id": "s", "revoked": {"type": "boolean", "enum": [True]}}),
+        "MyAssistantSettings": obj(
+            {
+                "ask_first": {
+                    "type": "boolean",
+                    "description": "When true, this person's own Assistant shows a Confirm card before acting",
+                },
+            },
+            required=["ask_first"],
+        ),
     }
 )

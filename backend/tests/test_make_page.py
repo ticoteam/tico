@@ -492,3 +492,32 @@ def test_cached_make_page_claim_requires_the_current_person_and_computer(api):
     other = runner(api)
     assign(api, other, "assistant", generation=attempt["generation"])
     post(api, "jobs/claim", body, machine["token"], key, expected=403)
+
+
+def test_make_page_turn_cannot_grant_a_credential_to_the_assistant_itself(api):
+    """S3: Make Page clears task_actor, but tool_access.decide still sees the Assistant and refuses self-grants."""
+    from backend.tests.helpers import credentials as creds
+
+    creds.setup(api)
+    cid = creds.create(api)["id"]
+    t = task(api, private=False)
+    _, attempt, _ = start(api, t["id"], person="ana-test")
+    token = attempt["token"]
+    # Confirm Make Page still clears task_actor (nothing else about Make Page turns changed).
+    who = api.app.state.auth.authenticate(
+        {"authorization": "Bearer " + token}, path=f"/api/v2/credentials/{cid}/grants", method="POST"
+    )
+    assert who.actor == "human:ana" and who.via == "assistant" and who.task_actor == ""
+
+    refused = api.post(f"/api/v2/credentials/{cid}/grants", json={"subject": "bot:assistant"}, headers=headers(token))
+    assert refused.status_code == 403 and "never gives itself access" in refused.text, refused.text
+    with api.app.state.store.read() as c:
+        assert not c.execute(
+            "SELECT 1 FROM credential_grants WHERE credential_id=? AND subject='bot:assistant'", (cid,)
+        ).fetchone()
+
+    # Granting to another agent and publishing a page still work on the same Make Page turn.
+    granted = api.post(f"/api/v2/credentials/{cid}/grants", json={"subject": "bot:ops"}, headers=headers(token))
+    assert granted.status_code == 200, granted.text
+    made = page(api, attempt, task=t["id"], title="Stripe summary")
+    assert made.status_code == 200, made.text

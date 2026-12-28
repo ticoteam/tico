@@ -345,7 +345,7 @@ def test_setting_a_profile_writes_no_wake_preset(api):
     assert get(api, "bots/ops")["wake"]["notice_seconds"] == 300
 
 
-def test_a_reviewer_may_be_handed_a_review_child_but_not_an_ordinary_task_and_still_runs_routines(api):
+def test_a_reviewer_profile_is_descriptive_not_a_hard_assignment_blocker(api):
     from backend import routines
 
     with api.app.state.store.transaction() as c:
@@ -355,9 +355,10 @@ def test_a_reviewer_may_be_handed_a_review_child_but_not_an_ordinary_task_and_st
         child = H.task_create(c, "bot:ops", "Live acceptance: check it", "x", "bot:cpo", parent_id=parent["id"])
         plain = H.task_create(c, "bot:ops", "Fix the thing", "x", "bot:cpo")
         H.task_update(c, "bot:ops", child["id"], owner="bot:checker", seen_version=H.task(c, child["id"])["version"])
-        with pytest.raises(H.Refused) as raised:
-            H.task_update(c, "bot:ops", plain["id"], owner="bot:checker", seen_version=plain["version"])
-        assert raised.value.rule == "profile"
+        H.task_update(c, "bot:ops", plain["id"], owner="bot:checker", seen_version=plain["version"])
+        assert H.task(c, plain["id"])["owner_id"] == "bot:checker"
+        # Health still reports the descriptive profile mismatch without blocking the assignment.
+        assert P.mismatches(c) == [("reviewer_holds_tasks", "checker", 1)]
         assert routines.create(c, "human:ana", "checker", {"title": "Weekly sweep", "cron": "0 9 * * 1"}) is not None
 
 
@@ -386,12 +387,30 @@ def test_review_work_is_the_review_label_not_the_title(api):
         later = H.task_create(c, "bot:ops", "Check the checkout copy", "x", "bot:cpo", labels=[P.REVIEW_LABEL])
         H.task_update(c, "bot:ops", later["id"], owner="bot:checker", seen_version=later["version"])
         assert not P.mismatches(c)
-        # The title is a label for people: the same words without a parent, or unlabelled, are ordinary work.
-        with pytest.raises(H.Refused):
-            H.task_create(c, "bot:ops", "QA: orphan review", "x", "bot:checker")
+        # The title is a label for people: the same words without a parent, or unlabelled, are classified as ordinary
+        # work in Health (still allowed to be assigned without a hard profile block).
+        orphan = H.task_create(c, "bot:ops", "QA: orphan review", "x", "bot:checker")
+        assert not P.is_review_task(c, H.task(c, orphan["id"]))
         plain = H.task_create(c, "bot:ops", "Look over billing", "x", "bot:cpo", parent_id=parent)
-        with pytest.raises(H.Refused):
-            H.task_update(c, "bot:ops", plain["id"], owner="bot:checker", seen_version=plain["version"])
+        H.task_update(c, "bot:ops", plain["id"], owner="bot:checker", seen_version=plain["version"])
+        assert not P.is_review_task(c, H.task(c, plain["id"]))
+        assert P.mismatches(c) == [("reviewer_holds_tasks", "checker", 2)]
+
+
+@pytest.mark.parametrize("assigner", ["human:ana", "bot:ops"])
+def test_a_monitor_wakes_for_tasks_filed_or_reassigned_to_it(api, assigner):
+    with api.app.state.store.transaction() as c:
+        add_bot(c, "watch")
+        put(c, "watch", P.MONITOR)
+
+        made = H.task_create(c, assigner, "Investigate the warning", "Take a look.", "bot:watch")
+        assert made["owner_id"] == "bot:watch"
+        assert jobs(c, "watch") == 1
+
+        task = H.task_create(c, assigner, "Investigate the error", "Take a look.", "bot:cpo")
+        H.task_update(c, assigner, task["id"], owner="bot:watch", seen_version=task["version"])
+        assert H.task(c, task["id"])["owner_id"] == "bot:watch"
+        assert jobs(c, "watch") == 2
 
 
 def test_a_monitor_and_a_reviewer_still_run_their_automation_turns(api):
@@ -401,8 +420,6 @@ def test_a_monitor_and_a_reviewer_still_run_their_automation_turns(api):
         for slug, name in (("watch", P.MONITOR), ("checker", P.REVIEWER)):
             add_bot(c, slug)
             put(c, slug, name)
-        with pytest.raises(H.Refused):
-            H.task_create(c, "human:ana", "Fix the thing", "x", "bot:watch")
     for slug in ("watch", "checker"):
         aid = post(
             api,

@@ -86,6 +86,14 @@ RUNTIME_ENV = {
     "edge_dynamic_range": "TICO_EDGE_DYNAMIC_RANGE",
     "caddy_address": "TICO_CADDY_ADDRESS",
     "cloudflared_address": "TICO_CLOUDFLARED_ADDRESS",
+    "telemetry": "TICO_TELEMETRY",
+    "do_not_track": "DO_NOT_TRACK",
+    "update_check": "TICO_UPDATE_CHECK",
+}
+# The settings that keep the server from sending something to Tico, each with its variable (contract.PRIVACY_OFF).
+PRIVACY = {
+    "support": "TICO_SUPPORT",
+    **{name: key for name, key in RUNTIME_ENV.items() if key in contract.PRIVACY_OFF},
 }
 RUNTIME_FLAGS = (
     "domain_aliases",
@@ -174,8 +182,8 @@ class Settings:
     owner_link_hash: str = ""  # sha256 of the owner's first sign-in link; the link itself is only in a 0600 file here
     # sha256 of the setup handoff secret from TICO_SETUP_HANDOFF (hosted.read_handoff); the secret is never kept here
     setup_handoff_hash: str = ""
-    preset: str = ""  # recommended: subscriptions plus Gateway, Support
-    support: str = ""  # with the preset: on, or off with --no-support (kept off on a re-run)
+    preset: str = ""  # recommended: the Claude and ChatGPT subscriptions, Support
+    support: str = ""  # on with the preset; off with --no-support, --offline or TICO_SUPPORT=off (kept off on a re-run)
     gateway_invite: str = ""
     inbound_key: str = ""  # existing company Inbox credential; setup never issues one
     inbound_url: str = ""  # optional server endpoint; blank keeps the server's HQ default
@@ -196,6 +204,10 @@ class Settings:
     edge_dynamic_range: str = ""
     caddy_address: str = ""
     cloudflared_address: str = ""
+    # Blank, or the value that turns it off (gather_privacy); blank writes nothing and keeps the server's default.
+    telemetry: str = ""
+    do_not_track: str = ""
+    update_check: str = ""
 
     def public(self) -> dict:
         validate_runtime(self)
@@ -280,6 +292,7 @@ class Settings:
             e["TICO_INBOUND_URL"] = self.inbound_url
         if self.decisions_key and self.decisions_provider:
             e[contract.DECISIONS_KEYS[self.decisions_provider]] = self.decisions_key
+            e[contract.KEY_DECIDE_PROVIDER] = contract.DECIDE_PROVIDERS[self.decisions_provider]
         if self.backup_url:
             e.update(
                 TICO_BACKUP_URL=self.backup_url,
@@ -340,9 +353,11 @@ def from_saved(saved: dict, env_text: str) -> Settings:
         e.get(k, "") for k in ("TICO_BACKUP_URL", "TICO_BACKUP_ENDPOINT", "TICO_BACKUP_REGION")
     )
     s.backup_key_id, s.backup_secret = e.get("LITESTREAM_ACCESS_KEY_ID", ""), e.get("LITESTREAM_SECRET_ACCESS_KEY", "")
-    for prov, key in contract.DECISIONS_KEYS.items():
-        if e.get(key):
-            s.decisions_provider, s.decisions_key = prov, e[key]
+    # The provider the server decides with comes first; an .env from before setup wrote it has only the key.
+    held = [prov for prov, key in contract.DECISIONS_KEYS.items() if e.get(key)]
+    named = [prov for prov in held if contract.DECIDE_PROVIDERS[prov] == e.get(contract.KEY_DECIDE_PROVIDER)]
+    for prov in (named or held)[-1:]:
+        s.decisions_provider, s.decisions_key = prov, e[contract.DECISIONS_KEYS[prov]]
     return s
 
 
@@ -524,6 +539,33 @@ def gather_runtime(args, s: Settings, *, final=False) -> None:
     if final:
         visual = visual_host(s.visual_origin, s.domain, s.effective_runner_host())
         s.domain_aliases = ",".join(aliases(s.domain_aliases, s.domain, s.effective_runner_host(), visual))
+
+
+def refuse_offline_invite(args) -> None:
+    """Checked before anything is asked: the invite would connect a server that is meant to stay off Tico's services."""
+    if getattr(args, "offline", False) and os.environ.get("TICO_GATEWAY_INVITE"):
+        raise MissingInput(
+            "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico. It is not shown here."
+        )
+
+
+def gather_privacy(args, s: Settings) -> None:
+    """What the server may send to Tico: the flags, then the environment, then the last run's choice. An opt-out in the
+    environment is saved, because Compose sees this run's environment only once and the server's .env from then on. An
+    explicit value that is not an opt-out (TICO_TELEMETRY=on) clears a saved one."""
+    for name, key in PRIVACY.items():
+        off, given = contract.PRIVACY_OFF[key], os.environ.get(key, "").strip().lower()
+        # On a server Tico hosts, TICO_SUPPORT is about our operator's own run (setup/support.py), not the company's server.
+        if given and not (name == "support" and s.hosted):
+            is_off = given not in ("0", "false", "no") if key == "DO_NOT_TRACK" else given in contract.OFF_WORDS
+            if is_off:
+                setattr(s, name, off)
+            elif getattr(s, name) == off:
+                setattr(s, name, "")
+    if getattr(args, "offline", False):
+        s.support = s.telemetry = s.update_check = "off"
+    elif getattr(args, "no_support", False):
+        s.support = "off"
 
 
 class Asker:

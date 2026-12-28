@@ -25,7 +25,7 @@ export function EndCall({ room, open, onOpenChange }: { room: string; open: bool
       title="End the call for everyone?"
       actions={
         <>
-          <Button variant="quiet" onClick={() => onOpenChange(false)}>
+          <Button onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button

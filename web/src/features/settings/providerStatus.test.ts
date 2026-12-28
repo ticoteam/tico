@@ -61,10 +61,10 @@ describe('providerStatus', () => {
     expect(providerBadge(chatgpt).detail).toMatch(/^Resets /);
   });
 
-  it('keeps Problem, Reconnect needed, and quota_hold_until ahead of usage limit', () => {
+  it('keeps Needs connection, Problem, and quota_hold_until ahead of usage limit', () => {
     const usage = { used_pct: 100, window: 'week' as const, cost_usd_month: null, resets_at: '2099-07-01T00:00:00Z' };
     expect(providerBadge({ ...base, problem: 'Billing failed', usage })).toEqual({ label: 'Problem', detail: 'Billing failed' });
-    expect(providerBadge({ ...base, status: 'needs_reconnect', status_detail: 'Signed out', usage })).toEqual({ label: 'Reconnect needed', detail: 'Signed out' });
+    expect(providerBadge({ ...base, status: 'needs_reconnect', status_detail: 'Signed out', problem: 'Billing failed', usage })).toEqual({ label: 'Needs connection', detail: 'Signed out' });
     expect(providerBadge({ ...base, usage: { ...usage, quota_hold_until: usage.resets_at } }).label).toMatch(/^At limit until /);
   });
 

@@ -49,7 +49,7 @@ curl -fsSL https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh 
 sh install.sh --version vX.Y.Z --dir "$PWD"
 ```
 
-Replace `vX.Y.Z` with the target release (for this release, `v0.3.3`). Update the server first;
+Replace `vX.Y.Z` with the target release (for example `v0.6.535`). Update the server first;
 computers follow over the next few minutes. A pinned or offline computer keeps its version until
 unpinned or reconnected; existing bot Credential grants remain in place during that mixed-version window.
 New one-time Credential migrations wait for a runner version that can perform them.
@@ -74,20 +74,27 @@ health check and automatic rollback described below.
   the legacy `runner/` package. Computers and Health say "Updating through 0.6.351 first" for it. Docker runners are
   image based and follow the server's release: a runner names its kind (`?kind=`) on both reads, since it asks before
   its first report. GET config's `runner_compat` (what Add computer installs) stays the server's release.
+- Computers in a Pool take turns updating. Before granting a compatible update, Tico waits for a busy
+  computer to have at most one live turn and no other unheld queued work behind it, or to be idle.
+  A quieter computer can update first. The busy computer keeps claiming while it waits. The wait ends
+  at the one-hour notice threshold for that server release. A requested restart skips this extra wait
+  while it drains, even if another computer had the update slot when the request arrived.
+  Required compatibility updates still proceed immediately. An update already underway gives its running turns
+  a few minutes to finish ([below](#a-mac-or-linux-checkout)), so one long turn never holds the computer's other work.
 - Every heartbeat carries the computer's release, the commit it runs (an image's `release-manifest.json`, else the
   checkout's HEAD), its kind (`mac`, `linux` or `docker`) and how its update stands.
-  **Settings > General > Health > Details** and **Settings > Computers** show one state per computer:
+  **Settings > Status > Health > Details** and **Settings > Computers** show one state per computer:
 
   | State | Meaning |
   |---|---|
   | Up to date | on the server's release, or newer |
   | Updating | switching now; it takes no new work until the update ends |
   | Needs update | older than the server but still accepted. It updates as soon as no run is going ([how it waits](#a-mac-or-linux-checkout)), or it says why it cannot (pinned, local changes, no updater, no supervisor) next to the last update error |
-  | Incompatible (bots paused) | older than the minimum, or more than 15 releases behind the server's. It takes no work, and says why, instead of failing runs. Its queued work waits and runs after it updates |
+  | Incompatible (agents paused) | older than the minimum, or more than 15 releases behind the server's. It takes no work, and says why, instead of failing runs. Its queued work waits and runs after it updates |
   | Release not reported | a computer that predates this, or a development build. It is never paused |
 
 - A server that is a development build (no release) has nothing to compare, so computers keep following `main` as
-  before and Settings > General > Health > Details shows no version line. A computer talking to a server from before this existed does the same.
+  before and Settings > Status > Health > Details shows no version line. A computer talking to a server from before this existed does the same.
 
 A computer behind the server's release, or on no release at all, is **outdated**: its row in Settings > Computers carries
 an Outdated badge, and the page opens with a banner naming the online ones and whose they are. When a computer has stayed
@@ -96,7 +103,7 @@ only with the next server release.
 
 Health names computers that did not report a version and shows a newer computer's actual release separately.
 Computers lists team service status once, alongside the computer reports. Archived bots are left out of readiness.
-The MCP `tico_health_check` includes the same checks and fixes as Settings > General > Health > Details, including watchers and queued work.
+The MCP `tico_health_check` includes the same checks and fixes as Settings > Status > Health > Details, including watchers and queued work.
 Computers report whether a rejected model key came from Credentials or the computer only after the server
 advertises support. After a server rollback, they omit that field and keep reporting readiness; a later server
 upgrade enables it again.
@@ -148,12 +155,15 @@ The runner is a git checkout. When the server's release is newer, the runner:
    Preparation already in progress (a pull, product-file refresh, sign-in or harness start) finishes before handback;
    the start boundary prevents that turn from starting during the drain. A Git operation keeps its checkout lock
    until it finishes so the next runner does not inherit a lock. The runner resolves any start acknowledgement
-   already in flight. An accepted turn runs to completion. While claims are closed, the runner retries any
+   already in flight. An accepted turn gets five minutes to finish. One still running then is paused: its work and
+   session are saved, and it is queued to continue once the runner is back. A turn on a fallback model, in a side
+   session, in a chat that keeps no session, or beside its conversation's saved session cannot continue that way and is
+   held for review, so it gets twenty minutes. While claims are closed, the runner retries any
    unanswered claim and hands back the lease it recovers. The first three planned hand-backs of a job return
    it immediately without counting against retry limits. Further hand-backs follow the usual pre-start retry policy.
-   A requested Restart and updates negotiated with an older server can use `drain_timeout_seconds` in
-   `runner.json`. At that time a running turn saves its work and session and queues to continue. A turn
-   with no session to continue is held for review.
+   `drain_timeout_seconds` in `runner.json` replaces both limits. A requested Restart waits the same way.
+   **Restart** in the app, and `tico computer restart --interrupt`, stop the running turns at once instead: their work
+   goes back in the queue, except a run that may already have merged, sent or paid something, which is held for review.
    Each handback appears in run history. The limit does not cancel preparation in progress. Health still warns after 34 minutes without a completed restart;
    choosing a long drain does not extend that warning.
    Queued work says **Waiting for the computer to update: N running, M handed back** in chat and on its task;
@@ -235,7 +245,7 @@ Linger is checked at install time; if it is off the command prints `loginctl ena
 logs out and do not start at boot. `scripts/tico-computer status`, `restart`, `logs` and `uninstall` work the same as on a Mac.
 
 A checkout with uncommitted changes, or on a person's development branch, is refused: nothing is
-stashed, reset or discarded. Settings > General > Health > Details and Computers name the changed files until someone
+stashed, reset or discarded. Settings > Status > Health > Details and Computers name the changed files until someone
 commits or stashes them. The runner looks at the checkout again every two minutes and tries the update as soon as
 it is clean, so a momentary change (a disk still restoring from a snapshot) costs minutes. A refused update changed
 nothing, so every runner start also tries it once more, and any refusal is tried again every ten minutes while
@@ -366,14 +376,36 @@ the old image. Changes made between the snapshot and the rollback are not in it.
 completed after the snapshot can lose its receipt and be sent again if the restored queue still has it pending.
 Email sends share this rollback behavior across the move to the outbound queue.
 The update status says which snapshot was taken and whether it was restored (`snapshot`, `restored`, and the message).
-If the snapshot cannot be taken the
-update does not go ahead. The restore runs in a one-off container (`docker compose run`); if it runs over its time limit,
+If the copy in the running server fails (with a memory limit on the server, it can be OOM-killed), the updater stops
+the server and takes it again in a one-off container, so that update has a little more downtime. If the updater itself stops during that copy (the
+computer restarts), it starts the previous server when it is back and says `rolled_back`; nothing in the database changed.
+If you started another release by hand meanwhile, it leaves that one alone and says `failed`. If
+the snapshot runs out of time or disk, fails its integrity check, or cannot be taken either way, the update does not go ahead. The restore runs in a one-off container (`docker compose run`); if it runs over its time limit,
 stopping the command does not stop that container, so the updater says `uncertain` and starts the old server only once
 no one-off container of the server is still running (one that was created but never started is removed). Until then the
 server stays stopped and the status message says it is waiting for the one-off. Any running one-off server container
 holds it, a restore you started by hand included. A restore normally takes seconds; if one has run for many minutes,
 `docker ps --filter label=com.docker.compose.oneoff=True` shows it, `docker logs <id>` shows where it is, and stopping
-it (`docker stop <id>`) lets the updater go on. The restore copies the migrated database into a
+it (`docker stop <id>`) lets the updater go on: it asks for the restore again, which changes nothing if it was done.
+
+If the snapshot cannot be put back (a full disk, for example), the updater never starts the old release on the changed
+database. The server stays stopped and the status says `failed`, why, and how to go on. The app is down then, so read
+it with `docker compose logs updater`. Fix the cause, then run one command in the install folder:
+
+```
+docker compose restart updater
+```
+
+It puts the snapshot back, then starts the old release (pulling its image again if it was pruned). If the restore fails
+again, the server stays stopped and the command can be run again. A restart of the computer does the same. Do not run
+`docker compose up -d` before that: `.env` can still name the old release, which would start on the changed database.
+
+The updater leaves the server and its database alone, and says so, if you started, replaced or removed the server
+container by hand meanwhile. If Docker could not stop the server, the status says that it may still run the new
+release; one that is healthy when the updater starts again is kept. In those cases, or if the snapshot itself is
+damaged, put a snapshot back by hand (Rolling back, below).
+
+The restore copies the migrated database into a
 `hub.sqlite.failed-update-*` folder before it removes anything and puts the snapshot in place with one rename at the
 end. Stopped before that rename, `/data/hub.sqlite` is the migrated database without its newest commits (the `-wal`
 file is already removed; those commits are in the folder's `recovery.sqlite`), so check which one it is before the
@@ -397,7 +429,7 @@ would also pass credentials that belong to other services (such as `CLOUDFLARE_T
 
 Besides the owner's **Update now**, an [update key](service-keys.md#update-keys) made by the owner can check for, start and
 follow an update through the same routes and the same updater, and do nothing else. A Release Owner on one install uses
-one key per install to roll a release out to all of them, canary first ([Releasing](releasing.md#the-release-managers-rollout)).
+one key per install to roll a release out to all of them, canary first ([Releasing](releasing.md#the-release-owners-rollout)).
 `GET /api/v2/system/update` answers with `computers`, the online computers counted by state, so the caller can see them
 follow the server.
 
@@ -450,8 +482,8 @@ The Python runner is gone; an `"engine"` setting in `runner.json` or `TICO_RUNNE
 the side jobs (Close calls, meeting importers), the catalog set-up and the update process, from `runner_support/`.
 `python -m runner ...`, the old forwarder that launchd plists and systemd units older installs wrote, is deleted. Since
 v0.6.315 each runner start points those at `python -m runner_support`, and the server keeps a Mac or Linux computer on
-its release until its runner reports starting through runner_support: Computers says "Held on <release>: its runner job
-does not start through runner_support yet". To clear one, run `scripts/tico-computer install` on it (it rewrites and
+its release until its runner reports starting through runner_support: Computers says "Held on <release>: its Tico
+service may still use an old start command". To clear one, run `scripts/tico-computer install` on it (it rewrites and
 reloads the jobs). By hand, make each job start the module `runner_support` where it says `runner` (in a plist, the `<string>runner</string>`
 after `<string>-m</string>`; in a unit, `-m runner`), then reload and restart it:
 
@@ -466,8 +498,8 @@ saved before v0.6.315 said `python -m runner.cloud_machine boot`, and that modul
 legacy `runner/` package. Such an image's first boot still runs, on the image's own checkout, which has the package;
 once that boot moves the checkout to a release without it, any later start of the boot unit fails with "No module
 named 'runner'" until the unit is moved: a retry after enrolling fails, or a reboot before the runner's first start.
-The runner's start moves the unit, so a machine whose runner has started since keeps booting. Computers shows
-"Starts through the old runner package" while the boot unit still names the old module, and also while the last
+The runner's start moves the unit, so a machine whose runner has started since keeps booting. The
+**Starts** line on the computer's page in **Settings > Computers** says "With an old start command" while the boot unit still names the old module, and also while the last
 boot's record says it came through the old package and no runner start has recorded the move since: in that second
 case the unit may already be moved, and the next boot or runner start clears it. To recover a machine that does not
 boot, as root: change `-m runner.cloud_machine` to `-m runner_support.cloud_machine` in that file, run
@@ -495,7 +527,7 @@ accepts only `vX.Y.Z` tags of one image. A bot on the runner can therefore ask i
 release, and nothing else: the token is readable by the runner supervisor only (bots run as another user), and the sidecar refuses a release older than the one running. The Add computer command sets this up: `install.sh --runner` writes the compose file and a
 `.env` with the image and updater tags pinned to the server's release ([install](install.md#linux-or-cloud-server-docker)).
 
-A runner started with a plain `docker run` has no sidecar: it says so in Settings > General > Health > Details, and you update it as before
+A runner started with a plain `docker run` has no sidecar: it says so in Settings > Status > Health > Details, and you update it as before
 (`docker pull`, then start it again). To move one onto the compose setup, run the `install.sh --runner` line from Add
 computer on the same computer: it reuses the `tico-runner` volume (`TICO_RUNNER_HOME_VOLUME` in `.env`), so the sign-in,
 the repositories and the enrollment stay, and the runner then follows the server.
@@ -517,11 +549,11 @@ reminder to update. Once it falls below the minimum it is paused, so pin only wh
 Automatic rollback covers a release that does not come up. To go back by choice:
 
 - **Server:** if the release you are leaving changed the database, the older one cannot read it, so put back a snapshot
-  from before that update (`/data/snapshots`, above) with the server stopped and Litestream's record of the file cleared,
+  from before that update (`/data/snapshots`, above) with every service stopped (Slack's holds the data too) and Litestream's record of the file cleared,
   or the next start can upload the restored file as if it were newer than the migrated one:
 
   ```
-  docker compose stop server
+  docker compose stop
   docker compose run --rm --no-deps --entrypoint sh server -c '
     ls /data/snapshots    # pick one, then:
     cp /data/snapshots/pre-update-....sqlite /data/hub.sqlite.restoring && sync &&
@@ -550,8 +582,11 @@ overwritten. A new template file is added. A file the template dropped is remove
 seat bot's `AGENTS.md` keeps its `## Job description`. The repository's `.tico-template.json` records what the bot was
 given; a bot made before that record counts its first commit ("Set up ... from the ... template") as what it was given.
 
-The Assistant, Agent Ops, the Librarian and the Strategy Owner are the exception for `AGENTS.md`, `playbooks/` and
-skills: the release's text wins over their edits, which stay in the repository's history.
+Every built-in bot, the ones Tico sets up itself (a template card with `bootstrap: true`), is the exception for
+`AGENTS.md`, `playbooks/` and skills. When a release changes those template files, the release's text wins over
+their edits, which stay in the repository's history. Today these are the Assistant, the General Manager, Agent Ops,
+the Librarian, the Rules Owner, the Finance Owner, the Loop Agent and the Tools Owner.
+A lasting correction to a built-in bot belongs in its template in Tico, or in its own `memory/` and `knowledge/` files.
 
 Each refresh is a `bot.template_refreshed` event naming the bot, the release its files came from and the one they come
 from now, and the files added, updated, removed and kept because they were changed. The bot's `template_version` moves

@@ -22,9 +22,12 @@ from backend.tests.helpers.api import (
     setup_attempt,
     unrelated_task_managers,
 )
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.openapi_v2 import conforms, served
 from backend import bot_settings as BS
+from backend import subscription_refresh as SR
+from backend.repositories import save_metadata
 from backend.tests.helpers.model_subscriptions import (
     OTHER,
     TOKEN,
@@ -108,8 +111,30 @@ def test_a_demoted_adder_can_remove_a_model_key_but_other_members_cannot(api):
     assert not listed(api, "cara-test")[0]["can_remove"]
     path = f"/api/v2/model-subscriptions/{sid}"
     assert api.delete(path, headers=headers("cara-test")).status_code == 403
-    assert api.delete(path, headers=headers("ben-test")).json()["deleted"]
+    assert api.delete(path + "?confirm=1", headers=headers("ben-test")).json()["deleted"]
     assert listed(api) == []
+
+
+def test_a_tap_on_the_assistants_card_removes_a_provider_agents_use(api):
+    """The card's words say what is cleared, so the tap is the confirmation the route asks for."""
+    setup(api)
+    _, attempt = assistant_turn(api, "ana-test", "Remove Company Max")
+    company(api)
+    sid = add(api)["id"]
+    pick(api, "ops", "claude", sid)
+    path = f"/api/v2/model-subscriptions/{sid}"
+    assert api.delete(path, headers=headers("ana-test")).json()["error"]["code"] == "confirm_restart"
+    asked = {"X-Tico-On-Behalf-Of": "turn", **headers(attempt["token"])}
+    card = api.post(
+        "/api/v2/assistant/actions", json={"method": "DELETE", "path": path, "summary": "Remove it"}, headers=asked
+    ).json()["action"]
+    assert card["description"] == "Remove the provider “Company Max” and clear its agents’ Paid by"
+    assert listed(api) != []  # nothing happens before the tap
+    tapped = post(api, f"assistant/actions/{card['id']}/confirm", {})["action"]
+    assert tapped["status"] == "done", tapped
+    assert listed(api) == []
+    with api.app.state.store.read() as c:
+        assert not agent_subscriptions.picks(c, "ops")
 
 
 def test_an_agent_picks_one_compatible_provider_per_runtime(api):
@@ -130,6 +155,36 @@ def test_an_agent_picks_one_compatible_provider_per_runtime(api):
     pick(api, "ops", "claude")
     assert "claude" not in get(api, "bots/ops/subscriptions")["subscriptions"]
     assert get(api, "bots/cpo/subscriptions")["subscriptions"]["claude"]["subscription_id"] == first
+
+
+def test_auth_rejection_requeues_an_exact_pick_on_another_plan_without_changing_the_pick(api):
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    first = add(api, name="Selected plan")["id"]
+    spare = add(api, secret=OTHER, name="Spare plan")["id"]
+    m = machine(api)
+    pick(api, "ops", "claude", first)
+    post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    turn = claim(api, m)
+    assert turn["attempt_credential"]["id"] == first
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-sub"}, m["token"])
+    post(
+        api,
+        f"attempts/{turn['id']}/complete",
+        {
+            "outcome": "failed",
+            "last_seq": 0,
+            "auth_rejected": {"runtime": "claude", "reason": "OAuth token was revoked"},
+        },
+        m["token"],
+    )
+    retried = claim(api, m)
+    assert retried is not None
+    assert retried["job_id"] == turn["job_id"]
+    assert retried["attempt_credential"]["id"] == spare
+    assert get(api, "bots/ops/subscriptions")["subscriptions"]["claude"]["subscription_id"] == first
+    assert {sub["id"]: sub["status"] for sub in listed(api)}[first] == "needs_reconnect"
 
 
 def test_a_turn_uses_its_exact_pick_and_waits_after_the_provider_refuses_it(api):
@@ -195,7 +250,7 @@ def test_a_subscription_turn_that_only_reports_a_busy_model_is_retried_not_held(
             "events": [
                 {"seq": 1, "kind": "status", "payload": {"state": "active", "tool_events": True}},
                 {"seq": 2, "kind": "message", "payload": {"text": notice, "final": False}},
-                {"seq": 3, "kind": "error", "payload": {"error": notice, "limit": True}},
+                {"seq": 3, "kind": "error", "payload": {"error": notice, "limit": True, "code": "api_error_429"}},
             ]
         },
         m["token"],
@@ -221,7 +276,15 @@ def test_a_limit_holds_every_agent_selecting_the_plan_without_holding_the_local_
     post(
         api,
         f"attempts/{turn['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": "You've hit your usage limit.", "limit": True}}]},
+        {
+            "events": [
+                {
+                    "seq": 1,
+                    "kind": "error",
+                    "payload": {"error": "You've hit your usage limit.", "limit": True, "code": "api_error_429"},
+                }
+            ]
+        },
         m["token"],
     )
     post(
@@ -277,8 +340,8 @@ def test_removing_a_pick_confirms_and_unsets_every_agent_selecting_it(api):
 @pytest.mark.parametrize(("delivery", "status", "revision"), [("model_exit", 403, 1), ("shell", 200, 2)])
 def test_chatgpt_login_refresh_writeback_depends_on_delivery(api, delivery, status, revision):
     setup(api)
-    sid = add(api, "codex_login", codex_file())["id"]
     m, _, turn = setup_attempt(api)
+    sid = add(api, "codex_login", codex_file())["id"]
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO attempt_subscriptions(attempt_id,runtime,subscription_id,revision,delivery) "
@@ -481,7 +544,15 @@ def limited_on(api, m, sid, bot="ops"):
     post(
         api,
         f"attempts/{turn['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": limit_notice_soon(), "limit": True}}]},
+        {
+            "events": [
+                {
+                    "seq": 1,
+                    "kind": "error",
+                    "payload": {"error": limit_notice_soon(), "limit": True, "code": "api_error_429"},
+                }
+            ]
+        },
         m["token"],
     )
     post(
@@ -767,8 +838,8 @@ def test_members_manage_only_their_own_plans_and_ownership_cannot_transfer(api):
     post(api, foreign, {"name": "Rename"}, "cara-test", expected=403)
     post(api, foreign, {"secret": OTHER}, "cara-test", expected=403)
     assert api.delete(f"/api/v2/{foreign}", headers=headers("cara-test")).status_code == 403
-    assert api.delete(f"/api/v2/{plan}", headers=headers("cara-test")).json()["deleted"]
-    assert api.delete(f"/api/v2/{foreign}", headers=headers("ben-test")).json()["deleted"]
+    assert api.delete(f"/api/v2/{plan}?confirm=1", headers=headers("cara-test")).json()["deleted"]
+    assert api.delete(f"/api/v2/{foreign}?confirm=1", headers=headers("ben-test")).json()["deleted"]
 
 
 def test_members_save_and_manage_their_own_api_keys(api):
@@ -958,6 +1029,44 @@ def test_try_now_on_a_held_plan_ends_its_hold_for_one_probe_and_keeps_the_window
     post(api, f"model-subscriptions/{sid}/try-now", {})  # nothing held: left as it is
 
 
+def test_a_claude_hold_retries_in_30_minutes_and_shows_the_reset_its_notice_named(api):
+    # A session limit two hours out: Tico still tries again after 30 minutes (login_holds.MAX_HOLD_SECONDS), and the
+    # row shows the plan's own reset, on its 5-hour window as the notice names it.
+    setup(api)
+    company(api)
+    sid = add(api)["id"]
+    login = login_holds.subscription_login(sid)
+    hit = H.now()
+    notice = limit_notice_soon().replace("your limit", "your session limit")
+    reset = login_holds.reset_from_text(notice, hit)
+    with api.app.state.store.transaction() as c:
+        hold = login_holds.record(c, "", login, "claude", hit, reset, error=notice)
+    assert hold["until"] == login_holds._iso(H.parse_ts(hit) + timedelta(seconds=login_holds.MAX_HOLD_SECONDS))
+    assert hold["reset_at"] == login_holds._iso(reset) and hold["reset"]
+    usage = usage_of(api, sid)
+    assert usage["window"] == "5h" and usage["used_pct"] == 100
+    assert H.parse_ts(usage["resets_at"]) == reset == H.parse_ts(usage["quota_hold_until"])
+    # A notice that names no reset is held, and shown, for the 30 minutes as before.
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, "", login, "claude")
+        hold = login_holds.record(c, "", login, "claude", hit, None, error="You've hit your usage limit.")
+    assert "reset_at" not in hold
+    usage = usage_of(api, sid)
+    assert usage["resets_at"] == usage["quota_hold_until"] == hold["until"] and usage["window"] is None
+    # Past the 30 minutes the probe may go: a plan with no reading still shows its limit until the named reset, and
+    # one whose usage is reported shows that reading, as before.
+    hit = H.shift(H.now(), seconds=-31 * 60)
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, "", login, "claude")
+        login_holds.record(c, "", login, "claude", hit, login_holds.reset_from_text(notice, hit), error=notice)
+        assert login_holds.holding(c, "", login, "claude") is None
+    usage = usage_of(api, sid)
+    assert usage["used_pct"] == 100 and H.parse_ts(usage["resets_at"]) == reset and "quota_hold_until" not in usage
+    with api.app.state.store.transaction() as c:
+        save_metadata(c, SR.plan_key(sid), {"turn_weekly": window_reading(64, timedelta(days=3))})
+    assert usage_of(api, sid)["used_pct"] == 64
+
+
 def listing_statements(api, monkeypatch):
     """GET /api/v2/model-subscriptions after one warm-up read, and the SQL statements that request ran."""
     import contextlib
@@ -1025,8 +1134,8 @@ def test_each_subscription_lists_only_visible_agents_that_pick_it_even_when_brok
     assign(api, m, "cpo")
     plan = add(api, name="Plan A", token="cara-test")["id"]
     spare = add(api, secret=OTHER, name="Plan B", token="cara-test")["id"]
+    pick(api, "ops", "claude", plan)  # before the ChatGPT plan, which starts only agents nobody picked a payer for
     chatgpt = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    pick(api, "ops", "claude", plan)
     pick(api, "cpo", "codex", chatgpt)
     with api.app.state.store.read() as c:
         ops, cpo = H.resolve_bot(c, "ops")["id"], H.resolve_bot(c, "cpo")["id"]

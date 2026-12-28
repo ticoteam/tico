@@ -20,7 +20,7 @@ WAKES_PER_TASK_DAY = 3
 WAKES_PER_HOUR = 50
 BOT_ACTION = "maintenance.wake"
 TASK_ACTION = "maintenance.wake.task"
-# INDEXED BY pins each count's index: the planner otherwise takes events_action_ts.
+# INDEXED BY pins each count's index: the planner otherwise takes events_action_created_id.
 COUNT_TARGET = (
     "SELECT count(*) FROM events INDEXED BY events_task_origin "
     "WHERE actor=? AND action=? AND target=? AND created_at>=?"
@@ -49,10 +49,25 @@ def allow(c, bot_id, task_id=None):
     return fleet < WAKES_PER_HOUR
 
 
-def record(c, bot_id, task_ids=()):
+def record(c, bot_id, task_ids=(), *, message_id=None):
     """Write down one Maintenance wake: one `maintenance.wake` event against the bot (one wake, however many tasks it
     names), and one `maintenance.wake.task` event per distinct task id, so each task's own cap counts its wakes."""
     task_ids = list(dict.fromkeys(task_ids))
-    H.event(c, H.TICO_ACTOR, BOT_ACTION, bot_id, {"task_ids": task_ids} if task_ids else None)
+    detail: dict[str, object] = {}
+    if task_ids:
+        detail["task_ids"] = task_ids
+    if message_id:
+        detail["message_id"] = message_id
+    H.event(c, H.TICO_ACTOR, BOT_ACTION, bot_id, detail or None)
     for task_id in task_ids:
         H.event(c, H.TICO_ACTOR, TASK_ACTION, task_id, {"bot_id": bot_id})
+
+
+def tasks_for_message(c, bot_id, message):
+    """The tasks included when Health queued this message. An unrecorded message lends no fleet rights."""
+    row = c.execute(
+        "SELECT detail FROM events INDEXED BY events_task_origin "
+        "WHERE actor=? AND action=? AND target=? AND created_at>=? AND json_extract(detail,'$.message_id')=?",
+        (H.TICO_ACTOR, BOT_ACTION, bot_id, message["created_at"], message["id"]),
+    ).fetchone()
+    return H._json(row["detail"], {}).get("task_ids", []) if row else []

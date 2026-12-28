@@ -313,6 +313,7 @@ def _workspace_mail(store: Any, row: Any):
         actor = AU.A.acts_as(c, {"flow": AU.flow_of(auto)}) if auto else AU.H.TICO_ACTOR
         if row["action"] == "archive":
             cast(Any, gmail_live).organize(c, row["mailbox"], [row["msg_id"]], remove=("INBOX",))
+            channel_hooks.mail().inbox_mail_heard(row["mailbox"])
             return {"ok": True, "detail": "archived"}
         if row["action"] in ("label", "leave"):
             name = (
@@ -322,6 +323,7 @@ def _workspace_mail(store: Any, row: Any):
             )
             label = cast(Any, gmail_live).resolve_label(c, row["mailbox"], name, create=True)
             cast(Any, gmail_live).organize(c, row["mailbox"], [row["msg_id"]], add=(label,))
+            channel_hooks.mail().inbox_mail_heard(row["mailbox"])
             return {"ok": True, "detail": "left for you" if row["action"] == "leave" else f"labelled {name}"}
     via = AU.H.VIA.set("automation:" + row["automation_id"])
     try:

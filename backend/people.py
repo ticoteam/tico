@@ -183,8 +183,6 @@ def load(doc, owner=None):
         }
         if isinstance(body.get("order"), int):
             groups[gid]["order"] = body["order"]
-        if isinstance(body.get("bet_id"), str) and body["bet_id"].strip():
-            groups[gid]["bet_id"] = body["bet_id"].strip()  # the strategy bet it serves (backend/strategy.py)
         if _clean(body.get("lead")):
             groups[gid]["lead"] = _clean(body["lead"])  # bot:<slug> or person:<id> (CONTRACT §3, backend/groups.py)
     for gid, root in roots.items():  # a roster written before groups: each team is a group
@@ -241,7 +239,8 @@ def is_developer(pid, roster):
 
 
 def person(pid, roster):
-    return next((p for p in (roster or {}).get("people") or [] if p["id"] == _clean(pid)), None)
+    wanted = _clean(pid)
+    return next((p for p in (roster or {}).get("people") or [] if p["id"] == wanted), None)
 
 
 def person_by_email(email, roster):

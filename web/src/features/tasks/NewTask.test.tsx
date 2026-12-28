@@ -109,6 +109,21 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('New task', () => {
+  it('keeps typed words on Escape until the person explicitly discards them', async () => {
+    const close = openNew({ initialTitle: 'From search' });
+    const dialog = await screen.findByRole('dialog');
+    const about = within(dialog).getByLabelText('Description') as HTMLTextAreaElement;
+    fireEvent.change(about, { target: { value: 'Still writing' } });
+    fireEvent.keyDown(about, { key: 'Escape' });
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(about.value).toBe('Still writing');
+    fireEvent.keyDown(about, { key: 'Escape' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    expect(close).toHaveBeenCalledWith(false);
+  });
+
   it('refused: stays open with the draft, Add there to press again', async () => {
     serve(() => ({ status: 422, body: { error: { code: 'bad_title', detail: 'That title is taken.' } } }));
     const onOpenChange = openNew();

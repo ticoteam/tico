@@ -25,9 +25,9 @@ from pydantic import Field
 
 from . import api_routing
 from . import hubdb as _hubdb
-from . import monitor_actions, monitor_core
+from . import event_catalog, monitor_actions, monitor_core
 from . import stage_rules as _stage_rules
-from . import stage_rules_api
+from . import plain_time, stage_rules_api, tico_notices
 from .api_contract import api_v2
 from .deps import Injected
 from .models import Contract
@@ -358,11 +358,11 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
                 "target_id": None,
                 "timer": {"kind": "quiet", "hours": 72},
                 "cond": {},
-                "then": "ask_person",
+                "then": "tell_manager",
                 "ask": "",
-                "do": "ask_person",
+                "do": "tell_manager",
                 "event": "timer",
-                "reason": "3 days with nothing asks a person who reads it",
+                "reason": "3 days with nothing wakes its manager bot once, never a person",
                 "builtin": True,
                 "cost": "free",
                 "not_acting": None,
@@ -376,6 +376,15 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
         "groups": [{"level": level, "monitors": rows} for level, rows in groups.items() if rows],
         "truncated": count >= LISTED,
     }
+
+
+_EVENT_WORDS = {"enters": "Task enters", "owner_changes": "Owner changes", "bot_snoozes": "Agent snoozes"}
+
+
+def _event_words(events: list[str]) -> str:
+    """The Rules page's words for a block rule's events, as web/src/features/routines/words.ts says them."""
+    out = [_EVENT_WORDS.get(e, e.replace("_", " ").capitalize()) for e in events]
+    return " or ".join([out[0], *(w[0].lower() + w[1:] for w in out[1:])])
 
 
 def _timer_words(timer: Any, cond: Any) -> str:
@@ -413,6 +422,51 @@ def _who_matches_org(scope: Any, party: str, party_groups: set[str], bot_ids: se
     return True
 
 
+_WAKE_EVENT_WORDS = {
+    "pr_review": "PR reviewed",
+    "status_or_relation": "Task status changes",
+    "task_done": "Task completed",
+    "pr_checks_done": "PR checks finish",
+    "bot_mention": "Agent mentioned",
+    "needs_action": "Needs action",
+    "*": "Any event",
+}
+
+
+def _wake_event_words(event: str, condition: str | None = None) -> str:
+    """A wake rule's event as the Rules list reads it; a notice from Tico with the kind the rule is for, since each
+    kind has a rule of its own."""
+    if event == tico_notices.EVENT:
+        kind = json.loads(condition or "{}").get("type")
+        return f"{kind.capitalize()} notice from Tico" if kind in ("security", "billing") else "Notice from Tico"
+    named = event_catalog.EVENTS.get(event)
+    words = _WAKE_EVENT_WORDS.get(event) or (named.label if named else event.replace("_", " ").strip())
+    return words[:1].upper() + words[1:]
+
+
+def _readable_ids(c: Any, auth: Any, who: Any, ids: set[str]) -> set[str]:
+    """Which of these tasks `who` reads, as `auth.task` answers for each one, in one read a chunk. A private task read
+    only through the org chain is audited, as `auth.task` audits it."""
+    from . import visibility
+
+    direct = visibility.is_direct_human(who)
+    found: set[str] = set()
+    chain: list[tuple[str, str | None]] = []
+    for part in H.chunks(sorted(ids)):
+        for raw in c.execute(
+            "SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id FROM tasks "
+            f"WHERE id IN ({','.join('?' * len(part))}) AND ({auth.task_sql(c, who)})",
+            part,
+        ).fetchall():
+            row: Row = dict(raw)
+            found.add(str(row["id"]))
+            if direct and H.task_private(c, row) and not H.task_private_readable(c, who.actor, row):
+                chain.append((f"task:{row['id']}", row["owner_id"] or row["requester_id"]))
+    if chain:
+        visibility.record_chain_reads(getattr(auth, "store", None), c, visibility.viewer_for(c, auth, who), chain)
+    return found
+
+
 def _flat_inventory(
     c: Any,
     auth: Any,
@@ -427,7 +481,9 @@ def _flat_inventory(
 ) -> Row:
     """Paged, permission-filtered flat Rules inventory across `org_rules`, `stage_rules`, `rules` (agent wakes),
     and `system:health`."""
+    from . import groups as _groups
     from . import org_rules as _org_rules
+    from . import redesign_migration as RM
 
     org_rules: Any = _org_rules
     actor = str(who.actor)
@@ -456,6 +512,17 @@ def _flat_inventory(
         elif pkind == "group":
             party_groups = {pid}
 
+    # Agent and team names, for "Applies to" and the wake rules.
+    groups_mod: Any = _groups
+    depts: dict[str, str] = groups_mod.names(c)
+    party_names = dict(depts)
+    bots: dict[str, tuple[str, str]] = {}
+    for bot in H.bots(c):
+        bid, slug = bot["id"], bot["slug"]
+        label = (str(bot["display_name"] or slug or bid), str(slug or bid))
+        bots[str(bid)] = label
+        bots.setdefault(str(slug), label)
+        party_names[str(bid)] = label[0]
     # 1. Internal & external org_rules (active only).
     for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
         r = org_rules._row(raw)
@@ -473,7 +540,10 @@ def _flat_inventory(
             if who_obj.get("all_bots") or who_obj.get("everyone"):
                 where = "All agents → People"
             else:
-                named = [*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ())]
+                named = [
+                    party_names.get(str(x), str(x))
+                    for x in (*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ()))
+                ]
                 where = f"{', '.join(named)} → People" if named else "Agents → People"
             when = "Before a bot files a task for a person"
         elif org_rules.ASK in where_terms:
@@ -513,19 +583,40 @@ def _flat_inventory(
         )
 
     # 2. Pipelines, stages, tasks, company stage_rules + system:health.
-    pipelines = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM pipelines").fetchall()}
+    pipe_rows = c.execute("SELECT id, name, manager_id FROM pipelines").fetchall()
+    pipelines = {str(r[0]): str(r[1]) for r in pipe_rows}
+    pipe_owners: dict[str, set[str]] = {str(r[0]): {str(r[2])} if r[2] else set() for r in pipe_rows}
     stages = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM stages").fetchall()}
-    pipe_owners: dict[str, set[str]] = {}
-    if party:
-        for pr in c.execute("SELECT id, manager_id FROM pipelines").fetchall():
-            pipe_owners[str(pr[0])] = {str(pr[1])} if pr[1] else set()
-    for rule in [*SR.listed(c, status="active", system=False), *SR.listed(c, status="active", system=True)]:
+    stage_rules: list[Row] = [
+        *SR.listed(c, status="active", system=False),
+        *SR.listed(c, status="active", system=True),
+    ]
+    wake_entries: list[Row] = []
+    seen_wake_ids: set[str] = set()
+    for row in RM.wake_rows(c):
+        rid = str(row.get("id") or "")
+        if rid and rid not in seen_wake_ids:
+            seen_wake_ids.add(rid)
+            wake_entries.append(dict(row))
+    for row in c.execute(
+        "SELECT id, scope_kind, scope_id, event, condition, then_outcome, note, enabled, revision, updated_at, ask "
+        "FROM rules WHERE enabled=1 ORDER BY position, id"
+    ).fetchall():
+        r = dict(row)
+        rid = str(r["id"])
+        if rid not in seen_wake_ids:
+            seen_wake_ids.add(rid)
+            wake_entries.append(r)
+    # The tasks that rules of either kind watch, checked together; a party's list shows no task's wake rules.
+    watched = {str(r["target_id"]) for r in stage_rules if _level(r) == "task"}
+    if not party:
+        watched |= {str(r["scope_id"]) for r in wake_entries if r.get("scope_kind") == "task" and r.get("scope_id")}
+    readable = _readable_ids(c, auth, who, watched)
+    may_edit: dict[str, bool] = {"": may_company}
+    for rule in stage_rules:
         level = _level(rule)
-        if level == "task":
-            try:
-                auth.task(c, who, str(rule["target_id"]), tags=False)
-            except (Problem, H.Refused):
-                continue  # never leak private task-scoped rules
+        if level == "task" and str(rule["target_id"]) not in readable:
+            continue  # never leak private task-scoped rules
         pid = str(rule.get("pipeline_id") or "")
         sids = list(rule.get("stages") or [])
         if party:
@@ -564,14 +655,16 @@ def _flat_inventory(
                 do = "move_forward"
                 act = "move_forward"
             elif rule.get("then") == "block":
-                when = ", ".join(rule.get("events") or ["enters"])
+                when = _event_words(rule.get("events") or ["enters"])
                 do = "block"
                 act = "block"
             else:
                 when = _timer_words(rule.get("timer"), rule.get("cond"))
                 do = str(rule.get("do") or "wake_owner")
                 act = "wake" if do in ("wake_owner", "tell_manager") else do
-            can_edit = stage_rules_api.may_change(c, actor, pid or None)
+            if pid not in may_edit:
+                may_edit[pid] = stage_rules_api.may_change(c, actor, pid)
+            can_edit = may_edit[pid]
         all_rows.append(
             {
                 "id": str(rule["id"]),
@@ -593,32 +686,6 @@ def _flat_inventory(
         )
 
     # 3. Agent wake rules (`rules` table + post-cutover "What wakes" automations).
-    from . import groups as _groups
-    from . import redesign_migration as RM
-
-    groups_mod: Any = _groups
-    bots: dict[str, tuple[str, str]] = {}
-    for bid, slug, name in c.execute("SELECT id, slug, display_name FROM bots").fetchall():
-        label = (str(name or slug or bid), str(slug or bid))
-        bots[str(bid)] = label
-        bots.setdefault(str(slug), label)
-    depts: dict[str, str] = groups_mod.names(c)
-    wake_entries: list[Row] = []
-    seen_wake_ids: set[str] = set()
-    for row in RM.wake_rows(c):
-        rid = str(row.get("id") or "")
-        if rid and rid not in seen_wake_ids:
-            seen_wake_ids.add(rid)
-            wake_entries.append(dict(row))
-    for row in c.execute(
-        "SELECT id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at, ask "
-        "FROM rules WHERE enabled=1 ORDER BY position, id"
-    ).fetchall():
-        r = dict(row)
-        rid = str(r["id"])
-        if rid not in seen_wake_ids:
-            seen_wake_ids.add(rid)
-            wake_entries.append(r)
     for r in wake_entries:
         sk = str(r.get("scope_kind") or "")
         sid = str(r.get("scope_id") or "")
@@ -631,9 +698,7 @@ def _flat_inventory(
             if sk not in ("bot", "department", "team", ""):
                 continue
         if sk == "task" and sid:
-            try:
-                auth.task(c, who, sid, tags=False)
-            except (Problem, H.Refused):
+            if sid not in readable:
                 continue  # never leak private task-scoped wake rules
             where = f"Task {sid}"
             edit_target = {"kind": "task", "task_id": sid}
@@ -661,7 +726,7 @@ def _flat_inventory(
                 "id": str(r["id"]),
                 "name": str(r.get("note") or r["id"]),
                 "where": where,
-                "when": str(r.get("event") or "comment"),
+                "when": _wake_event_words(str(r.get("event") or "comment"), r.get("condition")),
                 "only_if": ask_text,
                 "do": outcome,
                 "action": wake_act,
@@ -739,7 +804,7 @@ def _draft_monitor(draft: Row, *, system: bool = False) -> Row:
 
 
 def _read(store: Any) -> "AbstractContextManager[sqlite3.Connection]":
-    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction())
 
 
 router = api_routing.router()
@@ -805,20 +870,17 @@ def _preview_tasks(
         "pipeline_id": place["pipeline_id"] or "",
         "stages": [place["stage_id"]] if place["stage_id"] else [],
     }
-    raw_tasks = [dict(found) for found in c.execute(timers._TASKS + " ORDER BY active_at").fetchall()]
-    scoped: list[Row] = []
-    for task in raw_tasks:
-        if place["kind"] == "task" and task["id"] != place["id"]:
-            continue
-        if place["pipeline_id"] and task["pipeline_id"] != place["pipeline_id"]:
-            continue
-        if place["stage_id"] and task["stage_id"] != place["stage_id"]:
-            continue
-        try:
-            auth.task(c, who, task["id"], tags=False)
-        except (Problem, H.Refused):
-            continue
-        scoped.append(task)
+    on = {
+        "id": place["id"] if place["kind"] == "task" else None,
+        "pipeline_id": place["pipeline_id"],
+        "stage_id": place["stage_id"],
+    }
+    on = {column: value for column, value in on.items() if value}
+    found = c.execute(
+        timers._TASKS + "".join(f" AND t.{column}=?" for column in on) + " ORDER BY active_at", tuple(on.values())
+    ).fetchall()
+    readable = _readable_ids(c, auth, who, {str(r["id"]) for r in found})
+    scoped: list[Row] = [dict(r) for r in found if r["id"] in readable]
     if scoped and (tkind == "waiting_person" or rule["cond"].get("turn")):
         waiting_on.prime(c, [t["id"] for t in scoped])
     if scoped and tkind == "in_stage":
@@ -938,7 +1000,7 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
                 continue
             answer = answers_by_task[task_id]
             if isinstance(answer, monitor_core.Limited):
-                raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
+                raise Problem("limited", f"Too many previews: room again from {plain_time.day_time(answer.until)}", 429)
             if isinstance(answer, BaseException):
                 results.append({"task_id": task_id, "error": str(getattr(answer, "code", "") or "failed")})
                 continue

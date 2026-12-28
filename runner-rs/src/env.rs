@@ -91,8 +91,29 @@ pub const RESERVED_ENV: &[&str] = &[
     "DYLD_INSERT_LIBRARIES",
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
+    "TICO_AGENT_CONFIG_DIR",
+    "TICO_BROWSER_PROXY",
+    "TICO_CATALOG_DIR",
+    "TICO_CONFIG",
+    "TICO_CRED_SOCKET",
+    "TICO_ENVIRONMENTS_DIR",
+    "TICO_PROFILE",
+    "TICO_PROJECTS",
+    "TICO_PROJECTS_DIR",
+    "TICO_REGISTRY_DIR",
 ];
-pub const RESERVED_PREFIXES: &[&str] = &["TICO_", "DYLD_", "LD_"];
+pub const RESERVED_PREFIXES: &[&str] = &[
+    "TICO_RUNNER_",
+    "TICO_TOOL_",
+    "TICO_TURN_",
+    "TICO_CREDENTIAL_",
+    "TICO_ROOT",
+    "TICO_HUB_",
+    "TICO_GITHUB_",
+    "TICO_TOKEN",
+    "DYLD_",
+    "LD_",
+];
 /// Keys a turn never inherits unless a grant brings them (`runner_support/op.py` SECRET_KEYS).
 pub const SECRET_KEYS: &[&str] = &[
     "OPENROUTER_API_KEY",
@@ -219,10 +240,15 @@ pub struct Vault {
     pub subscriptions: Vec<crate::model_subscriptions::Delivered>,
     /// The bot's browser proxy, and the OS users this turn lets use it (crate::browser_exit).
     pub browser_exit: Option<crate::browser_exit::Admission>,
+    /// Isolated per-turn Xvfb display and temporary browser profile (crate::screen::TurnDisplay), dropped at turn end.
+    pub turn_display: Option<crate::screen::TurnDisplay>,
     /// The granted tools whose calls go through the Tico tool proxy (backend/tool_proxy.py): for the prompt's line.
     pub tools: Vec<ProxiedTool>,
     /// The MCP servers the turn's grants bring, with no bot.yaml entry (crate::mcp::granted).
     pub mcp: Vec<Value>,
+    /// The attempt's proxy tokens, lent to the runner's tool relay under the conversation's stand-ins
+    /// (crate::tool_relay): dropped with the vault, the stand-ins open nothing.
+    pub tool_leases: Vec<crate::tool_relay::Lease>,
 }
 
 /// A tool the turn calls through the Tico proxy: the key's variable holds a proxy token, `url_env` the proxy address.
@@ -360,6 +386,14 @@ impl Vault {
                 crate::gateway_relay::DIR_ENV.into(),
                 user.dir.join("pi").display().to_string(),
             );
+        } else if own {
+            // pi's agent directory (hosts::pi::write_agent_dir) is this lease's own too: a folder in the shared
+            // workspace made by one leased user cannot be written by the next. Not `pi`, so a fallback hop off the
+            // Gateway on this lease reads no Gateway models.json.
+            env.insert(
+                crate::gateway_relay::DIR_ENV.into(),
+                user.dir.join("pi-agent").display().to_string(),
+            );
         }
         Ok(own.then_some(user.identity()))
     }
@@ -373,10 +407,12 @@ impl Vault {
 
 impl Drop for Vault {
     fn drop(&mut self) {
-        // Revoke the connection before a cleaned UID can be lent to another turn.
+        // Revoke the connection and the tool stand-ins before a cleaned UID can be lent to another turn.
+        self.tool_leases.clear();
         self.relay.take();
         self.model_exit.take();
         self.model_exit_home.take();
+        self.turn_display.take();
         self.remove_files();
         // A turn that ended before its own `finish` (an error, a panic) still lets go of its subscription homes.
         crate::model_subscriptions::finish(&mut self.subscriptions);
@@ -395,6 +431,28 @@ fn task_repository(attempt: &Value) -> Option<String> {
     attempt["github_repository"]
         .as_str()
         .and_then(crate::gitcred::repository_name)
+}
+
+/// `HUB_MCP=off` for a turn the server says lists no hub tools (the claim's `hub_mcp: false`: an agent Tico runs,
+/// backend/mcp.py packs_for_caller), so no Tico MCP server starts for it (crate::hosts::hub_mcp_server); it works
+/// through the `tico` command line. Without it (every other turn, or an older server) the server starts as before;
+/// the computer's own environment never decides it.
+fn hub_mcp_switch(attempt: &Value, env: &mut Env) {
+    if attempt["hub_mcp"] == Value::Bool(false) {
+        env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+    } else {
+        env.remove(crate::hosts::HUB_MCP);
+    }
+}
+
+/// Browsers a turn starts by itself, where Chrome's sandbox cannot start (crate::sandbox): Chromium by name reads
+/// CHROMIUM_FLAGS, and Playwright's MCP server its own switch.
+fn chrome_without_sandbox(env: &mut Env) {
+    let flags = crate::sandbox::without_chrome_sandbox(
+        env.get("CHROMIUM_FLAGS").map_or("", String::as_str),
+    );
+    env.insert("CHROMIUM_FLAGS".into(), flags);
+    env.insert("PLAYWRIGHT_MCP_SANDBOX".into(), "false".into());
 }
 
 /// The turn's environment, and the vault values it carries. Its credentials are read over `hub`'s connections, with
@@ -440,7 +498,7 @@ pub(crate) const CLAUDE_PROVIDER_SWITCHES: [&str; 7] = [
     "CLAUDE_CODE_USE_GATEWAY",
 ];
 
-fn competing_claude_env(key: &str) -> bool {
+pub(crate) fn competing_claude_env(key: &str) -> bool {
     key.starts_with("ANTHROPIC_")
         || key.starts_with("CLAUDE_CODE_USE_")
         || matches!(
@@ -579,6 +637,13 @@ async fn environment_from(
             .filter(|k| !k.is_empty())
             .map(String::from)
             .collect();
+        let relay = usable
+            .iter()
+            .any(|i| crate::tool_relay::attempt_token(&text_of(&i["value"])))
+            .then(crate::tool_relay::shared)
+            .flatten();
+        let scope = format!("{bot}\n{}", crate::execute::session_key(attempt));
+        let mut relayed_keys: BTreeSet<String> = BTreeSet::new();
         for item in &usable {
             let key = item["env"].as_str().unwrap_or_default();
             if key.is_empty() {
@@ -590,9 +655,25 @@ async fn environment_from(
             {
                 return Err("Multiple granted credentials use the same environment name".into());
             }
-            let value = text_of(&item["value"]);
+            let mut value = text_of(&item["value"]);
             if let Some(tool) = proxied_tool(item, ctx.url) {
-                vault.tools.push(tool);
+                // An attempt's token stays with the runner; the turn gets the conversation's stand-in and the relay's
+                // address, the same on each of its attempts, so a kept harness can take the next one.
+                let relayed = relay.as_ref().filter(|_| {
+                    item["kind"].as_str() != Some("file")
+                        && crate::tool_relay::attempt_token(&value)
+                });
+                match relayed.and_then(|r| proxied_tool(item, r.base()).map(|t| (r, t))) {
+                    Some((relay, via)) if via.url.starts_with(relay.base()) => {
+                        let lease = relay.lend(&scope, key, &value, ctx.url);
+                        value = lease.stand_in().to_string();
+                        vault.values.push(value.clone());
+                        vault.tool_leases.push(lease);
+                        vault.tools.push(via);
+                        relayed_keys.insert(key.to_string());
+                    }
+                    _ => vault.tools.push(tool),
+                }
             }
             if item["kind"].as_str() == Some("file") {
                 // Under isolation the state directory is closed to the bot user: the file goes where its turn reads.
@@ -644,8 +725,14 @@ async fn environment_from(
             vault_keys.insert(key.to_string());
         }
         // A granted MCP tool's server (backend/mcp_connect.py), passed when its variable reached the turn.
+        // Through the relay when its key went there: the server's header carries the stand-in, which only the relay
+        // takes; any other through the server's own address.
+        let server_for = |env: &str| match &relay {
+            Some(r) if relayed_keys.contains(env) => r.base().to_string(),
+            _ => ctx.url.to_string(),
+        };
         let (servers, problems) =
-            crate::mcp::granted(&granted["mcp_servers"], ctx.url, &vault.names);
+            crate::mcp::granted(&granted["mcp_servers"], server_for, &vault.names);
         vault.mcp = servers;
         for line in problems {
             crate::util::diagnostic(&format!("Tico runner: {bot}: {line}"));
@@ -778,10 +865,18 @@ async fn environment_from(
             env.remove(*key);
         }
     }
-    env.retain(|k, _| !(k.starts_with("TICO_") || k == "HUB_DB" || k == "HUB_HUMAN_OVERRIDE"));
-    // After the TICO_ sweep: the proxy's address is Tico's own variable, set only from a grant that names one.
+    env.retain(|k, _| {
+        !(k.starts_with("TICO_") && !vault.names.contains(k)
+            || k == "HUB_DB"
+            || k == "HUB_HUMAN_OVERRIDE")
+    });
+    // The proxy address is set only by a proxy grant.
     for tool in &vault.tools {
         env.insert(tool.url_env.clone(), tool.url.clone());
+    }
+    // The relay is on 127.0.0.1: a proxy the computer names is not asked to reach it.
+    if !vault.tool_leases.is_empty() {
+        bypass_loopback_proxy(&mut env);
     }
     let root = root();
     let task_id = attempt
@@ -814,6 +909,7 @@ async fn environment_from(
     ] {
         env.insert(k.to_string(), v);
     }
+    hub_mcp_switch(attempt, &mut env);
     // The one repository the task's work is in (backend/stage_inputs.py repository): a bare `gh pr checks 46` reads it
     // wherever the turn runs it, a copy with no git remote included, and the gh shim picks its token (crate::gitcred).
     if let Some(repo) = task_repository(attempt) {
@@ -825,10 +921,6 @@ async fn environment_from(
         Some(folder) => env.insert("HUB_BOT_FOLDER".into(), folder),
         None => env.remove("HUB_BOT_FOLDER"),
     };
-    // Headed browsers and computer use draw on the computer's screen, where people can watch (crate::screen).
-    if let Some(display) = crate::screen::display() {
-        env.insert("DISPLAY".into(), display.into());
-    }
     // A bot with a browser exit browses from that computer's internet: Chrome started by name goes through the proxy,
     // and nothing falls back to this computer's own address (crate::browser_exit). A proxy that can't start fails
     // the turn.
@@ -858,6 +950,31 @@ async fn environment_from(
         );
         env.insert("TICO_BROWSER_PROXY".into(), proxy);
     }
+    // Give each Linux turn its own isolated virtual display (and private Chrome profile when no browser exit enforces
+    // its own) so concurrent GUI/browser turns never collide; fall back to the shared computer display when unavailable.
+    if let Some(turn_display) = crate::screen::acquire_turn_display(bot).await {
+        env.insert("DISPLAY".into(), turn_display.display().into());
+        if vault.browser_exit.is_none() {
+            if let Some(profile) = turn_display.profile_dir() {
+                let flag = format!("--user-data-dir={}", profile.display());
+                let current = env.get("CHROMIUM_FLAGS").cloned().unwrap_or_default();
+                if !current.contains("--user-data-dir") {
+                    let chromium = if current.is_empty() {
+                        flag
+                    } else {
+                        format!("{current} {flag}")
+                    };
+                    env.insert("CHROMIUM_FLAGS".into(), chromium);
+                }
+            }
+        }
+        vault.turn_display = Some(turn_display);
+    } else if let Some(display) = crate::screen::display() {
+        env.insert("DISPLAY".into(), display.into());
+    }
+    if crate::sandbox::gvisor() {
+        chrome_without_sandbox(&mut env);
+    }
     // A bot's commits carry the bot's name, never the person whose computer runs it.
     let name = attempt["config"]["display_name"]
         .as_str()
@@ -876,6 +993,92 @@ async fn environment_from(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_relayed_mcp_tool_goes_through_the_relay_beside_a_proxied_file_key_that_does_not() {
+        use crate::tool_relay::tests::attempt_token_for;
+        let dir = std::env::temp_dir().join(format!(
+            "tico-env-mcp-relay-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = "http://server.acme.example:8080";
+        let ctx = EnvContext {
+            url: server,
+            projects_dir: &dir,
+            state_dir: &dir,
+        };
+        let attempt = json!({"id": "att-1", "bot": "ops", "token": "hub", "task": {"id": "t1"}, "config": {},
+                             "conversation": {"id": "c1"}});
+        let token = attempt_token_for("att-1");
+        let granted = json!({
+            "credentials": [
+                {"id": "c1", "name": "Errors", "env": "ACME_ERRORS_MCP_TOKEN", "kind": "env", "value": token,
+                 "tool": "Acme Errors", "proxy_url": "https://tico.acme.example/api/v2/tool-proxy/acme-errors",
+                 "url_env": "TICO_TOOL_ACME_ERRORS_URL"},
+                {"id": "c2", "name": "Sheet", "env": "ACME_SHEET_KEY_FILE", "kind": "file", "value": token,
+                 "tool": "Acme Sheet", "proxy_url": "https://tico.acme.example/api/v2/tool-proxy/acme-sheet",
+                 "url_env": "TICO_TOOL_ACME_SHEET_URL"}],
+            "mcp_servers": [
+                {"name": "acme-errors", "tool": "Acme Errors", "transport": "http", "env": "ACME_ERRORS_MCP_TOKEN",
+                 "url": "https://tico.acme.example/api/v2/tool-proxy/acme-errors/mcp", "proxied": true,
+                 "headers": {"Authorization": "Bearer ${ACME_ERRORS_MCP_TOKEN}"}}]});
+        let relay = crate::tool_relay::shared().unwrap();
+        let mut vault = Vault::default();
+        let env = environment_with(&ctx, &attempt, &mut vault, Some(granted))
+            .await
+            .unwrap();
+        assert_ne!(
+            env["ACME_ERRORS_MCP_TOKEN"], token,
+            "the MCP tool's key is a stand-in"
+        );
+        assert!(
+            env["TICO_TOOL_ACME_SHEET_URL"].starts_with(server),
+            "the file key is not relayed"
+        );
+        // The MCP server's header carries the stand-in, so it is reached through the relay, which takes it.
+        assert_eq!(vault.mcp.len(), 1);
+        assert_eq!(
+            text_of(&vault.mcp[0]["url"]),
+            format!(
+                "{}/api/v2/tool-proxy/acme-errors/mcp",
+                relay.base().trim_end_matches('/')
+            )
+        );
+        drop(vault);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn hub_mcp_is_off_only_when_the_claim_says_so() {
+        let turn = Env::from([
+            ("HUB_API_URL".into(), "https://hub.example".into()),
+            ("HUB_TOKEN".into(), "synthetic".into()),
+        ]);
+        // An agent Tico runs: the claim says `hub_mcp: false`, and no Tico MCP server is configured.
+        let mut env = turn.clone();
+        hub_mcp_switch(&serde_json::json!({"hub_mcp": false}), &mut env);
+        assert_eq!(env[crate::hosts::HUB_MCP], "off");
+        assert!(crate::hosts::hub_mcp_server(&env).is_none());
+        assert!(crate::hosts::hub_mcp_server_by_name(&env).is_none());
+        // Every other turn, and an older server, omit it: the server starts as before, whatever the computer's own
+        // environment says.
+        for attempt in [
+            serde_json::json!({}),
+            serde_json::json!({"hub_mcp": true}),
+            serde_json::json!({"hub_mcp": null}),
+        ] {
+            let mut env = turn.clone();
+            env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+            hub_mcp_switch(&attempt, &mut env);
+            assert!(!env.contains_key(crate::hosts::HUB_MCP), "{attempt}");
+            assert!(crate::hosts::hub_mcp_server(&env).is_some(), "{attempt}");
+            assert!(
+                crate::hosts::hub_mcp_server_by_name(&env).is_some(),
+                "{attempt}"
+            );
+        }
+    }
 
     #[test]
     fn attempt_credential_requires_the_claims_payer() {
@@ -1038,7 +1241,19 @@ pub(crate) mod tests {
             "HOME",
             "PATH",
             "HUB_TOKEN",
-            "TICO_X",
+            "TICO_RUNNER_X",
+            "TICO_TOOL_X",
+            "TICO_TURN_X",
+            "TICO_CREDENTIAL_X",
+            "TICO_ROOT",
+            "TICO_HUB_X",
+            "TICO_GITHUB_TOKENS",
+            "TICO_BROWSER_PROXY",
+            "TICO_CONFIG",
+            "TICO_CRED_SOCKET",
+            "TICO_PROFILE",
+            "TICO_PROJECTS_DIR",
+            "TICO_TOKEN",
             "DYLD_X",
             "LD_PRELOAD",
             "lower",
@@ -1048,13 +1263,19 @@ pub(crate) mod tests {
         ] {
             assert!(reserved_credential(k), "{k}");
         }
-        for k in ["GOOGLE_SA_KEY", "OPENROUTER_API_KEY", "_X", ""] {
+        for k in [
+            "GOOGLE_SA_KEY",
+            "OPENROUTER_API_KEY",
+            "TICO_API_KEY",
+            "_X",
+            "",
+        ] {
             assert!(!reserved_credential(k), "{k}");
         }
     }
 
     #[tokio::test]
-    async fn a_credential_granted_as_claude_config_dir_never_reaches_the_turn() {
+    async fn grants_using_internal_names_never_reach_the_turn() {
         let dir = std::env::temp_dir().join(format!(
             "tico-env-reserved-{}",
             uuid::Uuid::new_v4().simple()
@@ -1067,7 +1288,9 @@ pub(crate) mod tests {
         };
         let granted = serde_json::json!({"credentials": [
             {"id": "c1", "name": "Elsewhere", "env": "CLAUDE_CONFIG_DIR", "kind": "env", "value": "/elsewhere/.claude"},
-            {"id": "c2", "name": "Acme", "env": "ACME_API_KEY", "kind": "env", "value": "acme-synthetic"},
+            {"id": "c2", "name": "Acme", "env": "TICO_API_KEY", "kind": "env", "value": "acme-synthetic"},
+            {"id": "c3", "name": "Profile", "env": "TICO_PROFILE", "kind": "env", "value": "elsewhere"},
+            {"id": "c4", "name": "Socket", "env": "TICO_CRED_SOCKET", "kind": "env", "value": "/elsewhere/socket"},
         ]});
         let mut vault = Vault::default();
         let env = environment_with(
@@ -1078,9 +1301,11 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert!(!env.contains_key("CLAUDE_CONFIG_DIR"), "{env:?}");
-        assert!(!vault.names.contains("CLAUDE_CONFIG_DIR"));
-        assert_eq!(env["ACME_API_KEY"], "acme-synthetic");
+        for name in ["CLAUDE_CONFIG_DIR", "TICO_PROFILE", "TICO_CRED_SOCKET"] {
+            assert!(!env.contains_key(name), "{name}");
+            assert!(!vault.names.contains(name), "{name}");
+        }
+        assert_eq!(env["TICO_API_KEY"], "acme-synthetic");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

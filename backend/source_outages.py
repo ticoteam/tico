@@ -108,16 +108,27 @@ def sync(c, settings):
     from . import execution, login_holds, performance
 
     seen = set()
-    queued = [
-        dict(r)
-        for r in c.execute(
-            f"SELECT j.bot_id,count(*) n,a.runner_id,{BS.CONFIG} AS config FROM jobs j JOIN assignments a ON a.bot=j.bot_id "
-            f"JOIN bot_config bc ON bc.bot=j.bot_id {BS.JOIN} WHERE j.state='queued' GROUP BY j.bot_id,a.runner_id"
-        )
+    holds = [h for h in login_holds.every(c) if h.get('runner_id') and h.get('runtime')]
+    now_ts = H.parse_ts(H.now()).timestamp()
+    overloaded = [
+        runner_id
+        for (runner_id,) in c.execute('SELECT id FROM runners').fetchall()
+        if performance.load_status(c, runner_id, now=now_ts)['overloaded']
     ]
+    # Only a held login or a busy computer reports how many turns wait on it. Read before the batching below, so each
+    # count is of the turns that waited, not of the digests that carry them.
+    queued = []
+    if holds or overloaded:
+        queued = [
+            dict(r)
+            for r in c.execute(
+                "SELECT j.bot_id,count(*) n,a.runner_id FROM jobs j JOIN assignments a ON a.bot=j.bot_id "
+                "JOIN bot_config bc ON bc.bot=j.bot_id WHERE j.state='queued' GROUP BY j.bot_id,a.runner_id"
+            )
+        ]
     counts = {}
-    for row in queued:
-        config = H._json(row['config'], {}) or {}
+    for row in queued if holds else ():
+        config = H._json(BS.one(c, row['bot_id'])[0], {}) or {}
         primary = execution.login_key(c, settings, row['runner_id'], row['bot_id'], config)
         last = execution.last_limit(c, row['bot_id'])
         ended = login_holds.for_attempt(c, last['id']) if last else {}
@@ -128,13 +139,11 @@ def sync(c, settings):
             keys.add(primary)
         for key in keys:
             counts[key] = counts.get(key, 0) + row['n']
-    for row in queued:
+    for bot in batchable_bots(c):
         # Reuse wake batching's history/digest carrier; retries retain their own jobs and checkpoints.
-        if execution.cooling_off(c, settings, row['bot_id']):
-            batch_waiters(c, row['bot_id'])
-    for hold in login_holds.every(c):
-        if not hold.get('runner_id') or not hold.get('runtime'):
-            continue
+        if execution.cooling_off(c, settings, bot):
+            batch_waiters(c, bot)
+    for hold in holds:
         source = login_holds.key(hold['runner_id'], hold.get('profile'), hold['runtime'])
         count = counts.get((hold['runner_id'], hold.get('profile') or '', hold['runtime']), 0)
         kind = (
@@ -145,11 +154,10 @@ def sync(c, settings):
         )
         observe(c, source, kind, waiting=count, until=hold.get('until'), since=hold.get('since'))
         seen.add(PREFIX + hashlib.sha256(source.encode()).hexdigest()[:32])
-    for (runner_id,) in c.execute('SELECT id FROM runners').fetchall():
-        if performance.load_status(c, runner_id, now=H.parse_ts(H.now()).timestamp())['overloaded']:
-            source = 'computer:' + runner_id
-            observe(c, source, 'Computer capacity', waiting=sum(x['n'] for x in queued if x['runner_id'] == runner_id))
-            seen.add(PREFIX + hashlib.sha256(source.encode()).hexdigest()[:32])
+    for runner_id in overloaded:
+        source = 'computer:' + runner_id
+        observe(c, source, 'Computer capacity', waiting=sum(x['n'] for x in queued if x['runner_id'] == runner_id))
+        seen.add(PREFIX + hashlib.sha256(source.encode()).hexdigest()[:32])
     for key, raw in c.execute('SELECT key,value FROM registry_metadata WHERE key LIKE ?', (PREFIX + '%',)).fetchall():
         value = H._json(raw, {}) or {}
         if value.get('active') and key not in seen:
@@ -164,9 +172,24 @@ def _finish(c, key, value):
         observe(c, source, value['kind'], active=False)
 
 
-def batch_waiters(c, bot):
-    from . import wake_presets
+# Bots with two or more queued Tico notices in one room. The index and the join order are fixed: without statistics
+# SQLite starts from every notice Tico ever sent, where the queue holds a few rows.
+BATCHABLE_SQL = (
+    "SELECT j.bot_id FROM jobs j INDEXED BY jobs_queued JOIN assignments a ON a.bot=j.bot_id "
+    "JOIN bot_config bc ON bc.bot=j.bot_id CROSS JOIN message_refs m ON m.id=j.message_id "
+    "WHERE j.state='queued' AND j.attempt_id IS NULL AND j.redirect=0 "
+    "AND m.sender_id=? AND m.kind='notice' AND m.deleted_at IS NULL AND m.ref_quiet=0 AND m.ref_command=0 "
+    "GROUP BY j.bot_id,m.conversation_id HAVING count(*)>1"
+)
 
+
+def batchable_bots(c):
+    """The bots `batch_waiters` may have work for. `_batch_groups` decides: it also reads each notice's task and cause."""
+    return sorted({row[0] for row in c.execute(BATCHABLE_SQL, (H.TICO_ACTOR,))})
+
+
+def _batch_groups(c, bot):
+    """The bot's queued Tico notices that one wake can carry: two or more about one task in one room."""
     groups = {}
     for row in c.execute(
         "SELECT j.*,m.conversation_id,m.refs FROM jobs j JOIN message_refs m ON m.id=j.message_id "
@@ -180,6 +203,11 @@ def batch_waiters(c, bot):
         if refs.get('caused_by', '').startswith('human:') or refs.get('wake_digest'):
             continue
         groups.setdefault((row['conversation_id'], H._task_ref(refs.get('task'))), []).append(dict(row))
-    for jobs in groups.values():
-        if len(jobs) > 1:
-            wake_presets._release(c, bot, jobs)
+    return [jobs for jobs in groups.values() if len(jobs) > 1]
+
+
+def batch_waiters(c, bot):
+    from . import wake_presets
+
+    for jobs in _batch_groups(c, bot):
+        wake_presets._release(c, bot, jobs)

@@ -18,6 +18,7 @@ import {
   openEarlier,
   readAll,
   setCadence,
+  requestUpdate,
   removeMember,
   renameThread,
   replyMail,
@@ -348,11 +349,23 @@ export const archiveUpdatesAction = defineAction({
 
 export const setCadenceAction = defineAction({
   id: 'updates.setCadence',
-  title: 'Set how often a bot writes its update',
+  title: 'Set how often an agent writes its update',
   kind: 'change',
   input: z.strictObject({ bot: id('a bot id'), every_hours: z.number().check(z.int(), z.minimum(0), z.maximum(720), z.describe('hours between updates, 0 (off) to 720')) }),
   run: (_ctx, { bot, every_hours }) => setCadence(bot, every_hours),
   did: ({ every_hours }) => (every_hours ? `Set to every ${every_hours === 1 ? 'hour' : `${every_hours} hours`}` : 'Updates off'),
+  target: ({ bot }) => ({ kind: 'cadence', id: bot }),
+});
+
+export const requestUpdateAction = defineAction({
+  id: 'updates.request',
+  title: 'Ask an agent for its update now',
+  kind: 'change',
+  input: z.strictObject({ bot: id('a bot id') }),
+  run: async (_ctx, { bot }) => {
+    await requestUpdate(bot);
+  },
+  did: () => 'Update requested',
   target: ({ bot }) => ({ kind: 'cadence', id: bot }),
 });
 

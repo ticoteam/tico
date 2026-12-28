@@ -1,5 +1,6 @@
-"""The HTTP client's retry rule (clients/tico.py): 429 and every 5xx retry, the rest do not."""
+"""The HTTP client's retry rule (clients/tico.py): every 5xx and a 429 that says when retry, the rest do not."""
 
+import hashlib
 import io
 import json
 import unittest
@@ -30,8 +31,10 @@ class _Opener:
         step = self.script.pop(0)
         if isinstance(step, dict):
             return _Response(step)
-        code, body = step
-        raise urllib.error.HTTPError(req.full_url, code, "err", {}, io.BytesIO(json.dumps(body).encode()))
+        code, body, *headers = step
+        raise urllib.error.HTTPError(
+            req.full_url, code, "err", headers[0] if headers else {}, io.BytesIO(json.dumps(body).encode())
+        )
 
 
 class _Response(io.BytesIO):
@@ -80,6 +83,25 @@ class Retries(unittest.TestCase):
         self.assertFalse(caught.exception.retryable)
         self.assertEqual((caught.exception.code, caught.exception.detail), ("not_found", "No such attempt"))
 
+    def pauses(self, script):
+        """What the client waits, whole seconds, and how many requests it sends."""
+        client, pauses = self.client(script, retries=3), []
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(tico, "_sleep", pauses.append)
+            try:
+                client.get("tasks/T1")
+            except APIError as failure:
+                self.assertEqual(failure.status, 429)
+        return [int(p) for p in pauses], len(client.opener.calls)
+
+    def test_a_429_waits_as_long_as_it_says_and_is_not_sent_again_when_it_says_no_time_or_too_long(self):
+        limited = {"error": {"code": "rate_limited", "detail": "Retry in 14 s", "retryable": True}}
+        self.assertEqual(self.pauses([(429, limited, {"Retry-After": "14"}), {}]), ([14], 2))
+        self.assertEqual(self.pauses([(429, limited)]), ([], 1))
+        self.assertEqual(self.pauses([(429, limited, {"Retry-After": "3600"})]), ([], 1))
+        # a third wait of 25 s would end past the minute
+        self.assertEqual(self.pauses([(429, limited, {"Retry-After": "25"})] * 3), ([25, 25], 3))
+
     def test_a_task_refusal_keeps_its_detail_what_is_missing_and_the_commands_allowed_next(self):
         refusal = {
             "error": "task_not_met",
@@ -110,8 +132,63 @@ def test_live_mail_waits_for_metadata_batches_without_changing_other_routes():
     assert gmail_read_timeout("POST", "/api/v2/email/sends/s1/cancel", 15) == 15
 
 
+def test_social_client_waits_past_the_gateway_deadline(monkeypatch):
+    class Opener:
+        def __init__(self):
+            self.timeouts = []
+
+        def open(self, request, timeout=None):
+            self.timeouts.append(timeout)
+            return _Response({})
+
+    client = Client("https://runner.example", "tok")
+    opener = Opener()
+    monkeypatch.setattr(client, "opener", opener)
+    client.get("social/accounts")
+    client.post("social/connect", {"platform": "twitter"})
+    client.get("me")
+    assert opener.timeouts == [40, 40, 15]
+
+
+@pytest.mark.parametrize("configured_timeout, expected", [(15, 45), (90, 90)])
+def test_slow_post_client_waits_past_the_server_deadline(monkeypatch, configured_timeout, expected):
+    def open_query(request, timeout=None):
+        assert request.full_url == "https://runner.example/api/v2/decisions"
+        assert timeout == expected
+        return _Response({"ok": True})
+
+    client = Client("https://runner.example", "tok", timeout=configured_timeout)
+    monkeypatch.setattr(client.opener, "open", open_query)
+    assert client.post("decisions", {"set": "x"}) == {"ok": True}
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_signed_video_redirect_uses_the_route_timeout_and_accepts_a_larger_file():
+    contents = b"x" * 50_000_000
+    calls = []
+
+    class Redirecting:
+        def open(self, req, timeout=None):
+            calls.append((timeout, req.has_header("Authorization")))
+            if len(calls) == 1:
+                headers = {
+                    "Location": "https://files.acme.example/video?Signature=s&Expires=1&Key-Pair-Id=k",
+                    "X-Content-SHA256": hashlib.sha256(contents).hexdigest(),
+                }
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO())
+            return io.BytesIO(contents)
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = Redirecting()
+    path = "/api/v2/gateway/videos/gv_" + "a" * 24 + "/content"
+    assert client.request("GET", path, binary=True) == contents
+    assert calls == [(150, True), (150, False)]
+    calls.clear()
+    with pytest.raises(APIError, match="size or integrity"):
+        client.request("GET", path, binary=True, limit=49_999_999)
 
 
 def test_a_file_redirect_that_is_not_a_signed_https_link_is_refused():
@@ -263,9 +340,48 @@ def test_cli_tool_for_marks_the_actual_tool_for_task_show_and_bot_repos():
         for req in client.opener.calls
     ]
     assert seen == [
-        ("/api/v2/tasks/T1", "cli:tico_task_show"),
+        ("/api/v2/tasks/T1?view=detail", "cli:tico_task_show"),
         ("/api/v2/tasks?ids=T1%2CT2", "cli:tico_task_show_many"),
         ("/api/v2/me", "cli:tico_bot_repos_get"),
         ("/api/v2/bots/builder/repositories", None),
         ("/api/v2/bots/builder/repositories", "cli:tico_bot_repos_set"),
     ]
+
+
+def test_tico_file_hosting_redirect_downloads_bytes_without_the_turn_token():
+    contents = b"image bytes"
+    target = "https://files.acme.example/blobs/f1?e=123&k=k&s=s"
+    calls = []
+
+    class Redirecting:
+        def open(self, req, timeout=None):
+            calls.append((req.full_url, req.has_header("Authorization")))
+            if len(calls) == 1:
+                headers = {"Location": target, "X-Content-SHA256": hashlib.sha256(contents).hexdigest()}
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO())
+            return io.BytesIO(contents)
+
+    client = Client("https://hub.acme.example", "turn-token", retries=0)
+    client.opener = Redirecting()
+    assert client.download("f1") == contents
+    assert calls == [("https://hub.acme.example/api/v2/files/f1", True), (target, False)]
+
+
+def test_only_a_gateway_data_post_waits_longer_and_only_it_loads_the_gateway_client():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from clients.gateway import DATA_TIMEOUT
+
+    assert tico.gateway_data_timeout("POST", "/api/v2/gateway/data/seo", 30) == DATA_TIMEOUT + 10
+    assert tico.gateway_data_timeout("POST", "/api/v2/gateway/data/unknown", 30) == 30
+    assert tico.gateway_data_timeout("GET", "/api/v2/gateway/data/seo", 30) == 30
+    code = (
+        "import sys; from clients import tico;"
+        "[tico.gateway_data_timeout(m, p, 30) for m, p in (('GET', '/api/v2/me'), ('POST', '/api/v2/tasks'))];"
+        "print('clients.gateway' in sys.modules)"
+    )
+    root = Path(__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "False"  # every other API call skips its import (tens of ms on a cold start)

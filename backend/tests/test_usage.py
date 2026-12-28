@@ -5,6 +5,7 @@ only the bots they run or own. Subscription runs are counted apart from API spen
 import json
 import sqlite3
 from contextlib import closing
+from datetime import date
 
 import pytest
 
@@ -51,7 +52,9 @@ def test_anthropic_cache_hits_follow_the_pricing_pages_multipliers():
     for model, ratio in (
         ("claude-fable-5-2", 0.025),
         ("claude-fable-5-1", 0.025),
+        ("claude-opus-5-6", 0.05),
         ("claude-opus-5-5", 0.05),
+        ("claude-sonnet-5-6", 0.05),
         ("claude-sonnet-5-5", 0.05),
         ("claude-sonnet-5", 0.1),
         ("claude-haiku-4-5", 0.1),
@@ -132,6 +135,38 @@ def test_usage_by_bot_is_sorted_by_spend_with_totals_and_subscription_kept_apart
     assert got["totals"]["subscription_equiv_usd"] == pytest.approx(0.0038)
     assert got["totals"]["unpriced_runs"] == 1  # the model with no price
     assert sum(r["share"] for r in got["rows"]) == pytest.approx(1, abs=1e-3) and cpo["share"] > 0.99
+
+
+def test_a_bots_row_says_the_model_it_is_set_to_run_on_as_the_roster_does(api, monkeypatch):
+    """The Usage page read the whole roster for this one word. It says no more than the roster does: nothing for a
+    bot whose configuration the caller may not read, nor for an archived one."""
+    seed(api)
+    roster = {b["id"]: b for b in api.get("/api/employees", headers=headers("ana-test")).json()}
+
+    def models():
+        return {r["bot"]: r["model"] for r in usage(api)["rows"]}
+
+    assert roster["ops"]["resolved_model_label"]
+    assert models() == {b: roster[b]["resolved_model_label"] or None for b in ("cpo", "ops")}
+    auth = type(api.app.state.auth)
+    real = auth.bot_accesses
+
+    def no_read(self, c, who, slugs=None):
+        return {b: {**level, "read": level["read"] and b != "ops"} for b, level in real(self, c, who, slugs).items()}
+
+    with monkeypatch.context() as m:
+        m.setattr(auth, "bot_accesses", no_read)
+        assert models() == {"cpo": roster["cpo"]["resolved_model_label"] or None, "ops": None}
+
+    def nothing_resolves(company, config):
+        raise providers.ProviderError("no_provider", "no provider is set up")
+
+    with monkeypatch.context() as m:
+        m.setattr(providers, "resolve", nothing_resolves)
+        assert models() == {"cpo": None, "ops": None}
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
+    assert models()["ops"] is None
 
 
 def test_usage_by_task_names_each_task_and_bots_narrows_to_those_bots(api):
@@ -286,6 +321,61 @@ def test_a_bots_detail_lists_its_top_tasks_with_the_rest_summed_and_every_model_
     assert sum(t["runs"] for t in cheap["tasks"]) + cheap["tasks_more"]["runs"] == cheap["totals"]["runs"]
     # Ten tasks or fewer: nothing more.
     assert usage(api, bot="cpo")["tasks_more"] == {**usage(api, bot="cpo")["tasks_more"], "count": 0, "runs": 0}
+
+
+WAKE_FIELDS = ("empty_runs", "empty_usd", "cold_runs", "cold_usd", "cold_cache_write_tokens")
+
+
+def test_each_row_and_the_totals_say_what_runs_that_changed_nothing_and_cold_starts_cost(api):
+    """A run with no write changed nothing; a resumed run whose session sat idle more than an hour is a cold start.
+    Each grouping counts both with their API-equivalent spend (plan runs included), and its rows add up to the totals."""
+    seed(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET did_nothing=1 WHERE id IN ('t1','t5')")
+        c.execute("UPDATE attempts SET did_nothing=0 WHERE id IN ('t2','t3','t4')")
+        # 61 minutes idle: cold, with what it wrote to the cache again; 59 minutes: warm; a new session: never cold.
+        c.execute("UPDATE attempts SET session_kind='resumed', idle_s=3660, cache_write_tokens=700 WHERE id='t3'")
+        c.execute("UPDATE attempts SET session_kind='resumed', idle_s=3540, cache_write_tokens=50 WHERE id='t2'")
+        c.execute("UPDATE attempts SET session_kind='new', idle_s=NULL, cache_write_tokens=90 WHERE id='t4'")
+        c.execute("UPDATE attempts SET session_kind='new', did_nothing=1, idle_s=10800 WHERE id='t6'")  # outside
+    got = usage(api)
+    rows = {r["bot"]: r for r in got["rows"]}
+    assert {k: rows["ops"][k] for k in WAKE_FIELDS} == pytest.approx(
+        {"empty_runs": 1, "empty_usd": 0.0078, "cold_runs": 1, "cold_usd": 0.0038, "cold_cache_write_tokens": 700}
+    )
+    assert {k: rows["cpo"][k] for k in WAKE_FIELDS} == pytest.approx(
+        {"empty_runs": 1, "empty_usd": 7.5, "cold_runs": 0, "cold_usd": 0, "cold_cache_write_tokens": 0}
+    )
+    for group in ("bot", "day", "model", "task"):
+        each = usage(api, group=group)
+        for key in WAKE_FIELDS:
+            assert sum(r[key] for r in each["rows"]) == pytest.approx(each["totals"][key]), (group, key)
+            assert each["totals"][key] == pytest.approx(got["totals"][key]), (group, key)
+    # The opened bot: its totals and each day.
+    ops = usage(api, bot="ops")
+    assert (ops["totals"]["empty_runs"], ops["totals"]["cold_runs"]) == (1, 1)
+    assert [(d["day"], d["empty_runs"], d["cold_runs"]) for d in ops["daily"]] == [
+        (DAY, 1, 0),
+        ("2026-09-21", 0, 1),
+    ]
+    assert ops["tasks_more"]["empty_runs"] == 0 and ops["tasks_more"]["cold_usd"] == 0
+
+
+def test_tiny_wake_costs_add_up_to_the_totals_and_are_never_rounded_away(api):
+    """Two bots' runs that changed nothing and were cold starts at $0.00000149 each: every row keeps its exact cost
+    and the rows add up to the totals (rounding each row to six decimals gave $0.000002 against $0.000003)."""
+    seed(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET did_nothing=0, session_kind='new', idle_s=NULL")
+        c.execute(
+            "UPDATE attempts SET did_nothing=1, session_kind='resumed', idle_s=7200, est_cost_usd=0.00000149, "
+            "billing='api' WHERE id IN ('t1','t5')"
+        )
+    got = usage(api)
+    for name in ("empty_usd", "cold_usd"):
+        assert sorted(r[name] for r in got["rows"]) == pytest.approx([0.00000149, 0.00000149], abs=1e-15)
+        assert got["totals"][name] == pytest.approx(0.00000298, abs=1e-15)
+        assert sum(r[name] for r in got["rows"]) == pytest.approx(got["totals"][name], abs=1e-15)
 
 
 def test_a_bot_or_a_computer_cannot_ask(api):
@@ -736,6 +826,44 @@ def test_an_exact_window_sums_only_its_runs_in_every_group_and_a_bots_detail(api
     # A time and a date together: from 10:00 to the end of DAY.
     rest = usage(api, group="day", **{"from": DAY + "T10:00:00Z", "to": DAY})
     assert [(r["day"], r["runs"]) for r in rest["rows"]] == [(DAY, 3)]
+
+
+def test_every_grouping_reads_the_windows_runs_once(api, monkeypatch):
+    """The rows, the totals and the filter menus come from one read of the runs, and a filter narrows the first two only."""
+    from backend.tests.helpers.health_reads import counted
+    from backend.usage import GROUPS
+
+    seed(api)
+    path = f"/api/v2/usage?from={DAY}&to=2026-09-21&group="
+    for group in GROUPS:
+        statements: list[str] = []
+        counted(api, monkeypatch, path + group, trace=statements)
+        reads = len([sql for sql in statements if "f.metered_at AS finished_at" in sql])
+        cost_reads = len(
+            [sql for sql in statements if "f.cost_nano/1e9 AS est_cost_usd" in sql and "f.metered_at" not in sql]
+        )
+        assert reads == 1, group
+        assert cost_reads == (1 if group == "bot" else 0), group  # a bot's row also says its limits' spend this month
+    whole, one = usage(api, group="day"), usage(api, group="day", model="claude-opus-5")
+    assert 0 < one["totals"]["runs"] == sum(r["runs"] for r in one["rows"]) < whole["totals"]["runs"]
+    assert one["dimensions"] == whole["dimensions"]
+
+
+def test_a_windows_runs_are_read_without_their_wide_rows(api):
+    """An attempts row holds the run's answer: the page's few columns of it come from attempts_bot_created alone."""
+    from backend.usage import runs_in
+
+    seed(api)
+    with api.app.state.store.read() as c:
+        runs, args = runs_in({"ops", "cpo"}, date.fromisoformat(DAY), date.fromisoformat(DAY))
+        plan = [step[3] for step in c.execute("EXPLAIN QUERY PLAN " + runs, args)]
+        found = c.execute(runs, args).fetchall()
+        kept = c.execute(
+            f"SELECT a.* FROM attempts a WHERE id IN ({','.join('?' * len(found))})", [r["id"] for r in found]
+        )
+        rows = {row["id"]: row for row in kept}
+    assert any(step.startswith("SEARCH a USING COVERING INDEX attempts_bot_created") for step in plan), plan
+    assert found and all(r["did_nothing"] == rows[r["id"]]["did_nothing"] for r in found)
 
 
 def test_dates_still_mean_whole_days(api):

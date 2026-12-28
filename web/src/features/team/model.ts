@@ -167,9 +167,16 @@ export function ownedThings(pipelines: readonly OwnershipPipeline[], actorId: st
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CLAUDE = new Set(['opus', 'sonnet', 'haiku', 'fable']);
 /** The server names models in lower case ("opus 5.5", "gpt 6.2 sol"); on screen they read "Claude Opus 5.5" and
-    "GPT 6.2 Sol" (rules.md). A name already in capitals is left as it is. */
+    "GPT 6.2 Sol" (rules.md). A model with no name comes as its id ("claude-opus-5-5"), which reads the same way. A name
+    already in capitals is left as it is. */
 export function modelName(label: string | null | undefined): string {
   if (!label) return '';
+  // The id's own variant ("[1m]", a 1M window) is said after the name; its release date is not.
+  const id = /^((?:claude|gpt|gemini|tico)-[a-z0-9.-]+)(?:\[(\w+)\])?$/i.exec(label);
+  if (id) {
+    const words = id[1]!.toLowerCase().replace(/-(\d{8}|\d{4}-\d\d-\d\d)$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-');
+    return [...words.map((w) => (w === 'gpt' ? 'GPT' : cap(w))), ...(id[2] ? [id[2].toUpperCase()] : [])].join(' ');
+  }
   if (/[A-Z]/.test(label)) return label;
   const words = label.split(' ').map((w) => (w === 'gpt' ? 'GPT' : cap(w)));
   return CLAUDE.has(label.split(' ')[0] ?? '') ? `Claude ${words.join(' ')}` : words.join(' ');
@@ -177,14 +184,15 @@ export function modelName(label: string | null | undefined): string {
 const EFFORT: Record<string, string> = { xhigh: 'XHigh' };
 export const effortLabel = (e: string | null | undefined) => (e ? (EFFORT[e] ?? cap(e)) : 'Default');
 
-type PickModel = { id: string; provider?: string; harnesses?: readonly string[]; deprecated?: boolean };
+type PickModel = { id: string; provider?: string; harnesses?: readonly string[]; deprecated?: boolean; served?: boolean };
 type PickHarness = { id: string; offered?: boolean; external?: boolean };
 
 /**
- * What a model picker offers from GET /api/v2/models: models not deprecated whose provider is on (or names none) and
- * that a listed harness runs, and the harnesses that run at least one of them. A harness the team no longer offers
- * (`offered: false`) is listed only as `keep.harness`, the one the agents being changed are already on; `keep.model`
- * stays listed too. `managed` leaves out external harnesses, for picks that move agents Tico runs.
+ * What a model picker offers from GET /api/v2/models: models not deprecated that a provider the team turned on runs
+ * (`served`; an older server says only which providers are on) and that a listed harness runs, and the harnesses that
+ * run at least one of them. A harness the team no longer offers (`offered: false`) is listed only as `keep.harness`,
+ * the one the agents being changed are already on; `keep.model` stays listed too. `managed` leaves out external
+ * harnesses, for picks that move agents Tico runs.
  */
 export function pickable<M extends PickModel, H extends PickHarness>(
   data: { models?: readonly M[]; harnesses?: readonly H[]; enabled_providers?: readonly string[] } | undefined,
@@ -194,7 +202,7 @@ export function pickable<M extends PickModel, H extends PickHarness>(
   const listed = (data?.harnesses ?? []).filter((h) => (h.offered !== false || h.id === keep.harness) && !(keep.managed && h.external));
   const runs = (m: M) => !m.harnesses || m.harnesses.some((h) => listed.some((x) => x.id === h));
   const models = (data?.models ?? []).filter(
-    (m) => m.id === keep.model || (!m.deprecated && (!on || !m.provider || on.includes(m.provider)) && runs(m)),
+    (m) => m.id === keep.model || (!m.deprecated && (m.served ?? (!on || !m.provider || on.includes(m.provider))) && runs(m)),
   );
   const harnesses = listed.filter((h) => models.some((m) => !m.harnesses || m.harnesses.includes(h.id)));
   return { models, harnesses };

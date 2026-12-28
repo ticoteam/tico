@@ -20,6 +20,7 @@ Two scenarios, both slow (the release binary and a runner process):
   turn, or by the test through the API when the turn could not."""
 
 import base64
+import contextlib
 import datetime
 import hashlib
 import http.server
@@ -300,15 +301,13 @@ def assert_turn_permissions(service):
 
 def delete_branch(service, repository, branch):
     """The branch gone through the API, whatever the turn managed (a failed run leaves nothing behind)."""
-    try:
+    with contextlib.suppress(Exception):  # pragma: no cover - cleanup after a failure already reported
         token, _ = service.mint([repository], {"contents": "write", "metadata": "read"})
         httpx.delete(
             f"{G.API}/repos/{repository}/git/refs/heads/{branch}",
             headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"},
             timeout=20,
         )
-    except Exception:  # pragma: no cover - cleanup after a failure already reported
-        pass
 
 
 @pytest.mark.skipif(

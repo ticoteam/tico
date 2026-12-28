@@ -9,9 +9,9 @@ import uuid
 import httpx
 import pytest
 
-from backend import api_tools, egress
+from backend import api_tools, egress, reconnect_tasks
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, expire, get, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import assign, claim, expire, get, post, put, ready, runner  # noqa: F401
 from backend.tests.helpers.credentials import explicit_only, setup
 
 FULL = "close-synthetic-full-key-4815162342"
@@ -55,13 +55,14 @@ def tool(
     delivery="proxy",
     base="https://api.close.example",
     service="close",
+    check_path="/api/v1/me/",
 ):
     with api.app.state.store.transaction() as c:
         now = H.now()
         c.execute(
             "INSERT INTO tools(id,name,service,base_url,auth_scheme,check_path,delivery,created_by,created_at,"
             "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (tid, name, service, base, scheme, "/api/v1/me/", delivery, "human:ana", now, now),
+            (tid, name, service, base, scheme, check_path, delivery, "human:ana", now, now),
         )
 
 
@@ -178,7 +179,7 @@ def test_a_token_works_only_for_its_tool_and_its_live_run(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=? WHERE subject='bot:ops'", (H.now(),))
     r = call(api, "GET", "api/v1/me/", token)
-    assert r.status_code == 403 and "Tools > Close CRM" in r.json()["error"]["detail"]
+    assert r.status_code == 403 and "Library > Apps > Close CRM" in r.json()["error"]["detail"]
     # The run ended: refused, and nothing more reached the vendor.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=NULL WHERE subject='bot:ops'")
@@ -214,7 +215,7 @@ def test_read_level_picks_the_read_key_and_with_only_a_full_key_refuses_writes(a
     assert call(api, "GET", "api/v1/me/", token).status_code == 200
     r = call(api, "POST", "api/v1/lead/", token, json={"name": "Acme"})
     assert r.status_code == 403
-    assert r.json()["error"]["detail"].endswith("is Read: only GET calls. Add a read key or set Read and write.")
+    assert r.json()["error"]["detail"].endswith("is Read: this call may write. Add a read key or set Read and write.")
     assert len(vendor.seen) == 1
     with api.app.state.store.read() as c:
         refused = c.execute("SELECT * FROM tool_calls WHERE result='refused'").fetchone()
@@ -228,6 +229,81 @@ def test_read_level_picks_the_read_key_and_with_only_a_full_key_refuses_writes(a
     _, finance = run(api, "finance")
     assert call(api, "POST", "api/v1/lead/", handed(api, finance)["value"], json={}).status_code == 200
     assert vendor.seen[-1].headers["authorization"] == "Basic " + base64.b64encode(f"{FULL}:".encode()).decode()
+
+
+def test_posthog_query_passes_read_access_and_other_posts_do_not(api):
+    setup(api)
+    tool(api, tid="posthog", name="PostHog", scheme="bearer", base="https://eu.posthog.com", service="posthog")
+    give(api, key(api, "posthog", FULL, env="POSTHOG_API_KEY"), "bot:ops", "read")
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    _, ops = run(api)
+    token = handed(api, ops, env="POSTHOG_API_KEY")["value"]
+    assert (
+        call(
+            api, "POST", "api/projects/42/query/", token, tid="posthog", json={"query": {"kind": "HogQLQuery"}}
+        ).status_code
+        == 200
+    )
+    assert call(api, "POST", "api/projects/42/insights/", token, tid="posthog", json={}).status_code == 403
+    assert [req.url.path for req in vendor.seen] == ["/api/projects/42/query/"]
+
+
+def test_a_read_caller_can_post_vendor_queries_but_cannot_write(api):
+    setup(api)
+    requests = {
+        "notion": ("https://api.notion.com", "v1/databases/12345678/query", "v1/pages"),
+        "jira": ("https://acme.atlassian.net", "rest/api/3/search/jql", "rest/api/3/issue"),
+        "datadog": ("https://api.us5.datadoghq.com", "api/v2/query/timeseries", "api/v2/series"),
+        "elasticsearch": ("https://search.acme.example", "records/_search", "records/_update_by_query"),
+    }
+    for i, (service, (base, _, _)) in enumerate(requests.items()):
+        tool(api, service, service, "bearer", base=base, service=service)
+        give(api, key(api, service, FULL + str(i), env=f"ACME_KEY_{i}"), "bot:ops", "read")
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    _, ops = run(api)
+    for i, (service, (_, read, write)) in enumerate(requests.items()):
+        token = handed(api, ops, f"ACME_KEY_{i}")["value"]
+        assert call(api, "POST", read, token, tid=service, json={}).status_code == 200
+        assert call(api, "POST", write, token, tid=service, json={}).status_code == 403
+    assert len(vendor.seen) == len(requests)
+
+
+def test_graphql_read_checks_every_operation_before_forwarding(api):
+    setup(api)
+    tool(api, "graphql", "Acme GraphQL", "bearer", base="https://api.acme.example", service="graphql")
+    give(api, key(api, "graphql", FULL), "bot:ops", "read")
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+    _, ops = run(api)
+    token = handed(api, ops)["value"]
+
+    query = {"query": 'query Get { record(label: "mutation") { ...Fields } } fragment Fields on Record { id }'}
+    assert call(api, "POST", "graphql", token, tid="graphql", json=query).status_code == 200
+    assert (
+        call(api, "POST", "graphql", token, tid="graphql", json=[query, {"query": "{ viewer { id } }"}]).status_code
+        == 200
+    )
+    mutation = {"query": "mutation Update { updateRecord { id } }"}
+    for body in (
+        mutation,
+        [query, mutation],
+        {"operationName": "Get", "query": "query Get { viewer { id } } " + mutation["query"]},
+        {"query": "subscription Events { events { id } }"},
+        {"query": "query Broken {"},
+        {"extensions": {"persistedQuery": {"sha256Hash": "abc"}}},
+    ):
+        assert call(api, "POST", "graphql", token, tid="graphql", json=body).status_code == 403
+    mixed = '{"query":"{ viewer { id } }","query":"mutation Update { updateRecord { id } }"}'
+    response = api.post(
+        "/api/v2/tool-proxy/graphql/graphql",
+        content=mixed,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 403
+    assert call(api, "POST", "graphql?operationName=Get", token, tid="graphql", json=query).status_code == 403
+    assert len(vendor.seen) == 2
 
 
 def test_read_on_a_computer_tool_goes_through_the_proxy_unless_a_read_key_or_no_address(api):
@@ -379,6 +455,7 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
     def rpc(method, **params):
         return call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 
+    assert rpc("server/discover").status_code == 200
     assert rpc("initialize").status_code == 200
     assert (
         call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code
@@ -398,7 +475,7 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "delete_issue"}},
     ]
     assert call(api, "POST", "mcp", token, json=batch).status_code == 403
-    assert vendor.seen == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    assert vendor.seen == ["server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"]
     # A Read and write caller is not filtered.
     give(api, key(api, "close-crm", FULL + "-w", env="CLOSE_W"), "bot:finance", "read_write")
     _, finance = run(api, "finance")
@@ -498,14 +575,14 @@ def test_a_name_that_resolves_to_a_private_address_is_refused_and_nothing_is_sen
         ANSWERS["api.close.example"] = answer
         r = call(api, "GET", "api/v1/me/", token)
         assert r.status_code == 403 and r.json()["error"]["code"] == "tool_address", answer
-        assert "Change it on Tools > Close CRM" in r.json()["error"]["detail"]
+        assert "Change it in Library > Apps > Close CRM" in r.json()["error"]["detail"]
     assert vendor.seen == []
     with api.app.state.store.read() as c:
         assert [r["result"] for r in c.execute("SELECT result FROM tool_calls")] == ["refused"] * 4
     # A local name is refused by its spelling, before any lookup.
     from backend import tool_proxy
 
-    assert "Change it on Tools > Meta" in tool_proxy.address_problem("https://metadata.internal/", "Meta")
+    assert "Change it in Library > Apps > Meta" in tool_proxy.address_problem("https://metadata.internal/", "Meta")
 
 
 class Refusing:
@@ -540,23 +617,81 @@ def health(api, tid="close-crm"):
         return api_tools.call_health(c, tid)
 
 
-def test_three_out_of_scope_401s_are_no_rejected_key_and_three_plain_401s_are(api):
+@pytest.mark.parametrize("check_status", [200, 401, 503])
+def test_three_plain_401s_retest_once_and_only_a_confirmed_rejection_wins(api, monkeypatch, check_status):
     setup(api)
     tool(api)
-    give(api, key(api, "close-crm", FULL), "bot:ops")
+    credential_id = key(api, "close-crm", FULL)
+    give(api, credential_id, "bot:ops")
     _, attempt = run(api)
     token = handed(api, attempt)["value"]
+    checks = []
+
+    def check(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/me/"
+        assert request.headers["authorization"] == "Basic " + base64.b64encode(f"{FULL}:".encode()).decode()
+        assert request.extensions["timeout"]["read"] == 30.0
+        assert health(api) == "working"  # the 401 burst alone has not rejected the key
+        checks.append(request.url.path)
+        return httpx.Response(check_status)
+
+    monkeypatch.setattr(api_tools, "TRANSPORT", httpx.MockTransport(check))
+    api.app.state.tool_proxy_transport = httpx.MockTransport(Vendor())
+    assert call(api, "GET", "api/v1/lead/", token, how="basic").status_code == 200
     api.app.state.tool_proxy_transport = httpx.MockTransport(Refusing(OUT_OF_SCOPE))
     for _ in range(3):
         assert call(api, "GET", "api/v1/lead/", token, how="basic").status_code == 401
-    assert health(api) is None  # the vendor knows the key: three of these are no rejection
+    assert checks == [] and health(api) == "working"
     with api.app.state.store.read() as c:
-        assert [row[0] for row in c.execute("SELECT detail FROM tool_calls")] == [api_tools.MISSING_SCOPE] * 3
-    assert "missing_permissions" not in dump(api, "tool_calls")  # the reply's text is never kept
+        assert [row[0] for row in c.execute("SELECT detail FROM tool_calls WHERE status_code=401")] == [
+            api_tools.MISSING_SCOPE
+        ] * 3
+    assert "missing_permissions" not in dump(api, "tool_calls")
+
     api.app.state.tool_proxy_transport = httpx.MockTransport(Refusing(b'{"detail":"Invalid API key"}'))
-    for _ in range(3):
+    for _ in range(2):
         assert call(api, "GET", "api/v1/lead/", token, how="basic").status_code == 401
-    assert health(api) == "rejected"
+    assert checks == [] and health(api) == "working"
+    for _ in range(2):
+        assert call(api, "GET", "api/v1/lead/", token, how="basic").status_code == 401
+    assert checks == ["/api/v1/me/"]
+    assert health(api) == ("rejected" if check_status == 401 else "working")
+
+
+def test_three_plain_401s_open_reconnect_for_a_tool_without_a_check_path(api, monkeypatch):
+    setup(api)
+    put(api, "page-owners/tools", {"bot": "ops"})
+    tid = "acme-api"
+    tool(api, tid, "Acme API", "bearer", base="https://api.acme.example", service="", check_path="")
+    give(api, key(api, tid, FULL, env="ACME_API_KEY"), "bot:ops")
+    _, attempt = run(api)
+    token = handed(api, attempt, "ACME_API_KEY")["value"]
+    vendor = Vendor()
+    api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
+
+    def unexpected_check(request):
+        pytest.fail("A tool with no health path cannot send a health check")
+
+    monkeypatch.setattr(api_tools, "TRANSPORT", httpx.MockTransport(unexpected_check))
+    assert call(api, "GET", "items", token, tid=tid).status_code == 200
+    vendor.status = 401
+    for _ in range(2):
+        assert call(api, "GET", "items", token, tid=tid).status_code == 401
+    with api.app.state.store.read() as c:
+        assert not reconnect_tasks.open_task(c, tid)
+    assert get(api, f"api-tools/{tid}")["status"]["text"] == "Working"
+
+    assert call(api, "GET", "items", token, tid=tid).status_code == 401
+    assert get(api, f"api-tools/{tid}")["status"]["text"] == "Key rejected"
+    with api.app.state.store.read() as c:
+        assert reconnect_tasks.open_task(c, tid)
+        assert not api_tools.latest_checks(c, tid)
+
+    vendor.status = 200
+    assert call(api, "GET", "items", token, tid=tid).status_code == 200
+    assert get(api, f"api-tools/{tid}")["status"]["text"] == "Working"
+    with api.app.state.store.read() as c:
+        assert not reconnect_tasks.open_task(c, tid)
 
 
 def test_a_streamed_401_reaches_the_caller_unchanged_with_the_phrase_split_across_pieces(api):

@@ -358,7 +358,7 @@ def run_postgres(db, sql, args, max_rows, timeout):
             # SET LOCAL survives a transaction pooler; a startup option would not.
             setup.execute(f"SET LOCAL statement_timeout = {ms}")
             setup.execute(f"SET LOCAL lock_timeout = {ms}")
-        first = re.match(r"\s*(?:--[^\n]*\n|/\*.*?\*/|\s)*([A-Za-z]+)", sql, re.S)
+        first = re.match(r"(?:--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/|\s)*([A-Za-z]+)", sql, re.S)
         streamed = (first.group(1).lower() if first else "") in ("select", "with", "values", "table")
         # A server-side cursor keeps a huge result on the server; only max_rows + 1 rows travel.
         with conn.cursor(name="tico_db") if streamed else conn.cursor() as cur:
@@ -570,7 +570,7 @@ def open_database(name, actor, environ=None):
     url = str(environ.get(variable) or "").strip()
     if not url:
         setup = (
-            f"Store the read-only connection string in Tools > Credentials with Bot variable name {variable} "
+            f"Store the read-only connection string with `tico credential add <name> --env {variable} --from-file <path>` "
             "and grant it to this bot"
             if actor.startswith("bot:")
             else f"Set {variable} to the read-only connection string in your own shell environment"

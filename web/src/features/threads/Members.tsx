@@ -10,12 +10,12 @@ import { IconButton } from '@/kit/IconButton';
 import { Pill } from '@/kit/Pill';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { VirtualList } from '@/kit/VirtualList';
+import { idWords } from '@/lib/actors';
 import { ReadFault } from '@/pagekinds';
 import type { Thread } from './model';
 import { Face, press, useMe, useNameOf } from './people';
 import { membersQuery, type MemberRow } from './queries';
 
-const bare = (actor: string) => actor.slice(actor.indexOf(':') + 1);
 /** Company and team threads take agents only: their people are everyone who can read them. */
 const agentsOnly = (t: Thread) => t.audience === 'company' || t.audience === 'team';
 
@@ -26,7 +26,7 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
   const nameOf = useNameOf();
   const rows = q.data?.pages.flatMap((p) => p.members) ?? [];
   const manage = t.me?.can_manage === true;
-  const name = (m: MemberRow) => (m.actor === me ? 'You' : (nameOf(m.actor) ?? bare(m.actor)));
+  const name = (m: MemberRow) => (m.actor === me ? 'You' : (nameOf(m.actor) ?? m.name ?? idWords(m.actor)));
   const remove = (m: MemberRow) => press('threads.removePerson', { thread: t.id, actor: m.actor });
   const leave = async (m: MemberRow) => {
     if (await press('threads.removePerson', { thread: t.id, actor: m.actor })) onClose();
@@ -34,7 +34,7 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
 
   const row = (m: MemberRow) => (
     <div className="row mb-row" title={name(m)}>
-      <Face actor={m.actor} />
+      <Face actor={m.actor} name={m.name} />
       <span className="row-title">{name(m)}</span>
       {m.role === 'owner' ? <Pill>Owner</Pill> : <span />}
       {m.role === 'owner' ? (
@@ -81,6 +81,7 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
           items={rows}
           getKey={(m) => m.actor}
           estimateSize={34}
+          measure
           renderItem={row}
           onReachEnd={() => q.hasNextPage && !q.isFetchingNextPage && void q.fetchNextPage()}
         />

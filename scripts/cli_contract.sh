@@ -10,7 +10,43 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "${1:-}" = --latest ]; then
   tools="$(mktemp -d)"
   trap 'rm -r "$tools"' EXIT
-  npm install --silent --no-audit --no-fund --prefix "$tools" @anthropic-ai/claude-code@latest @openai/codex@latest
+  # Print a failure where it is read: one annotation on GitHub Actions, stderr elsewhere.
+  report() {
+    local title=$1 message=$2
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+      message=${message//%/%25}
+      message=${message//$'\r'/%0D}
+      message=${message//$'\n'/%0A}
+      printf '::error title=%s::%s\n' "$title" "$message"
+    else
+      printf '%s\n' "$message" >&2
+    fi
+  }
+  # Quiet when it works; npm's own error when it does not, with npm's exit code.
+  if output=$(npm install --no-audit --no-fund --prefix "$tools" @anthropic-ai/claude-code@latest @openai/codex@latest 2>&1); then
+    :
+  else
+    status=$?
+    report 'npm install in the release CLI advisory' "$(printf 'npm install exited %s\n%s' "$status" "$output")"
+    exit "$status"
+  fi
+  # npm can succeed even when it omits the native package the Codex launcher needs.
+  codex_version=$(node -p 'require(process.argv[1]).version' "$tools/node_modules/@openai/codex/package.json") || codex_version=unknown
+  printf 'cli contract: installed @openai/codex@%s\n' "$codex_version"
+  codex_failed=0
+  for flag in --version --help; do
+    if output=$(timeout --kill-after=2s 10s "$tools/node_modules/.bin/codex" "$flag" </dev/null 2>&1); then
+      continue
+    else
+      status=$?
+    fi
+    report 'Codex startup in the release CLI advisory' \
+      "$(printf '@openai/codex@%s %s exited %s\n%s' "$codex_version" "$flag" "$status" "$output")"
+    codex_failed=1
+  done
+  if [ "$codex_failed" -ne 0 ]; then
+    exit 1
+  fi
   AGY_PREFIX="$tools/antigravity" "$root/runner-rs/harnesses/antigravity-install-v1.sh"
   export PATH="$tools/antigravity/bin:$tools/node_modules/.bin:$PATH"
 fi

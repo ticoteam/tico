@@ -224,3 +224,55 @@ def test_restore_and_archiving_a_hermes_bot(api):
     post(api, "bots/scout/archive", {"expected_revision": get(api, "bots/scout/access")["revision"]})
     r = api.post("/api/v2/bots/register", json={"slug": "scout", "model": "hermes"}, headers=headers("cara-test"))
     assert r.status_code == 409 and "restore" in r.json()["error"]["detail"].lower()
+
+
+def test_pairing_poll_takes_write_lock_only_when_expiring(api, monkeypatch):
+    """Unauthenticated pairing polls and 404s stay read-only; only expiring an active pairing takes a write lock."""
+    store = api.app.state.store
+    hermes_bot(api)
+    created = pair(api).json()
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        txns.append(1)
+        return real_txn(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted_txn)
+
+    assert api.get("/api/v2/agents/pairings/missing", headers={"x-pairing-secret": "bad"}).status_code == 404
+    assert (
+        api.get(f"/api/v2/agents/pairings/{created['pairing_id']}", headers={"x-pairing-secret": "wrong"}).status_code
+        == 404
+    )
+    pending = api.get(
+        f"/api/v2/agents/pairings/{created['pairing_id']}", headers={"x-pairing-secret": created["secret"]}
+    )
+    assert pending.status_code == 200 and pending.json() == {"state": "pending"}
+    assert txns == []
+
+    # Approve and verify approved poll stays read-only too.
+    post(api, "agents/pairings/approve", {"code": created["code"], "bot": "scout"})
+    txns.clear()
+    approved = api.get(
+        f"/api/v2/agents/pairings/{created['pairing_id']}", headers={"x-pairing-secret": created["secret"]}
+    )
+    assert approved.status_code == 200 and approved.json()["state"] == "approved" and approved.json()["token"]
+    assert txns == []
+
+    # Expire a pending pairing and confirm the write lock is taken once to record expiry, never again after.
+    expiring = pair(api).json()
+    with real_txn() as c:
+        c.execute("UPDATE agent_pairings SET expires_at='2020-01-01T00:00:00Z' WHERE id=?", (expiring["pairing_id"],))
+    txns.clear()
+    expired = api.get(
+        f"/api/v2/agents/pairings/{expiring['pairing_id']}", headers={"x-pairing-secret": expiring["secret"]}
+    )
+    assert expired.status_code == 200 and expired.json() == {"state": "expired"}
+    assert len(txns) == 1
+    txns.clear()
+    still_expired = api.get(
+        f"/api/v2/agents/pairings/{expiring['pairing_id']}", headers={"x-pairing-secret": expiring["secret"]}
+    )
+    assert still_expired.status_code == 200 and still_expired.json() == {"state": "expired"}
+    assert txns == []

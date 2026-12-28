@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentSubscriptionList, ListedModelSubscription } from '@/api/schema';
 import { meQuery, useActorIdentity } from '@/data';
 import { subscriptionsQuery } from '@/features/settings/routing';
@@ -114,17 +114,49 @@ function LastTurn({ turn }: { turn: AgentSubscriptionList['last_turn'] }) {
 export function PaidBy({ bot, runtime, fleet = false }: { bot: string; runtime?: string; fleet?: boolean }) {
   const { data: me } = useQuery(meQuery);
   const active = runtime && isTool(runtime) ? runtime : undefined;
+  // One read an agent: a company's whole list at once has the server refuse the page's other reads.
+  const cell = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(!fleet || typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    // the row, not the cell: a phone hides an empty cell, and what is hidden never comes near
+    const row = cell.current?.parentElement;
+    if (near || !row) return;
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setNear(true), { root: row.closest('[data-scroll]'), rootMargin: '200px 0px' });
+    io.observe(row);
+    return () => io.disconnect();
+  }, [near]);
   const payerQuery = paidByQuery(bot, !fleet);
   useFollow(fleet ? null : { topic: 'runs' }, [payerQuery.queryKey]);
-  const { data } = useQuery({ ...payerQuery, enabled: !fleet || !!active });
-  const { data: catalog } = useQuery({ ...subscriptionsQuery, enabled: !fleet || !!active });
-  if (!data?.subscriptions || !catalog?.subscriptions) return fleet ? <span className="c-paid-by" /> : null;
-  const pools = poolsOf(catalog.subscriptions, me?.id);
-  const tools = [...new Set([...(catalog.kinds ?? []).map((k) => k.runtime), ...Object.keys(data.subscriptions)])].filter(isTool);
-  const picker = (tool: Tool) => (
-    <Picker key={tool} bot={bot} tool={tool} payer={data.subscriptions[tool]} pools={pools} editable={data.can_edit === true} showTool={!fleet} />
+  const { data, isPending: reading } = useQuery({ ...payerQuery, enabled: !fleet || (near && !!active) });
+  const { data: catalog, isPending: listing } = useQuery({ ...subscriptionsQuery, enabled: !fleet || !!active });
+  const picker = (tool: Tool) => data?.subscriptions && catalog?.subscriptions && (
+    <Picker key={tool} bot={bot} tool={tool} payer={data.subscriptions[tool]} pools={poolsOf(catalog.subscriptions, me?.id)} editable={data.can_edit === true} showTool={!fleet} />
   );
-  return fleet ? <div className="c-paid-by">{active && picker(active)}</div> : (
+  // a phone puts it on a line of its own: the line is there while it is read, so no row grows under a thumb
+  const coming = (
+    <span className="paid-by-tool is-coming" aria-hidden="true">
+      <ValueButton label="Paid by" disabled>Not set</ValueButton>
+    </span>
+  );
+  if (fleet) return <div ref={cell} className="c-paid-by">{active && (reading || listing ? coming : picker(active))}</div>;
+  // its lines are there while it is read, so nothing under them moves when it comes
+  if (reading || listing)
+    return (
+      <>
+        <Fact label="Paid by">
+          {['claude', 'codex', 'antigravity'].map((tool) => (
+            <span key={tool} className="paid-by-tool is-coming" aria-hidden="true">
+              <span>{TOOLS[tool as Tool]}</span>
+              <ValueButton label="Paid by" disabled>Not set</ValueButton>
+            </span>
+          ))}
+        </Fact>
+        <Fact label="Last turn">{null}</Fact>
+      </>
+    );
+  if (!data?.subscriptions || !catalog?.subscriptions) return null;
+  const tools = [...new Set([...(catalog.kinds ?? []).map((k) => k.runtime), ...Object.keys(data.subscriptions)])].filter(isTool);
+  return (
     <>
       <Fact label="Paid by">{tools.map(picker)}</Fact>
       <LastTurn turn={data.last_turn} />

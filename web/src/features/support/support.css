@@ -1,10 +1,19 @@
-/* Tico support (pages/8-settings/more.css "Tico support"): the second chat, with the few facts support needs over the
-   conversation. Spacing on the scale. The note lines and the diagnostics line are this feature's own. */
+/* Tico support (pages/8-settings/more.css "Tico support"): a chat in a popover, with the few facts support needs over
+   the conversation. Spacing on the scale. The note lines and the diagnostics line are this feature's own. */
+/* The popover (routes/__root SupportPop): a card over the stage, its corner by the rail's Help, as tall as the window
+   allows. It sits over the sheets and a teammate's view (an overlay, as a menu does) and under any dialog, Support's
+   own included. 252px is the rail's width (desk.css). A phone's .side rule hides side sheets, so it says flex again. */
+.pane.sup-pop{position:fixed;z-index:var(--z-overlay);display:flex;
+  left:calc(252px + var(--gap-pane) * 2);bottom:calc(var(--gap-pane) * 2);
+  width:min(400px,calc(100vw - 252px - var(--gap-pane) * 4));height:min(620px,calc(100dvh - var(--s-4) * 2));
+  border:1px solid var(--line-strong);border-radius:var(--r-card);background:var(--surface);box-shadow:var(--lift-3);
+  transform-origin:bottom left;animation:sup-pop var(--dur-enter) var(--ease-arrive) both}
+.pane.sup-pop:focus-visible{outline:0}
+@keyframes sup-pop{from{opacity:0;transform:translateY(var(--move)) scale(var(--pop))}}
 .av.sup-av{background:var(--well-2);color:var(--ink-2)}
 .sup-av .ico{width:60%;height:60%;stroke-width:1.8}
 .sup-facts{flex:none;padding:var(--s-1h) var(--s-2);border-bottom:1px solid var(--line)}
 .sup-facts .fact{grid-template-columns:128px minmax(0,1fr);min-height:28px;font-size:var(--t-sm)}
-.sup-facts .fact>span:first-child{color:var(--muted)}
 
 .sup-note{display:block;color:var(--muted);font-size:var(--t-sm)}
 .sup-note.sup-sent{text-align:right;margin:0 0 var(--s-2)}
@@ -12,11 +21,23 @@
 .sup-attached{display:flex;align-items:center;gap:var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 .sup-attached .ico{width:14px;height:14px}
 .sup-attached .lnk{border:0;padding:0;background:none;color:inherit;font:inherit}
+/* a message's images: small squares under it, on its own side; a delivered one opens full size */
+.sup-pics{display:flex;flex-wrap:wrap;gap:var(--s-1);margin:0 0 var(--s-2)}
+.sup-pics.is-mine{justify-content:flex-end}
+.sup-pics button{border:0;padding:0;background:none;cursor:zoom-in;border-radius:var(--r-ctl)}
+/* a message of images alone: the thumbnails are its bubble */
+.sup-only .sup-pics{margin-bottom:0}
+.sup-pics img{display:block;width:72px;height:72px;object-fit:cover;border:1px solid var(--line);border-radius:var(--r-ctl);background:var(--well-2)}
 .sup-diag textarea{min-height:240px;font-family:var(--font-code);font-size:var(--t-sm)}
 /* the starters step away once the person is in the box (Composer's data-in) or has words there, as Tico's asks do */
 .chat-body:has(~ .chat-foot .composer:is(.is-typing,[data-in])) .starters{display:none}
 
 :where(html[data-layout="cards"]){
+  /* the whole screen, clear of the notch and the home bar, and of the keyboard while it is up (--kb, --vv-top) */
+  .pane.sup-pop{inset:0;width:auto;height:auto;border:0;border-radius:0;box-shadow:none;transform-origin:bottom center;
+    padding:calc(env(safe-area-inset-top,0px)) calc(env(safe-area-inset-right,0px)) calc(max(var(--kb,0px),env(safe-area-inset-bottom,0px))) calc(env(safe-area-inset-left,0px));
+    translate:0 var(--vv-top,0px)}
+  .sup-pop .side-head{height:60px;padding:var(--s-1h) var(--s-1h) 0 var(--s-4);border-bottom:0}
   .sup-facts{padding:var(--s-0) var(--s-2) var(--s-1h)}
   .sup-facts .fact{min-height:36px}
 }

@@ -369,6 +369,25 @@ def test_app_github_read_pr_names_the_base():
     assert (read["base_ref"], read["base_sha"], read["head_sha"]) == ("main", BASE, HEAD)
 
 
+def test_app_github_read_pr_names_the_checks_its_base_requires_and_keeps_going_without_them():
+    """PR 6218: a head where the required `checks` never ran read as passed. The read of an open PR names what its
+    base branch requires; when GitHub refuses that read, the PR is still read and says the rules are unread (None)."""
+    found = {"state": "OPEN", "merged": False, "isDraft": False, "headRefOid": HEAD, "baseRefName": "main"}
+    rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "checks"}]}}]
+    G._required_read.clear()
+    service = Service([(200, {"data": {"repository": {"pullRequest": found}}}), (200, rules), (200, {})])
+    read = G.AppGitHub(service).read_pr(REPO, 1)
+    assert read["required_checks"] == ["checks"]
+    assert [call[1] for call in service.calls[1:]] == [
+        "/repos/acme/app/rules/branches/main",
+        "/repos/acme/app/branches/main",
+    ]
+    G._required_read.clear()
+    refused = Service([(200, {"data": {"repository": {"pullRequest": found}}}), (403, {"message": "no"})])
+    read = G.AppGitHub(refused).read_pr(REPO, 1)
+    assert read["head_sha"] == HEAD and read["required_checks"] is None
+
+
 # ----------------------------------------------------------------------------- the bounded re-read
 class FactsGitHub:
     def __init__(self, failing=()):
@@ -449,11 +468,48 @@ def test_a_pass_starts_no_read_past_its_budget(company, monkeypatch):
     assert GF.refresh_facts(company, gh, budget_s=-1) == 0 and gh.asked == []
 
 
+def test_s7_file_summaries_read_merged_pr_and_legacy_cache_independently(company, monkeypatch):
+    with company.transaction() as c:
+        # PR 10: merged PR first linked after merge (no paths_meta yet)
+        assert F.save_pr(
+            c, REPO, 10, {"state": "merged", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now()
+        )
+        # PR 11: open PR with legacy paths_meta lacking `files` per-file totals
+        assert F.save_pr(
+            c, REPO, 11, {"state": "open", "draft": False, "head_sha": HEAD, "base_sha": BASE}, F.version_now()
+        )
+        assert GF.save_labels(c, REPO, 11, labels_at(F.version_now(), at=F._h().now()))
+        legacy = {
+            "version": F.version_now(),
+            "read_at": NOW,
+            "base_ref": "main",
+            "base_sha": BASE,
+            "head_sha": HEAD,
+            "paths": ["src/legacy.py"],
+            "paths_truncated": False,
+            "dirty": False,
+        }
+        assert GF.save_paths(c, REPO, 11, legacy)
+    monkeypatch.setattr(GF, "_DEMANDS", {})
+    GF.register_demand("skips", lambda conn: [(REPO, 10), (REPO, 11)])
+    # Open-PR `code_veto` facts_wanted stays empty (PR 10 is terminal, PR 11 already has fresh labels & paths)
+    assert wanted(company) == []
+    with company.read() as c:
+        summaries = GF.file_summaries_wanted(c, F._h().now())
+    assert [(s["number"], s["labels"], s["paths"]) for s in summaries] == [(10, False, True), (11, False, True)]
+    gh = FactsGitHub()
+    assert GF.refresh_facts(company, gh) == 2
+    assert gh.asked == [("paths", 10), ("paths", 11)]
+    with company.read() as c:
+        assert "files" in GF.changed_paths(c, REPO, 10)
+        assert "files" in GF.changed_paths(c, REPO, 11)
+
+
 def test_facts_are_read_in_their_own_step_after_the_merge_queue_not_in_the_metadata_reread(company, monkeypatch):
-    """S8: a slow facts read never delays the PR re-read or the queue's calls."""
+    """S8: a slow facts read is no part of the PR re-read, and never delays the queue's calls (another lane)."""
     keys = [step.key for step in HB.STEPS]
     assert keys.index("pr_facts") == keys.index("source_actions") + 1
-    assert HB.BY_KEY["pr_facts"].lane == HB.GITHUB
+    assert HB.BY_KEY["pr_facts"].lane == HB.READS != HB.BY_KEY["source_actions"].lane
 
     def never(*args, **kwargs):
         raise AssertionError("facts read inside the metadata re-read")

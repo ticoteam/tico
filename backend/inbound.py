@@ -35,6 +35,7 @@ from .api_contract import KEYLESS, api_v2, error
 TRANSPORT = None  # tests' fake HQ, never a live company database
 RETENTION = 90 * 86400  # bodies and codes; metadata stays
 PURGE_EVERY = 600  # reads refuse expired content before the next purge
+SYNCED_EVERY = 60  # the time of the last sync is written this often while nothing arrives
 CONNECTION_TIMEOUT = 15  # includes headers and a slow-drip response, not just each socket read
 
 
@@ -93,8 +94,7 @@ class Wait(Contract):
 def code_from(text):
     # Prefer an explicitly labelled code. Never interpret a number from a URL as a code.
     match = re.search(
-        r'(?i)(?:verification|security|sign[ -]?in|login|one[ -]?time)?\s*(?:code|otp|pin)'
-        r'\s*(?:is|:|=)?\s*([0-9](?:[0-9 -]{2,12})[0-9]|[A-Z0-9]{4,10})\b',
+        r'(?i)(?:code|otp|pin)\s*(?:is|:|=)?\s*([0-9](?:[0-9 -]{2,12})[0-9]|[A-Z0-9]{4,10})\b',
         text,
     )
     if match:
@@ -143,6 +143,9 @@ def without(column, hidden):
     if not hidden:
         return '1', []
     return column + ' NOT IN (' + ','.join('?' for _ in hidden) + ')', sorted(hidden)
+
+
+INBOX_SHARED = ('name', 'address', 'state', 'period_end', 'cancel_pending')  # what HQ may change on a saved inbox
 
 
 def save_inbox(c, item):
@@ -211,7 +214,7 @@ class Inbound:
         if self.off:
             raise Problem(
                 'inbound_unconfigured',
-                'Tico addresses and numbers are not connected. Ask your owner to set them up in Tools > Settings > Email.',
+                'Tico addresses and numbers are not connected. Ask your owner to set them up in Library > Apps > More > Email settings.',
                 409,
             )
         try:
@@ -329,7 +332,7 @@ class Inbound:
         return {'reported_install_id': ident, 'actor': who.actor}
 
     async def company_connection(self, who, body):
-        proof = self.connection_actor(who)
+        proof = await asyncio.to_thread(self.connection_actor, who)
         unavailable = 'Inbox could not confirm the connection. Retry the same code or check the portal.'
         if self.off or self.url not in ('https://api.tico.dev', 'https://updates.tico.team'):
             raise Problem('inbox_connection_unavailable', unavailable, 503, retryable=True)
@@ -619,7 +622,7 @@ class Inbound:
             item = dict(row)
             item['from'] = item.pop('sender')
             size = len(encode(item).encode())
-            if used + size > 96 * 1024:
+            if used + size > 256 * 1024:
                 break
             result.append(item)
             used += size
@@ -709,7 +712,24 @@ class Inbound:
             (self.purged_at - RETENTION,),
         ).rowcount
 
-    def ingest(self, page):
+    def news(self, page, inboxes):
+        """Whether a pull changes anything here: a delivery, a gap, an inbox's shared fields or the last error. The time
+        of the last sync alone is written once a minute, so a quiet pass takes no write lock."""
+        with self.store.read() as c:
+            sync = sync_state(c)
+            saved = {
+                r['inbox_id']: tuple(r[k] for k in INBOX_SHARED) for r in c.execute('SELECT * FROM inbound_inboxes')
+            }
+        return bool(
+            page.get('deliveries')
+            or page.get('gaps')
+            or page['cursor'] != sync['cursor']
+            or sync['error']
+            or time.time() - (sync['last_synced_at'] or 0) >= SYNCED_EVERY
+            or any(saved.get(i['inbox_id']) != tuple(i.get(k) for k in INBOX_SHARED) for i in inboxes)
+        )
+
+    def ingest(self, page, inboxes=()):
         deliveries = page.get('deliveries', [])
         if len(deliveries) > 50 or len(encode(page).encode()) > 1024 * 1024:
             raise ValueError('invalid_delivery_page')
@@ -718,6 +738,8 @@ class Inbound:
 
         kicked = False
         with self.store.transaction() as c:
+            for item in inboxes:
+                save_inbox(c, item)
             sync = sync_state(c)
             cursor = sync['cursor']
             through = page['cursor']
@@ -779,12 +801,10 @@ class Inbound:
         if self.off or not self.sync_lock.acquire(blocking=False):
             return
         try:
-            after = ''
+            after, inboxes = '', []
             for _ in range(100):
                 result = self.remote('GET', 'inboxes' + ('?after=' + after if after else ''))
-                with self.store.transaction() as c:
-                    for item in result['inboxes']:
-                        save_inbox(c, item)
+                inboxes += result['inboxes']
                 after = result.get('next')
                 if not after:
                     break
@@ -793,7 +813,8 @@ class Inbound:
             with self.store.read() as c:
                 cursor = sync_state(c)['cursor']
             page = self.remote('POST', 'pull', {'cursor': cursor, 'wait': 0})
-            self.ingest(page)
+            if self.news(page, inboxes):
+                self.ingest(page, inboxes)
             # A previous lost ack is retried even when there was no new delivery on this pull.
             self.remote('POST', 'ack', {'through_hq_seq': page['cursor']})
         except Exception:
@@ -821,7 +842,7 @@ class Inbound:
         return loops.Periodic('inbound', self.one_pass, every=15)
 
     def one_pass(self):
-        # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with them off
+        # Each pass is one run of Inbound mail (Automations > Routines), on a server whose timers run; a copy with them off
         # (a rehearsal, the tests) still keeps its retention, unrecorded.
         from . import system_routines as SR
 
@@ -900,7 +921,7 @@ async def company_connection(request: Request):
     service: Inbound = request.app.state.inbound
     # Authenticate before parsing; ordinary validation errors can reveal supplied secrets.
     who = request.state.identity
-    service.connection_actor(who)
+    await asyncio.to_thread(service.connection_actor, who)
     try:
         if request.headers.get('content-type', '').split(';', 1)[0] != 'application/json':
             raise ValueError()

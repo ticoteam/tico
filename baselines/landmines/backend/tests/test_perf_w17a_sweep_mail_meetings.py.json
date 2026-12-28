@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w17a_sweep_mail_meetings.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

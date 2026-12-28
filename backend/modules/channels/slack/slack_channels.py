@@ -1,12 +1,13 @@
-"""Which Slack channels bots may read and post in: a list kept in the database and managed in the app.
+"""Which Slack channels the team connects and bots may read and post in: a list kept in the database and managed in the
+app.
 
-Settings > Tools > Slack (an owner or an admin), `tico slack channel`, the MCP tools and Agent Ops all change this one
+Library > Apps > Slack (an owner or an admin), `tico slack channel`, the MCP tools and Agent Ops all change this one
 list. An entry names the channel (its name, its id, or both), whether bots may post there (on by default, like every
-internal channel) and a note. Its readers are the bots that follow the channel's linked thread at `digest`: adding a
-reader links a channel that has no link yet to a read-only thread (`slack_threads.add_readers`), and the hourly bot
-digest wakes each reader with what the channel said. The bots' Slack routes (backend/modules/channels/slack/slack_bots.py) read the list;
-nobody edits a file. A channel shared outside the workspace is refused by the gateway whatever this list says: that
-cannot be overridden here.
+internal channel) and a note. Connecting a channel links it to a two-way thread by default (`slack_threads.add_readers`,
+read-write including threads; pass `read_only=True` to keep it read-only), and any listed readers follow that thread at
+`digest` so the hourly bot digest wakes them with what the channel said. The bots' Slack routes
+(backend/modules/channels/slack/slack_bots.py) read the list; nobody edits a file. A channel shared outside the
+workspace is refused by the gateway whatever this list says: that cannot be overridden here.
 """
 
 import re
@@ -227,14 +228,17 @@ def _check_readers(c, readers):
     unknown = [slug for slug, bot_id in zip(readers, ids, strict=True) if not bot_id]
     if unknown:
         raise Problem(
-            "slack_reader", "No bot named " + ", ".join(unknown) + ". Readers are bots' slugs (Settings > Bots).", 422
+            "slack_reader",
+            "No agent named " + ", ".join(unknown) + ". Readers are agents' slugs (Settings > Agents).",
+            422,
         )
     return ids
 
 
-def add(c, settings, who, ref, readers=None, post=None, note=None, name=""):
-    """Add a channel, or change the one already listed: readers are added to the ones it has (they follow its thread,
-    see `slack_threads.add_readers`), `post` and `note` replace theirs when given."""
+def add(c, settings, who, ref, readers=None, post=None, note=None, name="", read_only=None):
+    """Connect a Slack channel, or change one already listed: connects it as a two-way (read-write) thread by default
+    (pass `read_only=True` for read-only), adds `readers` as digest followers (`slack_threads.add_readers`), and
+    replaces `post` and `note` when given."""
     from . import slack_threads as ST
 
     cid, label = parse_ref(ref, name)
@@ -263,8 +267,7 @@ def add(c, settings, who, ref, readers=None, post=None, note=None, name=""):
         }
         _save(c, who, entry, False)
         created = False
-    if readers:
-        ST.add_readers(c, who, entry["key"], entry["name"], entry["id"], readers)
+    ST.add_readers(c, who, entry["key"], entry["name"], entry["id"], readers, read_only=read_only)
     shown = next(r for r in listing(c, settings) if _same(entry, r))
     H.event(
         c,
@@ -307,6 +310,7 @@ class ChannelAdd(BaseModel):
     name: str = Field(default="", max_length=100)
     readers: list[str] = Field(default_factory=list, max_length=200)
     post: bool | None = None
+    read_only: bool | None = None
     note: str | None = Field(default=None, max_length=500)
     # rc.1 clients send it (`tico slack channel add --digest-hours`); the hourly bot digest replaced it, so it is ignored.
     digest_hours: float | None = Field(default=None, deprecated=True)
@@ -359,7 +363,9 @@ def channel_add(request: Request, body: ChannelAdd, deps: Injected):
     store, settings = deps.store, deps.settings
     who = _person(request, deps.auth, manage=True)
     with store.transaction() as c:
-        return add(c, settings, who, body.channel, body.readers, body.post, body.note, body.name)
+        return add(
+            c, settings, who, body.channel, body.readers, body.post, body.note, body.name, read_only=body.read_only
+        )
 
 
 @router.post("/api/v2/slack/channels/remove")
@@ -368,3 +374,78 @@ def channel_remove(request: Request, body: ChannelRemove, deps: Injected):
     who = _person(request, deps.auth, manage=True)
     with store.transaction() as c:
         return remove(c, settings, who, body.channel, body.reader)
+
+
+# ----------------------------------------------------------------------------- InboxSourceProvider helpers
+SLACK_SOURCE_MODES = ("mentions", "all", "off")
+SLACK_DEFAULT_MODE = "mentions"
+
+
+def inbox_thread_roots(c, root_ids):
+    """{thread_id: 'slack:<thread_id>'} for linked Slack channels in `root_ids` (active and suspended, never DMs)."""
+    import json
+
+    ids = sorted({str(r) for r in root_ids if r})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT thread_id FROM slack_thread_links WHERE state IN ('active','suspended') "
+            "AND thread_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            tid = str(r[0])
+            out[tid] = f"slack:{tid}"
+    return out
+
+
+def inbox_source_list(c, auth, who, saved_modes):
+    """Active linked Slack channels `who` may read, shaped as generic `InboxSource` rows."""
+    from backend import thread_rail as R
+    from backend import threads as T
+
+    v = R._viewer(T.viewer(auth, who))
+    rows = [
+        dict(r)
+        for r in c.execute(
+            "SELECT thread_id, channel_id, channel_name, channel_ref, read_only "
+            "FROM slack_thread_links WHERE state='active' "
+            "ORDER BY lower(coalesce(nullif(channel_name, ''), channel_ref)), thread_id"
+        )
+    ]
+    if not rows:
+        return []
+    convs = R._rows_by_id(c, sorted({str(r["thread_id"]) for r in rows if r.get("thread_id")}))
+    modes = saved_modes or {}
+    out = []
+    seen = set()
+    for r in rows:
+        tid = str(r.get("thread_id") or "")
+        if not tid or tid in seen:
+            continue
+        conv = convs.get(tid)
+        if not conv or conv.get("parent_id") is not None or conv.get("archived_at") or conv.get("closed_at"):
+            continue
+        if not T.readable(c, v, conv):
+            continue
+        seen.add(tid)
+        raw_name = str(r.get("channel_name") or r.get("channel_ref") or r.get("channel_id") or "").strip()
+        name = raw_name if raw_name.startswith("#") or not raw_name else f"#{raw_name}"
+        sid = f"slack:{tid}"
+        mode = modes.get(sid, SLACK_DEFAULT_MODE)
+        if mode not in SLACK_SOURCE_MODES:
+            mode = SLACK_DEFAULT_MODE
+        out.append(
+            {
+                "id": sid,
+                "provider": "slack",
+                "provider_label": "Slack",
+                "name": name or tid,
+                "detail": "Read-only" if r.get("read_only") else "",
+                "mode": mode,
+                "modes": list(SLACK_SOURCE_MODES),
+                "status": "ok",
+            }
+        )
+    return out

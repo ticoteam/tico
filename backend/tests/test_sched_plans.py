@@ -10,22 +10,6 @@ from backend.tests.helpers.api import post  # noqa: F401  (api is a fixture)
 from backend import views
 
 NOW = "2026-10-29T14:00:00.000Z"
-# TIDY's stale statistics (sqlite_stat1, 2026-10-29): only messages has rows.
-TIDY_STATS = [
-    ("messages", "messages_from_kind", "16209 181 99"),
-    ("messages", "messages_reply_kind", "16209 6 6"),
-    ("messages", "messages_conversation", "16209 8 1"),
-    ("messages", "messages_to_delivered", "16209 173 3"),
-    ("messages", "sqlite_autoindex_messages_1", "16209 1"),
-]
-
-
-def tidy_stats(api):
-    """Reproduce TIDY's planner statistics on this store's schema."""
-    with api.app.state.store.transaction() as c:
-        c.execute("ANALYZE")
-        c.execute("DELETE FROM sqlite_stat1")
-        c.executemany("INSERT INTO sqlite_stat1 VALUES(?,?,?)", TIDY_STATS)
 
 
 def plan(api, sql, args=()):

@@ -40,7 +40,6 @@ def test_each_person_sees_only_what_they_can_act_on(environment):
         "next_bot",
         "first_output",
         "first_update",
-        "strategy",
     ]
     assert [r["id"] for r in items(api, riley)[0]["items"]] == [
         "signed_in",
@@ -52,44 +51,6 @@ def test_each_person_sees_only_what_they_can_act_on(environment):
     ]
     assert [r["id"] for r in items(api, quinn)[0]["items"]] == ["signed_in", "first_output", "first_update"]
     assert api.get("/api/v2/setup/getting-started").status_code in (401, 403)
-
-
-def test_write_your_strategy_is_ticked_by_the_first_save(environment):
-    api, owner = environment(), signed_in()
-    step = items(api)[1]["strategy"]
-    assert (step["label"], step["done"], step["href"]) == ("Write your strategy", False, "#/strategy")
-    revision = api.get("/api/v2/strategy", headers=owner).json()["draft"]["revision"]
-    assert (
-        api.put(
-            "/api/v2/strategy/draft",
-            headers=owner,
-            json={"revision": revision, "sections": {"not": "No enterprise deals."}},
-        ).status_code
-        == 200
-    )
-    # Every save is live: no publish step.
-    step = items(api)[1]["strategy"]
-    assert step["done"] is True and step["why"] == ""
-
-
-def test_the_market_box_is_a_task_for_the_librarian(environment):
-    api = environment()
-    ask = {"text": "https://northwind.example\nOffice cleaning for property managers."}
-    # The Librarian must be running: a task for a bot that is not would wait for nothing.
-    refused = api.post("/api/v2/setup/getting-started/market", json=ask, headers=signed_in())
-    assert refused.status_code == 409
-    add_bot(api, "librarian")
-    made = api.post("/api/v2/setup/getting-started/market", json=ask, headers=signed_in())
-    assert made.status_code == 200, made.text
-    assert made.json()["bot"] == "librarian"
-    task = api.get("/api/v2/tasks", params={"owner": "librarian"}, headers=signed_in()).json()["tasks"][0]
-    with api.app.state.store.read() as c:  # what the owner asked the Librarian (a task has no description)
-        said = H.task_words(c, task["id"])
-    assert task["id"] == made.json()["task_id"] and "https://northwind.example" in said
-    # Only the owner asks, and the box may not be empty.
-    assert (
-        api.post("/api/v2/setup/getting-started/market", json=ask, headers=as_person(api, "quinn")).status_code == 403
-    )
 
 
 def plan_step(api):

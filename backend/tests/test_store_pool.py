@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import weakref
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 
 import pytest
 
@@ -406,7 +406,7 @@ def test_sweep_deltas_drops_a_finished_runs_text_pieces_after_a_day_only(tmp_pat
                     "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)",
                     (aid, seq, kind, payload, created),
                 )
-    assert sweep_deltas(s, now, batch=1) == 4  # batch=1: one row per transaction, the pass still drains
+    assert sweep_deltas(s, now, batch=1) == 4  # batch=1: found one row at a time, the pass still drains
     with s.read() as c:
         left = {(r[0], r[1]) for r in c.execute("SELECT attempt_id,seq FROM attempt_events")}
     everything = {(a, n) for a in runs for n in range(1, 6)}
@@ -478,8 +478,60 @@ def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_pat
     assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
 
 
-def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_bounded_passes(tmp_path):
-    from backend.store import EVENT_NOISE_ACTIONS, EVENT_SWEEP_ACTIONS, H, sweep_events
+def test_sweep_events_lets_waiting_saves_in_once_a_write_has_held_the_lock_long_enough(tmp_path, monkeypatch):
+    """Every save waits while one of its writes holds the lock, so each write is bounded by time: with none left after
+    the first few rows it commits, and the pass goes on in the next one."""
+    from backend import store as store_module
+    from backend.store import EVENT_NOISE_ACTIONS, H, sweep_events
+
+    s = store(tmp_path)
+    old = H.shift(H.now(), days=-400)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, action TEXT)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        c.executemany("INSERT INTO events VALUES(?,?,?)", [(str(n), old, EVENT_NOISE_ACTIONS[0]) for n in range(450)])
+    left, transaction = [450], s.transaction
+
+    @contextmanager
+    def counted(*args, **kwargs):
+        with transaction(*args, **kwargs) as c:
+            yield c
+            left.append(c.execute("SELECT count(*) FROM events").fetchone()[0])
+
+    monkeypatch.setattr(s, "transaction", counted)
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
+    assert sweep_events(s) == 450 and left[-1] == 0
+    assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= store_module.SWEEP_STEP
+
+
+def test_a_clean_up_rests_after_each_write_with_the_lock_free(tmp_path, monkeypatch):
+    """The backup checkpoints between a clean-up's writes, or the pages they changed pile up into one long checkpoint."""
+    from backend import store as store_module
+    from backend.store import delete_rows
+
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE old(id INTEGER PRIMARY KEY)")
+        c.execute("CREATE TABLE saved(left_over INTEGER)")
+        c.executemany("INSERT INTO old VALUES(?)", [(n,) for n in range(25)])
+    rests = []
+
+    def another_save(seconds):
+        rests.append(seconds)
+        with s.transaction() as c:
+            c.execute("INSERT INTO saved SELECT count(*) FROM old")
+
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
+    monkeypatch.setattr(store_module, "_sleep", another_save)
+    assert delete_rows(s, "old", list(range(25))) == 25
+    assert all(0 < rest <= store_module.SWEEP_REST_MAX for rest in rests)
+    with s.read() as c:
+        assert [row[0] for row in c.execute("SELECT left_over FROM saved ORDER BY rowid")] == [15, 5, 0]
+
+
+def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):
+    from backend.store import EVENT_LATER_TIERS, EVENT_NOISE_ACTIONS, EVENT_SWEEP_ACTIONS, H, sweep_events
 
     s = store(tmp_path)
     now = H.now()
@@ -492,13 +544,13 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         "credential.sent_to_computer",
         "mail.read",
         "calendar.read",
-        "judge.spend",
-        "judge.call",
-        "mcp.call",
         "github.token",
         "inbound.read",
         "message.say",
         "turn.outcome",
+        "judge.call",  # a decision's ref and finance's Gateway cost attribution read it
+        "mcp.call",  # tool-call stats and weekly totals
+        "credential.proxied",  # each proxied use's detail
     )
     assert not {*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS} & set(kept)
     rows = []  # (action, age in days)
@@ -506,6 +558,10 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         rows += [(action, 8), (action, 2)]
     for action in EVENT_SWEEP_ACTIONS:  # eight days old stays; thirty-one goes
         rows += [(action, 31), (action, 8), (action, 2)]
+    later = [(action, days) for _key, actions, days in EVENT_LATER_TIERS for action in actions]
+    assert not {action for action, _days in later} & {*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS, *kept}
+    for action, days in later:  # a day past its tier's days goes, a day short stays; a retired action goes at any age
+        rows += [(action, days + 1), (action, max(days - 1, 0) or 2)]
     for action in kept:  # never swept, however old
         rows += [(action, 40), (action, 2)]
     rows += [("sql.query", 40)] * 12  # a backlog of noise that drains over passes
@@ -515,14 +571,14 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
             "detail TEXT)"
         )
         c.execute("CREATE INDEX events_ts ON events(created_at)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         seen = {}
         for action, age in rows:
             n = seen[(action, age)] = seen.get((action, age), 0) + 1
             ident = f"{action}-{age}" if n == 1 else f"{action}-{age}-{n}"
             c.execute("INSERT INTO events VALUES(?,?,?,?,?,?)", (ident, day(age), "keeper", action, "t", None))
-    expected = len(EVENT_NOISE_ACTIONS) + 12 + len(EVENT_SWEEP_ACTIONS)
+    expected = len(EVENT_NOISE_ACTIONS) + 12 + len(EVENT_SWEEP_ACTIONS) + sum(2 if not d else 1 for _a, d in later)
     passes = []
     while True:
         passes.append(sweep_events(s, now, batch=5, most=10))
@@ -536,6 +592,7 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         {f"{action}-2" for action in (*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS, *kept)}
         | {f"{action}-8" for action in EVENT_SWEEP_ACTIONS}
         | {f"{action}-40" for action in kept}
+        | {f"{action}-{days - 1}" for action, days in later if days}
     )
 
 
@@ -561,7 +618,7 @@ def test_sweep_events_merges_its_actions_in_time_order_and_resumes_inside_one_ti
     ]
     with s.transaction() as c:
         c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, actor TEXT, action TEXT, detail TEXT)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         for n, (action, at) in enumerate(rows):
             c.execute("INSERT INTO events VALUES(?,?,?,?,?)", (f"e{n}", at, "keeper", action, None))
@@ -792,3 +849,148 @@ def test_after_commit_releases_writer_gate_for_non_barrier_hooks(tmp_path):
             c.after_commit.append(lambda: suppressed.append("ran"))
             c.after_commit.append(BrokenBarrier())
     assert suppressed == []
+
+
+def test_give_runs_shrink_memory_outside_pool_lock_and_closes_if_pool_rotates(tmp_path):
+    """Cold idle connections run PRAGMA shrink_memory without holding pool_lock, and close instead of rejoining if the
+    pool rotates while shrink_memory is running."""
+    from backend import store as store_module
+
+    s = store(tmp_path)
+    lock_states = []
+    rotate_on_shrink = False
+    shrunk_closed = []
+
+    class SpyConnection(s.pooled):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._shrunk = False
+
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA shrink_memory":
+                self._shrunk = True
+                lock_states.append(s.pool_lock.locked())
+                if rotate_on_shrink:
+                    s.retire_pool()
+            return super().execute(sql, *args, **kwargs)
+
+        def close(self):
+            if self._shrunk:
+                shrunk_closed.append(True)
+            return super().close()
+
+    s.pooled = SpyConnection
+    s.retire_pool()
+
+    with ExitStack() as burst:
+        for _ in range(store_module.POOL_WARM + 1):
+            burst.enter_context(s.read())
+    assert lock_states == [False]
+    assert len(s.pool) == store_module.POOL_WARM + 1
+    assert shrunk_closed == []
+
+    # If the pool rotates while a cold connection runs shrink_memory, _give closes it instead of appending to the new pool.
+    lock_states.clear()
+    rotate_on_shrink = True
+    with ExitStack() as burst:
+        for _ in range(store_module.POOL_WARM + 1):
+            burst.enter_context(s.read())
+    assert lock_states == [False]
+    assert shrunk_closed == [True]
+    assert len(s.pool) == store_module.POOL_WARM
+
+
+def test_take_calls_file_stat_outside_pool_lock(tmp_path, monkeypatch):
+    """Store._take() stats the database file outside pool_lock on initial connect, pool hits, misses, and replacement."""
+    s = store(tmp_path)
+    lock_states = []
+    real_file = s._file
+
+    def tracked_file():
+        lock_states.append(s.pool_lock.locked())
+        return real_file()
+
+    monkeypatch.setattr(s, "_file", tracked_file)
+    # Initial connect (pool miss)
+    with s.read():
+        pass
+    # Pool hit
+    with s.read():
+        pass
+    # Concurrent miss while warm connection is checked out
+    with s.read():
+        with s.read():
+            pass
+    # File replacement
+    copy = tmp_path / "replaced.sqlite"
+    with closing(sqlite3.connect(copy)) as replacement:
+        replacement.execute("CREATE TABLE t(x)")
+        replacement.execute("INSERT INTO t VALUES(2)")
+        replacement.commit()
+    os.replace(copy, s.settings.db_path)
+    with s.read() as c:
+        assert c.execute("SELECT x FROM t").fetchone()["x"] == 2
+    assert lock_states and all(locked is False for locked in lock_states), lock_states
+
+
+def test_mutate_defers_hashing_for_runner_polls_and_reuses_replay_auth(api, monkeypatch):
+    """Unconditional runner polls defer body hashing on normal misses while still replaying legacy receipts;
+    replays reuse cached Auth without constructing a fresh Auth inside WriterGate."""
+    from backend import auth as auth_mod
+    from backend import store as store_mod
+    from backend.auth import Identity
+    from backend.tests.helpers.api import post, runner
+
+    s = api.app.state.store
+    machine = runner(api)
+    runner_id = Identity("runner:" + machine["runner_id"], "runner", runner_id=machine["runner_id"])
+    human = Identity("human:ana", "human")
+
+    encode_calls = []
+    real_encode = store_mod.encode
+
+    def tracked_encode(value):
+        encode_calls.append(value)
+        return real_encode(value)
+
+    monkeypatch.setattr(store_mod, "encode", tracked_encode)
+    # Runner heartbeat and performance skip body hashing and idempotency lookup entirely.
+    for op in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance"):
+        encode_calls.clear()
+        seen_sql = []
+        result = s.mutate(
+            runner_id,
+            op,
+            "poll-key-1",
+            {"version": "test"},
+            lambda c: (seen_sql.append(c.in_transaction), {"ok": True})[1],
+        )
+        assert result == {"ok": True} and seen_sql == [True]
+        assert encode_calls == [], f"{op} should not hash request body"
+
+    # Attempt renew/events defer body hashing on normal misses (no legacy receipt).
+    encode_calls.clear()
+    assert s.mutate(runner_id, "/api/v2/attempts/a1/renew", "renew-key-1", {"seq": 1}, lambda c: {"ok": True}) == {
+        "ok": True
+    }
+    assert encode_calls == [], "attempt renew miss should not hash request body"
+    monkeypatch.setattr(store_mod, "encode", real_encode)
+
+    # Non-replay writes never construct Auth; idempotency replays build it lazily once and reuse it.
+    auth_inits = []
+    real_auth_init = auth_mod.Auth.__init__
+
+    def tracked_auth_init(self, *args, **kwargs):
+        auth_inits.append(True)
+        return real_auth_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(auth_mod.Auth, "__init__", tracked_auth_init)
+    s._replay_auth = None
+    first = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 1})
+    assert auth_inits == [], "Non-replay writes should not construct Auth"
+    second = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 2})
+    third = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 3})
+    assert first == second == third == {"ok": 1}
+    assert len(auth_inits) == 1, "Auth should be created once on first replay and reused on later replays"
+    # Keep a regular route call working after cached Auth reuse.
+    assert post(api, "tasks", {"title": "Replay smoke", "body": "ok", "owner": "bot:ops"})["id"]

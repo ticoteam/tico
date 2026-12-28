@@ -9,6 +9,7 @@ import { Empty } from '@/kit/Empty';
 import { Field, SettledSearch } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Link } from '@/kit/Link';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
@@ -21,6 +22,7 @@ import { GithubConnection } from '@/features/start/exports';
 import { RequestCard } from '@/features/task/exports';
 import { flowQuery, type FlowRequest } from '@/features/tasks/exports';
 import { BrowserDialog } from '@/features/team/exports';
+import { motionLevel } from '@/motion';
 import { FilterRow, ListAndItem, PageMore, Section } from '@/pagekinds';
 import { AddAccountDialog, AddDialog, ConnectDialog, ReplaceLoginDialog, type Adding } from './AddTool';
 import { CodeDialog, Confirm, EditApiDialog, ExpiryDialog, PasteDialog, RevealDialog, SettingDialog, SitesDialog } from './ToolDialogs';
@@ -69,6 +71,8 @@ export interface Entry {
   lock: boolean;
   inUse: boolean;
   problem: string | null;
+  /** A state shown beside it that is not a problem, such as a tool named in setup reading Not connected. */
+  state?: string | null;
   /** An Everyone tool the reader holds nothing on: they may ask for an agent's access to it. */
   requestable?: boolean;
   /** Its vendor, which its registry guide is filed under. */
@@ -84,17 +88,20 @@ const toolEntry = (r: ToolIndexRow): Entry => ({
   name: r.name,
   kind: r.kind,
   lock: held(r),
-  inUse: r.who_total > 0,
+  // A tool named in setup is a name only: nobody uses it until it is connected.
+  inUse: r.kind !== 'named' && r.who_total > 0,
   problem: bad(r),
+  state: r.kind === 'named' ? r.status.text : null,
   requestable: !!r.requestable,
   vendor: r.vendor,
 });
 
 /** One row a vendor: two or more of a vendor's tools are one row that opens its page (`vendor:<id>`); a lone one stays
-    itself. Only the rows given are grouped, so a row the reader may not see never joins one. */
+    itself. Only the rows given are grouped, so a row the reader may not see never joins one. A tool named in setup is
+    never grouped: Google Calendar and Google Drive are two picks, each with its own Connect. */
 export function byVendor(rows: ToolIndexRow[]): Entry[] {
   const of = new Map<string, ToolIndexRow[]>();
-  for (const r of rows) if (r.vendor) of.set(r.vendor, [...(of.get(r.vendor) ?? []), r]);
+  for (const r of rows) if (r.vendor && r.kind !== 'named') of.set(r.vendor, [...(of.get(r.vendor) ?? []), r]);
   const out: Entry[] = [];
   for (const [vendor, list] of of) {
     if (list.length < 2) continue;
@@ -110,19 +117,19 @@ export function byVendor(rows: ToolIndexRow[]): Entry[] {
       vendor,
     });
   }
-  return [...out, ...rows.filter((r) => !r.vendor || (of.get(r.vendor)?.length ?? 0) < 2).map(toolEntry)];
+  return [...out, ...rows.filter((r) => !r.vendor || r.kind === 'named' || (of.get(r.vendor)?.length ?? 0) < 2).map(toolEntry)];
 }
 /** A stored key no tool holds: its own row, a Key, in use while it is given to someone. */
 const keyEntry = (k: StoredKey): Entry => ({ id: `key:${k.id}`, name: k.name, kind: 'key', lock: k.stored, inUse: k.grants.length > 0, problem: k.stored ? null : 'No value' });
 /** The registry onto the list, by vendor: a vendor's row (its one connection, or its group) gets its summary, category
     and users and opens its page (`vendor:<id>`: its guide, each connection a click on). An Everyone tool the reader
     holds nothing on still opens Request access. Of `extra`, a vendor no row the reader sees belongs to, and a tool
-    built here, is a row of its own. */
+    built here, is a row of its own. A tool named in setup keeps its own page, where Connect is. */
 export function withGuides(entries: Entry[], guides: readonly ToolGuideRow[], extra: readonly ToolGuideRow[] = []): Entry[] {
   const of = new Map(guides.filter((g) => g.origin !== 'built').map((g) => [g.slug, g]));
   const met = new Set<string>();
   const out = entries.map((e) => {
-    const g = e.vendor ? of.get(e.vendor) : undefined;
+    const g = e.vendor && e.kind !== 'named' ? of.get(e.vendor) : undefined;
     if (!g) return e;
     met.add(g.slug);
     return { ...e, id: e.requestable ? e.id : `vendor:${g.slug}`, summary: g.summary, category: g.category, uses: g.used_by, origin: g.origin };
@@ -167,7 +174,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   const same = (x: string) => known?.[x]?.id ?? x;
   const who = search.who;
   const all = tools.rows;
-  const guides = useQuery(toolGuidesQuery).data ?? [];
+  // Guides add rows in sort order. Avoid moving links under the pointer on the first load.
+  const { data: guides = [], isPending: loadingGuides } = useQuery(toolGuidesQuery);
   const summaryOf = new Map(guides.map((g) => [g.slug, g.summary]));
   const rows = narrow(all, search).filter(
     (r) =>
@@ -186,6 +194,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   );
   // A registry row of its own only while no filter of the index's (kind, needs you, who) is on.
   const alone = !search.kind && !search.needs && !who;
+  const showSocial = alone && search.origin !== 'vendor' && !search.category &&
+    (!w || 'social posts and replies'.includes(w));
   const found = alone ? guides.filter((g) => !w || [g.name, g.summary].some((x) => (x ?? '').toLowerCase().includes(w))) : [];
   const email =
     !all.some((r) => r.kind === 'mailbox') &&
@@ -241,6 +251,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
             </span>
             {e.problem ? (
               <Pill>{e.problem}</Pill>
+            ) : e.state ? (
+              <span className="row-ctx">{e.state}</span>
             ) : e.uses ? (
               <span className="row-fig" title={`Used by ${e.uses}`}>
                 {e.uses}
@@ -256,7 +268,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   return (
     <>
       <ListAndItem
-        title="Tools"
+        title="Apps"
         path="/library/tools"
         className="lib tools"
         actions={
@@ -306,13 +318,14 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
           </PageMore>
         }
         open={!!open}
-        state={!all.length && !loose.length && !guides.length && !requests.length ? 'empty' : 'ready'}
+        state={loadingGuides ? 'loading' : !all.length && !loose.length && !guides.length && !requests.length ? 'empty' : 'ready'}
         empty={{
           title: 'No tools yet',
           action: (
-            <Button variant="primary" onClick={() => setFinding(true)}>
-              Add tool
-            </Button>
+            <>
+              <Button variant="primary" onClick={() => setFinding(true)}>Add tool</Button>
+              {showSocial && <Link href="/settings/social">Social settings</Link>}
+            </>
           ),
         }}
         search={
@@ -325,19 +338,28 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
           <div className="tools-list">
             {/* A phone shows the list until a tool opens: the requests come first in it. */}
             {cards && requests.length > 0 && <Requests items={requests} />}
+            {showSocial && <Row title="Social" className="tl-row trow" href="/settings/social">
+              <KindTile kind="social" />
+              <span className="row-title">Social</span>
+              <span className="row-ctx">Settings</span>
+            </Row>}
             {group(
               'In use',
               shown.filter((e) => e.inUse && !e.requestable),
             )}
             {group(
+              'Named in setup',
+              shown.filter((e) => e.kind === 'named' && !e.inUse && !e.requestable),
+            )}
+            {group(
               'Unassigned',
-              shown.filter((e) => !e.inUse && !e.requestable),
+              shown.filter((e) => e.kind !== 'named' && !e.inUse && !e.requestable),
             )}
             {group(
               'Everyone',
               shown.filter((e) => e.requestable),
             )}
-            {!shown.length && <Empty title="Nothing matches" />}
+            {!shown.length && !showSocial && <Empty title="Nothing matches" />}
           </div>
         }
         conversation={
@@ -350,7 +372,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
               </header>
               <div className="conv-body tool-body" data-scroll>
                 {/* a phone has them atop the list */}
-                {cards ? null : requests.length ? <Requests items={requests} /> : <Empty title="No requests" />}
+                {cards ? null : requests.length ? <Requests items={requests} /> : <Empty title="Select a tool" />}
               </div>
             </section>
           )
@@ -417,6 +439,7 @@ function Tool({ id, row, problem }: { id: string; row: ToolIndexRow | undefined;
   if (kind === 'address') return key ? <AddressOne id={key} /> : <CompanyAddress row={row} />;
   if (kind === 'messages') return <MessagesView />;
   if (kind === 'webhook' && key) return <WebhookView id={key} row={row} />;
+  if (kind === 'named' && row) return <NamedView row={row} />;
   return <PlainView row={row} kind={kind} problem={problem} />;
 }
 
@@ -500,6 +523,7 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
   const [allNames, setAllNames] = useState(false);
   const t = q.data;
   const mcp = t?.mcp ?? null;
+  const address = host(mcp?.url ?? t?.tool.base_url ?? '');
   const name = t?.tool.name ?? row?.name ?? 'Tool';
   const problem = t && (t.status.tone === 'fail' ? t.status.text : null);
   const oauth = mcp?.auth === 'oauth';
@@ -524,7 +548,7 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
   };
   const showList = () => {
     setAllNames(true);
-    document.querySelector(`[data-target="tool-can:api:${id}"]`)?.scrollIntoView({ behavior: 'smooth' });
+    document.querySelector(`[data-target="tool-can:api:${id}"]`)?.scrollIntoView({ behavior: motionLevel() === 'off' ? 'auto' : 'smooth' });
   };
 
   // One tap where the server signs in for us; a key otherwise.
@@ -568,9 +592,11 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
       about={
         t && (
           <>
-            <LabelValue label="Address">
-              <Code>{mcp ? host(mcp.url) : host(t.tool.base_url)}</Code>
-            </LabelValue>
+            {address && (
+              <LabelValue label="Address">
+                <Code>{address}</Code>
+              </LabelValue>
+            )}
             {mcp?.tools != null && (
               <LabelValue label="Tools">
                 <Button variant="quiet" onClick={showList}>
@@ -661,7 +687,7 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
       can={
         (names.length > 0 || unlisted.length > 0) && (
           <>
-            {manage && <Dim>Agents at Read may call tools that only read. Only mark a tool you know only reads: agents at Read will be able to call it.</Dim>}
+            {manage && <p className="tool-none">Agents at Read may call tools that only read. Only mark a tool you know only reads: agents at Read will be able to call it.</p>}
             {(allNames ? names : names.slice(0, 8)).map((n) => (
               <div key={n} className="row arow" title={n}>
                 <span className="row-title is-code">{n}</span>
@@ -887,6 +913,39 @@ function WebsiteView({ id, row }: { id: string; row: ToolIndexRow | undefined })
           onClose={() => setDialog(null)}
         />
       )}
+    </ToolPage>
+  );
+}
+
+/* ---------------------------------------------------------------- a tool named in setup */
+
+/** A tool the owner named in setup: its name, not connected, and Connect, which opens Add tool on its service. */
+function NamedView({ row }: { row: ToolIndexRow }) {
+  const [finding, setFinding] = useState(false);
+  const [adding, setAdding] = useState<Adding | null>(null);
+  return (
+    <ToolPage
+      name={row.name}
+      kind={row.kind}
+      row={row}
+      target={`tool:${row.id}`}
+      fill={
+        <Button variant="primary" onClick={() => setFinding(true)}>
+          Connect
+        </Button>
+      }
+    >
+      {finding && (
+        <ConnectDialog
+          vendor={row.service}
+          onClose={() => setFinding(false)}
+          onKind={(k) => {
+            setFinding(false);
+            setAdding(k);
+          }}
+        />
+      )}
+      {adding && <AddDialog adding={adding} onClose={() => setAdding(null)} />}
     </ToolPage>
   );
 }

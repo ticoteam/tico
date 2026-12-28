@@ -68,7 +68,19 @@ def test_a_take_is_all_or_nothing_and_the_latest_window_sets_readmit(c):
     # The minute opens at b + 60s, the hour at a + 3600s: the run waits for both.
     assert {(o.window, o.readmit_at) for o in held.over} == {("min", T0 + 180_000), ("hr", T0 + 3_600_000)}
     assert held.readmit_at == T0 + 3_600_000 and held.first.window == "hr"
+    assert "; room again from Mar 17, 18:47 UTC" in held.words()  # 18:46:40, to the minute it is surely open
     assert _hits(c, "s:2", "test.other") == []  # the free pair was not charged either
+
+
+@pytest.mark.parametrize("readmit_at", [0, T0 // 1000], ids=["unset", "seconds"])
+def test_limit_words_omit_an_invalid_retry_time(readmit_at):
+    window = limits.Over("task:t1", "task.snooze", "day", 20, 20, readmit_at)
+    limited = limits.Limited("snooze:t1", readmit_at, (window,))
+    assert limited.words() == "20 snoozes in the last day (the limit is 20)"
+
+
+def test_every_limited_action_has_a_name_its_words_use():
+    assert limits.NAMES.keys() == limits.SEMANTICS.keys() == limits.CEILINGS.keys()
 
 
 def test_the_same_action_id_is_never_charged_twice(c):
@@ -103,6 +115,28 @@ def test_an_unstarted_runs_hits_go_back_and_old_hits_are_pruned(c):
     limits.take(c, "lease", {"s:1": ACT, "s:2": ACT}, now_ms=T0)
     assert limits.release_action(c, "lease") == 2
     assert limits.prune(c, T0) == 1 and _hits(c, "s:1") == []
+
+
+def test_limits_prune_batches_deletes_across_short_store_transactions(api, monkeypatch):
+    store = api.app.state.store
+    old_ms = T0 - (limits.KEEP_DAYS * 86_400_000) - 1000
+    with store.transaction() as c:
+        for i in range(12):
+            limits.take(c, f"old-{i}", {"s:batch": ACT}, now_ms=old_ms + i)
+        limits.take(c, "keep-1", {"s:batch": ACT}, now_ms=T0)
+    real_tx = store.transaction
+    tx_count = 0
+
+    def counting_tx(*a, **kw):
+        nonlocal tx_count
+        tx_count += 1
+        return real_tx(*a, **kw)
+
+    monkeypatch.setattr(store, "transaction", counting_tx)
+    removed = limits.prune(store, T0, batch=5)
+    assert removed == 12 and tx_count == 3
+    with store.read() as c:
+        assert _hits(c, "s:batch") == [T0]
 
 
 def _start_job(c, task_id):
@@ -248,9 +282,9 @@ def test_a_bot_message_over_the_hour_is_refused_and_the_refused_one_is_not_count
     assert sorted(r[0] for r in found) == sorted(sent)  # one hit per message written, by its id
 
 
-def test_queue_again_is_paused_by_a_visible_limit_after_three_a_day_and_a_person_still_passes(c, general):
+def test_queue_again_is_paused_by_a_visible_limit_after_ten_a_day_and_a_person_still_passes(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for _ in range(3):
+    for _ in range(10):
         assert not github.paused_by_limit(c, row, BUILDER)
     assert github.paused_by_limit(c, row, BUILDER)
     hold = holds.get(c, holds.LIMITED, "task", row["id"], action="pr.requeue")
@@ -385,7 +419,7 @@ def test_a_hold_with_jobs_past_one_ticks_share_stays_until_they_all_go_back(c, g
 
 def test_a_requeue_paused_by_its_limit_says_until_when_once(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for _ in range(3):
+    for _ in range(10):
         github.paused_by_limit(c, row, BUILDER)
     assert github.paused_by_limit(c, row, BUILDER) and github.paused_by_limit(c, row, BUILDER)
     limited = github.requeue_limit(c, row["id"])
@@ -582,7 +616,7 @@ def test_decide_actions_are_centralized_and_isolated_from_reserved_gates(c, monk
     for action in ("decide.call", "decide.rules", "decide.draft", "decide.screen", "decide.rank"):
         assert action in limits.CEILINGS and action in limits.SEMANTICS
     assert limits.SEMANTICS["decide.rank"] == limits.DEFER
-    assert limits.CEILINGS["decide.rank"] == {"hr": 40, "day": 4_000}
+    assert limits.CEILINGS["decide.rank"] == {"hr": 500, "day": 5_000}
 
     # Exhausting non-gate Decide ceilings never affects decide.gate or decide.gate_author.
     for action in ("decide.call", "decide.rules", "decide.draft", "decide.screen", "decide.rank"):

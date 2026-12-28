@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { api, operation } from '@/api/client';
+import { api, operation, saved } from '@/api/client';
 import type {
   Automation,
   AutomationHeld,
@@ -16,6 +16,7 @@ import type {
 import type { RuleBreak } from '@/conversation';
 import type { RuleActionFilter, RuleScope } from './addresses';
 import type { Dest } from './board';
+import { agentWords } from './words';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
 import type {
   DocFile,
@@ -73,7 +74,10 @@ const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 const now = () => new Date().toISOString();
 /* The contract declares an automation's trigger and steps as open objects (backend/api_schemas); this page reads them
    as its own Trigger and Step, so an answer is read as a Routine at this one boundary. */
-const routine = (a: Automation | AutomationHeld) => a as Routine;
+const routine = (a: Automation | AutomationHeld): Routine => {
+  const r = a as Routine;
+  return r.builtin && r.name ? { ...r, name: agentWords(r.name) } : r;
+};
 
 // ---------------------------------------------------------------- routines
 
@@ -548,6 +552,23 @@ export const constitutionQuery = queryOptions({
   ...quiet,
 });
 
+/** The constitution's text, read in place over Rules (the Library's own key, so either page's read serves the other). */
+export const constitutionDocQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['docs', 'detail', id],
+    queryFn: ({ signal }) => operation('GET /api/v2/docs/{doc_id}', { path: { doc_id: id } }, { signal }).then((r) => r.doc),
+  });
+
+/** Save edits to the human-written constitution doc in place from Rules. */
+export async function saveConstitutionDoc(id: string, body: string, version: number) {
+  const { doc } = await operation('PATCH /api/v2/docs/{doc_id}', {
+    path: { doc_id: id },
+    body: { body, version },
+  });
+  queryClient.setQueryData(['docs', 'detail', id], doc);
+  return doc;
+}
+
 /** What makes a task a clerk's (backend/org_rules.py MAKE_LABEL). */
 export const MAKE_LABEL = 'make-rule';
 
@@ -569,7 +590,7 @@ export async function makeRule(text: string): Promise<{ task_id: string }> {
   const made = await write<{ task: { id: string } }>({
     key: [orgRulesQuery('suggested').queryKey],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body }, { idempotencyKey }),
+    send: async (idempotencyKey) => saved(await operation('POST /api/v2/tasks', { body }, { idempotencyKey })),
   });
   return { task_id: made.task.id };
 }

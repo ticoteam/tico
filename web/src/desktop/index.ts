@@ -41,6 +41,8 @@ export type NativeCallPatch = NativeCallState & {
 /** The iPhone app's call: native code owns the room, the microphone and the audio session; the page keeps every call
     screen and still tells the server it joined and left. */
 export interface TicoNativeCalls {
+  /** Older iPhone apps deny all web microphone requests, even after iOS grants the app permission. */
+  liveMicrophone?(on: boolean): Promise<boolean>;
   /** `me` is the signed-in actor the call is for, `attempt` the page's number for this join (it only grows): native
       code keeps both and returns them from current() and on every patch. Rejects with an Error whose message is
       'mic-refused' or 'no-mic' when the microphone cannot be had. */
@@ -87,6 +89,8 @@ export interface TicoDesktop {
   /** The desktop app's updater, log and open at login; the iPhone app has none. */
   app?: {
     updateState(): Promise<UpdateState>;
+    /** Optional: older desktop shells lack the push event and rely on polling. */
+    onUpdateState?(cb: (state: UpdateState) => void): () => void;
     restartToUpdate(): Promise<void>;
     checkForUpdates(): Promise<void>;
     showLog(): Promise<void>;
@@ -128,6 +132,7 @@ export interface DesktopApp {
   version: string;
   platform: DesktopPlatform;
   updateState(): Promise<UpdateState>;
+  onUpdateState?(cb: (state: UpdateState) => void): () => void;
   /** Refused while a call is live. */
   restartToUpdate(): Promise<void>;
   checkForUpdates(): Promise<void>;
@@ -146,6 +151,7 @@ export function desktopApp(): DesktopApp | null {
     version: t.version,
     platform: t.platform,
     updateState: () => a.updateState(),
+    onUpdateState: a.onUpdateState ? (cb) => a.onUpdateState!(cb) : undefined,
     restartToUpdate: () => a.restartToUpdate(),
     checkForUpdates: () => a.checkForUpdates(),
     showLog: () => a.showLog(),
@@ -231,6 +237,8 @@ let callWin: CallWindowNow = { id: null, open: false };
 const callWinListeners = new Set<() => void>();
 let returnTo: ((id: string) => void) | null = null;
 let offState: (() => void) | null = null;
+let openSeq = 0;
+let closedDuringOpen = false;
 
 function setCallWin(next: CallWindowNow) {
   callWin = next;
@@ -248,7 +256,11 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
   offState = w.onState((st) => {
     sawEvent = true;
     const id = callWin.id;
-    if (st === 'open') return setCallWin({ id, open: true });
+    if (st === 'open') {
+      closedDuringOpen = false;
+      return setCallWin({ id, open: true });
+    }
+    closedDuringOpen = true;
     setCallWin({ id: null, open: false });
     if (st === 'return' && id) returnTo?.(id);
   });
@@ -271,6 +283,8 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
 export async function openCallWindow(id: string): Promise<void> {
   const w = desktop()?.callWindow;
   if (!w) throw new Error('only the desktop app opens a call in its own window');
+  const seq = ++openSeq;
+  closedDuringOpen = false;
   const before = callWin;
   callWin = { id, open: callWin.open };
   try {
@@ -279,12 +293,13 @@ export async function openCallWindow(id: string): Promise<void> {
     // The app may have ended the old window before this open failed: ask it which call is out. An older app
     // without that answer leaves what was shown.
     const out = await w.current?.().catch(() => undefined);
-    setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
+    if (seq === openSeq) {
+      setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
+    }
     throw error;
   }
-  // What the main process sent while it opened (an older app replacing a window here says 'closed' first, which
-  // forgets the id) is settled now: this call is the one out.
-  setCallWin({ id, open: true });
+  // Only mark open if no newer open superseded this invoke and the window did not close/crash after opening.
+  if (seq === openSeq && !closedDuringOpen) setCallWin({ id, open: true });
 }
 
 /** The small window's own controls: keep it above other windows, or close it. */

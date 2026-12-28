@@ -14,6 +14,8 @@ export interface SearchHit {
   /** The thing's own name, when the title says more or less: "Billing" for "Settings, Billing", "#412" for a task.
       Ranking reads it beside the title. */
   name?: string;
+  /** What else it is called, never shown: "dark mode" for Appearance. A word of it finds the hit, after any found by name. */
+  words?: string;
   /** The right column: a stage, a time, a team. */
   meta?: string;
   /** A task that is finished: listed after the open ones, under a divider and muted (done with a ✓). */
@@ -22,6 +24,8 @@ export interface SearchHit {
   number?: number;
   /** Where it lives (a task's pipeline): shown after the title only when another row has the same title. */
   aside?: string;
+  /** The words it was found by (a file's text around the word searched), shown muted after the title. */
+  excerpt?: string;
   lead?: Lead;
   /** The action choosing it runs. */
   run: { id: string; input: unknown };

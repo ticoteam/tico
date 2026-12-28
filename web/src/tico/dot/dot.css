@@ -1,45 +1,57 @@
-/* The Dot and what it does: every state in tico/dot.html. Copied from tico/dot-states.css L225-275, L289-303 and the
-   level bars from L132-138, with the mock's numbers unchanged. The Dot's base (.dot, .dot i, .dot b, blob, glint) is in
-   styles/dot.css. Jade lives only here, in styles/dot.css and in motion/. */
-
+/* Only the assistant's live mark changes shape. Static faces use styles/dot.css. */
 .dw{position:relative;display:inline-grid;place-items:center;width:var(--d);height:var(--d);flex:none;isolation:isolate}
-.dw .dot i{overflow:hidden;animation:blob var(--breathe-dot) cubic-bezier(.45,0,.55,1) infinite;animation-play-state:var(--loop,running);transition:opacity .16s var(--ease)}
+.dw .dot i{overflow:hidden;animation:blob var(--breathe-dot) cubic-bezier(.45,0,.55,1) infinite;animation-play-state:var(--loop,running)}
 .dw .dot b{animation:glint var(--breathe-dot) cubic-bezier(.45,0,.55,1) infinite;animation-play-state:var(--loop,running)}
 /* gray, for "cannot": a layer over the jade that fades in */
 .dw .dot i::before{content:"";position:absolute;inset:0;background:radial-gradient(120% 120% at 30% 20%,var(--faint-lit),var(--faint) 52%,var(--faint-shade));opacity:0;transition:opacity .22s var(--ease)}
-/* it writes back: the quick breath. Live, the app changes the playback rate instead, which keeps the phase (motion.md A8). */
-.is-frozen .dw.s-busy .dot i,.is-frozen .dw.s-busy .dot b{animation-duration:1.5s}
-/* thinking: the outline turns, very slowly. The light stays where it is; nothing spins inside. */
-.dw.s-think .dot i{animation:think 10s linear infinite;animation-play-state:var(--loop,running)}
-@keyframes think{0%{transform:scale(1.02) rotate(0deg)}25%{transform:scale(1.045) rotate(90deg)}50%{transform:scale(1.02) rotate(180deg)}75%{transform:scale(1.045) rotate(270deg)}100%{transform:scale(1.02) rotate(360deg)}}
-/* a change of shape between the breath and the turn: the new loop starts once the 400ms blend has reached its first frame */
-.dw.is-blend .dot i,.dw.is-blend.s-think .dot i{animation-delay:.4s}
+/* Transform the strokes out of the center while the original breath recedes. */
+.dw .dot,.morph{transition:transform .36s var(--ease),opacity .22s}
+.morph,.morph i,.morph svg{position:absolute;inset:0;margin:auto}
+.morph,.has-form .dot{opacity:0;transform:scale(.48)}
+.dw:not(.has-form) .morph i{translate:none}
+.morph{color:var(--dot)}
+.has-form .morph{opacity:1;transform:none}
+.dw.has-form .dot *,.dw.s-listen .dot i{animation:none}
+.morph i{width:23%;height:94%;background:currentColor;border-radius:50% / 12%;transition:translate .42s var(--spring)}
+.morph i:first-child,.morph i:nth-child(3){height:55%;border-radius:50% / 21%}
+.morph i:first-child{translate:-132% 18%}
+.morph i:nth-child(3){translate:132% -18%}
+:is(.s-think,.s-work) .morph{transform:rotate(17deg)}
+:is(.s-think,.s-work,.s-read) .morph i{animation:signal 28.5s ease-in-out infinite;animation-play-state:var(--loop,running)}
+.s-work .morph i{animation-duration:8.6s}
+.dw .morph i:nth-child(2){animation-delay:-.27s}
+.dw .morph i:nth-child(3){animation-delay:-.54s}
+/* Group ten pulses per iteration so fast work doesn't wake the main thread each beat. */
+@keyframes signal{0%,10%,20%,30%,40%,50%,60%,70%,80%,90%,100%{transform:scaleY(1)}5%,15%,25%,35%,45%,55%,65%,75%,85%,95%{transform:scaleY(.72)}}
+.s-read .morph{transform:rotate(90deg)}
+.morph.s-read i{transform-origin:bottom;animation-duration:16s}
+.morph.s-read i:first-child{height:76%;translate:-132% 11%}
+.morph.s-read i:nth-child(3){translate:132% 35%}
+.morph.s-wait i{width:28%;height:82%;border-radius:50% / 17%;translate:71%}
+.morph.s-wait i:first-child{translate:-71%}
+.morph:is(.s-wait,.s-pass) i:nth-child(3),.morph:is(.s-write,.s-done) i,.morph svg{display:none}
+.morph.s-pass i{width:58%;height:58%;translate:-33% 20%;border-radius:50%}
+.morph.s-pass i:first-child{width:35%;height:35%;translate:93% -64%}
+.morph:is(.s-write,.s-done) svg{display:block}
+.morph.s-write path+path,.morph.s-done path:first-child{display:none}
+.s-write .morph{animation:ink 9.5s ease-in-out infinite;animation-play-state:var(--loop,running)}
+@keyframes ink{0%,20%,40%,60%,80%,100%{transform:translateY(5%) rotate(-4deg)}10%,30%,50%,70%,90%{transform:translateY(-5%) rotate(12deg)}}
+.s-listen .dot{animation:swell 5s ease-in-out infinite;animation-play-state:var(--loop,running)}
+@keyframes swell{0%,25%,50%,75%,100%{transform:scale(1)}5%,16%,30%,41%,55%,66%,80%,91%{transform:scale(.98,1.035)}12%,37%,62%,87%{transform:scale(1.02,.99)}}
+[data-motion="less"] .morph i,[data-motion="less"] .morph,[data-motion="less"] .s-listen .dot{animation:none}
+[data-motion="off"] .morph,[data-motion="off"] .morph i,[data-motion="off"] .dw .dot{transition:none}
 /* working out of sight: one tiny droplet for each thing in progress (.n1 to .n5), each at its own slow, uneven pace */
 .motes{position:absolute;inset:0;pointer-events:none;transition:opacity .5s var(--ease)}
-.motes em{position:absolute;inset:0;opacity:0;transform:rotate(var(--a0));transition:opacity .5s var(--ease);animation:none;--mote-anim:drift-a 23s cubic-bezier(.37,.15,.63,.85) infinite}
-.motes em::after{content:"";position:absolute;left:50%;top:calc(var(--d)*-.135);width:max(2px,calc(var(--d)*.09));height:max(2px,calc(var(--d)*.09));margin:calc(max(2px,var(--d)*.09)/-2) 0 0 calc(max(2px,var(--d)*.09)/-2);border-radius:50%;background:var(--dot)}
-.motes em:nth-child(2){--mote-anim:drift-b 29s cubic-bezier(.37,.15,.63,.85) infinite}
-.motes em:nth-child(3){--mote-anim:drift-c 19s cubic-bezier(.37,.15,.63,.85) infinite}
-.motes em:nth-child(4){--mote-anim:drift-b 25s cubic-bezier(.37,.15,.63,.85) infinite}
-.motes em:nth-child(5){--mote-anim:drift-c 31s cubic-bezier(.37,.15,.63,.85) infinite}
-.motes em:nth-child(2)::after,.motes em:nth-child(5)::after{transform:scale(.82)}
-@keyframes drift-a{0%{transform:rotate(var(--a0))}22%{transform:rotate(calc(var(--a0) + 55deg))}47%{transform:rotate(calc(var(--a0) + 170deg))}71%{transform:rotate(calc(var(--a0) + 228deg))}100%{transform:rotate(calc(var(--a0) + 360deg))}}
-@keyframes drift-b{0%{transform:rotate(var(--a0))}31%{transform:rotate(calc(var(--a0) + 140deg))}52%{transform:rotate(calc(var(--a0) + 176deg))}80%{transform:rotate(calc(var(--a0) + 292deg))}100%{transform:rotate(calc(var(--a0) + 360deg))}}
-@keyframes drift-c{0%{transform:rotate(var(--a0))}18%{transform:rotate(calc(var(--a0) + 72deg))}44%{transform:rotate(calc(var(--a0) + 118deg))}69%{transform:rotate(calc(var(--a0) + 251deg))}100%{transform:rotate(calc(var(--a0) + 360deg))}}
-.dw.n1 .motes em:nth-child(-n+1),.dw.n2 .motes em:nth-child(-n+2),.dw.n3 .motes em:nth-child(-n+3),.dw.n4 .motes em:nth-child(-n+4),.dw.n5 .motes em{opacity:.62;animation:var(--mote-anim);animation-play-state:var(--loop,running)}
-/* the droplets are hidden while the Dot is the Flow mark or asleep (motion.md 4) */
-.dw.s-flow .motes,.dw.s-off .motes{opacity:0}
-.dw.s-flow .motes em,.dw.s-off .motes em{animation:none!important}
+.motes em{position:absolute;left:50%;top:-13.5%;width:max(2px,var(--d)*.09);aspect-ratio:1;translate:-50% -50%;transform-origin:50% calc(50% + var(--d)*.635);border-radius:50%;background:var(--dot);opacity:0;transform:rotate(var(--a0));transition:opacity .5s var(--ease)}
+.motes em:is(:nth-child(2),:nth-child(5)){width:max(1.64px,var(--d)*.074)}
+@keyframes drift{from{transform:rotate(var(--a0))}to{transform:rotate(calc(var(--a0) + 360deg))}}
+.dw.n1 .motes em:nth-child(-n+1),.dw.n2 .motes em:nth-child(-n+2),.dw.n3 .motes em:nth-child(-n+3),.dw.n4 .motes em:nth-child(-n+4),.dw.n5 .motes em{opacity:.62;animation:drift var(--orbit) cubic-bezier(.37,.15,.63,.85) infinite;animation-play-state:var(--loop,running)}
+/* the droplets are hidden while the Dot is the Pause mark or asleep (motion.md 4) */
+.dw.s-wait .motes,.dw.s-off .motes{opacity:0}
+.dw.s-wait .motes em,.dw.s-off .motes em{animation:none!important}
 /* a new message while folded: one droplet of the Dot's own, resting on its upper right edge */
-.bud{position:absolute;right:calc(var(--d)*-.05);top:calc(var(--d)*-.05);width:calc(var(--d)*.26);height:calc(var(--d)*.26);border-radius:var(--r-blob-2);background:radial-gradient(120% 120% at 30% 20%,var(--dot-hi),var(--dot) 52%,var(--dot-lo));box-shadow:0 0 0 max(1px,calc(var(--d)*.022)) var(--sheet-mid);opacity:0;transform:translate(-70%,70%) scale(.2);transition:transform .3s var(--ease),opacity .2s var(--ease) .1s;pointer-events:none}
+.bud{position:absolute;right:-5%;top:-5%;width:26%;height:26%;border-radius:var(--r-blob-2);background:radial-gradient(120% 120% at 30% 20%,var(--dot-hi),var(--dot) 52%,var(--dot-lo));box-shadow:0 0 0 max(1px,calc(var(--d)*.022)) var(--sheet-mid);opacity:0;transform:translate(-70%,70%) scale(.2);transition:transform .3s var(--ease),opacity .2s var(--ease) .1s;pointer-events:none}
 .dw.has-bud .bud{opacity:1;transform:none;transition:transform .36s var(--spring),opacity .12s var(--ease)}
-/* waiting on you: the Dot itself in the Flow mark's shape, drawn under the Dot, taking over as the round one fades */
-.fshape{position:absolute;left:50%;top:50%;width:calc(var(--d)*1.25);height:calc(var(--d)*1.25);margin:calc(var(--d)*-.625) 0 0 calc(var(--d)*-.625);z-index:-1;overflow:visible;opacity:0;transition:opacity .01s linear .16s;pointer-events:none}
-.fshape .fb{fill:color-mix(in srgb,var(--dot) 58%,var(--sheet-mid))}
-.dw.s-flow .fshape{opacity:1;transition:none}
-.dw.s-flow .dot i{opacity:0;animation:none}
-.dw .dot b{transition:opacity .16s var(--ease)}
-.dw.s-flow .dot b{opacity:0}
 /* on a call the shape is driven by the voice, not by the breath */
 .dw.s-voice .dot i{animation:none}
 /* cannot do it, and not there at all */
@@ -53,7 +65,7 @@
 /* a Dot off screen stands still (motion.md 7) */
 .dw.is-idle *,.dw.is-idle *::before,.dw.is-idle *::after{animation-play-state:paused!important}
 /* a face in an avatar is drawn still */
-.dw.is-still *,.dw.is-still *::before,.dw.is-still *::after{animation:none!important}
+.dw.is-still .dot *{animation:none}
 
 /* flights and the landing ring (the film's), drawn on motion's layer */
 .fly{position:absolute;left:0;top:0;opacity:0;will-change:transform}

@@ -65,8 +65,8 @@ def test_known_reset_keeps_new_person_messages_queued_or_uses_ready_fallback(api
     machine = two_bots(api, monkeypatch)
     post(api, 'chat/ops', {'text': 'First request'})
     first = claim(api, machine, bot='ops')
-    limit(api, machine, first, errors=('Usage limit',), limit_resets_at='2026-10-19T02:40:00Z')
-    at(monkeypatch, '2026-10-19T02:20:00.000000Z', api)
+    limit(api, machine, first, errors=('Usage limit',), limit_resets_at='2026-10-19T02:15:00Z')
+    at(monkeypatch, '2026-10-19T02:00:00.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], ['codex'] if ready_fallback else [])
     post(api, 'chat/ops', {'text': 'A new request does not reset a known provider hold'})
     if ready_fallback:
@@ -77,7 +77,7 @@ def test_known_reset_keeps_new_person_messages_queued_or_uses_ready_fallback(api
     assert claim(api, machine, bot='ops') is None
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM attempts WHERE bot_id='ops'").fetchone()[0] == 1
-    at(monkeypatch, '2026-10-19T02:40:00.000000Z', api)
+    at(monkeypatch, '2026-10-19T02:15:00.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], [])
     assert claim(api, machine, bot='ops')
 
@@ -101,8 +101,8 @@ def test_interrupted_fallback_waits_for_reset_only_with_positive_empty_evidence(
     machine = two_bots(api, monkeypatch)
     post(api, 'chat/ops', {'text': 'Work to finish'})
     first = claim(api, machine, bot='ops')
-    limit(api, machine, first, errors=('Usage limit',), limit_resets_at='2026-10-19T02:40:00Z')
-    at(monkeypatch, '2026-10-19T02:20:00.000000Z', api)
+    limit(api, machine, first, errors=('Usage limit',), limit_resets_at='2026-10-19T02:15:00Z')
+    at(monkeypatch, '2026-10-19T02:00:00.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     fallback = claim(api, machine, bot='ops')
     assert fallback['config']['primary_held']
@@ -160,8 +160,8 @@ def test_interrupted_fallback_waits_for_reset_only_with_positive_empty_evidence(
                 "SELECT detail FROM events WHERE action='job.reset_wait' AND target=?", (fallback['job_id'],)
             ).fetchone()[0]
         )
-        assert detail['until'].startswith('2026-10-19T02:40:00')
-    at(monkeypatch, '2026-10-19T02:40:00.000000Z', api)
+        assert detail['until'].startswith('2026-10-19T02:15:00')
+    at(monkeypatch, '2026-10-19T02:15:00.000000Z', api)
     Scheduler(api.app.state.store, api.app.state.execution).tick()
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     resumed = claim(api, machine, bot='ops')
@@ -182,7 +182,7 @@ def test_shell_run_ignores_another_runs_task_merge(api):
 
 @pytest.mark.parametrize('named_fallback,release', [(False, 'reset'), (True, 'reset'), (True, 'try-now')])
 def test_no_fallback_ready_for_claim_persists_one_hold_until_named_reset(api, monkeypatch, named_fallback, release):
-    """Oct 26 Lead regression: zero writes, primary held to 11:50, fallback unavailable for this claim."""
+    """Oct 26 Lead regression: zero writes, primary held to 11:20, fallback unavailable for this claim."""
     from backend import wake_presets
 
     machine = two_bots(api, monkeypatch)
@@ -193,17 +193,17 @@ def test_no_fallback_ready_for_claim_persists_one_hold_until_named_reset(api, mo
     for n in range(2):
         post(api, 'chat/ops', {'text': f'Please finish request {n}'})
     first = claim(api, machine, bot='ops')
-    limit(api, machine, first, errors=("Model error: You've hit your session limit · resets 11:50am (UTC)",))
+    limit(api, machine, first, errors=("Model error: You've hit your session limit · resets 11:20am (UTC)",))
     at(monkeypatch, '2026-10-26T10:54:00.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     fallback = claim(api, machine, bot='ops')
-    assert fallback['config']['primary_held'].startswith('2026-10-26T11:50:00')
+    assert fallback['config']['primary_held'].startswith('2026-10-26T11:20:00')
     # Readiness was good globally; this claim cannot use it. No /started, tool, write or model output.
     seq = events(
         api,
         machine,
         fallback,
-        [('error', 'fake login held (usage limit) until 11:50 UTC, and no fallback is ready on this computer')],
+        [('error', 'fake login held (usage limit) until 11:20 UTC, and no fallback is ready on this computer')],
     )
     post(
         api,
@@ -217,9 +217,9 @@ def test_no_fallback_ready_for_claim_persists_one_hold_until_named_reset(api, mo
         assert tuple(job) == ('queued', 0)
         assert len(login_holds.every(c)) == 1
         hold = login_holds.get(c, machine['runner_id'], '', 'fake')
-        assert hold['until'] == '2026-10-26T11:50:00.000000Z' and 'ops' in hold['stuck']
-    assert '11:50' in health_detail(api, 'ops')
-    for when in ('10:55', '11:07', '11:49'):
+        assert hold['until'] == '2026-10-26T11:20:00.000000Z' and 'ops' in hold['stuck']
+    assert '11:20' in health_detail(api, 'ops')
+    for when in ('10:55', '11:07', '11:19'):
         at(monkeypatch, f'2026-10-26T{when}:00.000000Z', api)
         # A changed profile/wake preset must not replace a quota reset with its news-batch delay.
         with api.app.state.store.transaction() as c:
@@ -229,11 +229,11 @@ def test_no_fallback_ready_for_claim_persists_one_hold_until_named_reset(api, mo
         assert claim(api, machine, bot='ops') is None
         with api.app.state.store.read() as c:
             assert c.execute("SELECT count(*) FROM attempts WHERE bot_id='ops'").fetchone()[0] == 2
-            assert login_holds.get(c, machine['runner_id'], '', 'fake')['until'] == '2026-10-26T11:50:00.000000Z'
+            assert login_holds.get(c, machine['runner_id'], '', 'fake')['until'] == '2026-10-26T11:20:00.000000Z'
     if release == 'try-now':
         post(api, 'bots/ops/limit/retry', {})
     else:
-        at(monkeypatch, '2026-10-26T11:50:01.000000Z', api)
+        at(monkeypatch, '2026-10-26T11:20:01.000000Z', api)
     Scheduler(api.app.state.store, api.app.state.execution).tick()
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     resumed = claim(api, machine, bot='ops')
@@ -263,32 +263,32 @@ def test_fallbacks_own_named_reset_holds_only_that_login_and_is_visible(api, mon
     at(monkeypatch, '2026-10-26T10:54:00.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     fallback = claim(api, machine, bot='ops')
-    assert fallback['config']['primary_held'].startswith('2026-10-26T12:50:00')
+    assert fallback['config']['primary_held'].startswith('2026-10-26T11:23:00')
     limit(
         api,
         machine,
         fallback,
-        errors=("Model error: You've hit your session limit · resets 11:50am (UTC)",),
+        errors=("Model error: You've hit your session limit · resets 11:10am (UTC)",),
         fallback='codex',
         primary_held=True,
     )
     assert job_state(api, fallback['job_id']) == 'queued'
     assert get(api, 'bots/ops/execution-review')['jobs'] == []
-    assert '11:50' in health_detail(api, 'ops')
+    assert '11:10' in health_detail(api, 'ops')
     with api.app.state.store.read() as c:
-        assert login_holds.get(c, machine['runner_id'], '', 'codex')['until'].startswith('2026-10-26T11:50:00')
-        assert login_holds.get(c, machine['runner_id'], '', 'fake')['until'].startswith('2026-10-26T12:50:00')
-    at(monkeypatch, '2026-10-26T11:49:00.000000Z', api)
+        assert login_holds.get(c, machine['runner_id'], '', 'codex')['until'].startswith('2026-10-26T11:10:00')
+        assert login_holds.get(c, machine['runner_id'], '', 'fake')['until'].startswith('2026-10-26T11:23:00')
+    at(monkeypatch, '2026-10-26T11:09:00.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     assert claim(api, machine, bot='ops') is None
-    at(monkeypatch, '2026-10-26T11:50:01.000000Z', api)
+    at(monkeypatch, '2026-10-26T11:10:01.000000Z', api)
     signed_in(api, machine, ['ops', 'finance'], ['codex'])
     resumed = claim(api, machine, bot='ops')
     assert resumed and resumed['job_id'] == fallback['job_id']
-    assert resumed['config']['primary_held'].startswith('2026-10-26T12:50:00')
+    assert resumed['config']['primary_held'].startswith('2026-10-26T11:23:00')
 
 
-OBSERVED_LIMIT = "Model error: You've hit your session limit · resets 11:50am (UTC)"
+OBSERVED_LIMIT = "Model error: You've hit your session limit · resets 11:10am (UTC)"
 
 
 @pytest.mark.parametrize('writes', [False, True])
@@ -312,7 +312,10 @@ def test_fallback_limit_reason_on_job_health_and_review(api, monkeypatch, writes
     rows = [('status', {'tool_events': True})]
     if writes:
         rows.append(('tool', {'tool': 'mcp__tico__tico_webhook_send', 'status': 'started'}))
-    rows += [('error', {'error': notice, 'limit': True}), ('diagnostic', {'interruption_complete': True})]
+    rows += [
+        ('error', {'error': notice, 'limit': True, 'code': 'api_error_429'}),
+        ('diagnostic', {'interruption_complete': True}),
+    ]
     post(
         api,
         f"attempts/{fallback['id']}/events",
@@ -338,7 +341,7 @@ def test_fallback_limit_reason_on_job_health_and_review(api, monkeypatch, writes
         assert len(review) == 1
         reason = review[0]['reason']
         assert (notice in reason) == named
-        assert ('reset ~11:50 UTC' in reason) == named
+        assert ('reset ~11:10 UTC' in reason) == named
     else:
         assert review == []
         from backend import views
@@ -348,8 +351,8 @@ def test_fallback_limit_reason_on_job_health_and_review(api, monkeypatch, writes
                 c, first['message']['conversation_id'], settings=api.app.state.store.settings
             )
         assert job['state'] == 'queued'
-        assert ('resumes ~11:50 UTC' in job['label']) == named
-        assert ('resumes ~11:50 UTC' in health_detail(api, 'ops')) == named
+        assert ('resumes ~11:10 UTC' in job['label']) == named
+        assert ('resumes ~11:10 UTC' in health_detail(api, 'ops')) == named
         if named:
             assert claim(api, machine, bot='ops') is None
             # Try now must clear the visible wait as well as release the login hold.
@@ -358,7 +361,7 @@ def test_fallback_limit_reason_on_job_health_and_review(api, monkeypatch, writes
                 job = views.conversation_execution(
                     c, first['message']['conversation_id'], settings=api.app.state.store.settings
                 )
-            assert 'resumes ~11:50 UTC' not in job['label']
+            assert 'resumes ~11:10 UTC' not in job['label']
 
 
 @pytest.mark.parametrize('limited', [False, True])
@@ -400,11 +403,11 @@ def test_fallback_limit_reason_never_attributes_reply_text_to_provider(api, monk
     review = get(api, 'bots/ops/execution-review')['jobs']
     assert len(review) == 1
     assert 'Provider limit:' not in review[0]['reason']
-    assert 'Quota reset ~11:50 UTC' not in review[0]['reason']
+    assert 'Quota reset ~11:10 UTC' not in review[0]['reason']
     from backend import views
 
     with api.app.state.store.read() as c:
         job = views.conversation_execution(
             c, first['message']['conversation_id'], settings=api.app.state.store.settings
         )
-    assert 'resumes ~11:50 UTC' not in job['label']
+    assert 'resumes ~11:10 UTC' not in job['label']

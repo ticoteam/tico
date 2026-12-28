@@ -4,6 +4,7 @@ import { api } from '@/api/client';
 import type { GetOrgResponse } from '@/api/schema';
 import { keys } from '@/data/keys';
 import { quietRoot } from '@/data/optimistic';
+import { idWords } from '@/lib/actors';
 
 /** A person or an agent, as every name and face in the app reads it. */
 export interface Actor {
@@ -319,6 +320,19 @@ export function useActorIdentity(id: string | null | undefined): ActorIdentity |
   return useQuery({ ...directoryQuery, select: (d) => (id ? identitiesOf(d).byId[id] : undefined) }).data;
 }
 
+/** Whether names are still being read for the first time: until then a name is blank, never an id or a stand-in that the
+    name then replaces. False once the read answered or failed. */
+export function useNaming(): boolean {
+  return useQuery({ ...directoryQuery, select: () => true }).isPending;
+}
+
+/** What `Avatar` draws of anyone, by any id form `byId` answers. Blank until the directory is read, so a face never opens
+    with other letters or another colour; one the directory does not hold is `name`, else its id's words. */
+export function useFace(id: string | null | undefined, name?: string | null): { kind: Actor['kind']; name: string; hue?: number; blank: boolean } {
+  const who = useQuery({ ...directoryQuery, select: (d) => (id ? (identitiesOf(d).byId[id] ?? null) : null) }).data;
+  return { kind: who?.kind ?? (id?.startsWith('bot:') ? 'agent' : 'person'), name: who?.name ?? (name || idWords(id ?? '')), hue: who?.hue, blank: who === undefined };
+}
+
 /** How many people and agents the directory holds. */
 export function useActorCount(): number {
   return useQuery({ ...directoryQuery, select: actorCount }).data ?? 0;
@@ -344,6 +358,12 @@ const shapeOf = (d: Directory): DirectoryShape => ({
 /** Every person and agent, their names, teams and reporting lines; the same object while only status lines change. */
 export function useDirectoryShape(): DirectoryShape | undefined {
   return useQuery({ ...directoryQuery, select: shapeOf }).data;
+}
+
+/** The directory's read once it failed with nothing to show: what a list built from it says instead of standing blank. */
+export function useDirectoryFault() {
+  const { isLoadingError, error, refetch } = useQuery(directoryQuery);
+  return isLoadingError ? { error, refetch } : undefined;
 }
 
 /* Who runs a turn now, for the faces: one listener on the query cache for the whole page, not one query observer per

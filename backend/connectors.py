@@ -49,6 +49,17 @@ _LIVE: OrderedDict = OrderedDict()  # address -> (expires, read at, events)
 _LIVE_LOCK = threading.Lock()
 
 
+def wait_for_meet(event, link, again, tries=MEET_TRIES):
+    """A new event once Google has made its Meet link, or as last read after `tries`. `link` reads its link, `again`
+    reads the event anew."""
+    for _ in range(tries):
+        if link(event):
+            break
+        time.sleep(1)
+        event = again(event)
+    return event
+
+
 def _recordable(occurrence, address):
     """One Google occurrence in the appointments' shape (CalendarEvent), or None for one that is no meeting of this
     person's: all day, time away, busy only, declined, or a hold with nobody else and no meeting link."""
@@ -223,8 +234,8 @@ def calendar_allowed(c, who, address, person=None, change=False):
 
 
 CALENDAR_OFF = (
-    "The company turned Create and change calendar events off in Tico (Tools > Settings > Email > What Tico "
-    "may do), so Tico will not add the event"
+    "The company turned Create and change calendar events off in Tico (Library > Apps > More > Email "
+    "settings), so Tico will not add the event"
 )
 
 
@@ -299,12 +310,6 @@ def schedule_appointment(request: Request, body: CalendarAppointmentCreate, deps
             raise Problem("start", "Calendar appointments must start in the future", 422)
         known = {str(row["email"] or "").lower() for row in c.execute("SELECT email FROM humans")}
         outside = [address for address in body.attendees if address.lower() not in known]
-        if outside:
-            # An invitation outside the company is a send, which stays the owner's whatever this install allows
-            # other bots (backend/person_only.py).
-            from . import person_only
-
-            person_only.gate(c, who.actor, "send", f"invite {', '.join(outside[:3])} to \"{body.title}\"")
         if who.role == "bot" and store.settings.block_external_invites:
             # TICO_BLOCK_EXTERNAL_INVITES=1: an invitation is an email from the company's calendar, so a
             # bot may invite only the people on the roster; anyone else is a person's act.
@@ -319,7 +324,7 @@ def schedule_appointment(request: Request, body: CalendarAppointmentCreate, deps
         if not channel_hooks.calendar().connected(c, address):
             raise Problem(
                 "not_connected",
-                "Tico can't reach that calendar: connect Google for it in Library > Tools > Email",
+                "Tico can't reach that calendar: connect Google for it in Library > Apps > More > Email settings",
                 403,
                 extra={"kind": "not_connected"},
             )
@@ -390,11 +395,12 @@ def _book(app, store, action_id):
     try:
         with store.read() as c:
             raw = channel_hooks.calendar().insert(c, address, fields, event_id=event_id)
-            for _ in range(MEET_TRIES if row["add_meet"] else 0):
-                if channel_hooks.calendar().meeting_url(raw):
-                    break
-                time.sleep(1)
-                raw = channel_hooks.calendar().get(c, address, str(raw.get("id") or event_id))
+            if row["add_meet"]:
+                raw = wait_for_meet(
+                    raw,
+                    channel_hooks.calendar().meeting_url,
+                    lambda event: channel_hooks.calendar().get(c, address, str(event.get("id") or event_id)),
+                )
         result = {
             "event_id": str(raw.get("id") or event_id),
             "meeting_url": channel_hooks.calendar().meeting_url(raw),

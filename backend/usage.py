@@ -19,20 +19,22 @@ from fastapi import Query, Request
 from . import bot_access as A
 from . import models as M
 from . import api_routing, providers, queue_purge, usage_limits, views
+from .run_triggers import COLD_SQL
 from .store import H, P, Problem
 from .usage_records import RUNS
 from .subscription_identity import usage_label
 from .api_contract import api_v2, error
 from .deps import Injected
 
+# What the menus filter and group by, over a run (`t`) and its own attempts row (`a`): `runs_in` reads each as `t.d_<name>`.
 # A subscription run is its computer's subscription; a run with no lease (from before leases) names only its profile.
 DIMENSIONS = {
     "harness": "coalesce(t.harness, '')",
     "model": "coalesce(t.model, '')",
     "effort": "coalesce(t.effort, '')",
     "subscription": "CASE WHEN t.billing='subscription' AND coalesce(t.profile, '') != '' "
-    "THEN coalesce((SELECT 'subscription:' || json_array(a.runner_id, t.profile) FROM attempts a WHERE a.id=t.id AND a.runner_id IS NOT NULL), "
-    "'legacy-profile:' || t.profile) ELSE '' END",
+    "THEN CASE WHEN a.runner_id IS NOT NULL THEN 'subscription:' || json_array(a.runner_id, t.profile) "
+    "ELSE 'legacy-profile:' || t.profile END ELSE '' END",
 }
 # A run's task by its title, so a routine's runs add up under one row; a private task is named only as one, a task the
 # reader cannot open now (moved to a bot whose activity they may not read) only as that, and a run with no task (a chat,
@@ -64,7 +66,14 @@ LOW = (
     + "))"
 )
 
-# Sums over the runs (usage_records.RUNS) shared by every grouping. A run with no token counts (a runtime that reports none,
+# A run's API-equivalent spend: its estimate whether billed by key or to a plan, as `spend` adds them up.
+SPENT = "CASE WHEN t.usage_reason IS NULL THEN coalesce(t.est_cost_usd, 0) ELSE 0 END"
+# The same in whole nano-dollars, as usage_facts keeps costs: `empty_usd` and `cold_usd` are summed as integers and
+# returned unrounded (nano / 1e9), so a group's rows add up to its totals exactly at that precision, however small.
+NANO = f"CAST(round(({SPENT}) * 1e9) AS INTEGER)"
+# Sums over the runs (usage_records.RUNS) shared by every grouping. `empty_*` are the runs that changed nothing
+# (`did_nothing`, no write), `cold_*` the resumed runs whose session sat idle past the 1-hour cache (run_triggers.COLD_SQL),
+# each with its API-equivalent spend; `cold_cache_write_tokens` is what those runs wrote to the cache again. A run with no token counts (a runtime that reports none,
 # or one from before usage) still counts as a run.
 SUMS = f"""count(DISTINCT t.id) AS runs,
   sum(coalesce(t.input_tokens, 0)) AS input_tokens,
@@ -78,7 +87,12 @@ SUMS = f"""count(DISTINCT t.id) AS runs,
             AND coalesce(t.input_tokens, 0) + coalesce(t.cached_tokens, 0) + coalesce(t.cache_write_tokens, 0)
               + coalesce(t.output_tokens, 0) > 0))
        THEN t.id END) AS api_unpriced,
-  count(DISTINCT CASE WHEN t.est_cost_usd IS NOT NULL AND t.usage_reason IS NULL AND {LOW} THEN t.id END) AS low_priced"""
+  count(DISTINCT CASE WHEN t.est_cost_usd IS NOT NULL AND t.usage_reason IS NULL AND {LOW} THEN t.id END) AS low_priced,
+  count(DISTINCT CASE WHEN t.did_nothing = 1 THEN t.id END) AS empty_runs,
+  sum(CASE WHEN t.did_nothing = 1 THEN {NANO} ELSE 0 END) AS empty_nano,
+  count(DISTINCT CASE WHEN t.cold THEN t.id END) AS cold_runs,
+  sum(CASE WHEN t.cold THEN {NANO} ELSE 0 END) AS cold_nano,
+  sum(CASE WHEN t.cold THEN coalesce(t.cache_write_tokens, 0) ELSE 0 END) AS cold_cache_write_tokens"""
 ROUTINE_JOIN = "LEFT JOIN schedule_occurrences o ON o.task_id = t.task_id LEFT JOIN schedules s ON s.id = o.schedule_id"
 EMPTY_DAY = {
     "runs": 0,
@@ -90,7 +104,15 @@ EMPTY_DAY = {
     "subscription_equiv_usd": 0.0,
     "unpriced_runs": 0,
     "low_estimate_runs": 0,
+    "empty_runs": 0,
+    "empty_usd": 0.0,
+    "cold_runs": 0,
+    "cold_usd": 0.0,
+    "cold_cache_write_tokens": 0,
 }
+# The counts that add up the same in a row and in `figures`, and the costs kept in nano-dollars (`<name>_nano`).
+WAKES = ("empty_runs", "cold_runs", "cold_cache_write_tokens")
+WAKE_COSTS = ("empty", "cold")
 
 
 def money(value):
@@ -111,6 +133,8 @@ def figures(row):
         "subscription_equiv_usd": money(row["subscription_usd"]),
         "unpriced_runs": row["api_unpriced"],
         "low_estimate_runs": row["low_priced"],
+        **{key: row[key] or 0 for key in WAKES},
+        **{f"{name}_usd": (row[f"{name}_nano"] or 0) / 1e9 for name in WAKE_COSTS},
     }
 
 
@@ -128,6 +152,8 @@ def raw(item):
         "api_priced": 0 if cost is None else 1,
         "api_unpriced": item["unpriced_runs"],
         "low_priced": item["low_estimate_runs"],
+        **{key: item[key] for key in WAKES},
+        **{f"{name}_nano": round(item[f"{name}_usd"] * 1e9) for name in WAKE_COSTS},
     }
 
 
@@ -325,31 +351,55 @@ def query(c, key, join, slugs, first, last, filters=None):
     (backend/modules/demo/demo_billing.py) sums the same runs the usage page does."""
     if not slugs:
         return []
-    where, args = runs_in(slugs, first, last, filters)
-    return c.execute(f"SELECT {key} AS k, {SUMS} FROM {RUNS} t {join} WHERE {where} GROUP BY k", args).fetchall()
+    runs, args = runs_in(slugs, first, last)
+    where, wanted = matching(filters)
+    return c.execute(
+        f"WITH r AS ({runs}) SELECT {key} AS k, {SUMS} FROM r t {join} WHERE {where} GROUP BY k", [*args, *wanted]
+    ).fetchall()
 
 
-def runs_in(slugs, first, last, filters=None):
-    """The WHERE clause over RUNS (as `t`) and its arguments: the finished runs that started in the window on these bots,
-    with these dimension filters."""
-    marks = ",".join("?" * len(slugs))
-    sql = f"t.finished_at IS NOT NULL AND t.started_at >= ? AND t.started_at < ? AND t.bot IN ({marks})"
-    args = [stamp(instant(first)), stamp(instant(last, end=True)), *sorted(slugs)]
-    for dimension, value in (filters or {}).items():
-        sql += f" AND {DIMENSIONS[dimension]} = ?"
-        args.append("" if value == "__unknown__" else value)
-    return sql, args
-
-
-def dimension_values(c, slugs, first, last):
-    """{dimension: its values among the window's runs on these bots}, each list in the order `query` groups them (text
-    by its bytes, which is Python's order for str), from one read: the filter menus need the values, not their sums."""
+def summary(c, key, join, slugs, first, last, filters=None):
+    """(`query`'s rows, those runs' totals, {dimension: its values among all the window's runs}) from one read of the
+    runs. The totals are summed apart from the rows, which can split a run (a fallback segment on another day or model)
+    or repeat it; the values, for the filter menus, are in their bytes' order and no filter narrows them."""
     if not slugs:
-        return {key: [] for key in DIMENSIONS}
-    where, args = runs_in(slugs, first, last)
-    columns = ", ".join(f"json_group_array(DISTINCT {expression})" for expression in DIMENSIONS.values())
-    row = c.execute(f"SELECT {columns} FROM {RUNS} t WHERE {where}", args).fetchone()
-    return {key: sorted(json.loads(values)) for key, values in zip(DIMENSIONS, row, strict=True)}
+        return [], dict(EMPTY_DAY), {key: [] for key in DIMENSIONS}
+    runs, args = runs_in(slugs, first, last)
+    where, wanted = matching(filters)
+    values = ", ".join(f"json_group_array(DISTINCT d_{name})" for name in DIMENSIONS)
+    *rows, total = c.execute(
+        f"WITH r AS MATERIALIZED ({runs}) SELECT {key} AS k, {SUMS}, NULL AS dimensions FROM r t {join} "
+        f"WHERE {where} GROUP BY k UNION ALL "
+        f"SELECT NULL, {SUMS}, (SELECT json_array({values}) FROM r) FROM r t WHERE {where}",
+        [*args, *wanted, *wanted],
+    ).fetchall()
+    found = zip(DIMENSIONS, json.loads(total["dimensions"]), strict=True)
+    return rows, _totals([total]), {name: sorted(each) for name, each in found}
+
+
+def runs_in(slugs, first, last):
+    """The SELECT of the finished runs (RUNS) that started in the window on these bots, and its arguments. With each run
+    is what its own attempts row says beyond its usage: whether it changed nothing, whether it resumed a cold session
+    (backend/run_triggers.py), and its DIMENSIONS. An attempts row is wide (it holds the run's answer), so the join is
+    on the run's bot and start, which attempts_bot_created leads with and holds every column read here; the + keeps
+    SQLite from finding the row by id instead."""
+    marks = ",".join("?" * len(slugs))
+    dimensions = ", ".join(f"{expression} AS d_{name}" for name, expression in DIMENSIONS.items())
+    return (
+        f"SELECT t.*, a.did_nothing, {COLD_SQL} AS cold, {dimensions} FROM {RUNS} t LEFT JOIN attempts a "
+        "ON a.bot_id = t.bot AND a.created_at = t.started_at AND +a.id = t.id "
+        f"WHERE t.finished_at IS NOT NULL AND t.started_at >= ? AND t.started_at < ? AND t.bot IN ({marks})",
+        [stamp(instant(first)), stamp(instant(last, end=True)), *sorted(slugs)],
+    )
+
+
+def matching(filters):
+    """The dimension filters as a WHERE over `runs_in`'s runs, and its arguments."""
+    asked = (filters or {}).items()
+    return (
+        " AND ".join(f"t.d_{dimension} = ?" for dimension, _ in asked) or "1",
+        ["" if value == "__unknown__" else value for _, value in asked],
+    )
 
 
 router = api_routing.router()
@@ -402,6 +452,8 @@ def _totals(rows):
         "api_priced",
         "api_unpriced",
         "low_priced",
+        *WAKES,
+        *(f"{name}_nano" for name in WAKE_COSTS),
     )
     return figures({k: sum(r[k] or 0 for r in rows) for k in keys})
 
@@ -465,6 +517,15 @@ def _pool_views(c, default, led=None):
     }
 
 
+def _runs_on(company, config):
+    """The model a bot is set to run on now, by name, as its row in the roster says it; None when nothing resolves."""
+    try:
+        model = providers.resolve(company, config)[1]
+    except providers.ProviderError:
+        return None
+    return (providers.MODEL_BY_ID.get(model) or {}).get("label") or model
+
+
 def _usage_bots(c, auth, who):
     """The bots whose spend the caller sees: their own, plus a group lead's led bots, as /usage/limits lists them."""
     allowed = own_bots(c, auth, who)
@@ -489,7 +550,7 @@ def limits(request: Request, deps: Injected):
     """The company default, the limits of every bot the caller may see usage for (a lead's: also the bots in the
     groups it leads) and, for the owner and administrators, the team's and each group's combined limits; a lead gets
     the pools of what it leads, listed in `leads`. Each bot and pool row carries `spent`, what it has spent so far in
-    each window whether capped or not, which Strategy › Budget adds up the org chart: one read for the whole tree."""
+    each window whether capped or not, which Limits adds up the org chart: one read for the whole tree."""
     store = deps.store
     auth = deps.auth
     who = request.state.identity
@@ -768,7 +829,7 @@ def usage(
             models = ranked(
                 [
                     {"value": r["k"] or None, "name": r["k"] or "Not recorded / not applicable", **figures(r)}
-                    for r in query(c, DIMENSIONS["model"], "", {bot}, first, last, filters)
+                    for r in query(c, "t.d_model", "", {bot}, first, last, filters)
                 ]
             )
             return {
@@ -786,35 +847,39 @@ def usage(
             }
         only = {(H.resolve_bot(c, s) or {}).get("id", s) for s in (s.strip() for s in (bots or "").split(",")) if s}
         slugs = {s for s in allowed if (not department or depts.get(s) == department) and (not only or s in only)}
-        total = _totals(query(c, "'all'", "", slugs, first, last, filters))
+        key, join = {
+            "bot": ("t.bot", ""),
+            "day": ("substr(t.started_at, 1, 10)", ""),
+            "hour": ("substr(t.started_at, 1, 13)", ""),
+            "routine": ("coalesce(s.id, '')", ROUTINE_JOIN),
+        }.get(group) or (task_key(auth.task_sql(c, who)) if group == "task" else f"t.d_{group}", "")
+        found, total, dimensions = summary(c, key, join, slugs, first, last, filters)
         if group == "bot":
             default = usage_limits.company(c)
+            # The model is configuration: only for a bot the roster shows this caller in full.
+            levels, archived = auth.bot_accesses(c, who, list(slugs)), H.archived_bots(c)
+            full, main = {b for b in slugs if levels[b]["read"] and b not in archived}, providers.load(c, settings)
             rows = [
                 {
                     "bot": r["k"],
                     "name": names.get(r["k"], r["k"]),
                     "department": depts.get(r["k"]) or None,
+                    "model": _runs_on(main, configs.get(r["k"], {})) if r["k"] in full else None,
                     **figures(r),
                     "limit": _limit_view(c, auth, who, r["k"], default, allowed),
                 }
-                for r in query(c, "t.bot", "", slugs, first, last, filters)
+                for r in found
             ]
         elif group == "day":
-            rows = [
-                {"day": r["k"], **figures(r)}
-                for r in query(c, "substr(t.started_at, 1, 10)", "", slugs, first, last, filters)
-            ]
+            rows = [{"day": r["k"], **figures(r)} for r in found]
         elif group == "hour":
-            hourly = {r["k"]: r for r in query(c, "substr(t.started_at, 1, 13)", "", slugs, first, last, filters)}
+            hourly = {r["k"]: r for r in found}
             rows = [
                 {"hour": hour + ":00:00Z", **(figures(hourly[hour]) if hour in hourly else EMPTY_DAY)}
                 for hour in sorted(set(hours(first, last, datetime.now(timezone.utc))) | set(hourly))
             ]
         elif group == "task":
-            rows = [
-                {"value": r["k"] or None, "name": r["k"] or "Chats and other runs", **figures(r)}
-                for r in query(c, task_key(auth.task_sql(c, who)), "", slugs, first, last, filters)
-            ]
+            rows = [{"value": r["k"] or None, "name": r["k"] or "Chats and other runs", **figures(r)} for r in found]
         elif group in DIMENSIONS:
             rows = [
                 {
@@ -824,13 +889,10 @@ def usage(
                     else r["k"] or "Not recorded / not applicable",
                     **figures(r),
                 }
-                for r in query(c, DIMENSIONS[group], "", slugs, first, last, filters)
+                for r in found
             ]
         else:
-            rows = [
-                _routine_row(c, r, names)
-                for r in query(c, "coalesce(s.id, '')", ROUTINE_JOIN, slugs, first, last, filters)
-            ]
+            rows = [_routine_row(c, r, names) for r in found]
         whole = spend(total)
         for row in rows:
             row["share"] = round(spend(row) / whole, 4) if whole else 0.0
@@ -846,7 +908,6 @@ def usage(
             )
         if group == "task":
             rows = rows[:TOP_TASKS]
-        dimensions = dimension_values(c, slugs, first, last)
         return {
             **base,
             "group": group,

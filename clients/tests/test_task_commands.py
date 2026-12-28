@@ -195,7 +195,7 @@ COMMANDS = [
     (
         ["task", "label", "T1", "--add", "docs,launch", "--remove", "bug", "--version", "3"],
         ("tico_task_label", {"id": "T1", "add": ["docs", "launch"], "remove": ["bug"], "version": 3}),
-        ("POST", "tasks/T1", {"version": 3, "labels": ["docs", "launch"]}),
+        ("POST", "tasks/T1", {"version": 3, "labels_add": ["docs", "launch"], "labels_remove": ["bug"]}),
     ),
     (
         ["task", "file", "Sign the FCC filing", "--parent", "T1", "--pipeline", "general", "--owner", "ana"],
@@ -230,7 +230,7 @@ def test_each_command_and_its_tool_send_the_plans_request_with_the_version_given
     assert hubtools.argument_error(tool[1], hubtools.BY_NAME[tool[0]]["inputSchema"]) is None
     assert cli.writes() == mcp.writes() == [request_]
     reads = [path for method, path, _ in mcp.calls if method == "GET"]
-    assert "tasks/T1" not in reads or tool[0] == "tico_task_label", "no tool reads the task for a version"
+    assert "tasks/T1" not in reads, "no tool reads the task before writing"
 
 
 def test_the_tools_send_human_as_it_is_for_the_server_to_check():
@@ -349,23 +349,23 @@ def test_give_takes_the_person_as_to_or_as_a_third_word_and_needs_one(monkeypatc
     assert json.loads(capsys.readouterr().out)["detail"] == "Say who it goes to: --to <person>" and not cli.writes()
 
 
-def test_label_reads_the_labels_but_sends_the_version_the_bot_was_shown():
+def test_label_sends_server_side_deltas_without_reading_the_task_first():
     api = Recorder(task={"id": "T1", "version": 7, "labels": ["bug"]})
     hubtools.task_label(api, {"id": "T1", "add": ["docs"], "version": 3})
-    assert api.writes() == [("POST", "tasks/T1", {"version": 3, "labels": ["bug", "docs"]})]
+    assert api.writes() == [("POST", "tasks/T1", {"version": 3, "labels_add": ["docs"]})]
+    assert [p for m, p, _ in api.calls if m == "GET"] == []
 
 
-def test_label_as_taught_needs_no_version_and_guards_the_labels_with_the_version_it_read(monkeypatch):
-    # policies/handoffs.md teaches `tico task label <id> --add x` with no version: a label change only adds or takes
-    # off what it names, so it runs at the version it read, and a change made in between is refused (task_changed).
+def test_label_as_taught_needs_no_version_and_posts_deltas_directly(monkeypatch):
+    # policies/handoffs.md teaches `tico task label <id> --add x` with no version: deltas merge atomically on the server.
     api = Recorder(task={"id": "T1", "version": 7, "labels": ["bug"]})
     hubtools.task_label(api, {"id": "T1", "add": ["pricing-page"]})
-    assert api.writes() == [("POST", "tasks/T1", {"version": 7, "labels": ["bug", "pricing-page"]})]
+    assert api.writes() == [("POST", "tasks/T1", {"labels_add": ["pricing-page"]})]
     monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
     cli = Recorder(task={"id": "T1", "version": 7, "labels": []})
     monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: cli)
     assert remotecli.main(hubcli.parser().parse_args(["task", "label", "T1", "--add", "pricing-page"])) == 0
-    assert cli.writes() == [("POST", "tasks/T1", {"version": 7, "labels": ["pricing-page"]})]
+    assert cli.writes() == [("POST", "tasks/T1", {"labels_add": ["pricing-page"]})]
 
 
 @pytest.mark.parametrize(
@@ -505,6 +505,24 @@ def test_show_prints_its_lines_and_json_prints_the_task(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["task"]["version"] == 12
 
 
+def test_show_reads_the_comments_and_runs_only_when_they_can_be_printed(monkeypatch, capsys):
+    """The lines say nothing of them, and a busy task's are most of its answer: --json and --fields read the whole."""
+    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
+    api = Recorder(task=TASK)
+    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: api)
+
+    def asked(line, **main):
+        api.calls.clear()
+        assert remotecli.main(hubcli.parser().parse_args(["task", "show", "t_9f3a", *line]), **main) == 0
+        return [query for _, path, query in api.calls if path == "tasks/t_9f3a"]
+
+    assert asked([]) == [{"view": "detail"}]
+    assert asked(["--json"]) == [{}]
+    capsys.readouterr()
+    assert asked([], fields=["task.version"]) == [{}]
+    assert json.loads(capsys.readouterr().out) == {"task.version": 12}
+
+
 REFUSAL = APIError(
     "task_not_met",
     "Not moved. Not met: Checks pass (lint, unit).",
@@ -628,6 +646,37 @@ def test_the_old_engines_tools_are_gone_and_a_call_by_one_is_an_unknown_tool():
         )
         assert reply["error"]["message"] == f"Unknown tool: {name}", name
     assert {"bot", "agent"} <= set(hubtools.offered_to(hubtools.BY_NAME["tico_task_unsnooze"]))
+
+
+def _call(name, arguments):
+    """The answer to one MCP call, and what it asked the API."""
+    api = Recorder()
+    reply = hubtools.Protocol(api, kind="member").handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    )
+    return reply["result"]["structuredContent"], api.calls
+
+
+def test_an_argument_a_tool_does_not_have_is_answered_with_the_ones_it_takes():
+    wrong, calls = _call("tico_thread_show", {"thread": "t1", "mailbox": "ana@acme.com"})
+    takes = ", ".join(hubtools.BY_NAME["tico_thread_show"]["inputSchema"]["properties"])
+    assert wrong["detail"] == f"tico_thread_show has no mailbox. It takes {takes}" and calls == []
+    # The right one missing and a wrong one sent, at once: both are said.
+    both, _ = _call("tico_email_search", {"mailbox": "ana@acme.com", "query": "invoice"})
+    assert both["detail"].startswith("tico_email_search needs q (") and both["detail"].endswith(". It has no query")
+
+
+@pytest.mark.parametrize("sent", [["open"], "open", '["open"]'])
+def test_a_list_sent_as_text_is_read_as_the_list_it_is(sent):
+    assert _call("tico_task_list", {"status": sent}) == _call("tico_task_list", {"status": ["open"]})
+    assert _call("tico_task_list", {"status": sent})[1]
+
+
+def test_text_that_is_not_the_list_or_object_asked_for_is_still_refused():
+    refused, calls = _call("tico_task_list", {"status": "opened"})
+    assert refused["detail"].startswith("arguments.status[0]: use one of open") and calls == []
+    refused, calls = _call("tico_api", {"method": "POST", "path": "tasks", "body": "not json"})
+    assert refused["detail"] == "arguments.body: expected object" and calls == []
 
 
 def test_task_show_text_names_people_and_bots_and_a_filed_task_by_its_title():
@@ -762,14 +811,34 @@ def test_approve_sends_a_document_approvals_whole_key_and_its_visit():
     assert api.writes()[0][2] == {"value": "ok", "version": 3, "page_version": "f1@2", "visit_id": "v1"}
 
 
-def test_the_dry_run_refuses_only_an_ask_a_person_cannot_read_and_a_missing_title():
-    """`tico task create --dry-run` runs the server's own ask check: a path in a person's ask is refused, a long or
-    oddly worded one is not (the org rule check judges that), and a task needs a title."""
-    long_ask = "Approve the launch plan? " + " ".join(["word"] * 150)
+def test_the_dry_run_allows_file_references_but_requires_a_title_and_rejects_storage_links():
+    long_ask = "Approve reports/launch.md? " + " ".join(["word"] * 150)
     assert hubcli.task_problems("bot:ops", "human:ana", "launch plan", long_ask) == ("human:ana", [])
-    _, problems = hubcli.task_problems("bot:ops", "human:ana", "Sign it", "Sign /Users/ops/nda.pdf today?")
-    assert len(problems) == 1 and "file path" in problems[0]
+    leak = "Sign the draft at s3://acme-bucket/nda.pdf today?"
+    _, problems = hubcli.task_problems("bot:ops", "human:ana", "Sign it", leak)
+    assert len(problems) == 1 and "s3:// link" in problems[0] and "acme-bucket" not in problems[0]
     assert hubcli.task_problems("bot:ops", "human:ana", "", "x")[1] == [
         "give it a title that says what you are asking for"
     ]
-    assert hubcli.task_problems("bot:ops", "human:ana", "Sign it", "Sign /Users/ops/nda.pdf?", "sales")[1] == []
+    assert hubcli.task_problems("bot:ops", "human:ana", "Sign it", leak, "sales")[1] == []
+
+
+def test_ok_use_over_mcp_sends_a_note_longer_than_the_old_300_character_cap():
+    """The API takes an OK-use note of any length (backend/models_tasks.py OkUse); the MCP schema no longer refuses
+    one over 300 characters before it gets there."""
+    api = Recorder()
+    note = " ".join(["Sent the signed order form to the vendor and filed the copy."] * 15)
+    assert len(note) > 900
+    reply = hubtools.Protocol(api, kind="bot").handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "tico_ok_use",
+                "arguments": {"requirement": "r1", "subject": "task:T1", "content": {"x": 1}, "note": note},
+            },
+        }
+    )
+    assert not reply["result"].get("isError"), reply["result"]
+    assert api.writes() == [("POST", "oks/r1/use", {"subject": "task:T1", "content": {"x": 1}, "note": note})]

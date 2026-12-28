@@ -326,20 +326,28 @@ def test_a_person_closing_a_health_task_acknowledges_it_until_it_changes_and_a_r
     assert not {"acked_at", "acked_fp", "acked_gen"} & set(reg(install, found[0]))
 
 
-@pytest.mark.parametrize("ending", ["bot_close", "done"])
-def test_a_bot_close_or_done_acknowledges_nothing(install, found, monkeypatch, ending):
+def test_a_bot_close_acknowledges_nothing(install, found, monkeypatch):
     found[:] = [item("runner_outdated", "A")]
     task = filed(install, monkeypatch)
     with install.app.state.store.transaction() as c:
-        if ending == "bot_close":
-            seen = c.execute("SELECT version FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
-            H.task_close(c, "bot:" + MH.AGENT_OPS, task["id"], "Looks fine.", seen)
-        else:
-            H.task_move(c, owner(install), task["id"], "done", "Fixed by hand.")
+        seen = c.execute("SELECT version FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
+        H.task_close(c, "bot:" + MH.AGENT_OPS, task["id"], "Looks fine.", seen)
     assert "acked_at" not in reg(install, found[0])
     a_day_on(install)
     step(install, monkeypatch)
     assert len(tasks(install)) == 2
+
+
+def test_a_completed_health_task_covers_the_same_finding_without_acknowledging_it(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    task = filed(install, monkeypatch)
+    with install.app.state.store.transaction() as c:
+        H.task_move(c, owner(install), task["id"], "done", "Fixed by hand.")
+    a_day_on(install)
+    result = step(install, monkeypatch)
+    assert "acked_at" not in reg(install, found[0])
+    assert result["woke"] == 0
+    assert [(t["id"], t["status"]) for t in tasks(install)] == [(task["id"], "done")]
 
 
 def test_a_clear_ends_the_acknowledgment_and_a_recurrence_files_again(install, found, monkeypatch):
@@ -440,6 +448,48 @@ def test_a_decide_answer_about_a_signal_that_moved_since_is_not_kept(install, fo
     moved = step(install, monkeypatch, decide)
     assert len(decide.calls) == 1 and moved["details"]["resting"] == [found[0]["signature"]]
     assert found[0]["signature"] not in state(install, HM.VERDICTS_KEY, {})
+
+
+def test_a_busy_list_a_computer_posts_while_the_step_runs_is_neither_cleared_nor_brought_back(
+    install, found, monkeypatch
+):
+    """A computer's hourly busy list moves no scan fence: what it posts or clears after the step's snapshot stands."""
+    store, ask = install.app.state.store, HM.ask
+
+    def post(runner, *names):
+        busy = [MH.IdleEntry(name=name, cpu=90, mb=300) for name in names]
+        with store.transaction() as c:
+            MH.record_idle(c, runner, MH.IdleLoad(sampled_at=H.now(), busy=busy))
+
+    def posted_meanwhile(st, asked):
+        post("runner-a")  # runner-a's process is quiet again
+        post("runner-b", "process:worker")  # runner-b's is busy now
+        return ask(st, asked)
+
+    post("runner-a", "process:worker")
+    monkeypatch.setattr(HM, "ask", posted_meanwhile)
+    step(install, monkeypatch)
+    with store.read() as c:
+        rows = c.execute("SELECT key, present FROM health_findings WHERE check_id='local_busy' ORDER BY key").fetchall()
+    assert [tuple(r) for r in rows] == [
+        ("local_busy:runner-a:process:worker", 0),
+        ("local_busy:runner-b:process:worker", 1),
+    ]
+
+
+def test_the_read_again_after_decide_holds_no_write_lock(install, found, monkeypatch):
+    """The readers run again after Decide in a snapshot of their own, not inside the write: on a large company they held
+    the write lock up to 17 s, with every runner's write waiting behind them."""
+    found[:] = [item("queue_idle", "assistant") | {"key": "queue_idle:assistant"}]
+    decide = Decide("yes")
+    step(install, monkeypatch, decide)  # a plain warning is asked about on its second run
+    store, gather, writing = install.app.state.store, check_health.gather, []
+    monkeypatch.setattr(
+        check_health, "gather", lambda c, ctx: writing.append(len(store.writer.queue)) or gather(c, ctx)
+    )
+    result = step(install, monkeypatch, decide)
+    assert len(decide.calls) == 1 and writing == [0, 0]  # the first read and the read after Decide
+    assert result["details"]["asked"] == 1 and len(tasks(install)) == 1
 
 
 def test_a_reopen_while_a_scan_is_in_flight_keeps_the_reopened_task_and_its_finding(install, found, monkeypatch):

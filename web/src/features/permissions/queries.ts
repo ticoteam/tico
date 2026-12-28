@@ -199,6 +199,10 @@ export const permissionsKeys = {
   audit: () => ['permissions', 'audit'] as const,
 };
 
+/** Nothing on the live stream refreshes access, so opening it reads it again. Your own access and the requests are read
+    by the page's loader too: fresh just long enough that the page shares that read. */
+const JUST_READ = 10_000;
+
 export const permissionsSubjectQuery = (actor: string) =>
   queryOptions({
     queryKey: permissionsKeys.subject(actor),
@@ -206,7 +210,7 @@ export const permissionsSubjectQuery = (actor: string) =>
       actor === 'me'
         ? api.get<PermissionsSubjectView>('/api/v2/permissions/me', { signal })
         : api.get<PermissionsSubjectView>(`/api/v2/permissions/subject/${enc(actor)}`, { signal }),
-    staleTime: 0,
+    staleTime: actor === 'me' ? JUST_READ : 0,
     retry: false,
   });
 
@@ -235,7 +239,7 @@ export const permissionsExplainQuery = (actor: string, kind: PermissionResourceK
 export const permissionsRequestsQuery = queryOptions({
   queryKey: permissionsKeys.requests(),
   queryFn: ({ signal }) => api.get<PermissionsRequestsView>('/api/v2/permissions/requests', { signal }),
-  staleTime: 0,
+  staleTime: JUST_READ,
 });
 
 export const permissionsRulesQuery = queryOptions({

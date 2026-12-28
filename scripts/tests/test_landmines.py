@@ -117,7 +117,7 @@ ROOT = Path(__file__).resolve().parents[2]
         ("core-imports-app", CORE, "from .finance import actions as FA\n", "from . import area_hooks\n"),
         ("core-imports-app", CORE, "from .finance.actions import run_hold\n", "from .area_hooks import finance_of\n"),
         ("core-imports-app", CORE, "from .mail_lib.parse import parts\n", "from .tasks_lib import parts\n"),
-        ("core-imports-app", CORE, "from backend import calls\n", "from backend import cards\n"),
+        ("core-imports-app", CORE, "from backend import calls\n", "from backend import pins\n"),
         ("core-imports-app", CORE, "import backend.slack_app\n", "import backend.slack\n"),
         ("core-imports-app", "backend/app.py", "from . import live_meetings\n", "from . import routing\n"),
         ("core-imports-app", "backend/entities/person.py", "from .. import bookkeeper\n", "from . import bookkeeper\n"),
@@ -606,7 +606,7 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         "backend/api_routing.py",
         "backend/demo/__main__.py",
         "backend/modules/feedback/feedback.py",
-        "backend/modules/demo/demo_sections/growth.py",
+        "backend/modules/demo/demo_sections/finance.py",
         "backend/tests/test_support.py",
         "backend/tests/helpers/support.py",
         "clients/x.py",
@@ -615,39 +615,8 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         assert "core-imports-module" not in hits(path, text), path
 
 
-def test_a_core_import_of_growth_under_backend_modules_counts_on_core_imports_module():
-    """Growth is a module like the others (task 4702): a Core import of it counts on core-imports-module, one hit per
-    statement, and no longer on core-imports-app."""
-    text = (
-        "from .modules.growth import growth_sync as GS\n"
-        "from .modules.growth.growth_setup import attach\n"
-        "from .modules.growth import growth, growth_core\n"
-        "from backend.modules.growth import growth_numbers\n"
-        "import backend.modules.growth.growth_line\n"
-        "from .modules import growth\n"
-    )
-    assert hits(CORE, text) == {"core-imports-module": 6}
-    assert hits(CORE, "from .modules.growth import growth\nfrom .modules.support import support\n") == {
-        "core-imports-module": 2
-    }
-
-
-def test_only_app_and_api_routing_may_import_growth_under_backend_modules():
-    """Growth registers through backend/app.py and backend/api_routing.py only. The scheduler is not a registrar, and
-    the demo command registers other modules, not Growth."""
-    growth = "from backend.modules.growth.growth import install\nfrom backend.modules.growth import growth_numbers\n"
-    for path in ("backend/app.py", "backend/api_routing.py"):
-        assert hits(path, growth) == {}, path
-        assert hits(path, "from backend.finance_routes import install\n") == {"core-imports-app": 1}, path
-    for path in ("backend/scheduler.py", "backend/demo/__main__.py", "backend/cards.py"):
-        assert hits(path, growth) == {"core-imports-module": 2}, path
-    assert hits("backend/demo/__main__.py", "from backend.modules.support import support\n") == {}
-    for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
-        assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
-
-
 def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
-    """Finance can be off for a company (task 5713): Growth, Mail and the Demo reach it through backend/area_hooks.py,
+    """Finance can be off for a company (task 5713): Mail and the Demo reach it through backend/area_hooks.py,
     and each import of its package from another module counts, one hit per statement."""
     text = (
         "from backend.modules.finance.finance.context import load\n"
@@ -657,30 +626,28 @@ def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
         "    from backend.modules.finance.finance import ad_import\n"
     )
     for path in (
-        "backend/modules/growth/growth_finance.py",
+        "backend/modules/support/support_finance.py",
         "backend/modules/channels/mail/email_sending.py",
         "backend/modules/demo/demo_sections/finance.py",
     ):
         assert hits(path, text) == {"module-imports-finance": 4}, path
-    for path in ("backend/modules/finance/registration.py", "backend/tests/test_growth_finance.py", "backend/app.py"):
+    for path in ("backend/modules/finance/registration.py", "backend/tests/test_finance_off_mode.py", "backend/app.py"):
         assert "module-imports-finance" not in hits(path, text), path
     relative = "from ..finance.finance.context import load\ndef wire():\n    from ..finance.finance import ad_import\n"
-    assert hits("backend/modules/growth/growth_finance.py", relative) == {"module-imports-finance": 2}
+    assert hits("backend/modules/support/support_finance.py", relative) == {"module-imports-finance": 2}
     assert hits("backend/modules/channels/mail/email_sending.py", "from ...finance import delivery\n") == {
         "module-imports-finance": 1
     }
-    calls = "from backend import area_hooks\nfrom ..demo_sections import growth\n"
+    calls = "from backend import area_hooks\nfrom ..demo_sections import mail\n"
     assert hits("backend/modules/demo/demo_sections/finance.py", calls) == {}
 
 
-@pytest.mark.parametrize(
-    "path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py", "backend/kpis.py"]
-)
-def test_a_new_growth_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
-    """Against the baselines in this tree, one more Core import of backend/modules/growth/ in a Core file is a
+@pytest.mark.parametrize("path", ["backend/scheduler.py", "backend/pins.py", "backend/task_asks.py"])
+def test_a_new_module_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
+    """Against the baselines in this tree, one more Core import of a package under backend/modules/ in a Core file is a
     problem, the scheduler included (task 4702)."""
     root = Path(__file__).resolve().parents[2]
-    text = (root / path).read_text(encoding="utf-8") + "\n\ndef later():\n    from .modules.growth import growth\n"
+    text = (root / path).read_text(encoding="utf-8") + "\n\ndef later():\n    from .modules.support import support\n"
     found = landmines.hits_in(path, text, landmines.RULES)
     baseline = {k: v for k, v in landmines.read_baseline().items() if k == path}
     problems = landmines.compare({path: found}, baseline)
@@ -697,14 +664,13 @@ def module_packages():
 def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
     """Every module reaches Core only through its registration (C-4c and C-4b, tasks 4543, 4702, 4703, 4719, 4720 and
     4721), so a new Core import of any package under backend/modules/ fails whatever a baseline says. The registrars
-    may import what they register: backend/demo/__main__.py registers all but Growth."""
+    may import what they register."""
     assert landmines.BY_ID["core-imports-module"].mode == "ban"
     packages = module_packages()
     assert {
         "backend.modules.support",
-        "backend.modules.growth",
+        "backend.modules.demo",
         "backend.modules.channels.mail",
-        "backend.modules.market",
     } <= set(packages)
     for package in packages:
         text = f"from {package} import x\n"
@@ -713,17 +679,15 @@ def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
         problems = landmines.compare(found, {CORE: {"core-imports-module": 1}})
         assert any("core-imports-module is a ban and has no baseline" in p for p in problems), package
         assert any("has 1, its baseline allows 0" in p for p in problems), package
-        for path in ("backend/app.py", "backend/api_routing.py"):
+        for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
             assert hits(path, text) == {}, (path, package)
-        demo = {} if package != "backend.modules.growth" else {"core-imports-module": 1}
-        assert hits("backend/demo/__main__.py", text) == demo, package
 
 
 def test_a_counted_non_core_import_swapped_for_a_module_import_fails():
-    """A Core file with a core-imports-app allowance (a Finance import) that swaps it for a Growth import keeps its
+    """A Core file with a core-imports-app allowance (a Finance import) that swaps it for a Support import keeps its
     import count but fails: the module import is a ban hit, and the freed allowance is stale (Reviewer 2 on #5577)."""
     path = "backend/execution.py"
-    found = {path: landmines.hits_in(path, "from .modules.growth import growth\n", landmines.RULES)}
+    found = {path: landmines.hits_in(path, "from .modules.support import support\n", landmines.RULES)}
     problems = landmines.compare(found, {path: {"core-imports-app": 1}})
     assert any(p.startswith(f"core-imports-module: {path} has 1, its baseline allows 0") for p in problems), problems
     assert any(p.startswith(f"core-imports-app: {path} now has 0") for p in problems), problems
@@ -770,24 +734,12 @@ def test_finance_under_backend_modules_is_a_module_and_its_old_names_stay_non_co
         assert not landmines.core_backend(path), path
 
 
-def test_market_under_backend_modules_is_a_module_and_its_old_names_stay_non_core():
-    """M-2 moved the rest of Market (market.py, market_spend.py, market_watch.py, market_briefing.py and the spend
-    catalog) into backend/modules/market/. A Core import of it is core-imports-module, a ban, except in the registrars;
-    a new market*.py at the top of backend/ is still Non-Core, so a Core import of one counts, and the file is not Core."""
+def test_market_is_gone_and_its_old_names_stay_non_core():
+    """Market is removed: no package under backend/modules/market/ and no market*.py at the top of backend/. A new
+    market*.py there would still be Non-Core, so a Core import of one counts, and the file is not Core."""
     root = Path(__file__).resolve().parents[2]
-    for name in ("market.py", "market_spend.py", "market_watch.py", "market_briefing.py", "registration.py"):
-        assert (root / "backend/modules/market" / name).exists(), name
-        assert not landmines.core_backend("backend/modules/market/" + name), name
-    assert (root / "backend/modules/market/market_sources/catalog.yaml").exists()
+    assert not (root / "backend/modules/market").exists()
     assert sorted(p.name for p in (root / "backend").glob("market*")) == []
-    moved = (
-        "from .modules.market import registration\n"
-        "from backend.modules.market.market import find\n"
-        "from .modules.market import market_spend, market_watch\n"
-    )
-    assert hits(CORE, moved) == {"core-imports-module": 3}  # one hit per import statement
-    for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
-        assert hits(path, moved) == {}, path
     assert hits(CORE, "from . import market_extra, market_watch\n") == {"core-imports-app": 2}
     assert not landmines.core_backend("backend/market_extra.py")
 
@@ -1074,8 +1026,14 @@ def test_a_true_lessons_table_passes():
     cited_elsewhere = (
         "L02",
         "L03",
+        "L04",
+        "L12",
         "L26",
+        "L27",
+        "L30",
         "L31",
+        "L32",
+        "L34",
         "L35",
         "L36",
         "L37",
@@ -1088,6 +1046,9 @@ def test_a_true_lessons_table_passes():
         "L47",
         "L48",
         "L49",
+        "L53",
+        "L68",
+        "L71",
     )  # the real rules cite rows this one-row table does not have
     assert [p for p in lesson_problems(text) if not any(i in p for i in cited_elsewhere)] == []
 
@@ -1240,26 +1201,20 @@ def test_no_hubdb_at_the_base_means_nothing_is_new(tmp_path):
     assert landmines.new_hubdb_defs(tmp_path, "base") == []
 
 
-def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance_or_market():
-    """They reach Finance, the Finance Owner and Market through backend/area_hooks.py (C-5b), and vault_rotate reaches
+def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance():
+    """They reach Finance and the Finance Owner through backend/area_hooks.py (C-5b), and vault_rotate reaches
     Growth's sealed secret through Growth's registration: none imports anything core-imports-app counts."""
     root = Path(__file__).resolve().parents[2]
     for path in ("backend/scheduler.py", "backend/automation_actions.py", "backend/vault_rotate.py"):
         assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
 
 
-def test_listening_librarian_and_inbound_import_no_finance_or_market():
-    """They reach Market and the bills address through backend/area_hooks.py, and the Market code they held (the
-    Strategy page's market cards) lives in Market's package, backend/modules/market/, so none of them counts on
-    core-imports-app (C-5d)."""
+def test_listening_librarian_and_inbound_import_no_finance():
+    """They reach the bills address through backend/area_hooks.py, so none of them counts on core-imports-app (C-5d)."""
     root = Path(__file__).resolve().parents[2]
     for path in ("backend/listening.py", "backend/librarian.py", "backend/inbound.py"):
         assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
     assert not (root / "backend/strategy_market.py").exists()
-    for name in ("market_strategy.py",):
-        assert (root / "backend/modules/market" / name).exists(), name
-        assert not (root / "backend" / name).exists(), name
-        assert not landmines.core_backend("backend/modules/market/" + name)
 
 
 def test_only_the_composition_root_imports_an_app_area():
@@ -1276,7 +1231,7 @@ def test_only_the_composition_root_imports_an_app_area():
     assert hits == {}
 
 
-# The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).
+# The three state-race rules: each was a bug a model checker found (docs/dev/formal-verification.md).
 JOBS = "backend/execution.py"
 RELAY = "relay-rs/src/gateway.rs"
 LIVE = "web/src/live/stream.ts"
@@ -1910,3 +1865,155 @@ def test_the_real_architecture_ratchet_counts_equal_their_baselines():
         for path, counts in landmines.read_baseline().items()
     }
     assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "no-time-machine-with-api",
+            PY,
+            "import time_machine\ndef test_x(api):\n    with time_machine.travel('2026-10-26T12:00:00Z', tick=False):\n        api.get('/x')\n",
+            "def test_x(api, monkeypatch):\n    monkeypatch.setattr(H, 'now', lambda: '2026-10-26T12:00:00Z')\n    api.get('/x')\n",
+        ),
+        (
+            "no-time-machine-with-api",
+            PY,
+            "def test_y(api, time_machine):\n    time_machine.move_to('2026-10-26T12:00:00Z', tick=False)\n",
+            "def test_y(time_machine):\n    time_machine.move_to('2026-10-26T12:00:00Z', tick=False)\n",
+        ),
+        (
+            "rust-test-script-write",
+            "runner-rs/src/hosts/codex.rs",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::fs::write(&p, '#!/bin/sh\\n').unwrap();\n        std::fs::set_permissions(&p, perms).unwrap();\n    }\n}\n",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        crate::util::write_script(&p, '#!/bin/sh\\n');\n    }\n}\n",
+        ),
+        (
+            "no-multiline-bol-whitespace-regex",
+            "backend/mail_parse.py",
+            "import re\nUNSUB = re.compile(r'(?im)^\\s*unsubscribe\\s*:\\s*(\\S+)')\n",
+            "import re\nUNSUB = re.compile(r'(?im)^[^\\S\\n]*unsubscribe\\s*:\\s*(\\S+)')\n",
+        ),
+        (
+            "no-multiline-bol-whitespace-regex",
+            "backend/mail_parse.py",
+            "import re\nR = re.compile(r'^\\s+foo', re.MULTILINE)\n",
+            "import re\nR = re.compile(r'^\\s+foo')\n",
+        ),
+        (
+            "or-assert",
+            PY,
+            "def test_x():\n    assert status == 200 or status == 201\n",
+            "def test_x():\n    assert status == 200\n",
+        ),
+        (
+            "count-tolerance",
+            PY,
+            "def test_x():\n    assert abs(more - steps) <= 5\n",
+            "def test_x():\n    assert more == steps\n",
+        ),
+        (
+            "no-unreasoned-skip",
+            PY,
+            "@pytest.mark.skip\ndef test_x():\n    pass\n",
+            "@pytest.mark.skip(reason='requires docker daemon')\ndef test_x():\n    pass\n",
+        ),
+        (
+            "no-unreasoned-skip",
+            PY,
+            "@pytest.mark.skipif(True)\ndef test_x():\n    pass\n",
+            "@pytest.mark.skipif(True, reason='linux only')\ndef test_x():\n    pass\n",
+        ),
+        (
+            "no-unreasoned-skip",
+            "runner-rs/src/foo.rs",
+            "#[test]\n#[ignore]\nfn slow() {}\n",
+            "#[test]\n#[ignore = 'requires docker']\nfn slow() {}\n",
+        ),
+        (
+            "no-env-sniff",
+            "backend/thing.py",
+            "import os\nif os.environ.get('PYTEST_CURRENT_TEST'):\n    pass\n",
+            "import os\n# PYTEST_CURRENT_TEST is never checked here\nif os.environ.get('TICO_MODE'):\n    pass\n",
+        ),
+        (
+            "no-silent-deadline-poll",
+            PY,
+            "import time\ndef test_x():\n    deadline = time.monotonic() + 5\n    while time.monotonic() < deadline:\n        if ready():\n            break\n    print('done')\n",
+            "import time\ndef test_x():\n    deadline = time.monotonic() + 5\n    while time.monotonic() < deadline:\n        if ready():\n            break\n    assert ready(), 'never became ready'\n",
+        ),
+        (
+            "no-ephemeral-port-race",
+            PY,
+            "import socket\ndef free_port():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n        return s.getsockname()[1]\n",
+            "import socket\ndef serve_bound():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n        port = s.getsockname()[1]\n        serve(s, port)\n",
+        ),
+        (
+            "no-e2e-wait-or-animated-screenshot",
+            "web/e2e/journeys.ts",
+            "await page.screenshot({ path: 'a.png' });\n",
+            "await page.screenshot({ path: 'a.png', animations: 'disabled' });\n",
+        ),
+        (
+            "no-e2e-wait-or-animated-screenshot",
+            "web/e2e/journeys.ts",
+            "await page.waitForTimeout(300);\n",
+            "await expect(page.getByText('Ready')).toBeVisible();\n",
+        ),
+        (
+            "unseamed-clock",
+            PY,
+            "from datetime import datetime, timezone\ndef test_x():\n    now = datetime.now(timezone.utc)\n",
+            "from datetime import datetime, timezone\ndef test_x(monkeypatch):\n    now = datetime.now(timezone.utc)\n",
+        ),
+        (
+            "no-setpgid-in-runner-hosts",
+            "runner-rs/src/hosts/mod.rs",
+            "unsafe { libc::setpgid(0, 0); }\n",
+            "unsafe { libc::setsid(); }\n",
+        ),
+    ],
+)
+def test_each_regression_guard_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+@pytest.mark.parametrize("report", ("print(s)", "log(s)", "print('bound', str(s))", "logger.info('bound %s', s)"))
+def test_printing_or_logging_a_port_probe_does_not_count_as_serving_on_it(report):
+    probe = (
+        "import socket\ndef free_port():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n"
+        f"        {report}\n        return s.getsockname()[1]\n"
+    )
+    assert hits(PY, probe).get("no-ephemeral-port-race") == 1
+    assert "no-ephemeral-port-race" not in hits(PY, probe.replace(report, f"{report}; print(serve(s))"))
+
+
+def test_deleted_test_reasons_uses_merge_base_not_diverged_tip(tmp_path):
+    """A test added on main after the branch point must not be reported as deleted on a behind-main branch."""
+    git = lambda *args: subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    test_file = tmp_path / "backend/tests/test_demo.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_old():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("checkout", "-q", "-b", "feature")
+    (tmp_path / "backend/tests/test_feature.py").write_text("def test_feat():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "feature")
+    git("checkout", "-q", "main")
+    test_file.write_text("def test_old():\n    assert True\n\ndef test_added_on_main():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "main adds test")
+    git("checkout", "-q", "feature")
+    assert landmines.deleted_test_reasons(tmp_path, "main") == []
+
+
+def test_no_unscoped_trace_callback_finds_bare_callback_and_allows_recorder():
+    assert hits(PY, "c.set_trace_callback(seen.append)\n").get("no-unscoped-trace-callback") == 1
+    assert "no-unscoped-trace-callback" not in hits(
+        PY, "c.set_trace_callback(recorder(seen))\nc.set_trace_callback(None)\n"
+    )

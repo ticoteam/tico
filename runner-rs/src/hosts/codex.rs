@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 
@@ -37,6 +37,9 @@ use crate::turn_sweep::{self, MARK_ENV};
 use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
+/// Codex silently truncates an additionalContext value over 1,000 tokens, counted as UTF-8 bytes / 4 (T3 Code,
+/// CodexDeveloperInstructions.ts).
+pub(crate) const CONTEXT_VALUE_MAX_BYTES: usize = 4_000;
 const START_TIMEOUT: u64 = 60;
 /// The app server, unloading a thread as soon as it has no subscriber rather than after its default delay (T3 Code's
 /// codexLaunchArgs.ts): Tico runs one thread per process, so nothing else is ever waiting to resume it there.
@@ -63,7 +66,7 @@ const ENV_SKIP: &[&str] = &[
     "TERM_SESSION_ID",
     "SSH_AUTH_SOCK",
 ];
-const ENV_MAX_VALUE: usize = 8000;
+const ENV_MAX_VALUE: usize = 32768;
 const NOOP_COMMAND: &str = "/usr/bin/true";
 /// Thread items that are not tool calls. Any other item type, including one added later, is reported as a tool,
 /// because an unreported call would let a stopped run look safe to repeat.
@@ -384,6 +387,9 @@ struct Shared {
     /// Threads the app server has started a turn on, so they are written to its rollout: a `thread/start` answer
     /// alone lives only in this app-server process, and a resume of it after the process is gone finds nothing.
     confirmed: Mutex<HashSet<String>>,
+    /// The ids `steer` sent as clientUserMessageId that Codex has recorded, each as a userMessage item with that
+    /// `clientId`: only that proves a steer was read, since a Stop can drop one Codex already answered (`steer_read`).
+    steers_read: Mutex<HashSet<String>>,
     capture: Mutex<Option<Arc<crate::capture::Capture>>>,
     /// Threads being compacted before a turn (`compact`): None until the app server says how it ended.
     compacting: Mutex<HashMap<String, Option<Result<(), String>>>>,
@@ -403,6 +409,12 @@ struct Shared {
     /// Model output ends it; one still going `RETRY_BUDGET` after its first notice fails the turn (`retry_stalled`).
     retrying: Mutex<HashMap<String, Retrying>>,
     retry_runs: AtomicI64,
+    /// This app server keeps turn/start's additionalContext through a compaction (Codex 0.171 on, read from
+    /// `initialize`'s userAgent), so it is given the standing lines there (`instructions`).
+    keeps_context: AtomicBool,
+    /// Each thread's standing lines as additionalContext entries (`instructions`), sent with each of its turns: Codex
+    /// adds an entry again only when its value changed.
+    context: Mutex<HashMap<String, Map<String, Value>>>,
 }
 
 /// A run of retry notices on one turn: which run it is, its thread, and the last notice's error and text, read as
@@ -469,6 +481,7 @@ impl CodexHost {
             children: Mutex::new(HashMap::new()),
             tools_sent: Mutex::new(HashSet::new()),
             confirmed: Mutex::new(HashSet::new()),
+            steers_read: Mutex::new(HashSet::new()),
             capture: Mutex::new(None),
             compacting: Mutex::new(HashMap::new()),
             compacted: tokio::sync::Notify::new(),
@@ -479,6 +492,8 @@ impl CodexHost {
             turn_fields: Mutex::default(),
             retrying: Mutex::new(HashMap::new()),
             retry_runs: AtomicI64::new(0),
+            keeps_context: AtomicBool::new(false),
+            context: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -583,10 +598,10 @@ impl CodexHost {
 
     /// What a process for this turn would be started with, the turn's own token, scope, sweep mark and company skills
     /// folder aside: its command line (a plan's settings among it), its environment, and the thread as this turn would
-    /// resume it (its model, folder, MCP servers, commands' environment and config), which a kept process is not told
-    /// again. The effort goes with each turn, and the company skills with each turn's resume (`set_skill_roots`). A
-    /// plan's home made for each turn (model_subscriptions `turn_only`) is named by its plan, the payer: a kept process
-    /// goes on in the home it was started in, held until it goes (`release`).
+    /// resume it (its model, folder, MCP servers, commands' environment and config, the effort among it: Codex keeps a
+    /// loaded thread's), which a kept process is not told again. The company skills go with each turn's resume
+    /// (`set_skill_roots`). A plan's home made for each turn (model_subscriptions `turn_only`) is named by its plan, the
+    /// payer: a kept process goes on in the home it was started in, held until it goes (`release`).
     fn fingerprint(&self, settings: &Settings) -> Inputs {
         let mut inputs = Inputs::default();
         let plan = self.0.plan.as_ref().map(|p| {
@@ -1012,7 +1027,7 @@ impl CodexHost {
         self.0.alive.store(true, Ordering::SeqCst);
         let host = self.clone();
         let mut reader = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = crate::lines::lines(stdout);
             while let Ok(Some(line)) = lines.next_line().await {
                 let line = line.trim();
                 if line.is_empty() {
@@ -1078,6 +1093,10 @@ impl CodexHost {
             let _ = self.stop_and_reap().await;
             return Err(failed(refused));
         }
+        self.0.keeps_context.store(
+            keeps_context(&text_of(&init["userAgent"])),
+            Ordering::SeqCst,
+        );
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
@@ -1475,13 +1494,12 @@ impl CodexHost {
                     self.compaction_ended(t, Ok(()));
                 }
                 if item["type"] == "agentMessage" {
-                    self.emit(event(
-                        "message",
-                        t,
-                        u,
-                        json!({"text": item["text"].as_str().unwrap_or_default(), "final": item["phase"] == "final_answer",
-                               "item_id": item.get("id").cloned().unwrap_or(Value::Null)}),
-                    ));
+                    let mut fields = json!({"text": item["text"].as_str().unwrap_or_default(),
+                        "final": item["phase"] == "final_answer", "item_id": item["id"]});
+                    if item["phase"] == "commentary" {
+                        fields["progress"] = json!(true);
+                    }
+                    self.emit(event("message", t, u, fields));
                 }
             }
             "thread/tokenUsage/updated" => {
@@ -1568,7 +1586,7 @@ impl CodexHost {
                             "turn_failed",
                             t,
                             finished.as_deref(),
-                            json!({"limit": is_limit(&msg), "error": msg}),
+                            terminal_failure(&done["error"], &msg),
                         ),
                     );
                 } else {
@@ -1618,12 +1636,7 @@ impl CodexHost {
                     self.end_turn(
                         t,
                         u,
-                        event(
-                            "turn_failed",
-                            t,
-                            u,
-                            json!({"error": msg, "limit": is_limit(&msg)}),
-                        ),
+                        event("turn_failed", t, u, terminal_failure(err, &msg)),
                     );
                 } else {
                     self.emit(event(
@@ -1745,19 +1758,16 @@ impl CodexHost {
         // process is not kept or handed on while the expired turn may still run there.
         // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
         let msg = with_kind(&r.err, r.text, true);
-        let error = format!(
+        // Its fields too, so the server holds the login however the 401 or 429 ended the turn.
+        let mut fields = terminal_failure(&r.err, &msg);
+        fields["error"] = json!(format!(
             "{msg} (Codex was still retrying {} minutes after its first retry notice, so the turn was ended)",
             RETRY_BUDGET.as_secs() / 60
-        );
+        ));
         self.end_turn(
             Some(&r.thread),
             Some(turn),
-            event(
-                "turn_failed",
-                Some(&r.thread),
-                Some(turn),
-                json!({"error": error, "limit": is_limit(&msg)}),
-            ),
+            event("turn_failed", Some(&r.thread), Some(turn), fields),
         );
         if let Err(e) = self.interrupt(&r.thread, turn).await {
             log(&format!(
@@ -1841,6 +1851,9 @@ impl CodexHost {
         if kind == "userMessage" {
             // The input this runner sent, never a subagent's.
             if sub.is_none() {
+                if let Some(id) = item["clientId"].as_str() {
+                    self.0.steers_read.lock().unwrap().insert(id.to_string());
+                }
                 self.selected_skills(item, t, u);
             }
             return;
@@ -2202,6 +2215,11 @@ impl CodexHost {
         // No memory under this computer's CODEX_HOME, even where the operator's config.toml turns it on: a bot
         // remembers in its repository's memory/ (Dev 301).
         cfg.insert("features.memories".into(), json!(false));
+        // The turn's effort, as T3 Code's thread/resume and thread/fork give it (CodexAdapterV2.ts): Codex runs a
+        // loaded thread at the effort it was loaded with, not a turn/start's. None keeps the model's own.
+        if let Some(effort) = settings.effort.as_deref().filter(|e| !e.is_empty()) {
+            cfg.insert("model_reasoning_effort".into(), json!(effort));
+        }
         // The bot's verbosity; none keeps the model's own.
         if let Some(level) = settings.verbosity.as_deref() {
             cfg.insert("model_verbosity".into(), json!(level));
@@ -2349,6 +2367,23 @@ impl CodexHost {
             .to_string())
     }
 
+    /// Gives `thread_id`'s turns `lines`, the prompt's standing lines, in turn/start's additionalContext, as T3 Code
+    /// gives Codex its instructions: there Codex keeps them through a compaction, where the turn's text lives on only
+    /// in its summary. False, and the thread's earlier ones dropped, on a Codex that does not keep them (older than 0.171, or one that does
+    /// not say), or with no lines: the turn's text carries them then.
+    pub fn instructions(&self, thread_id: &str, lines: &[String]) -> bool {
+        if lines.is_empty() || !self.0.keeps_context.load(Ordering::SeqCst) {
+            self.0.context.lock().unwrap().remove(thread_id);
+            return false;
+        }
+        self.0
+            .context
+            .lock()
+            .unwrap()
+            .insert(thread_id.into(), additional_context(&lines.join("\n\n")));
+        true
+    }
+
     /// A thread this host started a turn on (`turn/started`); None before.
     pub fn confirmed(&self, thread_id: &str) -> Option<String> {
         self.0
@@ -2396,6 +2431,17 @@ impl CodexHost {
             params["model"] = json!(model);
             params["collaborationMode"] = json!({"mode": "default", "settings": mode});
         }
+        // Only while this app server keeps them: one started again may be an older Codex.
+        if let Some(context) = self
+            .0
+            .context
+            .lock()
+            .unwrap()
+            .get(thread_id)
+            .filter(|_| self.0.keeps_context.load(Ordering::SeqCst))
+        {
+            params["additionalContext"] = Value::Object(context.clone());
+        }
         let res = self.request("turn/start", params, REQUEST_TIMEOUT).await?;
         let turn = res["turn"]["id"]
             .as_str()
@@ -2410,14 +2456,29 @@ impl CodexHost {
         Ok(turn)
     }
 
-    /// Write `text` into the running turn. Codex's replies for a turn that already ended (or one that is now
-    /// another turn, or a compaction) wrote nothing, so they are refusals: the runner gives the input a turn of its own.
-    pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
-        match self.request("turn/steer", json!({"threadId": thread_id, "expectedTurnId": turn_id, "input": [{"type": "text", "text": text}]}), REQUEST_TIMEOUT).await {
+    /// Write `text` into the running turn, as `client_id`. Codex's replies for a turn that already ended (or one that is
+    /// now another turn, or a compaction) wrote nothing, so they are refusals: the runner gives the input a turn of its
+    /// own. An accepted steer is read only once Codex records it (`steer_read`): a Stop can still drop it.
+    pub async fn steer(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        text: &str,
+        client_id: &str,
+    ) -> Result<(), HostError> {
+        let params = json!({"threadId": thread_id, "expectedTurnId": turn_id, "clientUserMessageId": client_id,
+                            "input": [{"type": "text", "text": text}]});
+        match self.request("turn/steer", params, REQUEST_TIMEOUT).await {
             Ok(_) => Ok(()),
             Err(HostError::Failed(m)) if steer_turn_over(&m) => Err(HostError::SteerRefused(m)),
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether Codex recorded the steer sent as `client_id` (T3 Code 7ad756c5ca). It may have done so before it
+    /// answered the steer.
+    pub fn steer_read(&self, client_id: &str) -> bool {
+        self.0.steers_read.lock().unwrap().contains(client_id)
     }
 
     pub async fn start_goal(
@@ -2802,6 +2863,57 @@ impl Drop for Kept {
     }
 }
 
+/// Whether the Codex an `initialize` userAgent names ("tico-keeper/0.172.0 (Ubuntu ...)") keeps additionalContext in
+/// a compacted history: 0.171 on, as T3 Code reads it (CodexAdapterV2.ts). One that names no version does not.
+fn keeps_context(user_agent: &str) -> bool {
+    let version = user_agent
+        .split_once('/')
+        .and_then(|(_, v)| v.split_whitespace().next())
+        .unwrap_or_default();
+    let mut parts = version.split(['.', '-']).map(|p| p.parse::<u64>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => major > 0 || minor >= 171,
+        _ => false,
+    }
+}
+
+/// `text` as additionalContext entries of kind application, each at most CONTEXT_VALUE_MAX_BYTES, cut after a blank
+/// line where one fits, else after a line, else at a character; together they are `text` exactly. Keys are numbered,
+/// since Codex gives the entries in key order.
+fn additional_context(text: &str) -> Map<String, Value> {
+    let mut pieces = vec![];
+    let mut rest = text;
+    while rest.len() > CONTEXT_VALUE_MAX_BYTES {
+        let mut at = CONTEXT_VALUE_MAX_BYTES;
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        let window = &rest[..at];
+        let cut = window
+            .rfind("\n\n")
+            .map(|i| i + 2)
+            .or_else(|| window.rfind('\n').map(|i| i + 1))
+            .filter(|&i| i > 0)
+            .unwrap_or(at);
+        pieces.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
+    let width = pieces.len().to_string().len().max(2);
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            (
+                format!("tico_instructions_{:0width$}", i + 1),
+                json!({"kind": "application", "value": value}),
+            )
+        })
+        .collect()
+}
+
 const DECLINED: &str = "Tico runs this bot unattended, so no one can approve this request.";
 
 /// The approval policy of a full-access thread, as T3 Code sends it (CodexAdapterV2.ts, full-access): granular, with
@@ -2818,7 +2930,10 @@ fn archived(message: &str) -> bool {
 
 /// Why the app server whose `initialize` answered with `user_agent` (`tico-keeper/0.172.0 (Ubuntu ...) ...`) is not
 /// used: its release is on `compat`'s broken list. None for any other release, or a user agent with no version.
-fn refused_version(compat: &crate::cli_compat::Compat, user_agent: &Value) -> Option<String> {
+pub(crate) fn refused_version(
+    compat: &crate::cli_compat::Compat,
+    user_agent: &Value,
+) -> Option<String> {
     let version = user_agent
         .as_str()?
         .split_once('/')?
@@ -3006,6 +3121,42 @@ fn error_text(err: &Value) -> Option<String> {
         .map(String::from)
 }
 
+fn codex_http_status(err: &Value) -> Option<u64> {
+    let info = &err["codexErrorInfo"];
+    match info.as_str() {
+        Some("unauthorized") => return Some(401),
+        Some("usageLimitExceeded" | "rateLimitExceeded") => return Some(429),
+        _ => {}
+    }
+    if ["message", "additionalDetails"].iter().any(|k| {
+        err[*k]
+            .as_str()
+            .is_some_and(super::failure::codex_routing_refused)
+    }) {
+        return Some(401);
+    }
+    info.as_object()
+        .and_then(|o| o.values().next())
+        .and_then(|v| v["httpStatusCode"].as_u64())
+}
+
+fn terminal_failure(err: &Value, message: &str) -> Value {
+    let mut fields = json!({"error": message, "limit": is_limit(message)});
+    match codex_http_status(err) {
+        Some(429) => {
+            fields["code"] = json!("api_error_429");
+            fields["class"] = json!(super::failure::USAGE_LIMIT);
+            fields["limit"] = json!(true);
+        }
+        Some(401) if !super::is_login_changed(message) => {
+            fields["code"] = json!("api_error_401");
+            fields["class"] = json!(super::failure::PERMISSION_ERROR);
+        }
+        _ => {}
+    }
+    fields
+}
+
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
 // reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
@@ -3022,10 +3173,7 @@ fn with_kind(err: &Value, msg: String, ends: bool) -> String {
         .or_else(|| err["error"]["type"].as_str().map(String::from))
         .unwrap_or_default()
         .to_lowercase();
-    let status = info
-        .as_object()
-        .and_then(|o| o.values().next())
-        .and_then(|v| v["httpStatusCode"].as_u64());
+    let status = codex_http_status(err);
     let tag = if ends
         && (status == Some(401)
             || kind == "unauthorized"
@@ -3177,7 +3325,7 @@ pub(crate) mod tests {
     }
 
     /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
-    /// Codex has already tried its own refresh, so the turn pauses for Reconnect instead of failing and retrying.
+    /// Codex has already tried its own refresh. Only the structured refusal becomes a shared cooldown.
     #[tokio::test]
     async fn a_401_on_a_codex_login_of_its_own_is_a_rejected_sign_in() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -3208,11 +3356,15 @@ pub(crate) mod tests {
                 assert_eq!(ev["error"], "Reconnecting... 2/5");
             }
             if ev["kind"] == "turn_failed" {
-                errors.push(text_of(&ev["error"]));
+                errors.push(ev);
             }
         }
         assert_eq!(errors.len(), 3);
-        for error in errors {
+        assert_eq!(errors[0]["code"], "api_error_401");
+        assert!(errors[1]["code"].is_null());
+        assert_eq!(errors[2]["code"], "api_error_401");
+        for event in errors {
+            let error = text_of(&event["error"]);
             assert!(
                 crate::hosts::is_auth_rejected_on("codex", &error),
                 "{error}"
@@ -3339,14 +3491,15 @@ pub(crate) mod tests {
         let env: Env = [
             ("PWD", "/x"),
             ("ACME_KEY", "v"),
-            ("BIG", &"x".repeat(9000)[..]),
+            ("TICO_API_KEY", &"x".repeat(32_768)),
+            ("BIG", &"x".repeat(32_769)),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         assert_eq!(
             Value::Object(env_for_config(&env)),
-            json!({"ACME_KEY": "v"})
+            json!({"ACME_KEY": "v", "TICO_API_KEY": "x".repeat(32_768)})
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -3604,6 +3757,8 @@ for line in sys.stdin:
     elif method == "thread/unarchive":
         unarchived = True
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
+    elif method == "thread/resume" and os.environ.get("FAKE_RESUME_PROVIDER"):
+        say({"id": msg["id"], "result": {"thread": {"id": p["threadId"], "modelProvider": os.environ["FAKE_RESUME_PROVIDER"]}}})
     elif method == "thread/resume":
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
     elif method == "initialize":
@@ -3645,7 +3800,7 @@ for line in sys.stdin:
             async move {
                 let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
                 host.start().await.unwrap();
-                let got = host.steer("th-1", "turn-1", "Judge: unsure").await;
+                let got = host.steer("th-1", "turn-1", "Judge: unsure", "m-1").await;
                 host.stop().await;
                 got
             }
@@ -3831,6 +3986,90 @@ for line in sys.stdin:
                 "sandboxPolicy": {"type": "dangerFullAccess"},
                 "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high"}},
             })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// As T3 Code's thread/resume and thread/fork do (CodexAdapterV2.ts at 33369749ea): Codex runs a loaded thread at
+    /// the effort it was started, resumed or forked with, and a higher `effort` on turn/start is not taken, so each of
+    /// the three names the turn's effort.
+    #[tokio::test]
+    async fn a_thread_is_started_resumed_and_forked_at_the_turns_effort() {
+        let (host, dir) = fake_host(
+            "effort",
+            &[("FAKE_RESUME_PROVIDER", crate::model_exit::CODEX_PROVIDER)],
+        );
+        let settings = Settings {
+            effort: Some("xhigh".into()),
+            ..Settings::default()
+        };
+        host.start().await.unwrap();
+        host.start_thread("ops", &settings).await.unwrap();
+        host.resume_thread("th-7", &settings).await.unwrap();
+        host.stop().await;
+        let calls = fake_calls(&dir);
+        let threads: Vec<(String, Value)> = calls
+            .iter()
+            .filter(|c| text_of(&c["method"]).starts_with("thread/"))
+            .map(|c| {
+                (
+                    text_of(&c["method"]),
+                    c["params"]["config"]["model_reasoning_effort"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            threads,
+            [
+                ("thread/start".to_string(), json!("xhigh")),
+                ("thread/resume".to_string(), json!("xhigh")),
+                ("thread/fork".to_string(), json!("xhigh")),
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // No effort keeps the model's own.
+        let (host, dir) = fake_host("no-effort", &[]);
+        host.start().await.unwrap();
+        host.start_thread(
+            "ops",
+            &Settings {
+                effort: Some(String::new()),
+                ..Settings::default()
+            },
+        )
+        .await
+        .unwrap();
+        host.stop().await;
+        let calls = fake_calls(&dir);
+        let start = calls
+            .iter()
+            .find(|c| c["method"] == "thread/start")
+            .unwrap();
+        assert!(
+            start["params"]["config"]
+                .get("model_reasoning_effort")
+                .is_none(),
+            "{start}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A kept app server has its thread loaded at the effort it was resumed with, and a turn's own effort does not
+    /// change it, so a turn at another effort never takes it (`take_kept`): the effort is part of what the process is
+    /// started with, by that name.
+    #[test]
+    fn a_kept_app_server_is_kept_only_for_the_same_effort() {
+        let (host, dir) = fake_host("effort-key", &[]);
+        let at = |effort: &str| Settings {
+            effort: Some(effort.into()),
+            ..turn_settings("turn-1", "gpt-5.5")
+        };
+        assert_eq!(host.fingerprint(&at("high")), host.fingerprint(&at("high")));
+        assert_eq!(
+            host.fingerprint(&at("high"))
+                .changed(&host.fingerprint(&at("xhigh"))),
+            ["config:model_reasoning_effort"]
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4452,6 +4691,7 @@ for line in sys.stdin:
                    "error": {"message": text, "codexErrorInfo": "rateLimitExceeded"}}})).await;
             let failed = sent(&mut rx, "turn_failed");
             assert_eq!(failed.len(), 1, "{failed:?}");
+            assert_eq!(failed[0]["code"], "api_error_429");
             let error = failed[0]["error"].as_str().unwrap();
             assert!(
                 failed[0]["limit"] == true && !crate::hosts::is_capacity(error),
@@ -4481,6 +4721,44 @@ for line in sys.stdin:
         assert!(crate::hosts::is_auth_rejected_on("codex", error), "{error}");
     }
 
+    /// Codex looks up a ChatGPT login's workspace before each model request, and a refused sign-in there comes as a plain
+    /// I/O error (codex-cli 0.180 `WorkspaceRoutingError::DiscoveryUnauthorized`): `codexErrorInfo` says only `other`,
+    /// and the 401 is in the words. It is that login refused all the same, whether Codex gave up or was still retrying.
+    #[tokio::test(start_paused = true)]
+    async fn a_401_from_workspace_routing_is_a_refused_sign_in() {
+        const REFUSED: &str = "workspace routing discovery unauthorized (401)";
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        let retrying = |turn: &str| {
+            json!({"method": "error", "params": {"threadId": "thr_w", "turnId": turn, "willRetry": true,
+                   "error": {"message": "Reconnecting... 1/5", "additionalDetails": REFUSED, "codexErrorInfo": "other"}}})
+        };
+        let ended = |turn: &str, text: &str| {
+            json!({"method": "turn/completed", "params": {"threadId": "thr_w", "turn": {"id": turn, "status": "failed",
+                   "error": {"message": text, "codexErrorInfo": "other"}}}})
+        };
+        notice(&host, retrying("turn_1")).await;
+        assert!(sent(&mut rx, "error")[0]["code"].is_null());
+        notice(&host, ended("turn_1", REFUSED)).await;
+        let gave_up = sent(&mut rx, "turn_failed");
+        notice(&host, retrying("turn_2")).await;
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let stalled = sent(&mut rx, "turn_failed");
+        for failed in [&gave_up, &stalled] {
+            assert_eq!(failed.len(), 1);
+            assert_eq!(failed[0]["code"], "api_error_401", "{failed:?}");
+            assert_eq!(failed[0]["class"], "permission_error");
+            assert_eq!(failed[0]["limit"], false);
+        }
+        // The lookup failing for another reason says nothing about the sign-in.
+        notice(
+            &host,
+            ended("turn_3", "workspace routing discovery timed out"),
+        )
+        .await;
+        assert!(sent(&mut rx, "turn_failed")[0]["code"].is_null());
+    }
+
     #[tokio::test]
     async fn an_errors_additional_details_are_its_text() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -4498,17 +4776,18 @@ for line in sys.stdin:
         assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
     }
 
-    /// An app server whose `LONG` turn runs until `turn/interrupt`, which it answers and then ends the turn; any other
+    /// An app server whose `LONG` turn (every turn with `FAKE_LONG`) runs until `turn/interrupt`, which it answers and then ends the turn; any other
     /// turn ends at once. A turn's `ERR:` text goes to its stderr first; `CLOSE` closes its output and `DIE` ends it,
     /// with no answer. `BUSY<n>` and the n-1 turns after it end on a busy model, as Codex does when it will not retry,
     /// and `QUOTA` on a quota Codex labels an overload too; a turn with no input says "Went on". Each call goes to
-    /// `FAKE_CALLS`.
+    /// `FAKE_CALLS`; `initialize` answers with `FAKE_UA` as its userAgent when set
+    /// (`@<file>`: that file's text, read at each start).
     const FAKE_KEPT: &str = r#"#!/usr/bin/env python3
 import json, os, sys, threading, time
 def say(m): print(json.dumps(m), flush=True)
 def applied(p): open(os.environ["FAKE_CALLS"] + ".goals", "a").write(p["status"] + "\n")
 n = busy = 0
-live = set()
+live, late = set(), []
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -4525,7 +4804,11 @@ for line in sys.stdin:
         continue
     if method == "turn/start" and text == "DIE":
         os._exit(1)
-    if method == "thread/start":
+    if method == "initialize":
+        ua = os.environ.get("FAKE_UA", "")
+        ua = open(ua[1:]).read() if ua.startswith("@") else ua
+        say({"id": i, "result": {"userAgent": ua} if ua else {}})
+    elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-1"}}})
     elif method == "turn/start":
         n += 1
@@ -4545,7 +4828,7 @@ for line in sys.stdin:
             err = {"message": "Quota exceeded. Check your plan and billing details." if text == "QUOTA" else "Server busy", "codexErrorInfo": "serverOverloaded"}
             say({"method": "error", "params": {"threadId": th, "turnId": t, "willRetry": False, "error": err}})
             say({"method": "turn/completed", "params": {"threadId": th, "turn": {"id": t, "status": "failed", "error": err}}})
-        elif text != "LONG":
+        elif text != "LONG" and not os.environ.get("FAKE_LONG"):
             if not p["input"]:
                 say({"method": "item/completed", "params": {"threadId": th, "turnId": t, "item": {"type": "agentMessage", "id": "m-" + t, "text": "Went on", "phase": "final_answer"}}})
             say({"method": "turn/completed", "params": {"threadId": th, "turn": {"id": t, "status": "completed"}}})
@@ -4561,8 +4844,23 @@ for line in sys.stdin:
             continue
         applied(p)
         say(answer)
+    elif method == "turn/steer":
+        # Recorded before the answer, as Codex can; `FAKE_STEER_UNREAD`: answered, never recorded (a Stop drops it), or
+        # with "late" recorded only as the turn is interrupted.
+        unread = os.environ.get("FAKE_STEER_UNREAD")
+        um = {"type": "userMessage", "id": "um-%d" % i, "clientId": p.get("clientUserMessageId"), "content": p["input"]}
+        late = [{"method": m, "params": {"threadId": p["threadId"], "turnId": p["expectedTurnId"], "item": um}} for m in ("item/started", "item/completed")]
+        if not unread:
+            for m in late:
+                say(m)
+        say({"id": i, "result": {"turnId": p["expectedTurnId"]}})
+        if os.environ.get("FAKE_STEER_ENDS"):  # and the turn ends on its own
+            say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["expectedTurnId"], "status": "completed"}}})
     elif method == "turn/interrupt":
         say({"id": i, "result": {}})
+        if os.environ.get("FAKE_STEER_UNREAD") == "late":
+            for m in late:
+                say(m)
         done = {"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}}
         if os.environ.get("FAKE_INTERRUPT_KEEPS"):  # answered, and the turn never ends
             continue
@@ -4958,6 +5256,103 @@ for line in sys.stdin:
         ended(&host, "turn-goal").await;
         keeper.prune_at(std::time::Instant::now(), true).await;
         drop(host);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The standing lines a Codex that keeps additionalContext through a compaction (0.171 on) is given go in turn/start's
+    /// additionalContext, as T3 Code sends its instructions: entries of kind application, in key order, each at most
+    /// 4,000 bytes (Codex silently cuts longer values), together the lines exactly. An older Codex, or one that does not
+    /// say its version, is given none there: its turn's text keeps them.
+    #[tokio::test]
+    async fn standing_lines_go_to_codex_as_additional_context_in_entries_it_does_not_cut() {
+        let long = "é".repeat(2500) + "\n" + &"rule ".repeat(1500);
+        let lines = vec!["You are ops, an AI teammate at Acme.".to_string(), long];
+        for (ua, takes) in [
+            (
+                "tico-keeper/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (tico-keeper; 0.1)",
+                true,
+            ),
+            ("tico-keeper/1.0.0", true),
+            ("tico-keeper/0.170.2 (Mac OS 15.1.0; arm64)", false),
+            ("", false),
+        ] {
+            let (dir, mut env) = kept_rig("codex-context");
+            env.insert("FAKE_UA".into(), ua.into());
+            let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+            host.start().await.unwrap();
+            let th = host
+                .start_thread("ops", &Settings::default())
+                .await
+                .unwrap();
+            assert_eq!(host.instructions(&th, &lines), takes, "{ua}");
+            let turn = host.start_turn(&th, "Question", None).await.unwrap();
+            ended(&host, &turn).await;
+            let start = calls(&dir)
+                .into_iter()
+                .find(|c| c["method"] == "turn/start")
+                .unwrap();
+            let params = &start["params"];
+            assert_eq!(params["input"][0]["text"], "Question");
+            if !takes {
+                assert!(params.get("additionalContext").is_none(), "{ua}: {params}");
+            } else {
+                let context = params["additionalContext"].as_object().unwrap();
+                let keys: Vec<&String> = context.keys().collect();
+                let mut sorted = keys.clone();
+                sorted.sort();
+                assert_eq!(keys, sorted);
+                assert!(context.len() >= 3, "{}", context.len());
+                assert!(
+                    keys.iter().all(|k| k.starts_with("tico_instructions_")),
+                    "{keys:?}"
+                );
+                assert!(context.values().all(|e| e["kind"] == "application"
+                    && e["value"].as_str().unwrap().len() <= CONTEXT_VALUE_MAX_BYTES));
+                let joined: String = context
+                    .values()
+                    .map(|e| e["value"].as_str().unwrap())
+                    .collect();
+                assert_eq!(joined, lines.join("\n\n"));
+            }
+            host.stop().await;
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// A host whose app server is started again and now reports a Codex that does not keep additionalContext sends
+    /// none, even for a thread it gave instructions before; so does a thread whose instructions a later turn declined.
+    #[tokio::test]
+    async fn cached_instructions_go_only_to_a_codex_that_takes_them_now() {
+        let (dir, mut env) = kept_rig("codex-context-again");
+        let ua = dir.join("ua");
+        std::fs::write(&ua, "tico-keeper/0.172.0 (Linux)").unwrap();
+        env.insert("FAKE_UA".into(), format!("@{}", ua.display()));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &Settings::default())
+            .await
+            .unwrap();
+        let lines = vec!["You are ops.".to_string()];
+        assert!(host.instructions(&th, &lines));
+        ended(&host, &host.start_turn(&th, "One", None).await.unwrap()).await;
+        assert!(
+            !host.instructions(&th, &[]),
+            "a turn with no standing lines declines"
+        );
+        ended(&host, &host.start_turn(&th, "Two", None).await.unwrap()).await;
+        assert!(host.instructions(&th, &lines));
+        host.stop().await;
+        std::fs::write(&ua, "tico-keeper/0.170.0 (Linux)").unwrap();
+        host.start().await.unwrap();
+        ended(&host, &host.start_turn(&th, "Three", None).await.unwrap()).await;
+        let sent: Vec<bool> = calls(&dir)
+            .iter()
+            .filter(|c| c["method"] == "turn/start")
+            .map(|c| c["params"].get("additionalContext").is_some())
+            .collect();
+        assert_eq!(sent, [true, false, false]);
+        host.stop().await;
         std::fs::remove_dir_all(dir).ok();
     }
 

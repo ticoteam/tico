@@ -113,7 +113,7 @@ def bot_token(api, slug="ops"):
 
 
 def pipeline(api, token='ana-test'):
-    # Not Marketing: a fresh file's idea type is named Marketing (backend/modules/growth/marketing_tasks.py).
+    # Not Marketing: a fresh file's idea type is named Marketing.
     return post(
         api,
         'task-types',

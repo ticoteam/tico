@@ -11,12 +11,15 @@ export type Company = {
   name: string;
   email: string;
   lastUrl?: string;
+  /** The colour behind its page (`#rrggbb`, the page's theme-color): what its window shows until the page is drawn. */
+  ground?: string;
 };
 
 export type CompaniesFile = { version: 1; active: string | null; companies: Company[] };
 
 export const COMPANY_ID = /^[a-z0-9_]{1,40}$/;
 const DETAIL_LIMIT = 200;
+const GROUND = /^#[0-9a-f]{6}$/i;
 
 export const emptyFile = (): CompaniesFile => ({ version: 1, active: null, companies: [] });
 
@@ -44,6 +47,7 @@ export function parseCompanies(json: unknown): CompaniesFile {
     seen.add(c.url);
     const company: Company = { id: c.id, url: c.url, partition: partitionFor(c.id), name: text(c.name), email: text(c.email) };
     if (typeof c.lastUrl === 'string' && isAppUrl(c.lastUrl, c.url)) company.lastUrl = c.lastUrl;
+    if (typeof c.ground === 'string' && GROUND.test(c.ground)) company.ground = c.ground;
     file.companies.push(company);
   }
   file.active = file.companies.some((c) => c.id === o.active) ? (o.active as string) : (file.companies[0]?.id ?? null);
@@ -85,6 +89,11 @@ export function setLastUrl(file: CompaniesFile, id: string, url: string): Compan
     ...file,
     companies: file.companies.map((c) => (c.id === id && isAppUrl(url, c.url) ? { ...c, lastUrl: url } : c)),
   };
+}
+
+export function setGround(file: CompaniesFile, id: string, ground: string): CompaniesFile {
+  if (!GROUND.test(ground)) return file;
+  return { ...file, companies: file.companies.map((c) => (c.id === id ? { ...c, ground } : c)) };
 }
 
 /**

@@ -22,6 +22,7 @@
 
 mod accounts;
 mod afterwatch;
+mod agy_usage;
 mod backlog;
 mod bot_files;
 mod browser;
@@ -67,17 +68,21 @@ mod goals;
 mod harness_tools;
 mod hosts;
 mod idle_load;
+mod inbox_rewrites;
 mod instructions;
 mod isolation;
+mod job_probes;
+mod job_repo;
+mod jobs;
 mod keeper;
 mod lanes;
 mod lease;
+mod lines;
 mod lock;
 mod login;
 mod mail_retire;
 mod manifest;
 mod mcp;
-mod memory_history;
 mod model_exit;
 mod model_subscriptions;
 mod op;
@@ -100,7 +105,10 @@ mod repositories;
 mod run_diagnostics;
 mod runner;
 mod safegit;
+mod sandbox;
 mod screen;
+#[cfg(target_os = "linux")]
+mod searches;
 mod session_sizes;
 mod sessions;
 mod sidejobs;
@@ -108,7 +116,9 @@ mod signin;
 mod source_resume;
 mod state;
 mod subscription_refresh;
+mod temp_names;
 mod tls;
+mod tool_relay;
 mod turn_limits;
 mod turn_sweep;
 mod turn_users;
@@ -339,7 +349,7 @@ fn profile_main(action: ProfileAction, config: &mut config::Config) -> i32 {
                     .next()
                     .unwrap_or_default();
                 let name = harness_tools::name_for(&runtime);
-                println!("{name} authenticates with an API key, not an interactive login: save {key} in Tools > Credentials and grant it to the bot. This profile's {name} sessions live in {}.", home.display());
+                println!("{name} authenticates with an API key, not an interactive login: save {key} in Library > Apps and grant it to the bot. This profile's {name} sessions live in {}.", home.display());
                 return 0;
             }
             if command.is_empty()
@@ -403,6 +413,9 @@ fn main() {
     }
     if argv.get(1).is_some_and(|a| a == turn_limits::FLAG) {
         std::process::exit(turn_limits::main(&argv[2..]));
+    }
+    if argv.get(1).is_some_and(|a| a == turn_limits::JOB_FLAG) {
+        std::process::exit(turn_limits::job_main(&argv[2..]));
     }
     if argv.get(1).is_some_and(|a| a == "--release") {
         // The release this binary was built for (build.rs; "dev" for a source build). `--version` stays the protocol version.
@@ -501,11 +514,17 @@ fn main() {
         };
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(worker_threads(std::thread::available_parallelism().ok()))
         .enable_all()
         .build()
         .expect("tokio runtime");
     std::process::exit(rt.block_on(async move { start(cli.command, config).await }));
+}
+
+/// The runtime's async workers: one per CPU, at least four so a few turns' busy moments never queue every other turn's
+/// heartbeat and stream behind them on a small computer, and at most eight, as the runner's own work is mostly waiting.
+fn worker_threads(cpus: Option<std::num::NonZeroUsize>) -> usize {
+    cpus.map_or(4, |n| n.get()).clamp(4, 8)
 }
 
 /// A stop signal's stream: tokio's `Signal`, or a test's channel.
@@ -650,17 +669,25 @@ async fn start(command: Command, config: config::Config) -> i32 {
     tls::announce(util::log);
     // No launchd here (TICO_SIDE_JOBS=1): the runner also supervises importers and close-calls.
     let side = sidejobs::start(&service.config, service.events.clone());
-    screen::start(service.config.path.clone(), client.clone());
+    screen::start(
+        service.config.path.clone(),
+        client.clone(),
+        service.events.clone(),
+    );
     browser_exit::start(client.clone());
     browser::start(service.config.clone());
-    service.run().await;
+    let idle = service.run().await;
     browser::shutdown().await;
     screen::shutdown().await;
     if let Some((task, stop)) = side {
         stop.notify_one();
         let _ = task.await;
     }
-    0
+    if idle {
+        0
+    } else {
+        sandbox::restart_code()
+    }
 }
 
 #[cfg(test)]

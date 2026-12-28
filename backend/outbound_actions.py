@@ -44,6 +44,7 @@ from .api_answers.outbound_actions import (
     OutboundPolicy,
 )
 from .api_contract import api_v2
+from .auth import not_in_person
 from .deps import Injected
 from .models import Contract, Empty
 from .status_values import OUTBOUND_ACTION_STATES as STATES
@@ -355,7 +356,11 @@ def _people_for(c: Any, actor: str) -> list[str]:
 
 
 def _asker(row: Any) -> str:
-    return row["actor"] if H.is_bot(row["actor"]) else H.TICO_ACTOR
+    actor = row["actor"]
+    # A person who queues a Social action owns the private task that asks for its approval.
+    if H.is_bot(actor) or (row["channel"] == "social" and H.is_human(actor)):
+        return actor
+    return H.TICO_ACTOR
 
 
 NOBODY_TO_ASK = "Nobody here may be asked to OK it: give the bot a manager, or set the company's default person"
@@ -1313,7 +1318,7 @@ def set_policy(request: Request, body: OutboundPolicyUpdate, deps: Injected) -> 
     **api_v2(
         "Outbound actions",
         "createOutboundAction",
-        "Queue an outbound action through the gate (a bot); the same occurrence_key answers the existing one",
+        "Queue an outbound action through the gate (a bot, or a person sending on Social); reuse occurrence_key to retry",
         OutboundActionResult,
     ),
 )
@@ -1322,8 +1327,11 @@ def create(request: Request, body: OutboundActionCreate, deps: Injected) -> Any:
     mutate = deps.mutate
     who = request.state.identity
     bot = who.role == "bot" and H.is_bot(who.actor)
-    if not (bot or who.actor == H.TICO_ACTOR):
-        raise Problem("forbidden", "A bot queues outbound actions; a person sends or approves them in Tico", 403)
+    person_sending_social = (
+        body.channel == "social" and who.role in ("owner", "human") and not who.support and not not_in_person(who)
+    )
+    if not (bot or who.actor == H.TICO_ACTOR or person_sending_social):
+        raise Problem("forbidden", "A bot queues outbound actions; a person can queue Social actions in Tico", 403)
 
     def work(c: Any) -> Any:
         if body.channel == "slack":
@@ -1475,7 +1483,7 @@ def detail(request: Request, oid: str, deps: Injected) -> Any:
         waiting = row["state"] == "waiting_approval" and row["approval_id"]
         if not waiting:
             return {"action": public(c, row, full=True), "shown_hash": None}
-        if not task_asks.own_click(who):  # nothing to record: the hash alone
+        if not task_asks.own_click(who, c):  # nothing to record: the hash alone
             shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=False)
             return {"action": public(c, row, full=True), "shown_hash": shown}
     with cast(
@@ -1484,7 +1492,9 @@ def detail(request: Request, oid: str, deps: Injected) -> Any:
         row = _one(auth, c, who, oid)
         shown = None
         if row["state"] == "waiting_approval" and row["approval_id"]:
-            shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=task_asks.own_click(who))
+            shown = task_asks.show(
+                c, who.actor, row["approval_id"], content(row), own_click=task_asks.own_click(who, c)
+            )
         return {"action": public(c, row, full=True), "shown_hash": shown}
 
 
@@ -1493,7 +1503,7 @@ def detail(request: Request, oid: str, deps: Injected) -> Any:
     **api_v2(
         "Outbound actions",
         "approveOutboundAction",
-        "OK exactly the action you were shown, by your own click (the person it is asked of)",
+        "Give your own OK to the exact action you were shown, subject to the company approval rule",
         OutboundActionResult,
     ),
 )
@@ -1510,7 +1520,7 @@ def approve(request: Request, oid: str, body: OutboundApprove, deps: Injected) -
         if not task_id:
             raise Problem("not_found", "No such outbound action waiting for an OK", 404)
         auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType]
-        task_asks.give_ok(c, who.actor, approval_id, body.shown_hash, own_click=task_asks.own_click(who), ctx=ctx)
+        task_asks.give_ok(c, who.actor, approval_id, body.shown_hash, own_click=task_asks.own_click(who, c), ctx=ctx)
         return {"action": public(c, get(c, oid)), "created": False}
 
     return mutate(request, body, work, durable=True)
@@ -1625,7 +1635,7 @@ def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Inject
 
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.
-from . import outbound_jira, outbound_linear, outbound_sms
+from . import outbound_jira, outbound_linear, outbound_sms, outbound_social
 
 register(
     Adapter(
@@ -1649,3 +1659,13 @@ register(
 )
 outbound_sms.register_adapters()
 register(Adapter(outbound_slack.CHANNEL, None, outbound_slack.dispatch, defaults=outbound_slack.DEFAULTS))
+register(
+    Adapter(
+        outbound_social.CHANNEL,
+        outbound_social.prepare,
+        outbound_social.dispatch,
+        defaults=outbound_social.DEFAULTS,
+        approval_prompt="Send this Social post or reply?",
+        provider_name="Tico Social",
+    )
+)

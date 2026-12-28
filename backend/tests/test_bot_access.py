@@ -92,6 +92,8 @@ def test_visible_requests_only_lets_everyone_ask_and_only_readers_look(world):
             call(api, "post", "notes", tokens[who], {"to": "counsel", "text": f"A note from {who}"}).status_code == 200
         ), who
     assert call(api, "post", f"tasks/{task['id']}/comments", "ana-test", {"text": "Any news?"}).status_code == 200
+    probe = call(api, "post", "messages", tokens["analyst"], {"to": "counsel", "text": "x"})
+    assert probe.status_code == 422 and probe.json()["error"]["code"] == "probe_text"
 
 
 def test_an_update_takes_its_bots_gate_and_a_persons_old_update_is_no_ones(world):
@@ -153,12 +155,13 @@ def test_private_hides_the_bot_from_everyone_but_its_audience_and_managers(world
     )  # the check answers, and says the bot is not one they can name
     dry = call(api, "post", "tasks/dry-run", tokens["dee"], {"owner": "counsel", "title": "A task", "body": "x"}).json()
     assert dry["ok"] is False and "not a bot or a person" in dry["problems"][0]
-    # SQL counts do not leak it either.
+    # Guarded SQL counts do not leak it either.
+    from backend.tests.helpers.sql import query as sql_query
+
     for who, seen in (("dee", 0), ("cara", 1)):
-        r = call(api, "post", "sql", tokens[who], {"sql": "SELECT count(*) FROM bots WHERE slug='counsel'"})
-        assert r.json()["rows"] == [[seen]], who
-    r = call(api, "post", "sql", tokens["dee"], {"sql": "SELECT count(*) FROM tasks"})
-    assert r.json()["rows"] == [[0]]
+        r = sql_query(api, "SELECT count(*) FROM bots WHERE slug='counsel'", token=tokens[who])
+        assert r["rows"] == [[seen]], who
+    assert sql_query(api, "SELECT count(*) FROM tasks", token=tokens["dee"])["rows"] == [[0]]
 
 
 def test_read_without_write_can_look_but_not_ask(world):
@@ -252,15 +255,12 @@ def test_write_without_read_shows_only_your_own_threads_and_tasks(world):
     assert call(api, "post", f"tasks/{dees_task['id']}/comments", "dee-test", {"text": "Any news?"}).status_code == 200
     get(api, "status?bot=counsel", "dee-test", expected=403)
     assert get(api, "bots/counsel/files", "dee-test")["total"] == 0
-    # The counts through SQL are hers too.
-    r = call(
-        api,
-        "post",
-        "sql",
-        "dee-test",
-        {"sql": f"SELECT count(*) FROM tasks WHERE owner_id='{H.bot_actor(bot_id(api, 'counsel'))}'"},
-    )
-    assert r.json()["rows"] == [[1]]
+    # The counts through guarded SQL views are hers too.
+    from backend.tests.helpers.sql import query as sql_query
+
+    assert sql_query(
+        api, f"SELECT count(*) FROM tasks WHERE owner_id='{H.bot_actor(bot_id(api, 'counsel'))}'", token="dee-test"
+    )["rows"] == [[1]]
 
     # A subtask filed for her under a task she may not read says nothing of whose that task is.
     child = post(
@@ -381,7 +381,9 @@ def test_the_old_private_and_routing_lists_are_retired_with_one_note_for_the_own
             assert row["access"] == {"see": True, "read": True, "write": True}
             notes = [k for k in get(client, "health")["checks"] if k["id"] == "bot_access"]
             assert (
-                len(notes) == 1 and "no longer used" in notes[0]["summary"] and "Settings > Bots" in notes[0]["summary"]
+                len(notes) == 1
+                and "no longer used" in notes[0]["summary"]
+                and "each agent's Settings" in notes[0]["summary"]
             )
             assert all(k["id"] != "bot_access" for k in get(client, "health", "ben-test")["checks"])  # the owner's note
             assert call(client, "post", "health/bot-access/dismiss", "ben-test", {}).status_code == 403

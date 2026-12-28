@@ -63,7 +63,7 @@ def api_v2(
     FastAPI's operation_id, which would also rename the route's generated schemas.
 
     answer: the 200 answer: a type from backend/api_answers/ (a TypedDict, or a list or union of them), given to FastAPI
-        as the 200 response's model, which only the document reads (the handler's dict is still what orjson encodes);
+        as the 200 response's model, which only the document reads (the handler's dict is still what fast_json encodes);
         a schema name in SCHEMAS; or the whole response object (bytes, CSV, a stream).
     description: the operation's description; the handler's docstring is never published.
     parameters: descriptions of FastAPI's parameters by name (a description given to Query() would reach the schema too).
@@ -96,6 +96,6 @@ def api_v2(
     if model is not None:
         declared["responses"] = {200: {"model": model, "description": "OK"}}
         # Never a response model, even one FastAPI would infer from a `-> Answer` annotation: that validates and
-        # re-encodes every answer, and the handler's dict must reach orjson as it is.
+        # re-encodes every answer, and the handler's dict must reach fast_json as it is.
         declared["response_model"] = None
     return declared

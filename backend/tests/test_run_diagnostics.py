@@ -30,6 +30,15 @@ def listed(api, aid):
     [
         ({'error': 'killed', 'exit_code': -15, 'process_exit': True}, 'Process exited (signal 15)'),
         ({'exit_code': -9, 'process_exit': True, 'oom_killed': True}, 'OOM-killed (reported by the runner)'),
+        (
+            {
+                'exit_code': 2,
+                'process_exit': True,
+                'process_exit_detail': 'tico-runner --reap: could not open status file /tmp/reap-status: '
+                'Disk quota exceeded (os error 122)',
+            },
+            'tico-runner --reap: could not open status file /tmp/reap-status: Disk quota exceeded (os error 122)',
+        ),
         ({'end_reason': 'Timeout: max_run_minutes (60 minutes)'}, 'Timeout: max_run_minutes (60 minutes)'),
         (
             {'error': {'code': 'server_error', 'message': 'upstream failed'}},

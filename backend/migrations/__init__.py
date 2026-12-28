@@ -22,6 +22,10 @@ written to it.
 A `.py` migration that rebuilds a table may set `FOREIGN_KEYS_OFF = True`. Foreign keys can only be switched off
 outside a transaction, so the runner turns them off before BEGIN, runs `PRAGMA foreign_key_check` before COMMIT and
 rolls back when the migration left a broken reference the database did not already have, then restores the setting.
+A whole-database check reads every row (about 5 minutes on an 8.5 GB company, longer than a release may take to start),
+so such a migration also names the tables it rewrites: `FOREIGN_KEY_TABLES = ("name", ...)` in the module, or an entry
+in FOREIGN_KEY_TABLES here for a file already shipped (an applied file is never edited). The check then covers those
+tables and every table whose foreign keys point at them.
 
 `preflight` runs before anything writes to a database. It refuses a file below the floor, a recorded migration this
 code does not know (a newer Tico wrote it) and one whose file has changed. `apply` refuses the same on every
@@ -44,6 +48,22 @@ from .. import hubdb as H
 DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
+    # `compute_jobs.docker` goes on the table the compute jobs migration makes, and `stuck_at` and `filled` come after it,
+    # then `moves` and `leaving`, then `short_at`, `woke` and `added`, then `restartable`, `repo` and `ref`, whichever
+    # runs first.
+    "20261223201500_compute_jobs_docker": ("20261223132338_compute_jobs.sql",),
+    "20261224010500_compute_jobs_stuck": (
+        "20261223132338_compute_jobs.sql",
+        "20261223201500_compute_jobs_docker.sql",
+    ),
+    "20261224013000_compute_jobs_moves": ("20261224010500_compute_jobs_stuck.sql",),
+    "20261224080000_compute_jobs_room": ("20261224013000_compute_jobs_moves.sql",),
+    "20261226184145_compute_jobs_v2": ("20261224080000_compute_jobs_room.sql",),
+    # `compute_pools.guidance` goes on the table the Pools migration makes, whichever runs first.
+    "20261223150000_pool_guidance": ("20261217071708_compute_pools.py",),
+    # An endpoint's `booking_url` goes on the table the availability migration makes, whichever runs first.
+    "20261215220142_availability_booking_url": ("20261215130501_availability.py",),
+    "20261225124637_availability_guests_and_reminders": ("20261215130501_availability.py",),
     # `update_settings.every_hours` goes after `every_days`, whichever runs first.
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.
@@ -60,8 +80,16 @@ CUTOVER_PREREQUISITES = {
     ),
     # inbox_marks runs first, whichever order they are run in, so the `qmark:` marks it carries over from ask_snoozes go.
     "20261206143114_retire_qmarks_batch_opinions": ("20261205234103_inbox_marks.py",),
+    # `inbox_marks.kept_version` goes on the table the inbox_marks migration makes, whichever runs first.
+    "20261219113707_inbox_marks_kept": ("20261205234103_inbox_marks.py",),
+    # `inbox_answers` clarity columns go on the table the inbox_kept_answers migration makes, whichever runs first.
+    "20261220190600_inbox_answers_clarity": ("20261219033757_inbox_kept_answers.sql",),
+    # The runs index holds `attempts.idle_s`, so that column is made first, whichever runs first.
+    "20261222223000_usage_runs_index": ("20261126063935_attempts_idle_s.py",),
 }
 RETIRED_LIST = "retired.txt"
+# The tables a shipped FOREIGN_KEYS_OFF migration rewrites, when its file does not say (see the module docstring).
+FOREIGN_KEY_TABLES = {"20261218225657_improve_briefs": ("improve_items",)}
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this
 # checksum. They name steps every database at the floor ran; nothing reads them.
 LEGACY = "legacy"
@@ -226,18 +254,19 @@ def read_only(path):
                 yield conn
 
 
-def preflight(path, *, directory=None):
+def preflight(path, *, directory=None, on_read=None):
     """Refuse a database this code must not open, before anything writes to it. A missing or empty file is new."""
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
-        return
+        return None
     with read_only(path) as conn:
         tables = _tables(conn)
         if not tables:
-            return
+            return None
         _at_floor(conn, tables, directory)
         recorded = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
         _verify(recorded, files(directory), retired(directory))
+        return on_read(conn) if on_read is not None else None
 
 
 @functools.cache
@@ -278,9 +307,63 @@ def _load_baseline(conn, directory=None):
         raise
 
 
-def _broken_references(conn):
-    """How many rows of each (table, parent) refer to a missing row."""
-    return Counter((row[0], row[2]) for row in conn.execute("PRAGMA foreign_key_check"))
+def _checked_tables(conn, named):
+    """`named` and every table whose foreign keys point at one of them; None (the whole database) when none is named."""
+    if not named:
+        return None
+    named = {name.lower() for name in named}
+    found = set(named)
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        parents = conn.execute("SELECT * FROM pragma_foreign_key_list(?)", (table,))
+        if table.lower() in named or any(row[2].lower() in named for row in parents):
+            found.add(table.lower())
+    return sorted(found)
+
+
+def _broken_references(conn, tables=None):
+    """How many rows of each (table, parent) refer to a missing row, in `tables` (None: the whole database)."""
+    if tables is None:
+        return Counter((row[0], row[2]) for row in conn.execute("PRAGMA foreign_key_check"))
+    found = Counter()
+    for table in tables:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE", (table,)
+        ).fetchone():
+            found.update((row[0], row[2]) for row in conn.execute(f'PRAGMA foreign_key_check("{table}")'))
+    return found
+
+
+def _archived_bot_ids(conn):
+    return {bot for (bot,) in conn.execute("SELECT id FROM bots WHERE state='archived'")}
+
+
+def _bot_archive_checkpoint(conn, migration):
+    # The shipped Strategy Owner archive has a separate repair. Standalone migration fixtures may have no bots.
+    if migration.version == "20261210064341_remove_strategy_brand_and_strategy_owner" or not H._has_table(conn, "bots"):
+        return None
+    return _archived_bot_ids(conn), conn.execute("SELECT COALESCE(MAX(rowid),0) FROM events").fetchone()[0]
+
+
+def _check_bot_archives(conn, migration, checkpoint):
+    if checkpoint is None:
+        return
+    before, last_event = checkpoint
+    retired = _archived_bot_ids(conn) - before
+    if not retired:
+        return
+    # The app records these after the archive's effects. A past archive of a restored bot is not evidence.
+    archived = {
+        bot
+        for (bot,) in conn.execute(
+            "SELECT target FROM events WHERE rowid>? AND action IN ('bot.archived','bot.branch_archived')",
+            (last_event,),
+        )
+    }
+    if missing := retired - archived:
+        raise MigrationError(
+            f"Migration {migration.version} archived {', '.join(sorted(missing))} without the app handover. "
+            "Use backend.migrations.retire_builtin_bot."
+        )
 
 
 def _run(conn, migration):
@@ -303,15 +386,22 @@ def _run(conn, migration):
             if conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (migration.version,)).fetchone():
                 conn.execute("ROLLBACK")
                 return
-            before = _broken_references(conn) if keys_off else None
+            named = getattr(module, "FOREIGN_KEY_TABLES", None) or FOREIGN_KEY_TABLES.get(migration.version)
+            checked = _checked_tables(conn, named) if keys_off else None
+            before = _broken_references(conn, checked) if keys_off else None
+            archive_checkpoint = _bot_archive_checkpoint(conn, migration)
             if module:
                 module.up(conn)
             else:
                 for statement in statements(migration.path.read_text(encoding="utf-8")):
                     conn.execute(statement)
+            _check_bot_archives(conn, migration, archive_checkpoint)
             if keys_off:
                 # Only references this migration broke count: a file may already hold some from before.
-                after = _broken_references(conn)
+                # Both lists: a rebuild that renames a parent aside repoints its children's REFERENCES at the old
+                # name, so after the old table is dropped only the list from before still names those children.
+                again = None if checked is None else sorted(set(checked) | set(_checked_tables(conn, named)))
+                after = _broken_references(conn, again)
                 broken = {key: n - before.get(key, 0) for key, n in after.items() if n > before.get(key, 0)}
                 if broken:
                     raise MigrationError(
@@ -349,3 +439,17 @@ def apply(conn, directory=None):
         if migration.version in applied:
             continue
         _run(conn, migration)
+
+
+def retire_builtin_bot(conn, bot_id):
+    """Retire a built-in bot by its stable ID inside a migration's transaction, using the app's archive operation."""
+    row = H.bot(conn, bot_id)
+    if not row or row["state"] == "archived":
+        return
+
+    from ..api_routing import register_modules
+    from ..settings_admin import archive_bot
+
+    # Database-only upgraders also run migrations. Archive needs the app's registered lifecycle hooks.
+    register_modules()
+    archive_bot(conn, H.TICO_ACTOR, bot_id)

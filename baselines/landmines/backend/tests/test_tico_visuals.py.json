@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_tico_visuals.py": {
+    "no-time-machine-with-api": 1,
+    "unseamed-clock": 1
+  }
+}

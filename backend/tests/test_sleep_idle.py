@@ -280,24 +280,24 @@ def test_a_daily_system_job_sets_the_wake_time_and_an_interval_job_does_not(api,
     zone = SR.zone()
     noon = datetime(2026, 10, 26, 12, 0, tzinfo=zone)  # Monday noon, company time
     hq.clock[0] = noon.timestamp()
-    system_jobs(api, bookkeeper_check=("daily", "03:30"), kpi_asks=("15m", "09:00"))
+    system_jobs(api, bookkeeper_check=("daily", "03:30"))
     with api.app.state.store.transaction() as c:  # today's 03:30 run already happened
         c.execute(
             "INSERT INTO system_runs(id,job,started_at) VALUES('asks','bookkeeper_check',?)",
             (sleep_idle.stamp(noon.timestamp() - 8.5 * 3600),),
         )
     with api.app.state.store.read() as c:
-        assert sleep_idle.busy(c, hq.clock[0]) == ""  # the 15-minute job never keeps the server up
+        assert sleep_idle.busy(c, hq.clock[0]) == ""
         night = sleep_idle.wake_time(c, hq.clock[0])
     assert night == datetime(2026, 10, 27, 3, 30, tzinfo=zone).timestamp()
 
-    system_jobs(api, kpi_asks=("15m", "09:00"))  # only the interval job left
+    system_jobs(api, bookkeeper_check=("15m", "09:00"))  # an interval job never keeps the server up
     with api.app.state.store.read() as c:
         assert sleep_idle.wake_time(c, hq.clock[0]) is None and sleep_idle.busy(c, hq.clock[0]) == ""
-    system_jobs(api, kpi_asks=("daily", "12:10"))  # ten minutes away: it keeps the server up
+    system_jobs(api, bookkeeper_check=("daily", "12:10"))  # ten minutes away: it keeps the server up
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO system_runs(id,job,started_at) VALUES('sr1','kpi_asks',?)",
+            "INSERT INTO system_runs(id,job,started_at) VALUES('sr1','bookkeeper_check',?)",
             (sleep_idle.stamp(hq.clock[0] - 3600),),
         )
     with api.app.state.store.read() as c:

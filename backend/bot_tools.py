@@ -33,7 +33,7 @@ from . import model_subscriptions
 from . import models as M
 from . import agent_subscriptions, google_workspace, providers, read_cache, routines, runner_online
 from .harnesses import EXTERNAL_HARNESSES, resolve_harness
-from .store import H, Problem, encode, readiness_document, repo_url
+from .store import H, Problem, encode, repo_url
 from . import bot_settings as BS
 from . import tool_access as TA
 from .api_contract import api_v2
@@ -69,6 +69,8 @@ SERVICE_NAMES = {
     "google-workspace": "Google Workspace",
     "google-workspace-admin": "Google Workspace admin",
     "google-ads": "Google Ads",
+    "google-search-console": "Google Search Console",
+    "bing-webmaster": "Bing Webmaster Tools",
     "meta-ads": "Meta Ads",
     "posthog": "PostHog",
     "mongodb": "MongoDB",
@@ -242,7 +244,7 @@ def _declared_tool(entry, used, label):
             "problem",
             problem
             or "Tico has no Google access for this bot's mailbox: mail and calendar run on the server, so connect Google in "
-            "Library > Tools > Email (Connect Workspace) and give the bot its mailbox",
+            "Library > Apps > More > Email settings and give the bot its mailbox",
         )
     elif credential == "missing":
         status, problem = "problem", problem or f"Credential missing on {label}"
@@ -329,16 +331,77 @@ def github_app_covers(c, bot):
     repository is in its organization (the same test as POST /api/v2/github/token; runner_support/git_credentials.py)."""
     if not H._has_table(c, "github_app"):
         return False
-    app = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone()
+    app = read_cache.one(c, "SELECT org, installation_id FROM github_app WHERE id='app'")
     if not app or not app["org"]:
         return False
     from .github_app import repo_of
     from .shared_bots import declared, source_of
 
     config = declared(c, bot)
-    row = c.execute("SELECT repo FROM bot_config WHERE bot=?", (source_of(config) or bot,)).fetchone()
+    row = read_cache.one(c, REPO_SQL, (source_of(config) or bot,))
     repo = repo_of(row["repo"] if row else "", app["org"])
     return bool(repo) and repo.split("/")[0].lower() == app["org"].lower()
+
+
+def _held(c, bot):
+    """(the credential ids the bot's runs are sent, the variables its tools' settings bring), kept in the snapshot."""
+    from .credentials import granted
+    from .tool_settings import names
+
+    def read():
+        held = granted(c, "bot:" + bot)
+        return held, frozenset(names(c, held))
+
+    return read_cache.value(c, ("bot_tools_held", bot), read, shared=True)
+
+
+def _prime_held(c, values, bots):
+    """`_held` for every bot, from its explicit grants (`prime_granted`), one read of the stored keys and one of the
+    settings. What a bot reads by default (default_read.reads) is what a bot with no grant would, less each tool and
+    variable its own grants bring."""
+    from . import default_read
+    from .credentials import explicitly_granted
+    from .tool_settings import names_each
+
+    stored = {
+        row["id"]: (str(row["tool_id"] or ""), str(row["env"] or "")) for row in read_cache.rows(c, STORED_KEYS_SQL)
+    }
+    helds = []
+    for bot in bots:
+        explicit = explicitly_granted(c, "bot:" + bot)
+        mine = [stored[key] for key in explicit if key in stored]
+        tools, envs = {tool for tool, _ in mine if tool}, {env for _, env in mine if env}
+        default = default_read.reads(c, "bot:" + bot, frozenset())
+        helds.append(
+            explicit | {key for key, tool in default.items() if tool not in tools and stored[key][1] not in envs}
+        )
+    for bot, held, names in zip(bots, helds, names_each(c, helds), strict=True):
+        values.setdefault(("bot_tools_held", bot), (held, frozenset(names)))
+
+
+def _mailboxes(c, bot):
+    """[(address, which credential owns it)] for the mailboxes the bot's turns may ask a token for."""
+    return read_cache.value(
+        c,
+        ("bot_tools_mailboxes", bot),
+        lambda: [(box, google_workspace.authority(c, box)) for box in routines.token_mailboxes(c, bot)],
+        shared=True,
+    )
+
+
+def _prime_mailboxes(c, values, bots):
+    """`_mailboxes` for every bot, from one read of the grants and one of the live Google connections."""
+    from . import channel_hooks
+
+    try:
+        mail = channel_hooks.mail()
+    except LookupError:  # no mail module (a bare store): each bot asks for its own, as before
+        return
+    boxes = mail.bot_mailboxes(c)
+    live, key = google_workspace._live_mailboxes(c), google_workspace.active(c)
+    for bot in bots:
+        found = [(box, google_workspace._decide(box, key, live)) for box in boxes.get(bot, ())]
+        values.setdefault(("bot_tools_mailboxes", bot), found)
 
 
 def granted(c, bot, raw):
@@ -354,18 +417,11 @@ def granted(c, bot, raw):
     missing = {str(e.get("env")) for e in raw if e.get("credential") == "missing" and e.get("env")}
     if not missing:
         return raw
-    from .credentials import granted
     from .read_cache import rows
 
-    held = granted(c, "bot:" + bot)
-    have = {
-        row["env"]
-        for row in rows(c, "SELECT id,env FROM credentials WHERE ciphertext IS NOT NULL AND env!=''")
-        if row["env"] in missing and row["id"] in held
-    }
-    from .tool_settings import names
-
-    have |= missing & set(names(c, held))  # a setting of a tool it holds a key of arrives with each run too
+    held, settings = _held(c, bot)
+    have = {row["env"] for row in rows(c, STORED_KEYS_SQL) if row["env"] in missing and row["id"] in held}
+    have |= missing & settings  # a setting of a tool it holds a key of arrives with each run too
     return [
         dict(e, credential="present", granted=True) if e.get("credential") == "missing" and e.get("env") in have else e
         for e in raw
@@ -395,31 +451,79 @@ STATE_RUNNER_SQL = (
     "SELECT r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
     "JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot=?"
 )
+STORED_KEYS_SQL = "SELECT id, tool_id, env FROM credentials WHERE ciphertext IS NOT NULL"
+REPO_SQL = "SELECT repo FROM bot_config WHERE bot=?"
+AGENT_SQL = "SELECT profile,last_seen_at,revoked_at FROM agents WHERE bot=?"
 REQUESTS_SQL = "SELECT * FROM bot_tool_requests WHERE bot=? AND state='pending' ORDER BY created_at,id"
 
 
-def prime_state(c, bots):
-    """Each bot's configuration, computer and pending tool requests, read together for every bot's listing (per 500
-    bots, not three reads per bot). Outside a snapshot nothing is kept."""
-    from .credentials import prime_granted
-    from .read_cache import cache, prime, prime_rows
+class _ProjectedRow(tuple[Any, ...]):
+    """Row matching a narrow SQLite SELECT by place, name, dict(row), and keys()."""
 
-    if cache(c) is None:
+    __slots__ = ()
+    _COLS: tuple[str, ...] = ()
+    _INDEX: dict[str, int] = {}
+
+    def __getitem__(self, key: Any) -> Any:
+        return tuple.__getitem__(self, self._INDEX[key] if isinstance(key, str) else key)
+
+    def keys(self) -> list[str]:
+        return list(self._COLS)
+
+
+class _ConfigRepo(_ProjectedRow):
+    """STATE_CONFIG_SQL's row, to prime from the roster's wider one."""
+
+    __slots__ = ()
+    _COLS = ("config", "repo")
+    _INDEX = {"config": 0, "repo": 1}
+
+
+class _AgentRow(_ProjectedRow):
+    """AGENT_SQL's row, matching (profile, last_seen_at, revoked_at) without leading bot."""
+
+    __slots__ = ()
+    _COLS = ("profile", "last_seen_at", "revoked_at")
+    _INDEX = {"profile": 0, "last_seen_at": 1, "revoked_at": 2}
+
+
+class _StateRunnerRow(_ProjectedRow):
+    """STATE_RUNNER_SQL's row, matching (id, label, last_seen_at, revoked_at, readiness, capabilities)."""
+
+    __slots__ = ()
+    _COLS = ("id", "label", "last_seen_at", "revoked_at", "readiness", "capabilities")
+    _INDEX = {"id": 0, "label": 1, "last_seen_at": 2, "revoked_at": 3, "readiness": 4, "capabilities": 5}
+
+
+def prime_state(c, bots):
+    """Each bot's configuration, computer or external profile, pending tool requests, held keys and mailboxes, read
+    together for every bot's listing (per 500 bots, not a dozen reads per bot). Outside a snapshot nothing is kept."""
+    from .credentials import prime_granted
+    from .read_cache import cache, configs as cached_configs, prime, prime_rows
+
+    values = cache(c)
+    if values is None:
         return
     bots = sorted(set(bots))
     prime_granted(c, ["bot:" + bot for bot in bots])
     agent_subscriptions.prime(c, bots)
+    all_configs = {r["bot"]: r for r in cached_configs(c)}
+    # Every bot's, not only `bots`': a branch's repository is its original's.
+    prime(c, REPO_SQL, {(bot,): read_cache.one_col("repo", row["repo"]) for bot, row in all_configs.items()})
+    stated = {bot: _ConfigRepo((row["config"], row["repo"])) for bot, row in all_configs.items()}
     for part in H.chunks(bots):
         marks = ",".join("?" * len(part))
-        configs = {
-            r["bot"]: r
-            for r in c.execute(
-                f"SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN} WHERE bot IN ({marks})", part
-            )
+        prime(c, STATE_CONFIG_SQL, {(s,): stated.get(s) for s in part})
+        read_cache.prime_metadata(c, ["agent-tools:" + s for s in part])
+        agents = {
+            r["bot"]: _AgentRow((r["profile"], r["last_seen_at"], r["revoked_at"]))
+            for r in c.execute(f"SELECT bot,profile,last_seen_at,revoked_at FROM agents WHERE bot IN ({marks})", part)
         }
-        prime(c, STATE_CONFIG_SQL, {(s,): configs.get(s) for s in part})
+        prime(c, AGENT_SQL, {(s,): agents.get(s) for s in part})
         runners = {
-            r["bot"]: r
+            r["bot"]: _StateRunnerRow(
+                (r["id"], r["label"], r["last_seen_at"], r["revoked_at"], r["readiness"], r["capabilities"])
+            )
             for r in c.execute(
                 "SELECT a.bot,r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
                 f"JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot IN ({marks})",
@@ -428,11 +532,18 @@ def prime_state(c, bots):
         }
         prime(c, STATE_RUNNER_SQL, {(s,): runners.get(s) for s in part})
         # The same computers, for the subscription lookups each Model row may make.
-        prime(c, model_subscriptions.RUNNER_READINESS_SQL, {(r["id"],): r for r in runners.values()})
+        prime(
+            c,
+            model_subscriptions.RUNNER_READINESS_SQL,
+            {(r["id"],): read_cache.one_col("readiness", r["readiness"]) for r in runners.values()},
+        )
         prime(
             c,
             model_subscriptions.RUNNER_CAPABILITIES_SQL,
-            {(r["id"],): None if r["revoked_at"] else r for r in runners.values()},
+            {
+                (r["id"],): None if r["revoked_at"] else read_cache.one_col("capabilities", r["capabilities"])
+                for r in runners.values()
+            },
         )
         requests = {}
         for r in c.execute(
@@ -440,6 +551,8 @@ def prime_state(c, bots):
         ):
             requests.setdefault(r["bot"], []).append(r)
         prime_rows(c, REQUESTS_SQL, {(s,): requests.get(s, ()) for s in part})
+    _prime_held(c, values, bots)
+    _prime_mailboxes(c, values, bots)
 
 
 def _state(c, settings, bot):
@@ -449,18 +562,15 @@ def _state(c, settings, bot):
     config = H._json(row["config"], {}) if row else {}
     config = config if isinstance(config, dict) else {}
     runner = one(c, STATE_RUNNER_SQL, (bot,))
-    readiness = readiness_document(runner["readiness"]) if runner else {}
+    # Shared by every bot on the computer: the row built from it copies what it changes.
+    readiness = read_cache.readiness(c, runner["id"], runner["readiness"]) if runner else {}
     report = (readiness.get("bots") or {}).get(bot)
     report = report if isinstance(report, dict) else {}
     label = (runner["label"] if runner else "") or "its computer"
     external = resolve_harness(config) in EXTERNAL_HARNESSES
-    agent = (
-        c.execute("SELECT profile,last_seen_at,revoked_at FROM agents WHERE bot=?", (bot,)).fetchone()
-        if external
-        else None
-    )
+    agent = one(c, AGENT_SQL, (bot,)) if external else None
     if external:
-        stored = c.execute("SELECT value FROM registry_metadata WHERE key=?", ("agent-tools:" + bot,)).fetchone()
+        stored = read_cache.metadata(c, "agent-tools:" + bot)
         report = H._json(stored[0], {}) if stored else {}
         label = (agent["profile"] if agent else "") or "its external profile"
     used = {"model", "repo"}
@@ -543,8 +653,8 @@ def listing(c, settings, bot, reads=None):
     # Only the Google key: a computer also holds other credentials for its bots (a vault grant), and
     # those reach the run whoever its message bot is.
     google = lambda entry: entry.get("held") and entry.get("env") == "GOOGLE_SA_KEY"
-    covered = routines.token_mailboxes(c, bot)
-    if covered and all(google_workspace.authority(c, box) in ("workspace", "personal") for box in covered):
+    covered = _mailboxes(c, bot)
+    if covered and all(owner in ("workspace", "personal") for _box, owner in covered):
         # The server holds the Google Workspace key or the person's own grant and acts on the mail itself (mail spec
         # v1.1): this bot needs no key on its computer.
         for tool, entry in zip(declared, state["raw"], strict=True):
@@ -1055,12 +1165,19 @@ def _scope(entry):
     }
 
 
-def _changed(entry, reported):
-    """Whether a reported entry already says what `entry` (a change's new entry) says."""
+# A runner reports this much of a tool's note (runner-rs/src/declared_access.rs, M.ToolAccess) so that it stays
+# within what older servers take; the note itself has no cap and bot.yaml keeps all of it.
+REPORTED_NOTE_CHARS = 500
+
+
+def _changed(entry, reported, as_reported=False):
+    """Whether a reported entry already says what `entry` (a change's new entry) says. `as_reported`: the runner's
+    report, which carries the first REPORTED_NOTE_CHARS of the note."""
+    note = str(entry.get("note") or "")
     return (
         list(reported.get("can") or []) == list(entry.get("can") or [])
         and _scope(reported) == _scope(entry)
-        and str(reported.get("note") or "") == str(entry.get("note") or "")
+        and str(reported.get("note") or "") == (note[:REPORTED_NOTE_CHARS] if as_reported else note)
         and _entry_of(reported).get("mcp") == entry.get("mcp")
     )
 
@@ -1157,22 +1274,30 @@ def reconcile(c, reported, complete=False):
     A listed entry closes its request to add it; an entry that is gone closes its request to remove it,
     once the report lists something (a runner from before the report lists nothing at all) or the
     request is ten minutes old."""
-    for bot in [row[0] for row in c.execute("SELECT DISTINCT bot FROM bot_tool_requests WHERE state='pending'")]:
-        if bot not in reported:
-            continue
-        raw = [entry for entry in reported[bot] or [] if isinstance(entry, dict)]
-        for request in _requests(c, bot):
-            listed = any(_same(entry, request["entry"]) for entry in raw)
+    if not reported:
+        return
+    stale, done = H.shift(H.now(), seconds=-600), []
+    for part in H.chunks(reported):
+        marks = ",".join("?" * len(part))
+        for request in c.execute(
+            f"SELECT id,bot,kind,entry,created_at FROM bot_tool_requests WHERE bot IN ({marks}) AND state='pending'",
+            part,
+        ):
+            wanted = H._json(request["entry"], {}) or {}
+            raw = [entry for entry in reported[request["bot"]] or [] if isinstance(entry, dict)]
+            listed = any(_same(entry, wanted) for entry in raw)
             if request["kind"] == "update":
-                settled = any(_same(entry, request["entry"]) and _changed(request["entry"], entry) for entry in raw)
+                settled = any(_same(entry, wanted) and _changed(wanted, entry, as_reported=True) for entry in raw)
             else:
                 settled = (
                     listed
                     if request["kind"] == "add"
-                    else (not listed and (complete or raw or request["created_at"] < H.shift(H.now(), seconds=-600)))
+                    else (not listed and (complete or raw or request["created_at"] < stale))
                 )
             if settled:
-                c.execute("UPDATE bot_tool_requests SET state='done' WHERE id=?", (request["id"],))
+                done.append(request["id"])
+    for part in H.chunks(done):
+        c.execute(f"UPDATE bot_tool_requests SET state='done' WHERE id IN ({','.join('?' * len(part))})", part)
 
 
 def close(c, who, bot, admins, auth):
@@ -1223,6 +1348,17 @@ def _admins(request: Request):
     return vault.admins if vault is not None else ()
 
 
+def _naming_tasks(value):
+    """(each part of an answer, at any depth, that names a task, that task's id)."""
+    if isinstance(value, dict):
+        if value.get("task_id"):
+            yield value, value["task_id"]
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _naming_tasks(item)
+
+
 router = api_routing.router()
 
 
@@ -1242,9 +1378,8 @@ def bot_tools(request: Request, bot: str, deps: Injected):
     auth.domain(who)
     from . import task_privacy as privacy
 
-    with store.read() as c:
-        # One snapshot for the whole answer: who may see what and the rows it shows agree, and each row is read once.
-        privacy.snapshot(c)
+    # One snapshot for the whole answer: who may see what and the rows it shows agree, and each row is read once.
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         auth.require_read(c, who, bot)  # a 404 for someone who cannot even see the bot
         if not H.bot(c, bot):
@@ -1255,19 +1390,12 @@ def bot_tools(request: Request, bot: str, deps: Injected):
         if near:
             result["tools"] += _choices(c, bot, result["tools"])
 
-        def redact(value):
-            if isinstance(value, dict):
-                tid = value.get("task_id")
-                if tid and not privacy.task_readable(c, who, H.task(c, tid)):
-                    value.pop("task_id", None)
-                    value.pop("pending", None)
-                for item in value.values():
-                    redact(item)
-            elif isinstance(value, list):
-                for item in value:
-                    redact(item)
-
-        redact(result)
+        named = list(_naming_tasks(result))
+        H.prime_tasks(c, [tid for _part, tid in named], with_tags=False)
+        for part, tid in named:
+            if not privacy.task_readable(c, who, H.task_untagged(c, tid)):
+                part.pop("task_id", None)
+                part.pop("pending", None)
         return result
 
 

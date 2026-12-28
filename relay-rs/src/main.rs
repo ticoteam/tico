@@ -4,6 +4,7 @@ mod exit;
 mod gateway;
 mod tls;
 use axum::{
+    body::Bytes,
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, Path, Query, State,
@@ -40,6 +41,9 @@ type Result<T> = std::result::Result<T, Error>;
 fn error(code: StatusCode, message: &str) -> Error {
     (code, Json(json!({"error": message})))
 }
+fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|_| error(StatusCode::BAD_REQUEST, "invalid json body"))
+}
 fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -75,6 +79,7 @@ struct Screen {
     runner_id: String,
     actor: String,
     control: bool,
+    display: Option<String>,
     generation: u64,
     lease: String,
     ticket: Option<String>,
@@ -232,12 +237,9 @@ struct Start {
     challenge: String,
     lease: String,
 }
-async fn start(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Json(body): Json<Start>,
-) -> Result<Json<Value>> {
+async fn start(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<Json<Value>> {
     app.check(&headers)?;
+    let body: Start = parse_json(&body)?;
     let mut hub = app.hub.lock().unwrap();
     hub.sweep();
     if hub.valid(&body.lease) {
@@ -283,6 +285,8 @@ enum Action {
         runner_id: String,
         actor: String,
         control: bool,
+        #[serde(default)]
+        display: Option<String>,
         generation: u64,
         mode: String,
     },
@@ -326,12 +330,9 @@ enum Action {
         reason: String,
     },
 }
-async fn command(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Json(body): Json<Command>,
-) -> Result<Json<Value>> {
+async fn command(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<Json<Value>> {
     app.check(&headers)?;
+    let body: Command = parse_json(&body)?;
     let mut hub = app.hub.lock().unwrap();
     hub.sweep();
     if !hub.valid(&body.lease) {
@@ -485,9 +486,18 @@ async fn command(
             runner_id,
             actor,
             control,
+            display,
             generation,
             mode,
         } => {
+            if let Some(d) = display.as_deref() {
+                let valid = d.strip_prefix(':').is_some_and(|n| {
+                    (1..=5).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())
+                });
+                if !valid {
+                    return Err(error(StatusCode::BAD_REQUEST, "invalid display"));
+                }
+            }
             if sid.len() > 128
                 || runner_id.len() > 128
                 || actor.len() > 256
@@ -499,6 +509,7 @@ async fn command(
                 if s.runner_id != runner_id
                     || s.actor != actor
                     || s.control != control
+                    || s.display != display
                     || s.generation != generation
                     || s.ticket.is_none()
                 {
@@ -541,6 +552,7 @@ async fn command(
                     runner_id,
                     actor,
                     control,
+                    display,
                     generation,
                     lease: body.lease.clone(),
                     ticket: Some(ticket.clone()),
@@ -565,7 +577,13 @@ async fn command(
         }
         Action::Pending { runner_id } => {
             json!({"sessions": hub.screens.values().filter(|s| s.active && s.runner_id == runner_id && s.runner.is_some())
-            .map(|s| json!({"session_id": s.id, "control": s.control})).collect::<Vec<_>>()})
+            .map(|s| {
+                let mut row = json!({"session_id": s.id, "control": s.control});
+                if let Some(display) = &s.display {
+                    row["display"] = json!(display);
+                }
+                row
+            }).collect::<Vec<_>>()})
         }
         Action::End {
             id: sid,
@@ -1012,11 +1030,14 @@ mod tests {
             r#"{{"lease":"lease-1","sequence":1,"op":"model_exit_generations","generations":{{{reverse_entries}}}}}"#
         );
 
-        let first: Command = serde_json::from_str(&first_payload).unwrap();
-        let expected = command(State(app.clone()), headers.clone(), Json(first))
-            .await
-            .unwrap()
-            .0;
+        let expected = command(
+            State(app.clone()),
+            headers.clone(),
+            Bytes::from(first_payload.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
 
         for attempt in 0..20 {
             let payload = if attempt % 2 == 0 {
@@ -1024,21 +1045,126 @@ mod tests {
             } else {
                 &first_payload
             };
-            let retry: Command = serde_json::from_str(payload).unwrap();
-            let reply = command(State(app.clone()), headers.clone(), Json(retry))
-                .await
-                .expect("identical model_exit_generations retry must succeed")
-                .0;
+            let reply = command(
+                State(app.clone()),
+                headers.clone(),
+                Bytes::from(payload.clone()),
+            )
+            .await
+            .expect("identical model_exit_generations retry must succeed")
+            .0;
             assert_eq!(reply, expected);
         }
 
-        let mutated: Command = serde_json::from_str(
-            r#"{"lease":"lease-1","sequence":1,"op":"model_exit_generations","generations":{"owner-00":99}}"#,
-        )
-        .unwrap();
-        let err = command(State(app), headers, Json(mutated))
+        let mutated = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":1,"op":"model_exit_generations","generations":{"owner-00":99}}"#,
+        );
+        let err = command(State(app), headers, mutated).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_control_requests_are_rejected_before_json_parsing() {
+        let app = App {
+            hub: Arc::new(Mutex::new(Hub::new())),
+            key: Arc::new("k".repeat(32)),
+            python: Arc::new("http://127.0.0.1:1".into()),
+            http: tls::http_builder().build().unwrap(),
+            proxy: tls::http_builder().build().unwrap(),
+            trusted_proxies: Arc::new(Vec::new()),
+            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
+        };
+        let routes = Router::new()
+            .route("/control/v1/start", post(start))
+            .route("/control/v1/command", post(command))
+            .layer(DefaultBodyLimit::max(131072))
+            .with_state(app.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, routes).await;
+        });
+
+        let client = tls::http_builder().no_proxy().build().unwrap();
+        let deep_json = format!("{}{}", "[".repeat(512), "]".repeat(512));
+        for path in ["/control/v1/command", "/control/v1/start"] {
+            for payload in ["{not valid json", deep_json.as_str()] {
+                let response = client
+                    .post(format!("http://{addr}{path}"))
+                    .header("content-type", "application/json")
+                    .body(payload.to_owned())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::FORBIDDEN,
+                    "unauthenticated {path} must fail auth before JSON parsing"
+                );
+            }
+        }
+
+        // An authenticated request with invalid JSON reaches the parser and gets 400.
+        let authed = client
+            .post(format!("http://{addr}/control/v1/command"))
+            .header("authorization", format!("Bearer {}", app.key))
+            .header("content-type", "application/json")
+            .body("{not valid json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(authed.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn grant_carries_optional_display_to_pending_and_rejects_bad_displays() {
+        let app = App {
+            hub: Arc::new(Mutex::new(Hub::new())),
+            key: Arc::new("k".repeat(32)),
+            python: Arc::new("http://127.0.0.1:1".into()),
+            http: tls::http_builder().build().unwrap(),
+            proxy: tls::http_builder().build().unwrap(),
+            trusted_proxies: Arc::new(Vec::new()),
+            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", app.key).parse().unwrap(),
+        );
+        {
+            let mut hub = app.hub.lock().unwrap();
+            hub.lease = Some(("lease-1".into(), Instant::now()));
+        }
+
+        // Bad display is refused before creating a session.
+        let bad = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":1,"op":"grant","id":"s0","runner_id":"r1","actor":"human:ana","control":false,"display":"bad","generation":0,"mode":"control"}"#,
+        );
+        let err = command(State(app.clone()), headers.clone(), bad)
             .await
             .unwrap_err();
-        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+        // Valid display passes through grant -> activate -> pending.
+        let good = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":1,"op":"grant","id":"s1","runner_id":"r1","actor":"human:ana","control":false,"display":":121","generation":0,"mode":"control"}"#,
+        );
+        let _ = command(State(app.clone()), headers.clone(), good)
+            .await
+            .unwrap();
+        let activate =
+            Bytes::from_static(br#"{"lease":"lease-1","sequence":2,"op":"activate","id":"s1"}"#);
+        let _ = command(State(app.clone()), headers.clone(), activate)
+            .await
+            .unwrap();
+        let pending = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":3,"op":"pending","runner_id":"r1"}"#,
+        );
+        let reply = command(State(app), headers, pending).await.unwrap().0;
+        assert_eq!(
+            reply["sessions"],
+            json!([{"session_id": "s1", "control": false, "display": ":121"}])
+        );
     }
 }

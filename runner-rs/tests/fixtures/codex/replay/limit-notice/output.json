@@ -25,7 +25,9 @@
         "thread_id": "01a14385-f103-78c1-8be8-c2054dd81882",
         "turn_id": "01a14385-f43e-7971-a0ac-b4342c1e9c8c",
         "error": "Quota exceeded. Check your plan and billing details.",
-        "limit": true
+        "limit": true,
+        "code": "api_error_429",
+        "class": "usage_limit"
       }
     ]
   ],

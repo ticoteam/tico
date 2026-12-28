@@ -176,6 +176,8 @@ def test_parse_repeat_normalizes(text, rule):
         "FREQ=MONTHLY;BYMONTHDAY=0",
         "FREQ=DAILY;COUNT=0",
         "now and then",
+        "every",
+        "every 2",
         "",
     ],
 )

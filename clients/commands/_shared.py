@@ -73,13 +73,16 @@ ASKED = _s(
     "Assistant only, when the person asked in their Assistant chat: `turn` (the message that "
     "started this run) or its id. Omit unless they clearly asked; propose instead."
 )
+# A task's own state (close, done, a move, a snooze, a new owner) that a person asked for in their own comment on it.
+ASKED_ON_TASK = _s(
+    "`turn` when a person's own comment on this task started your run and asks for this: made as them, this task "
+    "only. Assistant: `turn` or the message id. Omit otherwise."
+)
 
 
-# The task engine's commands (docs/dev/pipelines-v3.md S16, docs/dev/pipelines-v3-cutover.md "Bot commands"). Every change
-# carries the version the caller was shown: tico_task_show, a list row and every wake print it. The tools are stateless:
-# none reads the task to find a version just before it writes, because a version read then would check nothing. The
-# one exception is a label change (tico_task_label): it only adds or takes off labels, so it reads the labels it changes
-# and, given no version, sends the one it read; a change made between that read and the write is refused, never lost.
+# The task engine's commands (docs/dev/pipelines-v3.md S16, docs/dev/pipelines-v3-cutover.md "Bot commands"). Structural
+# changes carry the version the caller was shown: tico_task_show, a list row and every wake print it. All tools are
+# stateless: none reads the task before writing (tico_task_label sends server-side labels_add/labels_remove deltas).
 VERSION = {
     "type": "integer",
     "minimum": 0,
@@ -100,7 +103,7 @@ def _seen(args):
 def version_needed(task_id=None):
     """The refusal of a change sent without a version: what to add, and where the number is printed."""
     return (
-        f"Add --version N: the version you were last shown (`tico task show {task_id or '<id>'}` prints it, as do a "
+        f"Add --version N (`version` in a tool call): the version you were last shown (`tico task show {task_id or '<id>'}` prints it, as do a "
         "list row and your wake)."
     )
 
@@ -185,6 +188,23 @@ def ambiguous_page(publish):
             exc.operation_id,
             {"pages": ids},
         ) from None
+
+
+def changed_task(answer, *keep):
+    """A change's answer without the task's long lists the change did not touch: its files, its links and its related
+    tasks are most of the answer, and whoever made the change has just read them. `keep` names the ones it is about."""
+    task = answer.get("task") if isinstance(answer, dict) else None
+    if not isinstance(task, dict):
+        return answer
+    left = []
+    for name in ("attachments", "links", "relations"):
+        held = task.get(name)
+        if name not in keep and (any(held.values()) if isinstance(held, dict) else held):
+            left.append(name)
+    if not left:
+        return answer
+    rest = {k: v for k, v in task.items() if k not in left}
+    return {**answer, "task": {**rest, "left_out": f"{', '.join(left)}: tico task show has them"}}
 
 
 def document_attachment(result, document):

@@ -16,6 +16,10 @@
 //! thread's next turn starts it differently (the inputs that changed are logged by name), and when the runner stops.
 //! The runner prunes every `PRUNE_EVERY`, and a turn never takes one past its time. A released conversation comes back
 //! by the harness's native resume on the thread's next message.
+//!
+//! A person's Stop after the turn, and the close of its task, end one that background work holds: the heartbeat names
+//! each such session by the last turn it ran (`Keeper::working`) and the answer the ones to end (`Keeper::end_ran`,
+//! backend/kept_sessions.py). Named by the turn, so a later turn's session is never stopped for an earlier one's.
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -110,6 +114,8 @@ impl Inputs {
 /// One kept session.
 struct Kept {
     id: u64,
+    /// The last turn it ran (`Keeper::ran`).
+    attempt: Option<String>,
     thread: String,
     key: Inputs,
     used: Instant,
@@ -309,6 +315,7 @@ impl Keeper {
         let task = tokio::spawn(Box::new(session).park(parked));
         let kept = Kept {
             id,
+            attempt: None,
             thread: thread.to_string(),
             key,
             used: Instant::now(),
@@ -329,6 +336,57 @@ impl Keeper {
         self.end_later(self.take_out(Instant::now(), false, None));
     }
 
+    /// Attempt `attempt` was the last turn of the session kept for `thread`. Whether what it left still runs.
+    pub fn ran(&self, thread: &str, attempt: &str) -> bool {
+        let background = {
+            let mut state = lock(&self.state);
+            let Some(k) = state.kept.get_mut(thread) else {
+                return false;
+            };
+            k.attempt = Some(attempt.to_string());
+            k.background.clone()
+        };
+        background.is_some_and(|busy| busy())
+    }
+
+    /// The last turn of each kept session whose background work still runs, sorted. The probes run outside the lock:
+    /// each takes its host's own.
+    pub fn working(&self) -> Vec<String> {
+        let probes: Vec<(String, Probe)> = lock(&self.state)
+            .kept
+            .values()
+            .filter_map(|k| Some((k.attempt.clone()?, k.background.clone()?)))
+            .collect();
+        let mut out: Vec<String> = probes
+            .into_iter()
+            .filter(|(_, busy)| busy())
+            .map(|(attempt, _)| attempt)
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Stop the sessions whose last turn is one of `attempts`, in the background (`prune_later`). How many.
+    pub fn end_ran(&self, attempts: &[String]) -> usize {
+        let ending: Vec<(Kept, Ending)> = {
+            let mut state = lock(&self.state);
+            let threads: Vec<String> = state
+                .kept
+                .iter()
+                .filter(|(_, k)| k.attempt.as_ref().is_some_and(|a| attempts.contains(a)))
+                .map(|(thread, _)| thread.clone())
+                .collect();
+            let out = threads
+                .iter()
+                .filter_map(|t| state.kept.remove(t))
+                .collect();
+            self.counted(&mut state, out)
+        };
+        let n = ending.len();
+        self.end_later(ending);
+        n
+    }
+
     /// The sessions to stop as of `now` (`overdue`), after `put` is kept in place of the one it replaces, taken out of
     /// `kept` and counted ending for their threads in the same critical section (`settled`).
     fn take_out(&self, now: Instant, close: bool, put: Option<Kept>) -> Vec<(Kept, Ending)> {
@@ -338,6 +396,11 @@ impl Keeper {
             out.extend(state.kept.insert(k.thread.clone(), k));
         }
         out.extend(self.overdue(&mut state.kept, now, close));
+        self.counted(&mut state, out)
+    }
+
+    /// `out`, just taken out of `state.kept`, each counted ending for its thread.
+    fn counted(&self, state: &mut State, out: Vec<Kept>) -> Vec<(Kept, Ending)> {
         out.into_iter()
             .map(|k| {
                 *state.ending.entry(k.thread.clone()).or_default() += 1;
@@ -607,6 +670,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_session_an_ended_turn_left_working_is_named_and_ended() {
+        let k = keeper();
+        let (one, two, quiet) = (Fake::default(), Fake::default(), Fake::default());
+        one.busy.store(true, Ordering::SeqCst);
+        two.busy.store(true, Ordering::SeqCst);
+        let (stopped, other) = (one.stopped.clone(), two.stopped.clone());
+        k.put("t1", key("a"), one, None).await;
+        k.put("t2", key("a"), two, None).await;
+        k.put("t3", key("a"), quiet, None).await;
+        assert!(k.working().is_empty(), "no turn named yet");
+        assert!(k.ran("t2", "a2") && k.ran("t1", "a1"));
+        assert!(!k.ran("t3", "a3") && !k.ran("gone", "a4"));
+        assert_eq!(k.working(), ["a1", "a2"]);
+        // A later turn took the thread's session back: an end asked of the earlier one no longer reaches it.
+        let back: Fake = k.take("t2", &key("a"), "t").await.unwrap();
+        k.put("t2", key("a"), back, None).await;
+        assert!(k.ran("t2", "a5"));
+        assert_eq!(k.end_ran(&["a1".into(), "a2".into()]), 1);
+        assert_eq!(k.working(), ["a5"]);
+        // The thread's next turn waits for that stop, as for any other.
+        assert!(k.take::<Fake>("t1", &key("a"), "t").await.is_none());
+        assert!(stopped.load(Ordering::SeqCst) && !other.load(Ordering::SeqCst));
+        k.prune(true).await;
+    }
+
+    #[tokio::test]
     async fn a_thread_taken_after_two_replacements_waits_for_both_stops() {
         let k = keeper();
         let (slow, fast) = (
@@ -748,6 +837,7 @@ mod tests {
         lock(&k.state).kept.insert(
             "thread-1".into(),
             Kept {
+                attempt: None,
                 id: 99,
                 thread: "thread-1".into(),
                 key: key("a"),
@@ -951,5 +1041,111 @@ mod tests {
                 "take returned before the old session's stop ended ({thread})"
             );
         }
+    }
+
+    /// Two turns of one conversation with a proxied tool, each attempt with its own proxy token: the turn's environment
+    /// holds the conversation's stand-in and the runner's relay address instead, the same start both times, so the
+    /// second turn takes the session the first kept. Behind the stand-in is the running attempt's token alone, and
+    /// between the turns nothing: a call then is refused by the relay and never reaches the server.
+    #[tokio::test]
+    async fn consecutive_turns_with_a_proxied_tool_take_the_kept_session_and_rotate_its_token() {
+        use crate::tool_relay::tests::{attempt_token_for, call, get, upstream};
+        let (server, seen) = upstream().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tico-keeper-proxy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::env::EnvContext {
+            url: &server,
+            projects_dir: &dir,
+            state_dir: &dir,
+        };
+        let attempt = |aid: &str| {
+            serde_json::json!({"id": aid, "bot": "ops", "token": format!("hub-{aid}"), "task": {"id": "t1"},
+                               "config": {}, "conversation": {"id": "c1"}})
+        };
+        let granted = |aid: &str| {
+            serde_json::json!({"credentials": [
+                {"id": "c1", "name": "Close key", "env": "CLOSE_API_KEY", "kind": "env", "value": attempt_token_for(aid),
+                 "tool": "Close CRM", "proxy_url": "https://tico.acme.example/api/v2/tool-proxy/close-crm",
+                 "url_env": "TICO_TOOL_CLOSE_CRM_URL"},
+                {"id": "c2", "name": "Plain", "env": "PLAIN_KEY", "kind": "env", "value": "plain-synthetic"}]})
+        };
+        let start = |env: &crate::env::Env| {
+            let mut inputs = Inputs::default();
+            inputs.add("argv", "claude -p");
+            inputs.env(env, &[]);
+            inputs
+        };
+        let relay = crate::tool_relay::shared().unwrap();
+        let mut first_vault = crate::env::Vault::default();
+        let first = crate::env::environment_with(
+            &ctx,
+            &attempt("att-1"),
+            &mut first_vault,
+            Some(granted("att-1")),
+        )
+        .await
+        .unwrap();
+        let stand_in = first["CLOSE_API_KEY"].clone();
+        assert!(
+            first
+                .values()
+                .all(|v| !v.contains(&attempt_token_for("att-1"))),
+            "the token is never in the turn's environment"
+        );
+        let path = first["TICO_TOOL_CLOSE_CRM_URL"]
+            .strip_prefix(relay.base())
+            .expect("the proxy address names the relay")
+            .to_string()
+            + "/v1/leads";
+        let bearer = format!("Bearer {stand_in}");
+        assert!(call(relay.base(), &get(&path, &bearer))
+            .await
+            .starts_with("HTTP/1.1 200"));
+        assert!(seen.lock().unwrap()[0].contains(&format!("Bearer {}", attempt_token_for("att-1"))));
+        // The turn ends well: its session is kept, its hub token blanked, and its vault (and with it the lease) goes.
+        let k = keeper();
+        let kept = Fake::default();
+        let (held, stops) = (kept.token.clone(), kept.stops.clone());
+        k.put("thread-1", start(&first), kept, None).await;
+        drop(first_vault);
+        assert_eq!(*held.lock().unwrap(), "");
+        let between = call(relay.base(), &get(&path, &bearer)).await;
+        assert!(between.starts_with("HTTP/1.1 401"), "{between}");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "nothing reaches the server between turns"
+        );
+        // The next attempt: a new proxy token, the same start, and the kept session taken with the new hub token.
+        let mut second_vault = crate::env::Vault::default();
+        let second = crate::env::environment_with(
+            &ctx,
+            &attempt("att-2"),
+            &mut second_vault,
+            Some(granted("att-2")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(start(&first).changed(&start(&second)), Vec::<String>::new());
+        assert_eq!(second["CLOSE_API_KEY"], stand_in);
+        let back: Fake = k
+            .take("thread-1", &start(&second), &second["HUB_TOKEN"])
+            .await
+            .expect("the second turn takes the kept session");
+        assert_eq!(*held.lock().unwrap(), "hub-att-2");
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+        assert!(call(relay.base(), &get(&path, &bearer))
+            .await
+            .starts_with("HTTP/1.1 200"));
+        assert!(seen.lock().unwrap()[1].contains(&format!("Bearer {}", attempt_token_for("att-2"))));
+        drop(second_vault);
+        assert!(call(relay.base(), &get(&path, &bearer))
+            .await
+            .starts_with("HTTP/1.1 401"));
+        drop(back);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

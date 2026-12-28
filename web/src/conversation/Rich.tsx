@@ -8,9 +8,9 @@ import { Link } from '@/kit/Link';
 import type { LinkRender } from '@/kit/Markdown';
 import { Tooltip } from '@/kit/Tooltip';
 import { Viewer } from '@/kit/Viewer';
-import { besideThread, fileKind } from '@/lib';
+import { besideThread, decodePart, fileKind } from '@/lib';
 import { FileCard, isCardKind } from './FileCard';
-import { LivePage } from './LivePage';
+import { LivePage, PageCardFooter } from './LivePage';
 import { isRawWords, pointerOf, withFileRefs, type Pointer } from './links';
 import { fileFactsQuery, officePreviewQuery, pageTextQuery } from './queries';
 import type { Attachment, ChatMessage } from './types';
@@ -50,18 +50,26 @@ function WebChip({ p }: { p: Extract<Pointer, { kind: 'web' }> }) {
 /** The words an app link shows when it was written bare: the teammate's name, else what kind of page it is. */
 function AppWords({ p }: { p: Extract<Pointer, { kind: 'app' }> }) {
   const path = new URL(p.to, 'http://app').pathname.split('/').filter(Boolean);
-  const who = useActorIdentity(p.what === 'teammate' ? decodeURIComponent(path[1] ?? '') : undefined);
-  if (p.what === 'teammate') return who?.name ?? titleCase(decodeURIComponent(path[1] ?? 'Person'));
+  const who = useActorIdentity(p.what === 'teammate' ? decodePart(path[1] ?? '') : undefined);
+  if (p.what === 'teammate') return who?.name ?? titleCase(decodePart(path[1] ?? 'Person'));
   if (p.what === 'task') return 'Task';
   if (p.what === 'thread') return 'Thread';
   if (p.what === 'doc') return 'Doc';
+  if (p.what === 'support') return 'Tico support';
   return titleCase(path[path.length - 1] ?? 'Home');
 }
 
 function AppChip({ p, words }: { p: Extract<Pointer, { kind: 'app' }>; words: ReactNode | null }) {
   const chat = use(ChatPlace);
+  // Tico support's chat opens over the page you are on: the thread stays, and keeps the address's one `chat`
+  const support = (e: MouseEvent) => {
+    if (!plainClick(e)) return;
+    e.preventDefault();
+    void run('support.open', {}, { via: 'click' });
+  };
+  const place = p.what === 'support' ? { href: p.to, onClick: support } : { href: besideThread(p.to, chat) };
   return (
-    <Link className="lchip is-app" href={besideThread(p.to, chat)}>
+    <Link className="lchip is-app" {...place}>
       <Icon name={p.icon} />
       {words ?? <AppWords p={p} />}
     </Link>
@@ -154,12 +162,7 @@ export function PageCard({ src, title, onOpen }: { src: `/api/${string}`; title:
           </span>
         )}
       </span>
-      <span className="pcard-foot">
-        <Icon name="tobar" />
-        <span>{title}</span>
-        <Icon name="expand" className="end" />
-      </span>
-      <button type="button" className="pcard-hit" aria-label={title} onClick={onOpen} />
+      <PageCardFooter title={title} onOpen={onOpen} />
     </div>
   );
 }
@@ -185,6 +188,9 @@ function RefCard({ p }: { p: Extract<Pointer, { kind: 'file' }> }) {
   if (fileKind(facts.mime, facts.name, facts.library_kind) === 'image') return <Pictures list={[{ src, name: title }]} onOpen={() => preview(p.file, p.version)} />;
   return null;
 }
+
+/** A page or a picture by its file and version, as a card (an approval's page in Tico's chat: tico/OkCard). */
+export const FileRefCard = ({ file, version }: { file: string; version?: number }) => <RefCard p={{ kind: 'file', file, ...(version !== undefined && { version }) }} />;
 
 interface Shown {
   /** The picture itself: what the viewer opens. */

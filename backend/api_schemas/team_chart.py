@@ -45,6 +45,11 @@ SCHEMAS.update(
                 "description": "s",
                 "team": "s",
                 "reports_to": "n",
+                "reports_to_name": {
+                    "type": ["string", "null"],
+                    "description": "Its manager's display name, as GET /api/v2/bots/{bot} gives it; null when the "
+                    "caller may not see that manager",
+                },
                 "org_parent": "s",
                 "owners": items({"type": "string"}),
                 "status": "s",

@@ -3198,7 +3198,7 @@
     "failing_tests": [
       "backend/tests/test_growth_page_fixtures.py::test_tidy_two_revenue_segments_with_paid_channels",
       "backend/tests/test_growth_page_fixtures.py::test_tico_no_segments_and_no_spend",
-      "backend/tests/test_growth_page_fixtures.py::test_hotmic_a_retention_segment_with_promo_costs"
+      "backend/tests/test_growth_page_fixtures.py::test_beta_a_retention_segment_with_promo_costs"
     ],
     "changed_files": [
       "backend/growth_core.py",

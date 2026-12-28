@@ -29,11 +29,11 @@ def test_old_and_deleted_words_leave_retries_sql_events_and_bot_context(api):
         retry = api.post("/api/v2/" + route, json=body, headers=request_headers)
         assert retry.status_code == 200, retry.text
         assert "Withdrawn original words" not in retry.text and "Replacement words" not in retry.text
+    from backend.tests.helpers.sql import query as sql_query
+
     for token in ("ana-test", "ben-test"):
-        query = {"sql": "SELECT body,refs FROM messages WHERE id=?", "params": [mid]}
-        result = api.post("/api/v2/sql", json=query, headers=headers(token))
-        assert result.status_code == 200, result.text
-        assert result.json()["rows"] == []
+        result = sql_query(api, "SELECT body,refs FROM messages WHERE id=?", token=token, params=[mid])
+        assert result["rows"] == []
     with api.app.state.store.read() as c:
         assert H.message(c, mid) is None
         assert mid not in {m["id"] for m in H.messages(c, task["conversation_id"])}

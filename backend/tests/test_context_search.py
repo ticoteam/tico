@@ -1,6 +1,5 @@
 """Source discovery is identical over HTTP and MCP, with no private-source leakage."""
 
-from backend.modules.market import market
 from backend.modules.channels.calls import meetings
 from backend.tests.helpers.api import headers, setup_attempt, runner  # noqa: F401
 from backend.tests.helpers.mcp import call
@@ -8,9 +7,6 @@ from backend.tests.helpers.mcp import call
 
 def seed(api):
     with api.app.state.store.transaction() as c:
-        market.create_evidence(
-            c, market.SEED_ACTOR, quote="Cancellation terms in the market", source_url="https://example.test/market"
-        )
         for rid, kind, private in (("shared", "meeting", False), ("private", "meeting", True), ("note", "note", False)):
             meetings.snapshot(
                 {
@@ -45,8 +41,8 @@ def test_meetings_search_and_full_transcript_respect_source_access(api):
     assert not err
     assert result == api.get('/api/v2/meetings/search', params=args, headers=headers(token)).json()
     assert [r["id"] for r in result["results"]] == ["shared"]
-    # The old name of the route keeps answering for installed clients.
-    assert api.get('/api/v2/recordings/search', params=args, headers=headers(token)).json() == result
+    for old in ("search", "transcript"):  # the address before Meetings
+        assert api.get(f"/api/v2/recordings/{old}", params=args, headers=headers(token)).status_code == 404
     assert result["results"][0]["passages"][0]["start_ms"] == 1000
     for rid in ("private", "note", "missing"):
         err, _ = call(api, "tico_meeting_read", {"id": rid}, token=token)

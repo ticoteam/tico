@@ -260,3 +260,102 @@ def test_a_full_window_of_recent_tasks_is_marked_capped_even_when_few_are_readab
     monkeypatch.setattr(stage_preview, "CANDIDATES", 2)
     got = post(eng, PATH, {**SKIP, "limit": 5}, token="ben-test")
     assert len(got["items"]) == 2 and got["truncated_or_capped"] is True, "older tasks lie past the window read"
+
+
+def test_preview_passes_pr_draft_base_branch_blockers_and_stage_order_to_decision_model(eng, monkeypatch):
+    import json
+
+    from backend import task_engine as E
+    from backend import task_relations as TR
+    from backend.item_sources import github as GS
+    from backend.store import H
+
+    with eng.app.state.store.transaction() as c:
+        blocker = X.new_task(c, OWNER, "Blocker ticket", pipeline_id="eng")
+        target = X.new_task(c, OWNER, "Bot QA candidate", pipeline_id="eng")
+        E.move(c, target["id"], "eng-review", X.ANA, "ready")
+        X.say_done(c, E.task(c, target["id"]))
+        c.execute("UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-01T00:00:00.000000Z", target["id"]))
+        TR.relate(c, X.ANA, target["id"], blocker["id"], "depends_on")
+        H.task_link(c, X.ANA, target["id"], "https://github.com/acme/app/pull/55", title="Draft PR", kind="pr")
+        GS.save_pr(
+            c,
+            "acme/app",
+            55,
+            {
+                "state": "open",
+                "draft": True,
+                "base_ref": "develop",
+                "head_ref": "feat/draft-gate",
+                "head_sha": "a" * 40,
+                "base_sha": "b" * 40,
+            },
+            300,
+        )
+
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.05, calls))
+    got = post(
+        eng,
+        PATH,
+        {
+            "check_rubric": "Blockers must be in Ship or beyond. Any PR into develop must not be a draft PR.",
+            "limit": 1,
+        },
+        token="ben-test",
+    )
+    assert len(got["items"]) == 1 and got["items"][0]["exit_result"] == "not_yet"
+    assert len(calls) == 1
+    snap = json.loads(calls[0]["attachment"]["text"])
+    assert [
+        snap["untrusted_content"]["stage_names"][s["id"]].splitlines()[1] for s in snap["task"]["pipeline"]["stages"]
+    ] == ["Build", "Review", "Ship", "Done", "Closed"]
+    assert snap["prs"][0]["base_ref"] == "BEGIN_UNTRUSTED_BRANCH\ndevelop\nEND_UNTRUSTED_BRANCH"
+    assert snap["prs"][0]["draft"] is True
+    assert snap["blockers"][0]["id"] == blocker["id"]
+    assert snap["untrusted_content"]["stage_names"][snap["blockers"][0]["stage"]["id"]].splitlines()[1] == "Build"
+    assert snap["blockers"][0]["stage"]["order"] == 0
+
+
+def test_s1_preview_excludes_restricted_bot_candidates_and_linked_tasks(eng, monkeypatch):
+    import json
+
+    from backend import task_engine as E
+    from backend import task_relations as TR
+
+    with eng.app.state.store.transaction() as c:
+        X.bot(c, "restricted-bot")
+        # Only Ana can read restricted-bot; Ben cannot
+        access_doc = {
+            "see": {"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+            "read": {"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+            "chat": {"everyone": False, "people": [X.ANA.split(":")[1]], "teams": [], "bots": []},
+        }
+        c.execute(
+            "INSERT OR REPLACE INTO bot_config (bot, owner_id, access) VALUES ('restricted-bot', ?, ?)",
+            (X.ANA, json.dumps(access_doc)),
+        )
+        secret_candidate = X.new_task(c, "bot:restricted-bot", "Restricted bot candidate", pipeline_id="eng")
+        E.move(c, secret_candidate["id"], "eng-review", X.ANA, "ready")
+        c.execute(
+            "UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-02T00:00:00.000000Z", secret_candidate["id"])
+        )
+
+        visible = X.new_task(c, OWNER, "Visible task", pipeline_id="eng")
+        E.move(c, visible["id"], "eng-review", X.ANA, "ready")
+        X.say_done(c, E.task(c, visible["id"]))
+        c.execute("UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-01T00:00:00.000000Z", visible["id"]))
+        TR.relate(c, X.ANA, visible["id"], secret_candidate["id"], "depends_on")
+
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.9, calls))
+    got = post(eng, PATH, {"check_rubric": "Ready?", "limit": 5}, token="ben-test")
+    item_ids = [item["task_id"] for item in got["items"]]
+    assert secret_candidate["id"] not in item_ids
+    assert visible["id"] in item_ids
+    vis_snap = next(
+        json.loads(call["attachment"]["text"])
+        for call in calls
+        if json.loads(call["attachment"]["text"])["task"]["id"] == visible["id"]
+    )
+    assert secret_candidate["id"] not in {t["id"] for t in vis_snap["linked_tasks"]}

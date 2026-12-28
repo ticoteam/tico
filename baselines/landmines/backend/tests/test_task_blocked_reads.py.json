@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_task_blocked_reads.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

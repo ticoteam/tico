@@ -38,6 +38,7 @@
 .fcard-names em{flex:none;font-style:normal;color:var(--muted)}
 .fcard-cut{margin:var(--s-3) 0 0;font-size:var(--t-xs);color:var(--muted);text-align:center}
 :where(html[data-layout="cards"]) .fcard-full{padding:var(--s-3)}
+:where(html[data-layout="cards"]) .fcard-full .fcard-diff .dl{margin:0 calc(-1 * var(--s-3));padding:0 var(--s-3)}
 :where(html[data-layout="cards"]) .fcard-paper{padding:var(--s-5) var(--s-4)}
 
 :where(html[data-layout="cards"]) .fcard-full-table th{top:calc(var(--s-3) * -1)}

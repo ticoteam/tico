@@ -6,22 +6,15 @@ is served, from the same rules as Needs you (tasks waiting on a person), the tas
     <tico-tasks waiting-on="viewer" [bot="slug"] [parent="task-id"] [limit="N"]></tico-tasks>
     <tico-task id="task-id"></tico-task>
     <tico-files task="task-id" [kind="page|document|image|data|media|video|audio"] [limit="N"]></tico-files>
-    <tico-kpi bot="slug" name="KPI" [period="7d|30d"]></tico-kpi>
-    <tico-kpi id="kpi-id"></tico-kpi>
 
-A file list links a page to its page view and any other file to its task. `video` and `audio` are aliases of
-`media`. `limit` defaults to 10 and is capped at 50. A KPI is one of its bot's automatic KPIs (backend/botkpis.py),
-named by its key (`cost_7d`) or its name, or a stored KPI (backend/kpis.py) by its `id`. Either shows its latest value
-and its change on the period before: for a stored KPI, the reading closest to one cadence period earlier, or the
-previous reading when it has no cadence. `period` applies only to bot and name and must be that KPI's own window. A
-stored KPI shows to a viewer who may read its owner, as its API route does, and not once archived. A KPI with no reading
-shows nothing, never a zero. Attributes not listed are dropped when a page is published (backend/visuals.py clean). A
+A file list links a page to its page view and any other file to its file view; stored video and audio play inline
+through per-viewer signed `/visuals/` URLs when served from a visual address. `video` and `audio` are aliases of
+`media`. `limit` defaults to 10 and is capped at 50. Attributes not listed are dropped when a page is published (backend/visuals.py clean). A
 tag with no answer for this viewer shows nothing, except tico-tasks, which says so. A page fills at most LIVE_TAG_CAP
 tags; the rest render empty."""
 
 import html
 import re
-from datetime import timedelta
 from urllib.parse import quote
 
 # Kinds a file list takes; video and audio are both kinds of the media group.
@@ -30,17 +23,22 @@ LIVE_ATTRS = {
     "tico-tasks": ("waiting-on", "bot", "parent", "limit"),
     "tico-task": ("id",),
     "tico-files": ("task", "kind", "limit"),
-    "tico-kpi": ("bot", "name", "period", "id"),
 }
 DEFAULT_LIMIT, MAX_LIMIT = 10, 50
 # A file listing reads at most this many rows to find the ones the viewer may see.
 SCAN_LIMIT = 200
 # A page fills at most this many live tags, so one page cannot tie up a read for thousands of queries.
 LIVE_TAG_CAP = 50
-TAG = re.compile(r"<(tico-tasks|tico-task|tico-files|tico-kpi)\b([^>]*?)/?>(?:\s*</\1\s*>)?", re.I)
+TAG = re.compile(r"<(tico-tasks|tico-task|tico-files)\b([^>]*?)/?>(?:\s*</\1\s*>)?", re.I)
 ATTR = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
 STYLE = (
     "<style>.tico-live-tasks,.tico-live-files{margin:0;padding-left:1.2em}"
+    ".tico-live-media-list{padding-left:0;list-style:none}"
+    ".tico-live-media{list-style:none;margin:12px 0}"
+    ".tico-live-figure{margin:0}"
+    ".tico-live-video{display:block;max-width:100%;max-height:min(70vh,520px);width:auto;height:auto;border-radius:8px;background:#000}"
+    ".tico-live-audio{display:block;width:100%;max-width:480px}"
+    ".tico-live-caption{margin-top:4px;font-size:13px;opacity:.75}"
     ".tico-live-empty{margin:0;opacity:.7}.tico-live-link{color:inherit}</style>"
 )
 
@@ -98,14 +96,66 @@ def _tasks(c, auth, who, attrs, base):
     return f'<ul class="tico-live-tasks">{items}</ul>'
 
 
-def _file_item(base, task_id, row):
+def _media_html(c, files, who, row, link, visual_key, visual_origin, writer, viewer_cache, writer_cache):
+    """Inline <video>/<audio> HTML for a stored media file both the viewer and page writer may open on /visuals."""
+    if (
+        not visual_key
+        or not visual_origin
+        or writer is None
+        or row["is_page"]
+        or row["locator"] != "tico_blob"
+        or not row["current_version"]
+    ):
+        return None
+    from .files import version_refusal
+    from .visuals import kind_of, mint
+
+    vkind = kind_of(row["version_mime"], row["version_size"])
+    if vkind not in ("video", "audio") or not row["version_digest"]:
+        return None
+    version = int(row["current_version"])
+    v = {"blob_id": row["version_blob_id"]}
+    if (
+        version_refusal(c, files.auth, who, row, version, v, viewer_cache)
+        or not files.visible(c, writer, row, writer_cache)
+        or version_refusal(c, files.auth, writer, row, version, v, writer_cache)
+    ):
+        return None
+    task_actor = getattr(who, "task_actor", "")
+    prefix = visual_origin.rstrip("/") + "/visuals/"
+    src = prefix + mint(visual_key, who.actor, row["id"], version, task_actor=task_actor)
+    if vkind == "video":
+        poster_attr = ""
+        if row["version_poster_blob_id"]:
+            poster = prefix + mint(visual_key, who.actor, row["id"], version, "poster", task_actor=task_actor)
+            poster_attr = f' poster="{html.escape(poster, quote=True)}"'
+            preload = "none"
+        else:
+            src += "#t=0.001"
+            preload = "metadata"
+        player = (
+            f'<video class="tico-live-video" src="{html.escape(src, quote=True)}"'
+            f'{poster_attr} controls playsinline preload="{preload}"></video>'
+        )
+    else:
+        player = f'<audio class="tico-live-audio" src="{html.escape(src, quote=True)}" controls preload="none"></audio>'
+    return (
+        f'<li class="tico-live-media"><figure class="tico-live-figure">{player}'
+        f'<figcaption class="tico-live-caption">{link}</figcaption></figure></li>'
+    )
+
+
+def _file_item(c, files, who, base, row, visual_key, visual_origin, writer, viewer_cache, writer_cache):
     if row["is_page"]:
         link = _link(base, row["id"], row["title"], "#/page/" + quote(row["id"], safe=""))
         kind = "page"
     else:
-        link = _link(base, task_id, row["title"])
+        link = _link(base, row["id"], row["title"], "#/file/" + quote(row["id"], safe=""))
         kind = row["kind"] or ""
-    return f'<li>{link} <span class="tico-live-kind">{html.escape(kind)}</span></li>'
+    media = _media_html(c, files, who, row, link, visual_key, visual_origin, writer, viewer_cache, writer_cache)
+    if media is not None:
+        return media, True
+    return f'<li>{link} <span class="tico-live-kind">{html.escape(kind)}</span></li>', False
 
 
 def _task(c, auth, who, attrs, base):
@@ -129,7 +179,7 @@ def _task(c, auth, who, attrs, base):
     )
 
 
-def _files(c, files, who, attrs, base):
+def _files(c, files, who, attrs, base, visual_key=None, visual_origin="", writer=None):
     from . import file_library, page_links
     from .store import Problem
 
@@ -158,132 +208,33 @@ def _files(c, files, who, attrs, base):
     elif kind:
         return ""  # an unknown kind lists nothing
     rows = c.execute(
-        "SELECT f.*,p.file_id IS NOT NULL AS is_page FROM bot_files f LEFT JOIN pages p ON p.file_id=f.id WHERE "
-        + " AND ".join(where)
-        + " ORDER BY f.last_activity_at DESC LIMIT ?",
+        "SELECT f.*, p.file_id IS NOT NULL AS is_page,"
+        " v.blob_id AS version_blob_id, v.digest AS version_digest, v.mime AS version_mime,"
+        " v.size AS version_size, v.poster_blob_id AS version_poster_blob_id "
+        "FROM bot_files f "
+        "LEFT JOIN pages p ON p.file_id=f.id "
+        "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
+        "WHERE " + " AND ".join(where) + " ORDER BY f.last_activity_at DESC LIMIT ?",
         (*args, SCAN_LIMIT),
     ).fetchall()
-    cache, shown, limit = {}, [], _limit(attrs.get("limit"))
+    viewer_cache, writer_cache, shown, limit = {}, {}, [], _limit(attrs.get("limit"))
     for row in rows:
         if len(shown) >= limit:
             break
-        if files.visible(c, who, row, cache):
+        if files.visible(c, who, row, viewer_cache):
             shown.append(row)
     if not shown:
         return ""
-    items = "".join(_file_item(base, attrs["task"], row) for row in shown)
-    return f'<ul class="tico-live-files">{items}</ul>'
-
-
-def _amount(value, unit):
-    if unit == "$":
-        return f"${value:,.2f}"
-    if unit == "%":
-        return f"{value:,.1f}%"
-    return f"{value:,.0f} {unit}" if float(value).is_integer() else f"{value:,.1f} {unit}"
-
-
-def _kpi_html(name, value, change):
-    """The card a KPI tag shows. Spans, not divs: a bot may put the tag inside a paragraph, which a div would close.
-    Inline styles and no colours of its own: the text takes the page's colour."""
-    note = f'<span style="display:block;opacity:.7;font-size:.85em">{html.escape(change)}</span>' if change else ""
-    return (
-        f'<span class="tico-live-kpi" style="display:block;line-height:1.25">'
-        f'<span style="display:block;opacity:.7;font-size:.85em">{html.escape(name)}</span>'
-        f'<span style="display:block;font-size:1.75em;font-weight:600">{html.escape(value)}</span>'
-        f'{note}</span>'
-    )
-
-
-def _auto_kpi(c, auth, who, attrs):
-    """One of a bot's automatic KPIs: its value, and its change on the period before. Nothing when the viewer may not
-    read the bot (the rule its KPI list uses), the name is no KPI of it, `period` is another window, or there is no
-    reading."""
-    from . import botkpis as K
-    from .store import H
-
-    bot = H.resolve_bot(c, attrs.get("bot", ""))
-    key = K.by_name(attrs.get("name", ""))
-    if not bot or not key or not auth.bot_access(c, who, bot["id"])["read"]:
-        return ""
-    spec = K.METRICS[key]
-    window = f"{spec['window']}d"
-    if attrs.get("period", window) != window or K.private_history(c, bot["id"]):
-        return ""
-    now = H.parse_ts(H.now())
-    value = K.value(c, bot["id"], key, now, _privacy_checked=True)
-    if value is None:
-        return ""
-    prior = K.value(c, bot["id"], key, now - timedelta(days=spec["window"]), _privacy_checked=True)
-    change = ""
-    if prior is not None:
-        diff = round(value - prior, 4)
-        if diff:
-            amount = f"{abs(diff):,.1f} pts" if spec["unit"] == "%" else _amount(abs(diff), spec["unit"])
-            change = f"{'▲' if diff > 0 else '▼'} {amount} vs previous {window}"
-        else:
-            change = f"No change vs previous {window}"
-    return _kpi_html(spec["name"], _amount(value, spec["unit"]), change)
-
-
-_WINDOW_WORDS = {"daily": "day", "weekly": "week", "monthly": "month"}
-
-
-def _stored_kpi(c, auth, who, kpi_id):
-    """A stored KPI (the kpis table, backend/kpis.py): its latest usable reading, and its change on the reading closest to
-    one cadence period before (the previous reading when its cadence has none). Nothing when the id is a computed KPI or
-    no KPI, when it is archived (it no longer counts), when the viewer may not read its owner (the rule its API route
-    uses, backend/goal_routes.py), or when it has no usable reading."""
-    from . import kpis as KP
-    from .goal_routes import _hidden_owners
-    from .store import H
-
-    if KP.auto(kpi_id):
-        return ""
-    record = KP.kpi(c, kpi_id)
-    if not record or record["archived_at"] or record["owner_id"] in _hidden_owners(c, auth, who):
-        return ""
-    readings = KP.readings(c, kpi_id, effective=True)
-    last = KP.latest(readings, usable=True)
-    if not last:
-        return ""
-    end = H.parse_ts(last["period_end"])
-    earlier = [
-        r for r in readings if r["id"] != last["id"] and r["quality"] != "partial" and H.parse_ts(r["period_end"]) < end
+    rendered = [
+        _file_item(c, files, who, base, row, visual_key, visual_origin, writer, viewer_cache, writer_cache)
+        for row in shown
     ]
-    prior = None
-    if earlier:
-        window = KP.CADENCES.get(record["cadence"])
-        if window:
-            target = end - timedelta(days=window)
-            prior = min(earlier, key=lambda r: abs(H.parse_ts(r["period_end"]) - target))
-            # "vs previous week" must not compare against a reading more than two periods older than the latest.
-            if end - H.parse_ts(prior["period_end"]) > timedelta(days=2 * window):
-                prior = None
-        else:
-            prior = max(earlier, key=lambda r: H.parse_ts(r["period_end"]))
-    change = ""
-    if prior is not None:
-        label = _WINDOW_WORDS.get(record["cadence"], "reading")
-        diff = round(float(last["value"]) - float(prior["value"]), 4)
-        if diff:
-            amount = (
-                f"{KP.number(abs(diff))} pts" if record["unit"] in ("%", "pp") else KP.amount(abs(diff), record["unit"])
-            )
-            change = f"{'▲' if diff > 0 else '▼'} {amount} vs previous {label}"
-        else:
-            change = f"No change vs previous {label}"
-    return _kpi_html(record["name"], KP.amount(last["value"], record["unit"]), change)
+    items = "".join(item for item, _ in rendered)
+    cls = "tico-live-files tico-live-media-list" if all(is_media for _, is_media in rendered) else "tico-live-files"
+    return f'<ul class="{cls}">{items}</ul>'
 
 
-def _kpi(c, auth, who, attrs):
-    """A stored KPI by its id, or one of a bot's automatic KPIs by its bot and name."""
-    if attrs.get("id"):
-        return _stored_kpi(c, auth, who, attrs["id"])
-    return _auto_kpi(c, auth, who, attrs)
-
-
-def fill(text, c, who, auth, files):
+def fill(text, c, who, auth, files, visual_key=None, visual_origin="", writer=None):
     """The page's text with each live tag replaced by what `who` may see. Call it inside the read that checked `who`'s
     access to the page, so every list sees the same database."""
     base = (auth.settings.public_url or "").rstrip("/")
@@ -303,10 +254,8 @@ def fill(text, c, who, auth, files):
             body = _tasks(c, auth, who, attrs, base)
         elif name == "tico-task":
             body = _task(c, auth, who, attrs, base)
-        elif name == "tico-kpi":
-            body = _kpi(c, auth, who, attrs)
         else:
-            body = _files(c, files, who, attrs, base)
+            body = _files(c, files, who, attrs, base, visual_key, visual_origin, writer)
         return STYLE + body if len(used) == 1 else body
 
     return TAG.sub(replace, text)

@@ -67,6 +67,8 @@ const mocks = vi.hoisted(() => {
       if (clearStorageGate) await clearStorageGate();
       this.cleared.push(this.partition);
     });
+    clearCache = vi.fn(async () => undefined);
+    clearCodeCaches = vi.fn(async () => undefined);
   }
 
   class FakeWebContents extends EventEmitter {
@@ -238,6 +240,7 @@ vi.mock('electron', () => ({
     createFromBitmap: vi.fn(() => ({})),
   },
   nativeTheme: Object.assign(new mocks.EventEmitter(), { shouldUseDarkColors: false }),
+  net: { isOnline: () => true },
   powerMonitor: new mocks.EventEmitter(),
   screen: {
     getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }],
@@ -520,11 +523,13 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     let file = C.emptyFile();
     for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
     const shell = started(makeShell(file)); // c7 active and six loaded
-    shell.switchTo('c6'); // the seventh: the one shown longest ago unloads
-    const unloaded = [1, 2, 3, 4, 5, 7].map((i) => wcOf(shell, `c${i}`)).find((wc) => wc.loadedUrls.at(-1) === 'about:blank');
-    expect(unloaded).toBeDefined();
+    const before = [1, 2, 3, 4, 5, 7].map((i) => ({ id: `c${i}`, wc: wcOf(shell, `c${i}`) }));
+    shell.switchTo('c6'); // the seventh: the one shown longest ago unloads and closes its renderer
+    const evicted = before.find((b) => b.wc.isDestroyed());
+    expect(evicted).toBeDefined();
+    expect(shell.contentsOf(evicted!.id)).toBeNull();
     const held = unloadEvent();
-    unloaded!.emit('will-prevent-unload', held);
+    evicted!.wc.emit('will-prevent-unload', held);
     expect(held.preventDefault).toHaveBeenCalled();
 
     const active = wcOf(shell, 'c6');
@@ -590,6 +595,27 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     shell.setQuitting();
     const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'companies.json'), 'utf8')) as C.CompaniesFile;
     expect(saved.companies[0]!.lastUrl).toBe(at);
+  });
+
+  it("shows a company's own page colour behind it, now and at the next start", () => {
+    const shell = started(makeShell(two()));
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    const wc = wcOf(shell, 'cbeta');
+    win.setBackgroundColor.mockClear();
+    wc.emit('did-change-theme-color', {}, '#0B0B0B');
+    expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#0B0B0B');
+    // a page with no colour of its own, one that is no colour, and a sign-in provider's change nothing
+    wc.emit('did-change-theme-color', {}, null);
+    wc.emit('did-change-theme-color', {}, 'red');
+    wc.setURL('https://accounts.example/sign-in');
+    wc.emit('did-change-theme-color', {}, '#FFFFFF');
+    expect(shell.company('cbeta')?.ground).toBe('#0B0B0B');
+    // the other company has none: the computer's
+    shell.switchTo('cacme');
+    expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#E9E9E9');
+    shell.setQuitting();
+    const saved = C.parseCompanies(JSON.parse(fs.readFileSync(path.join(dataDir, 'companies.json'), 'utf8')));
+    expect(saved.companies.map((c) => c.ground)).toEqual([undefined, '#0B0B0B']);
   });
 
   it('skips a destroyed page or window on full screen, dom-ready and a theme change', () => {
@@ -696,8 +722,10 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(5);
 
     changed.mockClear();
-    shell.switchTo('c6'); // loads 7th company, evicting c1
-    expect(wcOf(shell, 'c1').loadedUrls.at(-1)).toBe('about:blank');
+    const c1Wc = wcOf(shell, 'c1');
+    shell.switchTo('c6'); // loads 7th company, evicting and closing c1
+    expect(c1Wc.isDestroyed()).toBe(true);
+    expect(shell.contentsOf('c1')).toBeNull();
     expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(0);
     expect(changed).toHaveBeenCalled();
   });
@@ -772,7 +800,7 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed });
   const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc | null;
   const pages = () => mocks.views.filter((v) => v.webContents.session.partition !== 'tico-local');
-  const live = () => pages().filter((v) => v.webContents.loadedUrls.length && v.webContents.getURL() !== 'about:blank');
+  const live = () => pages().filter((v) => v.webContents.loadedUrls.length && !v.webContents.isDestroyed());
 
   it('loads the company on screen alone, then the others up to the cap, and makes no view for the rest', () => {
     const shell = makeShell(many(9, 'c5'));
@@ -918,18 +946,18 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
 
     await pick('https://co-tico-team.tico.team', 'acct-tico');
     await pick('https://tidy.tico.team', 'acct-tidy');
-    await pick('https://hotmic.tico.team', 'acct-hotmic');
+    await pick('https://gamma.tico.team', 'acct-gamma');
 
     expect(shell.companies.map((c) => c.url)).toEqual([
       'https://co-tico-team.tico.team',
       'https://tidy.tico.team',
-      'https://hotmic.tico.team',
+      'https://gamma.tico.team',
     ]);
     // Each company partition got only its own account's issuer cookie.
     for (const [url, token] of [
       ['https://co-tico-team.tico.team', 'acct-tico'],
       ['https://tidy.tico.team', 'acct-tidy'],
-      ['https://hotmic.tico.team', 'acct-hotmic'],
+      ['https://gamma.tico.team', 'acct-gamma'],
     ] as const) {
       const company = shell.companies.find((c) => c.url === url)!;
       const cookieSet = mocks.sessions.get(company.partition)!.cookies.set;
@@ -951,5 +979,65 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     expect(cookieSet).toHaveBeenNthCalledWith(2, expect.objectContaining({ name: '__Host-tico_account', value: 'acct-tidy-2' }));
     expect(tidyWc.loadedUrls.length).toBeGreaterThan(beforeLoads);
     expect(shell.activeId).toBe(tidy.id);
+  });
+
+  it('wakes loaded company pages on powerMonitor resume and when switching back to a warm company', async () => {
+    const { powerMonitor } = await import('electron');
+    const shell = makeShell(many(2, 'c1'));
+    const c1Wc = wcOf(shell, 'c1')!;
+    c1Wc.emit('did-stop-loading');
+    const c2Wc = wcOf(shell, 'c2')!;
+    c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // Switching to an already-loaded warm company reveals it before hiding the old view, sends app:shown + app:wake.
+    const c1View = mocks.views.find((v) => v.webContents === c1Wc)!;
+    const c2View = mocks.views.find((v) => v.webContents === c2Wc)!;
+    const hideOld = vi.spyOn(c1View, 'setVisible');
+    const showNew = vi.spyOn(c2View, 'setVisible');
+    shell.switchTo('c2');
+    expect(showNew).toHaveBeenCalledWith(true);
+    expect(hideOld).toHaveBeenCalledWith(false);
+    expect(showNew.mock.invocationCallOrder[0]!).toBeLessThan(hideOld.mock.invocationCallOrder[0]!);
+    expect(c2Wc.sent.some(([ch]) => ch === 'app:shown')).toBe(true);
+    expect(c2Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === false)).toBe(true);
+    c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // Re-selecting the already-active company does not replay app:shown.
+    shell.switchTo('c2');
+    expect(c2Wc.sent.some(([ch]) => ch === 'app:shown')).toBe(false);
+    c2Wc.sent.length = 0;
+
+    // Resuming from OS sleep force-wakes every loaded company view.
+    (powerMonitor as unknown as InstanceType<typeof mocks.EventEmitter>).emit('resume');
+    expect(c1Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === true)).toBe(true);
+    expect(c2Wc.sent.some(([ch, payload]) => ch === 'app:wake' && payload === true)).toBe(true);
+  });
+
+  it('overrides beforeunload when removing a company so no zombie renderer leaks, and broadcasts update:state to loaded views', async () => {
+    const shell = makeShell(many(2, 'c1'));
+    const c1Wc = wcOf(shell, 'c1')!;
+    c1Wc.emit('did-stop-loading');
+    const c2Wc = wcOf(shell, 'c2')!;
+    c1Wc.sent.length = 0;
+    c2Wc.sent.length = 0;
+
+    // broadcastUpdate pushes update:state to every loaded company page on its own origin.
+    shell.broadcastUpdate({ state: 'ready', version: '0.6.468' });
+    expect(c1Wc.sent).toContainEqual(['update:state', { state: 'ready', version: '0.6.468' }]);
+    expect(c2Wc.sent).toContainEqual(['update:state', { state: 'ready', version: '0.6.468' }]);
+
+    // Simulate a page with an active beforeunload handler: close() fires will-prevent-unload and aborts unless prevented.
+    let prevented = false;
+    c1Wc.close = function () {
+      this.emit('will-prevent-unload', { preventDefault: () => (prevented = true) });
+      if (prevented) mocks.FakeWebContents.prototype.close.call(this);
+    };
+
+    await shell.remove('c1');
+    expect(prevented).toBe(true);
+    expect(c1Wc.isDestroyed()).toBe(true);
+    expect(shell.company('c1')).toBeUndefined();
   });
 });

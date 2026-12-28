@@ -27,21 +27,22 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import Request
 
-from . import api_routing
+from . import api_routing, live_voice
+from . import destinations
 from . import page_owners
 from . import route_policy
-from . import strategy_bot
 from . import models as M
 from . import visuals
-from .media import upload_contract
+from .media import PERSON_ATTACHMENT_UPLOAD, message_rule_text, upload_contract
 from . import rooms
 from .message_via import is_delegated
 from .store import H, Problem, digest
+from .auth import validate_identity
 from .api_contract import api_v2
 from .api_answers.tasks import TaskMakePage
 from .deps import Deps, Injected
@@ -56,7 +57,6 @@ if TYPE_CHECKING:
 
 RUNNING_TTL_S = 120  # a confirm that has not settled in two minutes failed
 CONFIRM_TTL_H = 24  # a proposal nobody confirmed for a day is not run
-MAX_PENDING = 20
 # A module's check of a card's body, by the route it would call, fn(body), run before the card is made: Support's
 # message must be one its ticket takes (backend/modules/support/registration.py). A Problem refuses the card.
 CARD_CHECKS = {}
@@ -69,13 +69,39 @@ def register_card_check(path, check):
 MAX_BACKGROUND_PER_DAY = 5  # cards the Assistant's own background run may put in one person's chat a day
 MORNING_KEY = "morning"  # the message's refs key: the company day it was sent for (one a day per person)
 MORNING_LOOKBACK_DAYS = 30  # a morning naming the same items as one older than this goes again
+ASK_FIRST_PREF = "assistant.ask_first"  # per-person preference in `preferences`: True makes their Assistant ask first
+
+
+def ask_first_for(c: Any, actor: str) -> bool:
+    """Whether this person turned on Ask before acting for their own Assistant (off by default)."""
+    if not actor:
+        return False
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, ASK_FIRST_PREF)).fetchone()
+    if not row:
+        return False
+    try:
+        return json.loads(row[0]) is True
+    except ValueError:
+        return False
+
+
+def set_ask_first(c: Any, actor: str, ask_first: bool) -> dict[str, bool]:
+    """Store this person's own Ask before acting preference."""
+    value = bool(ask_first)
+    c.execute(
+        "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+        "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (actor, ASK_FIRST_PREF, json.dumps(value), H.now()),
+    )
+    return {"ask_first": value}
+
 
 # ------------------------------------------------------------------ what the assistant may write directly
 # What an assistant turn may write on its own is what stays inside the team: creating a task (for its person, a bot or
 # another person), updating its person's own tasks but not settling them, comments on tasks no other person is on,
-# messages to bots, marking updates read, quiet notes. A message for another person, run-now, spend, access, archive
-# and the rest are proposals. The owner's rule "Assistant acts without asking" off (backend/team_rules.py) narrows it
-# to what only touches the person.
+# messages to bots, marking the person's inbox items read, quiet notes. Messages for another person, run-now, spend,
+# access, archive and the rest are proposals. The owner's rule "Assistant acts without asking" off
+# (backend/team_rules.py) narrows it to what only touches the person.
 _SETTLES = ("done", "closed")
 
 
@@ -89,6 +115,14 @@ def relays_calls(method: str, path: str) -> bool:
     (`record_call`). Each tool call in it is its own request through the same guard, so the switch "Assistant acts
     without asking" is applied there, call by call."""
     return method == "POST" and path == "/api/v2/mcp"
+
+
+def cited_inbox_read(method: str, path: str) -> bool:
+    """Personal read marks that still require a valid citation when direct actions are off."""
+    return (
+        method == "POST"
+        and re.fullmatch(r"/api/v2/(?:threads/[^/]+/read(?:-all)?|messages/[^/]+/ack)", path) is not None
+    )
 
 
 def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, direct=True, to_bot=None):
@@ -150,11 +184,7 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
     if direct and to_bot:
         chatting = re.fullmatch(r"/api/v2/chat/([^/]+)", path)
         if (
-            chatting
-            and (
-                settings is None
-                or unquote(chatting.group(1)).removeprefix("bot:") not in (settings.assistant_bot, strategy_bot.SLUG)
-            )
+            chatting and (settings is None or unquote(chatting.group(1)).removeprefix("bot:") != settings.assistant_bot)
         ) or (path == "/api/v2/messages" and to_bot(fields.get("to"))):
             return True
     commenting = re.fullmatch(r"/api/v2/tasks/([^/]+)/comments", path)
@@ -324,6 +354,22 @@ def automation_sends_outside(store, method, path, body=None):
                 (restore.group(1), int(restore.group(2))),
             ).fetchone()
         return bool(row) and _sends(row["flow"])
+    held = re.fullmatch(r"/api/v2/automations/([^/]+)/held", p)
+    if held:
+        if method != "POST" or str(fields.get("action") or "").strip() != "release":
+            return False
+        aid = held.group(1)
+        with store.read() as c:
+            row = c.execute("SELECT flow FROM automations WHERE id=?", (aid,)).fetchone()
+            if row and _sends(str(row["flow"] or "")):
+                return True
+            versions = c.execute(
+                "SELECT DISTINCT v.flow FROM automation_runs r "
+                "JOIN automation_versions v ON v.automation_id=r.automation_id AND v.n=r.version "
+                "WHERE r.automation_id=? AND r.status='held'",
+                (aid,),
+            ).fetchall()
+        return any(_sends(str(v["flow"] or "")) for v in versions)
     m = re.fullmatch(r"/api/v2/automations/([^/]+)(?:/run|/delete)?", p)
     if not m:
         return False
@@ -541,7 +587,7 @@ def instruction(c, who, ref):
         refuse("That message was edited after it was posted, so it does not say what they asked")
     room = H.conversation(c, msg["conversation_id"]) if msg else None
     refs = (msg or {}).get("refs") or {}
-    # Only the person's own Assistant room: the owner's earlier Strategy Owner chat (`rooms.STRATEGY_ROOM`) is history.
+    # Only the person's own Assistant room.
     if (
         not msg
         or msg["sender_id"] != who.actor
@@ -667,11 +713,13 @@ AGE_BANDS = ((7, "under a week old"), (30, "1 to 4 weeks old"), (None, "over a m
 def groups(c, steps):
     """Card lines that sum a bulk card up by what it does and how old the items are ("Close 11 tasks, over a month
     old"), with the reason when the whole group shares one, above the line for every item."""
+    from . import answers
+
     out = {}
     for s in steps:
         body, path, created = s.get("body") or {}, str(s.get("path") or ""), None
         if m := ANSWERING.fullmatch(path):
-            send_back = body.get("value") == "no"
+            send_back = answers.normalize_for_requirement(c, m.group(2), body.get("value")) == "no"
             verb, noun = ("Send back" if send_back else "Answer"), "bot ask"
             created = (H.task(c, m.group(1)) or {}).get("created_at")
         else:
@@ -719,6 +767,56 @@ def describe(c, method, path, body, viewer=None, admins=()):
         row = H.bot(c, slug) or {}
         return row.get("display_name") or row.get("slug") or slug
 
+    def provider_name(sid):
+        row = c.execute("SELECT name FROM model_subscriptions WHERE id=?", (sid,)).fetchone()
+        return plain_line(row["name"] if row else "") or sid
+
+    def webhook_name(hid):
+        row = (
+            c.execute("SELECT name, created_by FROM webhooks WHERE id=?", (hid,)).fetchone()
+            if H._has_table(c, "webhooks")
+            else None
+        )
+        if not row or (viewer is not None and row["created_by"] != viewer.actor):
+            return hid
+        return row["name"] or hid
+
+    def webhook_update_text(hid):
+        name = webhook_name(hid)
+        url = body.get("url")
+        if isinstance(url, str) and url.strip():
+            raw = url.strip()
+            host = (destinations.safe(raw) or {}).get("host") or urlsplit(raw).hostname or raw
+            return f"Change webhook “{name}” URL to {plain_line(host)}"
+        return f"Update webhook “{name}”"
+
+    def finance_action_text():
+        kind = str(body.get("kind") or "").strip()
+        raw_payload = body.get("payload")
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        if kind == "payment_create":
+            rid = str(payload.get("recipient_id") or "")
+            rec = (
+                c.execute("SELECT name FROM fin_recipients WHERE id=?", (rid,)).fetchone()
+                if rid and H._has_table(c, "fin_recipients")
+                else None
+            )
+            payee = plain_line(rec["name"] if rec and rec["name"] else rid or "a recipient")
+            amount = payload.get("amount")
+            book = (
+                c.execute("SELECT base_currency FROM fin_books LIMIT 1").fetchone()
+                if H._has_table(c, "fin_books")
+                else None
+            )
+            currency = str(book["base_currency"] if book and book["base_currency"] else "USD").upper()
+            if isinstance(amount, int) and not isinstance(amount, bool):
+                shown = f"${amount / 100:,.2f}" if currency == "USD" else f"{amount / 100:,.2f} {currency}"
+            else:
+                shown = "an amount"
+            mode = " directly" if payload.get("mode") == "direct" else ""
+            return f"Pay {payee} {shown}{mode}"
+        return f"Run finance action {spoken(kind)}" if kind else "Run a finance action"
+
     def who(actor):
         a = str(actor or "")
         if a.startswith("human:"):
@@ -727,6 +825,12 @@ def describe(c, method, path, body, viewer=None, admins=()):
             return bot(a[4:])
         resolved = H.resolve_actor(c, a)
         return who(resolved) if resolved and resolved != a else a
+
+    def group(gid):
+        from . import groups
+
+        name = groups.names(c).get(gid)
+        return "“" + plain_line(name) + "”" if name else gid
 
     body = body if isinstance(body, dict) else {}
     from .repositories import plain_request
@@ -773,17 +877,19 @@ def describe(c, method, path, body, viewer=None, admins=()):
         )
 
     def answer_line(tid, rid):
+        from . import answers
         from . import task_requirements as R
 
         requirement = R.get(c, rid) or {}
         card = H.task(c, tid) or {}
-        said = body.get("value")
+        raw = body.get("value")
+        said = answers.normalize_value(str(requirement.get("kind") or ""), raw) if requirement else raw
         verb = "Send back" if said == "no" else "Answer"
         return (
             f"{verb} {who(requirement.get('added_by_id') or card.get('owner_id'))}'s ask "
             f"“{preview(requirement.get('line') or card.get('title'), 80)}”"
             + (f", {age(requirement['created_at'])}" if requirement.get("created_at") else "")
-            + f": {preview(body.get('note') if said == 'no' else said, 120)}"
+            + f": {preview(body.get('note') if said == 'no' else raw, 120)}"
         )
 
     diff = []
@@ -806,6 +912,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/chat/([^/]+)", lambda g: f"Send a message to {bot(g[0])}"),
         (r"/api/v2/notes", lambda g: f"Leave a note for {who(body.get('to'))}"),
         (r"/api/v2/assistant/batch", lambda g: batch_line(body.get("actions") or [])),
+        (
+            INBOX_RULES_PATH,
+            lambda g: "Replace your Inbox Rules with these" if inbox_rules_text(body) else "Clear all your Inbox Rules",
+        ),
         (r"/api/v2/bots", lambda g: f"Add bot “{body.get('display_name', '')}”"),
         (r"/api/v2/bots/([^/]+)/archive", lambda g: f"Archive bot {bot(g[0])}"),
         (
@@ -850,8 +960,8 @@ def describe(c, method, path, body, viewer=None, admins=()):
             r"/api/v2/repositories/settings",
             lambda g: {
                 "own": "New bots get only their own repository",
-                "read": "New bots read every repository ticked in Settings > General › Repositories",
-                "all": "New bots get every repository ticked in Settings > General › Repositories",
+                "read": "New bots read every repository ticked in Settings > General > Repositories",
+                "all": "New bots get every repository ticked in Settings > General > Repositories",
             }.get(str(body.get("new_bot_default")), "Change which repositories new bots get"),
         ),
         (r"/api/v2/repositories/refresh", lambda g: "Refresh the repository list from GitHub"),
@@ -863,6 +973,14 @@ def describe(c, method, path, body, viewer=None, admins=()):
                 + credential_name(g[0])
                 + "”"
                 + ("" if method == "DELETE" or not body else ": " + fields(body))
+            ),
+        ),
+        (
+            r"/api/v2/model-subscriptions/([^/]+)",
+            lambda g: (
+                f"Remove the provider “{provider_name(g[0])}” and clear its agents’ Paid by"
+                if method == "DELETE"
+                else None
             ),
         ),
         (r"/api/v2/automations", lambda g: f"Create the automation “{body.get('name') or 'unnamed'}”"),
@@ -877,10 +995,30 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/automations/([^/]+)/delete", lambda g: "Delete " + automation(c, g[0], deleting=True)),
         (r"/api/v2/automations/([^/]+)/run", lambda g: "Run " + automation(c, g[0]) + " now"),
         (
+            r"/api/v2/automations/([^/]+)/held",
+            lambda g: (
+                ("Release" if str(body.get("action") or "").strip() == "release" else "Drop")
+                + " held runs of "
+                + automation(c, g[0])
+            ),
+        ),
+        (
             r"/api/v2/automations/([^/]+)/versions/(\d+)/restore",
             lambda g: f"Bring back version {g[1]} of " + automation(c, g[0]),
         ),
         (r"/api/v2/automations/([^/]+)/versions/(\d+)", lambda g: f"Delete version {g[1]} of " + automation(c, g[0])),
+        (
+            r"/api/v2/access/owner",
+            lambda g: f"Make {who('human:' + str(body.get('person') or ''))} the owner of the company",
+        ),
+        (r"/api/v2/groups/([^/]+)", lambda g: f"Delete the team {group(g[0])}" if method == "DELETE" else None),
+        (
+            r"/api/v2/me/tokens",
+            lambda g: (
+                f"Make a new API token “{plain_line(str(body.get('label') or ''))}”"
+                f" for you, good for {body.get('expires_in_days') or 90} days"
+            ),
+        ),
         (
             r"/api/v2/humans/([^/]+)",
             lambda g: (
@@ -986,10 +1124,17 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/assistant/turn-on", lambda g: "Turn the Assistant on for the team"),
         (r"/api/v2/system/usage-count/reset", lambda g: "Reset this Tico's install ID for the usage count"),
-        (r"/api/v2/company/server-connection", lambda g: "Disconnect this Tico from the Tico company server"),
+        (
+            r"/api/v2/company/server-connection",
+            lambda g: "Disconnect this Tico from the Tico company server" + linked_company(c),
+        ),
         (
             r"/api/v2/system/storage",
-            lambda g: "Stop storing new files in company storage (files already there are still read from it)",
+            lambda g: (
+                "Stop storing new files in company storage"
+                + storage_place(c)
+                + " (files already there are still read from it)"
+            ),
         ),
         (
             r"/api/v2/system/storage/move",
@@ -1033,6 +1178,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
                 else "Change the shared cloud machine: " + values(body)
             ),
         ),
+        (r"/api/v2/cloud-machines/cluster", lambda g: "Change where new cloud machines are made: " + values(body)),
         (r"/api/v2/postal/orders", lambda g: "Order a postal address for the mailbox: " + values(body)),
         (r"/api/v2/bots/([^/]+)/budget", lambda g: f"Change bot {bot(g[0])}'s run budget: " + values(body)),
         (r"/api/v2/limits", lambda g: f"Change limit ({body.get('target', 'limit')}): " + values(body)),
@@ -1069,6 +1215,29 @@ def describe(c, method, path, body, viewer=None, admins=()):
                 )
             ),
         ),
+        (
+            r"/api/v2/webhooks/([^/]+)/update",
+            lambda g: webhook_update_text(g[0]),
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/(send|example|replay|recover|enable|resume)",
+            lambda g: {
+                "send": f"Send {plain_line(body.get('type') or 'an event')} to webhook “{webhook_name(g[0])}”",
+                "example": f"Send an example event to webhook “{webhook_name(g[0])}”",
+                "replay": f"Replay events to webhook “{webhook_name(g[0])}”",
+                "recover": f"Recover failed sends for webhook “{webhook_name(g[0])}”",
+                "enable": f"Enable webhook “{webhook_name(g[0])}”",
+                "resume": f"Resume webhook “{webhook_name(g[0])}”",
+            }[g[1]],
+        ),
+        (
+            r"/api/v2/webhooks/([^/]+)/sends/([^/]+)/retry",
+            lambda g: f"Retry a send to webhook “{webhook_name(g[0])}”",
+        ),
+        (
+            r"/api/v2/finance/actions",
+            lambda g: finance_action_text(),
+        ),
     )
     rules += (
         # Any other route on one key still names it, last so every sentence above wins.
@@ -1085,9 +1254,33 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
     )
     for pattern, fn in rules:
-        if mm := re.fullmatch(pattern, path):
-            return fn(mm.groups()), diff
+        if (mm := re.fullmatch(pattern, path)) and (said := fn(mm.groups())) is not None:
+            return said, diff
     return unnamed(c, method, path, bot) + (": " + values(body) if body else ""), diff
+
+
+INBOX_RULES_PATH = "/api/v2/inbox/rules"
+
+
+def inbox_rules_text(body):
+    """The text an Inbox Rules save keeps (backend/inbox.py strips it): empty clears them."""
+    return str((body or {}).get("rules") or "").strip()
+
+
+def inbox_rules_revision(c, who):
+    """The person's Inbox Rules as the card is written: the save refuses to run over others saved since."""
+    from . import inbox
+
+    return inbox.rules_revision(inbox.rules_of(c, who.actor)["rules"])
+
+
+def own_words_summary(method, path, body):
+    """The server's summary for a card whose body is the person's own words, or None. The summary goes into the
+    company's audit (events, read whole by its owner), so the proposer's words for it, which may quote the text, are
+    never kept: the card shows the text itself, from its body."""
+    if str(method or "").upper() == "PUT" and path == INBOX_RULES_PATH:
+        return "Save these Inbox Rules" if inbox_rules_text(body) else "Clear your Inbox Rules"
+    return None
 
 
 # Fields whose text is a name a person reads as is (a model, a title): any other text value is a setting word.
@@ -1464,6 +1657,9 @@ def create_proposal(
     shown=None,
     why="",
     read_back=False,
+    line=None,
+    comment=None,
+    own_click=False,
 ):
     """One pending action for `who` to confirm, and its card in `room`, written by the bot that proposed it.
 
@@ -1471,8 +1667,20 @@ def create_proposal(
     that always needs their own click (adding people, roles, shared credentials, a computer that does not
     take members' bots). Either way only the person's own confirm runs it, as them. `shown`: the card's lines, when the
     route that asks says what changes in safer words than the body (a destination by scheme, host and port only).
-    `read_back`: the goal read-back's own card (backend/goal_routes.py), the only card that may name its save."""
+    `read_back`: the goal read-back's own card (backend/goal_routes.py), the only card that may name its save.
+    `line`: the card's line in a thread others read too (backend/comment_cards.py), instead of "Needs your OK: ...", which
+    only its owner can open. `comment`: the person's comment on a task the card was made from (its own card in that
+    thread: another comment gets another). `own_click`: a comment card for what only the person does themselves
+    (comment_cards.OWN), whose tap is their own click (backend/auth.py)."""
+    from . import comment_cards
+
+    own_click = bool(own_click and comment and method == "POST" and comment_cards.OWN.fullmatch(path or ""))
     path = route_policy.strict_path(path)
+    # What only the person does, signed in, that their own Assistant may still put on a card for their own tap
+    # (route_policy `person_tap`): only on the person's own words, with its warning, and run only by their tap.
+    tap = "" if comment else route_policy.person_tap_warning(method, path, body) if proposer == "assistant" else ""
+    if tap:
+        require_own_words(c, who, asked)
     from . import goal_read_back
 
     if not read_back and goal_read_back.SAVE_ROUTE.fullmatch(path or ""):
@@ -1481,7 +1689,7 @@ def create_proposal(
             "A goal read-back's save is put on a card only by the read-back itself (`tico goal read-back`)",
             422,
         )
-    if not valid_operation(method, path, settings, proposer):
+    if not own_click and not valid_operation(method, path, settings, proposer):
         raise Problem(
             "operation",
             "That is not something that can be proposed: it is not on the list of routes a person confirms",
@@ -1500,13 +1708,19 @@ def create_proposal(
         raise Problem(
             "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
-    if route_policy.agent_ops_person_only(method, path, body):
+    if not own_click and not tap and route_policy.agent_ops_person_only(method, path, body):
         raise Problem(
             "operation",
             "Only the person does this themselves in Tico; it cannot be proposed on a card",
             422,
         )
-    if proposer == "assistant" and not route_policy.is_assistant_direct_proposable(method, path):
+    if method == "POST" and path == "/api/v2/finance/actions" and route_policy.refine_finance_actions(body) == "person":
+        raise Problem(
+            "operation",
+            "Only the person does this themselves in Tico; it cannot be proposed on a card",
+            422,
+        )
+    if proposer == "assistant" and not tap and not route_policy.is_assistant_direct_proposable(method, path):
         # A setting the Assistant puts on a card is one catalogue entry's body, and never a person-only one.
         from . import settings_catalog
 
@@ -1522,18 +1736,14 @@ def create_proposal(
         # The person approves the exact text, so it must be one the route will take: no card for a support message
         # that would fail (too long, control characters) only after the click.
         check(body or {})
-    if (
-        c.execute("SELECT count(*) FROM assistant_actions WHERE owner=? AND status='pending'", (who.actor,)).fetchone()[
-            0
-        ]
-        >= MAX_PENDING
-    ):
-        raise Problem("too_many", "Too many proposals are waiting; confirm or cancel some first", 409)
     body = {k: v for k, v in (body or {}).items() if k != "on_behalf_of"}
+    summary = own_words_summary(method, path, body) or summary
     if path == BATCH_PATH:
         body = {"actions": [runnable_step(c, s) for s in batch_steps(body, proposer)]}
     else:
         path, body = runnable(c, method, path, body)
+    if str(method or "").upper() == "PUT" and path == INBOX_RULES_PATH and isinstance(body, dict):
+        body = {**body, "expected_revision": inbox_rules_revision(c, who)}
     if routes is not None:
         refuse_unrunnable(routes, method, path, body)
         # A bulk card's own model takes any step body: each step is checked against its own route, and one refused
@@ -1543,10 +1753,22 @@ def create_proposal(
     require_addressed(c, who, path, body)
     # In an Assistant thread the same card is the same card in that thread: another thread gets its own to click.
     in_thread = (room or {}).get("scope") == rooms.PERSONAL and (room or {}).get("room_key") == rooms.ASSISTANT_ROOM
+    # A comment's card is that comment's, in its task's thread: a retry of the same call from it is the same card, and
+    # another comment, or another task's, gets its own.
+    scoped = " AND conversation_id=?" if in_thread or comment else ""
+    scoped += " AND json_extract(delegation_origin, '$.cited')=?" if comment else ""
     same = c.execute(
         "SELECT * FROM assistant_actions WHERE owner=? AND status='pending' AND method=? AND path=? "
-        "AND body=? AND proposer=?" + (" AND conversation_id=?" if in_thread else ""),
-        (who.actor, method, path, json.dumps(body), proposer, *((room["id"],) if in_thread else ())),
+        "AND body=? AND proposer=?" + scoped,
+        (
+            who.actor,
+            method,
+            path,
+            json.dumps(body),
+            proposer,
+            *((room["id"],) if in_thread or comment else ()),
+            *((comment,) if comment else ()),
+        ),
     ).fetchone()
     if same:
         # The same card again is the same card: a retried command never leaves two to click.
@@ -1561,6 +1783,9 @@ def create_proposal(
 
         what = preview_change(c, settings, who.actor, m.group(1), body)
     what = what or said  # a route that tried the change first says what it does (backend/repositories.py)
+    if tap:
+        # The card says what it acts on (`describe`) and, in one line, what happens at once or can't be undone.
+        what = what.rstrip(". ") + ". " + tap + "."
     if why:
         # Server facts after the title, in view before Confirm: the work the proposer was doing and why it needs this
         # person (backend/agent_ops_act.py card_why).
@@ -1569,18 +1794,18 @@ def create_proposal(
         # One line per step: what it does to which task, and the fields it changes.
         diff = groups(c, body["actions"])
         for s in body["actions"]:
-            line, changes = describe(c, s["method"], s["path"], s["body"], who, admins)
+            step_line, changes = describe(c, s["method"], s["path"], s["body"], who, admins)
             fields = changes or [{"field": k, "new": v} for k, v in s["body"].items()]
             diff.append(
                 {
-                    "field": line,
+                    "field": step_line,
                     "new": ", ".join(f"{d['field']}: {d['new']}" for d in fields if d["field"] != "version"),
                 }
             )
     elif not re.fullmatch(r"/api/v2/tasks/[^/]+", path):
         # The card lists every field the request carries, so nothing that runs is missing from what is confirmed.
-        # (A task update lists what changes: its old and new values.)
-        diff = [{"field": k, "new": v} for k, v in body.items()]
+        # (A task update lists what changes: its old and new values; an Inbox Rules card's guard is no change.)
+        diff = [{"field": k, "new": v} for k, v in body.items() if (path, k) != (INBOX_RULES_PATH, "expected_revision")]
     if shown is not None:
         diff = shown
     verified_cited = str((H.DELEGATION.get() or {}).get("cited") or "")
@@ -1589,17 +1814,26 @@ def create_proposal(
             verified_cited = str((instruction(c, who, asked) or {}).get("cited") or "")
         except Problem:
             verified_cited = ""
-    origin = H.DELEGATION_ORIGIN.get() or H.make_delegation_origin(
+    # A comment's card and a person's tap card say so whatever the request carried: their tap reads it (`own_click`).
+    origin = (None if comment or tap else H.DELEGATION_ORIGIN.get()) or H.make_delegation_origin(
         principal=who.actor,
         delegate=(
             ("bot:" + proposer) if proposer and not str(proposer).startswith(("bot:", "page:")) else str(proposer or "")
         ),
         via="botops" if proposer == "botops" else "assistant" if proposer == "assistant" else "page_chat",
-        kind="proposed",
-        cited=verified_cited,
+        # A comment's card says so (its decline, its tap: comment_cards), and cites that comment.
+        kind=(comment_cards.OWN_KIND if own_click else comment_cards.KIND)
+        if comment
+        else TAP_KIND
+        if tap
+        else "proposed",
+        cited=comment or verified_cited,
         attempt_id=str(H.RUN.get() or getattr(who, "attempt_id", "") or ""),
         confirmed=False,
     )
+    if tap:
+        # What the card acts on as it is now: its tap runs only while it is the same (`stale_tap`).
+        origin = {**origin, "target": json.loads(json.dumps(tap_target(c, settings, method, path, body), default=str))}
     row = {
         "id": H.new_id(),
         "owner": who.actor,
@@ -1629,7 +1863,7 @@ def create_proposal(
         c,
         "bot:" + bot,
         who.actor,
-        "Needs your OK: " + summary,
+        line or "Needs your OK: " + summary,
         room,
         "say",
         {"assistant": True, "action": row["id"]},
@@ -1667,9 +1901,8 @@ def speaker(c, settings, room, proposer):
 
 
 def room_bot(settings, room):
-    """The bot that talks in this person's own room: the Assistant, and the Strategy Owner in the owner's earlier
-    Strategy Owner chat (its old cards and their results)."""
-    return strategy_bot.SLUG if (room or {}).get("room_key") == rooms.STRATEGY_ROOM else settings.assistant_bot
+    """The bot that talks in this person's own room: the Assistant."""
+    return settings.assistant_bot
 
 
 def find_room(c, actor):
@@ -1748,20 +1981,10 @@ def turn_room(c, settings, who):
 
 
 # ------------------------------------------------------------------ one Assistant for everyone (docs/assistant.md)
-# Every person, the owner included, has one chat: their Assistant. The Strategy Owner, the Librarian and Agent Ops are
-# helpers it hands work to (`HELPERS`, backend/app.py task_create). The owner's earlier chat with the Strategy Owner
-# (`rooms.STRATEGY_ROOM`, one per company, belonging to the owner seat) is history: readable by the owner under
-# "Earlier chats", never written to again. A transfer of ownership still moves it to the new owner
-# (`move_strategy_room`). Up to v0.6.0-rc.1 each start moved the cards still waiting in it to the owner's Assistant room,
-# so none is left there.
+# Every person, the owner included, has one chat: their Assistant. The Librarian, Agent Ops, the Rules Owner and the
+# Tools Owner are helpers it hands work to (`HELPERS`, backend/app.py task_create).
 # The Tools Owner works a Tools change it was handed with the person's rights (backend/tools_delegation.py).
-HELPERS = ("botops", strategy_bot.SLUG, "librarian", H.RULES_OWNER, H.TOOLS_OWNER)
-
-
-def strategy_on(c):
-    """Whether this install has its Strategy Owner (every install does once it is set up)."""
-    row = H.bot(c, strategy_bot.SLUG)
-    return bool(row) and row["state"] not in ("archived", "planned")
+HELPERS = ("botops", "librarian", H.RULES_OWNER, H.TOOLS_OWNER)
 
 
 def chat_bot(c, settings, who):
@@ -1770,55 +1993,7 @@ def chat_bot(c, settings, who):
 
 
 def chat_name(c, settings, bot):
-    return strategy_bot.name(c) if bot == strategy_bot.SLUG else settings.assistant_name
-
-
-def find_strategy_room(c, actor=None):
-    """The owner's earlier Strategy Owner chat: the owner seat's one room. With `actor`, only while it is theirs."""
-    row = c.execute(
-        "SELECT id FROM conversations WHERE scope='personal' AND room_key=? AND closed_at IS NULL "
-        "ORDER BY created_at LIMIT 1",
-        (rooms.STRATEGY_ROOM,),
-    ).fetchone()
-    room = H.conversation(c, row["id"]) if row else None
-    return room if room and (actor is None or room.get("owner_id") == actor) else None
-
-
-def move_strategy_room(c, actor, to):
-    """The earlier Strategy Owner chat goes with the owner seat to `to`, the new owner, as history. A card still in it
-    is withdrawn: it ran as the old owner, who is no longer the owner."""
-    room = find_strategy_room(c)
-    if not room or room.get("owner_id") == to:
-        return room
-    before = room.get("owner_id")
-    c.execute(
-        "UPDATE conversations SET owner_id=?, participants=? WHERE id=?",
-        (to, json.dumps([to, "bot:" + strategy_bot.SLUG]), room["id"]),
-    )
-    c.execute(
-        "UPDATE assistant_actions SET status='canceled', decided_at=? WHERE conversation_id=? AND owner=? "
-        "AND status='pending'",
-        (H.now(), room["id"], before),
-    )
-    _needs_moved(c, before)
-    H.event(c, actor, "strategy_bot.chat_moved", room["id"], {"from": before, "to": to})
-    return H.conversation(c, room["id"])
-
-
-def earlier_chat(c, settings, who):
-    """ "Earlier chats" on the owner's Assistant page: their earlier Strategy Owner chat, read-only (GET
-    /api/v2/conversations/<id>/messages), once it has a message. None for anyone else."""
-    if who.role != "owner":
-        return None
-    old = find_strategy_room(c, who.actor)
-    if (
-        not old
-        or not c.execute(
-            "SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL LIMIT 1", (old["id"],)
-        ).fetchone()
-    ):
-        return None
-    return {"room_id": old["id"], "bot": strategy_bot.SLUG, "name": strategy_bot.name(c)}
+    return settings.assistant_name
 
 
 def chat_room(c, settings, who, create=True):
@@ -1835,9 +2010,9 @@ def morning_items(items):
 
 def last_morning_items(c, actor):
     """The items hash of the last morning message `actor` was sent in the last MORNING_LOOKBACK_DAYS, from its audit row
-    (`assistant.morning`), or None. Read newest first on events_action_ts, within the window: at most a month of that
-    action's rows, and usually the newest few. A row without a hash (no items, or from before they were kept) matches
-    nothing."""
+    (`assistant.morning`), or None. Read newest first on events_actor_action_created, within the window: at most a
+    month of this person's rows of that action, and usually the newest few. A row without a hash (no items, or from
+    before they were kept) matches nothing."""
     since = H.shift(H.now(), days=-MORNING_LOOKBACK_DAYS)
     row = c.execute(
         "SELECT json_extract(detail,'$.items') FROM events WHERE action='assistant.morning' AND created_at>=? "
@@ -1866,6 +2041,7 @@ def availability(c, settings, who):
         "state": state,
         "bot": slug,
         "name": chat_name(c, settings, slug),
+        **({"live_voice": True} if state == "active" and live_voice.enabled(settings) else {}),
         "can_turn_on": who.role == "owner" and state != "active" and state not in ("quarantined",),
     }
 
@@ -1873,6 +2049,152 @@ def availability(c, settings, who):
 # A repository card stored before its route had a sentence: titled "PUT /api/v2/bots/x/repositories", its summary
 # "Set X's repository access to chosen. This stops: …" (backend/repositories.py before the plain wording).
 OLD_REPO_SUMMARY = re.compile(r"Set .+'s repository access to (own|all|chosen)\b")
+
+
+def comment_cards_listed():
+    """The diff fields a comment card lists for its owner alone (backend/comment_cards.py LISTED)."""
+    from . import comment_cards
+
+    return comment_cards.LISTED
+
+
+def comment_card(origin):
+    """Whether a stored card's origin is a person's comment on a task (backend/comment_cards.py)."""
+    from . import comment_cards
+
+    return isinstance(origin, dict) and origin.get("kind") in (comment_cards.KIND, comment_cards.OWN_KIND)
+
+
+def own_click(row, path=None):
+    """Whether a stored card's tap is the person's own click: a comment's card for what only they do themselves
+    (comment_cards.OWN), or the Assistant's card for what only they do signed in (`person_tap`), made so by the server
+    (create_proposal), never by what a bot sent."""
+    from . import comment_cards
+
+    origin = row.get("delegation_origin")
+    origin = json.loads(origin) if isinstance(origin, str) and origin else origin
+    return person_tap(row, path) or (
+        isinstance(origin, dict)
+        and origin.get("kind") == comment_cards.OWN_KIND
+        and row.get("method") == "POST"
+        and bool(comment_cards.OWN.fullmatch(path or row.get("path") or ""))
+    )
+
+
+# A card the Assistant made for what only the person does signed in (route_policy `person_tap`): its tap runs as them,
+# from their own signed-in session only (credentials.signed_in_person: never a personal token, support, view-as or a
+# bot), through the route's own checks.
+TAP_KIND = "person_tap"
+
+
+TAP_SIGNED_IN = "Only you can do this, signed in to Tico yourself: not with an API token or through someone else"
+
+
+def signed_in_person(who):
+    from .credentials import signed_in_person as signed_in
+
+    # The server's local owner token is a bearer like a personal token (auth.py `local_bearer`), not a session.
+    return signed_in(who) and not getattr(who, "view", None) and not getattr(who, "local_bearer", False)
+
+
+def linked_company(c):
+    """`, for <company>`: the company this server is linked to now (backend/company_server.py), or ''."""
+    from . import company_server
+
+    company = (company_server.view(c) or {}).get("company") or {}
+    return ", for " + plain_line(str(company["name"])) if isinstance(company, dict) and company.get("name") else ""
+
+
+def storage_place(c):
+    """` at <bucket/prefix>`: the company storage new files go to now (backend/company_storage.py), or ''."""
+    row = c.execute("SELECT bucket,prefix FROM company_storage WHERE active=1").fetchone()
+    return " at " + plain_line(row["bucket"] + ("/" + row["prefix"] if row["prefix"] else "")) if row else ""
+
+
+def _person_stamp(c, pid):
+    """A person as a tap card names them: their address (Admins and the owner are kept by address), and the last
+    time someone at this id was removed or changed address, so a person added again at the same id is not the one the
+    card named."""
+    row = H.human(c, pid) or {}
+    last = c.execute(
+        "SELECT id FROM events WHERE target=? AND action IN ('person.removed','person.email_changed') "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (pid,),
+    ).fetchone()
+    return {"id": pid, "email": str(row.get("email") or "").lower(), "since": last["id"] if last else ""}
+
+
+def tap_target(c, settings, method, path, body):
+    """What a person's tap card acts on, as it is when the card is made: its tap runs only while it is still the same
+    (Guard C, the Security Owner's 8 Dec decision). A team made again with the same name, an Admin's or new owner's
+    address changed, another storage place or another company link each make the card stale."""
+    body = body if isinstance(body, dict) else {}
+    if method == "DELETE" and (m := re.fullmatch(r"/api/v2/groups/([^/]+)", path or "")):
+        from . import groups
+
+        last = c.execute(
+            "SELECT id FROM events WHERE target=? AND action IN ('group.created','group.deleted') "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (m.group(1),),
+        ).fetchone()
+        return {"team": m.group(1), "name": groups.names(c).get(m.group(1)), "since": last["id"] if last else ""}
+    if method == "DELETE" and (m := re.fullmatch(r"/api/v2/humans/([^/]+)", path or "")):
+        return {"person": _person_stamp(c, m.group(1))}
+    if method == "POST" and (m := re.fullmatch(r"/api/v2/access/humans/([^/]+)", path or "")):
+        from . import access as Access
+
+        person = _person_stamp(c, m.group(1))
+        return {"person": person, "admin": person["email"] in Access.load_access(c, settings)["admins"]}
+    if method == "POST" and path == "/api/v2/access/owner":
+        from . import access as Access
+
+        owner = Access.load_owner(c, settings)
+        to = _person_stamp(c, str(body.get("person") or ""))
+        return {"owner": owner["email"], "revision": owner["revision"], "to": to}
+    if method == "DELETE" and path == "/api/v2/system/storage":
+        row = c.execute("SELECT id,bucket,prefix FROM company_storage WHERE active=1").fetchone()
+        return {"storage": dict(row) if row else None}
+    if method == "DELETE" and path == "/api/v2/company/server-connection":
+        from . import company_server
+
+        view = company_server.view(c) or {}
+        return {"company": view.get("company"), "connected_at": view.get("connected_at")}
+    return {}
+
+
+def stale_tap(c, settings, row, path, body):
+    """The reason a person's tap card no longer acts on what it named (`tap_target`), or ''."""
+    origin = row.get("delegation_origin")
+    origin = json.loads(origin) if isinstance(origin, str) and origin else origin
+    if not isinstance(origin, dict) or "target" not in origin:
+        return "This card was made before it named what it acts on; ask again"
+    if origin["target"] != json.loads(json.dumps(tap_target(c, settings, row["method"], path, body), default=str)):
+        return "What this card acts on changed since it was proposed; ask again"
+    return ""
+
+
+def person_tap(row, path=None):
+    """Whether a stored card is the Assistant's card for what only the person does signed in (`TAP_KIND`), and its
+    route is still one (`route_policy.person_tap_warning`)."""
+    origin = row.get("delegation_origin")
+    origin = json.loads(origin) if isinstance(origin, str) and origin else origin
+    if not isinstance(origin, dict) or origin.get("kind") != TAP_KIND or row.get("proposer") != "assistant":
+        return False
+    try:
+        body = json.loads(row.get("body") or "{}")
+    except ValueError:
+        return False
+    return bool(route_policy.person_tap_warning(row.get("method"), path or row.get("path"), body))
+
+
+def require_own_words(c, who, asked):
+    """A card for what only the person does signed in is made on their own words only: their own call, or their
+    Assistant's run on the message of theirs it cites (`instruction`), never its background run or another bot."""
+    if who.is_person_self() and not who.attempt_id:
+        return
+    if who.via == "assistant" and (instruction(c, who, asked or "turn") or {}).get("cited"):
+        return
+    raise Problem("operation", "This goes on a card only when the person asks for it in their own words", 422)
 
 
 def action_view(row, c=None):
@@ -1895,12 +2217,22 @@ def action_view(row, c=None):
         "description": row.get("description") or "",
         "diff": json.loads(row.get("diff") or "[]"),
         "result": result,
-        **({"delegation_origin": origin} if origin is not None else {}),
+        # A tap card's `target` (`tap_target`) is the server's own check, not part of what the card shows.
+        **(
+            {
+                "delegation_origin": {k: v for k, v in origin.items() if k != "target"}
+                if isinstance(origin, dict)
+                else origin
+            }
+            if origin is not None
+            else {}
+        ),
     }
-    if c is not None and view["proposer"] == "assistant" and view["conversation_id"]:
-        # A card the Strategy Owner put in the owner's earlier chat with it says it is the Strategy Owner's, by its name.
-        if (H.conversation(c, view["conversation_id"]) or {}).get("room_key") == rooms.STRATEGY_ROOM:
-            view["by_name"] = strategy_bot.name(c)
+    if comment_card(origin):
+        # Its own list, for its owner (who alone reads this view): the sub-tasks it closes too, or the file by name.
+        view["listed"] = [f"{d['field']}: {d['new']}" for d in view["diff"] if d.get("field") in comment_cards_listed()]
+        if "closes_too" in view["body"]:
+            view["decline"] = "Keep open"  # turning a comment's close down leaves the task open
     if c is not None and str(view["proposer"] or "").startswith("page:") and view["conversation_id"]:
         # A page card is said by the page's owner in the person's chat with it, by its name.
         from . import page_chat_cards
@@ -1933,7 +2265,10 @@ def actions_for(c, actor, ids):
 
 
 # ------------------------------------------------------------------ the confirm path's helpers
-SHOWN_ONCE = {"/api/v2/enrollments": ("code", "expires_at", "operator")}
+SHOWN_ONCE = {
+    "/api/v2/enrollments": ("code", "expires_at", "operator"),
+    "/api/v2/me/tokens": ("token", "id", "label", "expires_at"),
+}
 
 
 def shown_once(response, fields):
@@ -2055,6 +2390,7 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         if room
         else {"messages": [], "execution": None, "has_more": False, "next_before": None}
     )
+    snap["messages"] = [m for m in snap["messages"] if not H.run_notice(m.get("sender_id"), m.get("recipient_id"))]
     visuals.for_reader(app, settings, c, who, snap["messages"])
     ids = [m["refs"]["action"] for m in snap["messages"] if isinstance(m.get("refs"), dict) and m["refs"].get("action")]
     # An Assistant thread beside Main shows its own cards; Main shows the rest, as it did before there were threads.
@@ -2070,7 +2406,6 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         )
     ]
     info = availability(c, settings, who)
-    earlier = earlier_chat(c, settings, who)
     from . import visibility
 
     return {
@@ -2084,7 +2419,6 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
         "execution": snap["execution"],
         "actions": actions_for(c, who.actor, ids),
         "pending": pending,
-        "earlier": earlier,
     }
 
 
@@ -2093,7 +2427,7 @@ def _view(app: "FastAPI", settings: "Settings", c, who, room):
     **api_v2(
         "Assistant",
         "getAssistant",
-        "The caller's Assistant (the Strategy Owner, for the owner): their private room id, whether it is on, the recent messages and what waits for their OK",
+        "The caller's Assistant: their private room id, whether it is on, the recent messages and what waits for their OK",
         "Assistant",
     ),
 )
@@ -2114,6 +2448,32 @@ def assistant(request: Request, deps: Injected, thread: str | None = None):
         room = thread_room(c, settings, who, thread, create=availability(c, settings, who)["available"])
     with store.read() as c:
         return _view(request.app, settings, c, who, room)
+
+
+@router.post(
+    "/api/v2/assistant/live",
+    **api_v2(
+        "Assistant",
+        "startAssistantLive",
+        "Start a private voice session and return its short-lived Gemini connection token",
+        "AssistantLive",
+        idempotency="Each request starts a new interaction. Its token is never saved for replay.",
+    ),
+)
+async def assistant_live(request: Request, deps: Injected):
+    settings = _settings(request)
+    who = _own(request, settings)
+
+    if not who.is_person_self() or not signed_in_person(who):
+        raise Problem("forbidden", TAP_SIGNED_IN, 403)
+
+    def available():
+        with deps.store.read() as c:
+            return availability(c, settings, who).get("live_voice")
+
+    if not await asyncio.to_thread(available):
+        raise Problem("live_voice_off", "Live mode is unavailable", 409)
+    return await live_voice.start(settings.live_voice_key)
 
 
 @router.get(
@@ -2226,7 +2586,9 @@ def _assistant_checks(app: "FastAPI", store: "Store", who, bot, text, room_id=No
     )
 
 
-def _assistant_say(app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, rc, uploads=None, titles=()):
+def _assistant_say(
+    app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, rc, uploads=None, titles=(), *, judged=None
+):
     """One person's message to their Assistant, as the route and Send anyway write it: the org rule check's verdict
     first (held: nothing is written and the hold is the answer), then the message with its files. `uploads` are the
     files' digests, sizes and names, kept already; a replay carries them, so Send anyway attaches the same files.
@@ -2239,7 +2601,10 @@ def _assistant_say(app: "FastAPI", auth: "Auth", c, who, bot, room, text, refs, 
         rc,
         text,
         {"text": text, "to": "bot:" + bot, "refs": refs, "uploads": uploads, "titles": titles, "thread": room["id"]},
+        judged=judged,
     )
+    if gate and gate.get("moved"):
+        raise Problem("moved", "Company message rules changed while the message was checked; send it again", 409)
     if gate and gate.get("held"):
         return org_rule_check.held_answer(c, who, gate, auth=auth)
     message = H.say(
@@ -2269,7 +2634,7 @@ def _destination(c, settings, who, thread):
     return (thread_room(c, settings, who, thread, create=False) or {}).get("id")
 
 
-def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None, thread=None):
+def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc=None, thread=None, judged=None):
     """The write of a person's message to their Assistant, in `thread` (`_destination`, the place its rule check read)."""
     settings = _settings(request)
     page_owners.check_from({"from_page": body.from_page})  # a 422 before anything is written
@@ -2281,11 +2646,22 @@ def _post_message_sync(request: Request, deps: Deps, body, who, uploads=None, rc
         if getattr(body, "place", None) == "updates":
             refs["updates"] = True  # its turn is handed the updates they may read (backend/updates_chat.py)
         if body.from_page is not None:
-            refs["from_page"] = body.from_page  # provenance only: the Assistant's turn is not told it (prompt.rs)
+            refs["from_page"] = body.from_page  # prompt.rs passes the Assistant a one-line page pointer
         elif (page := body.page) and page.path.startswith("#/"):
             refs["page"] = {"path": page.path, "title": page.title}  # the old app's, read without from_page
         return _assistant_say(
-            request.app, deps.auth, c, who, bot, room, body.text, refs, rc, uploads, getattr(body, "titles", None) or []
+            request.app,
+            deps.auth,
+            c,
+            who,
+            bot,
+            room,
+            body.text,
+            refs,
+            rc,
+            uploads,
+            getattr(body, "titles", None) or [],
+            judged=judged,
         )
 
     if uploads is not None:
@@ -2407,27 +2783,34 @@ def make_page_status(request: Request, tid: str, deps: Injected):
 # Files and pictures in a person's own Assistant chat (the Ask panel, the Assistant page), stored on the message like
 # any bot chat's, in their room's conversation.
 @router.post("/api/v2/uploads/assistant/messages", openapi_extra=upload_contract(M.AssistantUpload))
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def assistant_upload(request: Request, deps: Injected):
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
+    checked = None
 
-    def admit(body):
-        # Before any byte is stored, so a refused send keeps nothing; the write checks again in its transaction.
-        page_owners.check_from({"from_page": body.from_page})
-        with store.read() as c:
-            _chat_bot_for(auth, settings, c, who)
-            _destination(c, settings, who, body.thread)  # a thread not theirs keeps no byte; the write checks again
-
-    body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
-
-    def bot_of():
+    def destination(body):
         with store.read() as c:
             return _chat_bot_for(auth, settings, c, who), _destination(c, settings, who, body.thread)
 
-    bot, thread = await asyncio.to_thread(bot_of)
-    rc = await asyncio.to_thread(_assistant_checks, request.app, store, who, bot, body.text, thread)
-    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc, thread)
+    def admit(body, files):
+        nonlocal checked
+        # Before any byte is stored, so a refused send keeps nothing; the write checks again in its transaction.
+        page_owners.check_from({"from_page": body.from_page})
+        bot, thread = destination(body)
+        if not body.text.strip() and not files:
+            raise Problem("empty", "A message needs text or a file", 422)
+        judged = message_rule_text(body.text, files)
+        rc = _assistant_checks(request.app, store, who, bot, judged or body.text, thread)
+        checked = rc, thread, judged
+
+    body, uploads = await _uploads(request.app).form(request, M.AssistantUpload, admit)
+    if checked is None:
+        # A receipt skips admission, but the caller must still have access to the Assistant and thread.
+        _, thread = await asyncio.to_thread(destination, body)
+        checked = None, thread, None
+    rc, thread, judged = checked
+    return await asyncio.to_thread(_post_message_sync, request, deps, body, who, uploads, rc, thread, judged)
 
 
 @router.post(
@@ -2496,16 +2879,21 @@ def propose(request: Request, body: M.AssistantAction, deps: Injected):
             who = caller_person
         if route_policy.strict_path(body.path) == "/api/v2/seats/batch" and who.role != "owner":
             raise Problem("forbidden", "Only the owner may confirm a chart-model re-org", 403)
-        if route_policy.strict_path(body.path) in (
-            "/api/v2/chat/" + settings.assistant_bot,
-            "/api/v2/chat/" + strategy_bot.SLUG,
-        ) or not valid_operation(body.method, body.path, settings):
+        if route_policy.strict_path(body.path) in ("/api/v2/chat/" + settings.assistant_bot,) or not valid_operation(
+            body.method, body.path, settings
+        ):
             raise Problem(
                 "operation",
                 "That is not something the "
                 + settings.assistant_name
                 + " can propose: it is not on the list of routes a person confirms (never tokens, "
                 "sign-in, enrollment or this assistant)",
+                422,
+            )
+        if background and route_policy.person_tap_warning(body.method, body.path, body.body):
+            raise Problem(
+                "operation",
+                "This goes on a card only when the person asks for it in their own words, never from a background run",
                 422,
             )
         if background:
@@ -2755,7 +3143,7 @@ def _receipt_outcome(c, row, observed_items=None):
     )
 
 
-def _check_target_revision(c, settings, method, path, body):
+def _check_target_revision(c, settings, method, path, body, owner=None):
     """Verify the target's live revision right before Confirm-card execution when the card carries a revision guard.
 
     Returns (status_code, detail) on mismatch, else None.
@@ -2770,6 +3158,12 @@ def _check_target_revision(c, settings, method, path, body):
         return None
     expected = body.get("expected_revision")
     if expected is None:
+        return None
+    if method == "PUT" and path == INBOX_RULES_PATH:
+        from . import inbox
+
+        if owner is None or inbox.rules_revision(inbox.rules_of(c, owner)["rules"]) != expected:
+            return 409, "Your Inbox Rules changed since this card was proposed; ask again"
         return None
     try:
         expected_int = int(expected)
@@ -2820,7 +3214,7 @@ def _precheck_single(c, auth, settings, live_who, method, path, body):
     said = settings_catalog.raw_refusal(c, auth, live_who, method, path, body, settings.public_url)
     if said:
         return "authority", 403, said["fix"]
-    rev_err = _check_target_revision(c, settings, method, path, body)
+    rev_err = _check_target_revision(c, settings, method, path, body, live_who.actor)
     if rev_err:
         return "revision", rev_err[0], rev_err[1]
     return None
@@ -2981,7 +3375,7 @@ def action_cancel(request: Request, aid: str, body: M.Empty, deps: Injected):
     **api_v2(
         "Assistant",
         "withdrawAssistantAction",
-        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead",
+        "Any teammate (a person or a bot) withdraws a waiting card: it never runs, and the owner's chat says who withdrew it. Only the owner confirms it; the owner cancels it instead. A teammate's answer leaves out what the card would write (`body`, `diff`, `description`, `result`)",
         "AssistantActionResult",
     ),
 )
@@ -3037,11 +3431,18 @@ def action_withdraw(request: Request, aid: str, body: M.AssistantWithdraw, deps:
                 None,
                 delivered_at=H.now(),
             )
-        return {
-            "action": action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
-        }
+        view = action_view(dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (aid,)).fetchone()), c)
+        if who.actor != row["owner"]:
+            # What the card would have written is its owner's own (their Inbox Rules, a message's text): a teammate who
+            # withdraws it learns only that it is withdrawn.
+            view = {k: v for k, v in view.items() if k not in WITHDRAWN_HIDDEN}
+        return {"action": view}
 
     return deps.mutate(request, body, work)
+
+
+# What a teammate's withdraw answer leaves out of a card that is not theirs.
+WITHDRAWN_HIDDEN = frozenset(("body", "diff", "description", "result", "delegation_origin", "listed"))
 
 
 @router.post(
@@ -3058,11 +3459,12 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
     when the owner explicitly acknowledges after verifying target state."""
     store, settings = deps.store, _settings(request)
     who = _own(request, settings)
-    if who.via_token:
-        raise Problem("forbidden", "Reconcile in " + settings.app_name + " itself, with your own click", 403)
+    if not who.is_person_self():
+        raise Problem("forbidden", "Only the person can reconcile their own proposal", 403)
     resolution = body.resolution if body else "check"
 
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
         who = deps.auth.fresh_identity(c, who)
         _expire(c)
         row = _load(c, who, aid)
@@ -3202,12 +3604,30 @@ def proposals(request: Request, deps: Injected, proposer: str = "", owner: str =
                     "owner": r["owner"],
                     "proposer": r["proposer"],
                     "summary": r["summary"],
-                    "description": r["description"],
+                    "description": r["description"] if _lists_words(c, deps.auth, who, dict(r)) else "",
                     "created_at": r["created_at"],
                 }
                 for r in rows
             ]
         }
+
+
+def _lists_words(c, auth, who, row):
+    """Whether a waiting card's words are listed to `who`: always, but a comment's card (its task's title and the
+    person's words, backend/comment_cards.py) only to its owner and to whoever reads that task."""
+    origin = row.get("delegation_origin")
+    if row["owner"] == who.actor or not comment_card(
+        json.loads(origin) if isinstance(origin, str) and origin else origin
+    ):
+        return True
+    task_id = (H.conversation(c, row["conversation_id"]) or {}).get("task_id")
+    if not task_id:
+        return False
+    try:
+        auth.task(c, who, task_id)
+    except Problem:
+        return False
+    return True
 
 
 @router.post(
@@ -3222,14 +3642,16 @@ def proposals(request: Request, deps: Injected, proposer: str = "", owner: str =
 async def action_confirm(request: Request, aid: str, deps: Injected, body: M.AssistantConfirm | None = None):
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
-    if who.via_token:
-        raise Problem("forbidden", "Confirm in " + settings.app_name + " itself, with your own click", 403)
+    if not who.is_person_self():
+        raise Problem("forbidden", "Only the person can confirm their own proposal", 403)
     secret = secrets.token_urlsafe(24)
     confirm_hash = digest(secret)
     drop = sorted(set(body.drop)) if body else []
+    client_shows = set(body.shown) if body else set()
 
     def claim():
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+            validate_identity(c, who)
             _expire(c)
             row = _load(c, who, aid)
             if row["status"] == "outcome_unknown":
@@ -3240,6 +3662,17 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
+            tapping = person_tap(row, saved_spelling(row["path"]))
+            if tapping and not signed_in_person(who):
+                raise Problem("forbidden", TAP_SIGNED_IN, 403)
+            if tapping and saved_spelling(row["path"]) in SHOWN_ONCE and "shown_once" not in client_shows:
+                # A tab from before tap cards drops the one-time value from the answer: it would be made and never shown.
+                raise Problem(
+                    "reload", "Reload " + settings.app_name + " to see what this makes before you confirm", 409
+                )
+            if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in client_shows:
+                # A client from before rules cards shows no lines: the person would confirm text they never saw.
+                raise Problem("reload", "Reload " + settings.app_name + " to see these rules before you confirm", 409)
             now = H.now()
             if row["created_at"] < H.shift(now, hours=-CONFIRM_TTL_H):
                 # Recorded here via CAS, raised after the transaction commits (raising inside it rolls it back).
@@ -3265,8 +3698,11 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 }
             else:
                 path, sent = runnable(c, row["method"], path, sent)
-            # Atomic live caller authority + target revision check right before claiming the card.
-            invalid = _precheck_authority_and_revision(c, auth, settings, who, row["method"], path, sent)
+            # Atomic live caller authority + target revision check right before claiming the card. A person's tap
+            # card acts only on what it named when it was made (`stale_tap`).
+            stale = stale_tap(c, settings, row, path, sent) if tapping else ""
+            invalid = ("revision", 409, stale) if stale else None
+            invalid = invalid or _precheck_authority_and_revision(c, auth, settings, who, row["method"], path, sent)
             if invalid:
                 reason, status_code, detail = invalid
                 inv_result = {"status_code": status_code, "error": detail, "reason": reason}
@@ -3358,7 +3794,9 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
     out = None
     try:
         path = route_policy.strict_path(row["path"])
-        if not valid_operation(row["method"], path, settings, row.get("proposer") or "assistant"):
+        if not own_click(row, path) and not valid_operation(
+            row["method"], path, settings, row.get("proposer") or "assistant"
+        ):
             raise Problem("operation", "This proposal is not on the list of routes a person confirms", 422)
         api = Internal(request)
         api.headers["x-tico-assistant-action"] = aid + "." + secret

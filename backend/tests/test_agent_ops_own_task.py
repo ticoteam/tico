@@ -165,7 +165,7 @@ def test_a_worktree_refusal_says_who_can_give_the_access(api, agent_ops):
     tried = api.post(path, json={"repo": "acme/site"}, headers=headers(attempt["token"]))
     assert tried.status_code == 403
     error = tried.json()["error"]
-    assert "owner or admin" in error["fix"] and "Settings > General › Repositories" in error["fix"]
+    assert "owner or admin" in error["fix"] and "Settings > General > Repositories" in error["fix"]
     assert error["link"].endswith("#/settings/general/set-repos")
 
 
@@ -239,7 +239,7 @@ def test_agent_ops_own_ask_is_a_plain_ask(api, agent_ops):
     assert (tried.json()["actor"], tried.json()["role"]) == ("bot:botops", "bot")
 
 
-def test_private_subtask_from_bot_requested_run_is_judged_on_by_default(api, agent_ops):
+def test_private_subtask_from_bot_requested_run_warns_by_default(api, agent_ops):
     from backend.tests.helpers.task_creation_rule import PlainDecide
 
     model = PlainDecide(noul=0.95, reason="Bot's own work")
@@ -265,10 +265,15 @@ def test_private_subtask_from_bot_requested_run_is_judged_on_by_default(api, age
             "parent": task["id"],
         },
     )
-    assert filed.status_code == 422 and filed.json()["error"]["code"] == "ask_refused", filed.text
+    assert filed.status_code == 200, filed.text
+    subtask = filed.json()["task"]
+    assert subtask["visibility"] == "private"
     assert len(model.calls) == 1
     with api.app.state.store.read() as c:
-        assert not c.execute("SELECT 1 FROM tasks WHERE title='Which mailbox should Ops send from?'").fetchone()
+        assert c.execute(
+            "SELECT 1 FROM events WHERE action='judge.call' AND json_extract(detail, '$.outcome')='warned'"
+        ).fetchone()
+        assert person_asks.open_on_task(c, subtask["id"])
         assert not c.execute("SELECT 1 FROM refusals").fetchone()
         assert not c.execute("SELECT 1 FROM org_rule_holds").fetchone()
 
@@ -313,7 +318,7 @@ ENDS = [
     ("done", {"note": "Closed for now"}, "done"),
     ("move", {"to": "done", "why": "Finished"}, "done"),
     ("move", {"to": "closed", "why": "Chris said to close it for now"}, "closed"),
-    ("snooze", {"until": H.shift(H.now(), days=7)[:10], "why": "Later"}, "open"),  # a bot snoozes 30 days at most
+    ("snooze", {"until": H.shift(H.now(), days=7)[:10], "why": "Later"}, "open"),
 ]
 
 
@@ -390,7 +395,7 @@ def test_a_body_or_header_citation_of_the_turn_ends_its_own_task_too(api, agent_
         )
     ):
         task, _, attempt = _asked_in_its_chat(api, agent_ops, title=f"cite {n}")
-        op, more = ("move", {"to": "closed", "why": "x"}) if n == 2 else ("done", {"note": "x"})
+        op, more = ("move", {"to": "closed", "why": "x"}) if n == 2 else ("done", {"note": "Finished the work."})
         ref = f"%23{task['number']}" if n == 3 else task["id"]  # `#<number>`, as auth.resolve_task reads it
         ended = api.post(
             f"/api/v2/tasks/{ref}/{op}",

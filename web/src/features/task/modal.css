@@ -2,7 +2,8 @@
    side on the Viewer's sheet. Each column scrolls itself. Under 1100px the list folds to a tab at the left edge and
    pulls out over the chat; on a phone Comments (the chat) and Details (the task's column) are tabs under the task's head
    (TaskHead) and the list pulls up from the bottom. */
-.vw-body>.tmd{position:relative;display:grid;grid-template-columns:288px minmax(320px,1fr) minmax(0,1.7fr);grid-template-rows:auto minmax(0,1fr);min-height:0;min-width:0;overflow:hidden}
+/* clip, not hidden: the focus on a row of the list pulled up from below would scroll a hidden box, and the task with it */
+.vw-body>.tmd{position:relative;display:grid;grid-template-columns:288px minmax(320px,1fr) minmax(0,1.7fr);grid-template-rows:auto minmax(0,1fr);min-height:0;min-width:0;overflow:clip}
 /* the task's head (TaskHead) over the chat and the task, its title on the edge the chat's own head starts at; the list
    beside both */
 .tmd>.tmd-panes{grid-column:2/-1;grid-row:1;padding:var(--s-1) var(--s-3) var(--s-1) var(--s-4);border-bottom:1px solid var(--line)}
@@ -34,6 +35,7 @@ html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head{height:var(--s-10);gap
 html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-who{flex-direction:row;align-items:baseline;gap:var(--s-2);overflow:hidden;white-space:nowrap}
 html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-sub{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* a file opened from Details, one layer up */
+.vw.tv-reading .vw-title{visibility:hidden} /* no stand-in name while what it shows is still being read */
 .vw-body>.tv-layer{min-height:0;display:flex;flex-direction:column;overflow:hidden}
 
 @media (width < 1100px){
@@ -41,8 +43,9 @@ html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-sub{min-width:0;
   .tmd>.tmd-panes{grid-column:1/-1;padding-left:var(--s-8)}
   .tmd>.tmd-chat{grid-column:1}
   .tmd>.tmd-task{grid-column:2}
-  .tmd>.tmd-list{position:absolute;inset:0 auto 0 0;width:300px;z-index:var(--z-pop);background:var(--sheet);box-shadow:var(--lift-3);transform:translateX(-100%);visibility:hidden;transition:transform var(--dur-enter) var(--ease-arrive),visibility 0s linear var(--dur-enter)}
-  .tmd.is-list-up>.tmd-list{transform:none;visibility:visible;transition:transform var(--dur-enter) var(--ease-arrive)}
+  /* it settles on --ease: held to the window's edge, a spring's overshoot would show a gap there */
+  .tmd>.tmd-list{position:absolute;inset:0 auto 0 0;width:300px;z-index:var(--z-pop);background:var(--sheet);box-shadow:var(--lift-3);transform:translateX(-100%);visibility:hidden;transition:transform var(--dur-enter) var(--ease),visibility 0s linear var(--dur-enter)}
+  .tmd.is-list-up>.tmd-list{transform:none;visibility:visible;transition:transform var(--dur-enter) var(--ease)}
   .tmd.is-list-up>.tmd-dim{display:block;position:absolute;inset:0;z-index:var(--z-stick);border:0;padding:0;background:var(--scrim);opacity:.25}
   .tmd .tmd-fold{display:inline-flex}
   /* the list's tab sits in the task's head, clear of its line (that head's 40px row, 4px in) */
@@ -90,12 +93,16 @@ html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-sub{min-width:0;
 .th{display:flex;flex-direction:column;gap:var(--s-1);min-width:0}
 .th-top{display:flex;align-items:center;gap:var(--s-1);min-width:0;min-height:44px}
 .th-top .ib{width:44px;height:44px}
-.th-title{margin:0;font-size:var(--t-lg);font-weight:var(--w-title);line-height:1.25;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.th .th-title{margin:0;font-size:var(--t-lg);font-weight:var(--w-title);line-height:1.25;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 /* the title under the crumb wraps to its two lines (a thread's own .th-title, threads.css, keeps to one) */
 .th>.th-title{white-space:normal}
 .th-tabs{display:flex;gap:var(--s-4);border-bottom:1px solid var(--line)}
 .th-tab{flex:none;min-height:44px;padding:0;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font:inherit;font-weight:var(--w-title);cursor:pointer}
 .th-tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--ink)}
+/* who is on it: small faces before ⋯, quiet until hovered; they never shrink, the title gives way */
+.th-people{display:flex;align-items:center;gap:var(--s-0);flex:none;padding:0 var(--s-1);opacity:.8;transition:opacity var(--dur) var(--ease)}
+.th-people:hover,.th-people:has(:focus-visible){opacity:1}
+.th-person{display:flex;border-radius:var(--r-chip)}
 .th.is-compact .th-top{gap:var(--s-3)}
 .th.is-compact .th-title{flex:1;min-width:0;font-size:var(--t-md);white-space:nowrap;text-overflow:ellipsis;display:block}
 .th.is-compact .th-tabs{border:0}

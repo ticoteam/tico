@@ -20,7 +20,7 @@ export const threadKeys = {
   list: keys.threads.list(),
   view: keys.threads.view,
   catchUp: keys.threads.catchUp(),
-  chat: (chat: string, only?: 'private') => (only ? ([...keys.threads.chat(chat), only] as const) : keys.threads.chat(chat)),
+  chat: keys.threads.chat,
   team: (group: string) => ['threads', 'team', group] as const,
 };
 /** Gmail's inbox label: the mail list and the menu read it, so archived mail stays out of both. */
@@ -94,16 +94,15 @@ export const catchUpQuery = queryOptions({
  * The second chat's thread. `thread:<id>` is the thread itself; `agent:<slug>` and `person:<id>` are the viewer's DM
  * with them, which the server opens when there is none yet (as the old app's "Message" does).
  */
-export const chatQuery = (chat: string, only?: 'private') => {
+export const chatQuery = (chat: string) => {
   const thread = chat.startsWith('thread:') ? chat.slice('thread:'.length) : undefined;
   return queryOptions({
-    queryKey: thread === undefined ? threadKeys.chat(chat, only) : threadKeys.view(thread),
+    queryKey: thread === undefined ? threadKeys.chat(chat) : threadKeys.view(thread),
     queryFn: async ({ signal }): Promise<Thread> => {
       if (thread !== undefined) return readThread(thread, signal);
       const actor = chatActor(chat);
       if (!actor) throw new Error('not a chat address');
-      // `private`: the Agent bar's, the member-private DM `/threads/dm/messages` writes to (never an older pair chat)
-      return operation('GET /api/v2/threads/dm', { query: { with: actor, ...(only && { private: true }) } }, { signal });
+      return operation('GET /api/v2/threads/dm', { query: { with: actor } }, { signal });
     },
   });
 };
@@ -244,6 +243,27 @@ export function replyMail(box: string, thread: string, body: string, key?: strin
   });
 }
 
+/** Send an existing Gmail draft in a thread through the send gate (never auto-sends without explicit user action). */
+export function sendMailDraft(box: string, draftId: string, thread: string, key?: string) {
+  return write({
+    ...(key && { idempotencyKey: key }),
+    key: mailKeys.letter(box, thread),
+    optimistic: (d: Letter[] | undefined) => d,
+    send: (idempotencyKey) =>
+      operation('POST /api/v2/email/sends', { body: { mailbox: box, draft_id: draftId, thread_id: thread } }, { idempotencyKey }),
+  });
+}
+
+/** Discard an existing Gmail draft in a thread (optimistic concurrency guarded by `msgId`). */
+export function discardMailDraft(box: string, draftId: string, thread: string, msgId?: string) {
+  return write({
+    key: mailKeys.letter(box, thread),
+    optimistic: (d: Letter[] | undefined) => d?.filter((l) => l.draft_id !== draftId),
+    send: () =>
+      api.delete(`/api/v2/mail/drafts/${enc(draftId)}${qs({ mailbox: box, ...(msgId ? { message: msgId } : {}) })}`),
+  });
+}
+
 type MailList = InfiniteData<{ messages: Letter[] }>;
 /** Every loaded list of this mailbox (each search is its own). */
 const mailLists = (box: string) => {
@@ -344,17 +364,28 @@ export interface Cadence {
 export interface LatestUpdates {
   updates: Update[];
   cadence: Record<string, Cadence>;
+  missed: Record<string, MissedUpdate>;
+}
+export interface MissedUpdate {
+  day: string;
+  reason: string | null;
 }
 const LATEST_PAGE = 100;
 const LATEST_PAGES = 5;
 export const latestUpdatesQuery = queryOptions({
   queryKey: updateKeys.latest,
   queryFn: async ({ signal }): Promise<LatestUpdates> => {
-    const out: LatestUpdates = { updates: [], cadence: {} };
+    const out: LatestUpdates = { updates: [], cadence: {}, missed: {} };
     let before: string | undefined;
     for (let page = 0; page < LATEST_PAGES; page++) {
       const p = await operation('GET /api/v2/updates', { query: { limit: LATEST_PAGE, before, cadence: page === 0 || undefined } }, { signal });
-      if (page === 0) out.cadence = p.cadence ?? {};
+      if (page === 0) {
+        out.cadence = p.cadence ?? {};
+        for (const miss of p.missed ?? []) {
+          const previous = out.missed[miss.bot];
+          if (!previous || previous.day < miss.day) out.missed[miss.bot] = miss;
+        }
+      }
       out.updates.push(...(p.updates as Update[]));
       if (!p.next_before) break;
       before = p.next_before;
@@ -377,6 +408,11 @@ export function setCadence(bot: string, every_hours: number) {
     optimistic: (d: LatestUpdates | undefined) => d && { ...d, cadence: { ...d.cadence, [bot]: { may_edit: true, ...d.cadence[bot], every_hours } } },
     send: (idempotencyKey) => operation('POST /api/v2/bots/{bot}/updates', { path: { bot }, body: { every_hours } }, { idempotencyKey }),
   });
+}
+
+/** Get update: ask a bot for its update now, whatever its cadence. */
+export async function requestUpdate(bot: string) {
+  return operation('POST /api/v2/bots/{bot}/updates/request', { path: { bot }, body: {} });
 }
 
 const TABS: UpdateTab[] = ['all', 'archive'];
@@ -415,6 +451,8 @@ const memberKeys = {
 
 export interface MemberRow {
   actor: string;
+  /** A linked Slack channel's name. */
+  name?: string;
   role: 'owner' | 'member' | string;
   added_by?: string | null;
   created_at?: string;

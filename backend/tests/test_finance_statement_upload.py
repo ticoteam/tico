@@ -460,10 +460,20 @@ def test_a_card_file_read_flipped_posts_charges_as_money_out_and_the_post_keeps_
         assert [int(a[0]) for a in amounts] == [-4820, 30000, -9137]
 
 
+def test_a_large_csv_parses_up_to_the_row_limit():
+    row = b"10/02/2026,Example purchase,1.00\n"
+    csv = b"Date,Description,Amount\n" + row * 100_000
+    parsed = SF.parse(csv)
+    assert len(parsed.rows) == 100_000
+    assert parsed.rows[-1].external_id != parsed.rows[-2].external_id
+    with pytest.raises(SF.StatementError, match="more than 100000 transactions"):
+        SF.parse(csv + row)
+
+
 def test_a_file_over_the_size_cap_is_refused(books):
     with books.transaction() as c:
         bank = money_account(c, "bank", "1000", "Checking")
-        big = b"Date,Description,Amount\n" + b"10/02/2026,X,1.00\n" * (SF.MAX_BYTES // 18 + 1)
+        big = b"x" * (25 * 1024 * 1024 + 1)
         payload = {"money_account_id": bank, "file": base64.b64encode(big).decode()}
         with pytest.raises(FinanceError) as refused:
             SU.preview(FC.load(c, AT), OWNER, payload)

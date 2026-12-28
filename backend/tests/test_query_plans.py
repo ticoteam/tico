@@ -13,7 +13,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import automations, bot_stops, claim_loads, company_pause, credentials, events, execution
 from backend import execution_claims, file_library, holds, inbox_threads, login_holds, model_subscriptions
-from backend import run_diagnostics, run_failures, task_quarantine, task_reads, threads
+from backend import rule_links, run_diagnostics, run_failures, start_places, task_quarantine, task_reads, threads
 from backend import hubdb as H
 from backend import task_requirements as R
 from backend.auth import Identity
@@ -33,7 +33,7 @@ def copy_of(template, path):
 @pytest.fixture(scope="module")
 def initialized(tmp_path_factory):
     path = tmp_path_factory.mktemp("initialized") / "hub.sqlite"
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     return path
 
 
@@ -701,19 +701,18 @@ class TestModelKeys:
         # (none of this agent's) are read the same way, by their own statements.
         found.update(keys_plans(c, lambda: paid_by._pool_members(c, {"human:ana"})))
         found.update(keys_plans(c, lambda: paid_by._grants(c, [{"bot": bots[1]}])))
-        [picks] = [p for sql, p in found.items() if sql.startswith("SELECT * FROM agent_subscriptions WHERE bot IN")]
+        [picks] = [p for sql, p in found.items() if sql.startswith("SELECT p.*,s.owner_id AS reconnect_owner")]
         [providers] = [p for sql, p in found.items() if sql.startswith("SELECT s.*,m.value AS payer_usage")]
         [pool] = [p for sql, p in found.items() if "model_subscriptions_plan_pool" in sql]
         [grants] = [p for sql, p in found.items() if "JOIN credential_grants parent" in sql]
         assert picks == [
-            "SEARCH agent_subscriptions USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=? AND runtime=?)"
+            "SEARCH p USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=? AND runtime=?)",
+            "SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1 (id=?) LEFT-JOIN",
         ], picks
         assert any(p.startswith("SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1") for p in providers), (
             providers
         )
-        assert any(
-            p.startswith("SEARCH model_subscriptions USING COVERING INDEX model_subscriptions_plan_pool") for p in pool
-        )
+        assert any(p.startswith("SEARCH model_subscriptions USING INDEX model_subscriptions_plan_pool") for p in pool)
         assert any(p.startswith("SEARCH p USING INDEX sqlite_autoindex_agent_subscriptions_1") for p in grants), grants
         # By its id, or (stale stats) by its subject, the agent's owner: either way one person's grants, never all.
         assert any(p.startswith("SEARCH parent USING INDEX") for p in grants), grants
@@ -764,8 +763,11 @@ class TestAddressed:
     sqlite_stat1 says. TIDY's stale stats (messages analysed when small) once put messages first: a scan of every message a call,
     which grew to minutes and queued every other request behind it (v0.5.56, Nov 3)."""
 
+    @pytest.mark.parametrize("people_only", [False, True], ids=["all", "people"])
     @pytest.mark.parametrize("stats", [ADDRESSED_STALE, RECIPIENT_STALE], ids=["stale", "recipient-index"])
-    def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(self, initialized, tmp_path, stats):
+    def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(
+        self, initialized, tmp_path, stats, people_only
+    ):
         path = tmp_path / "hub.sqlite"
         copy_of(initialized, path)
         c = sqlite3.connect(path)
@@ -779,7 +781,7 @@ class TestAddressed:
         seen = []
         c.set_trace_callback(seen.append)
         try:
-            assert inbox_threads.task_mentions(c, "human:ana") == []
+            assert inbox_threads.task_mentions(c, "human:ana", people_only=people_only) == []
         finally:
             c.set_trace_callback(None)
         [sql] = [s for s in seen if "FROM message_deliveries d" in s]
@@ -869,6 +871,11 @@ class TestSeekingReads:
             conn.execute("PRAGMA foreign_keys=OFF")  # bare rows: no bots, stages or pipelines behind them
             yield conn
 
+    def test_a_restart_finds_leased_runs_without_reading_every_run(self, c):
+        [found] = [q for q in statements(c, lambda: start_places.restore_waits(c)) if "FROM attempts" in q]
+        steps = seek_plan(c, found)
+        assert any("INDEX attempts_live_lease" in step for step in steps), steps
+
     def test_a_bots_status_change_finds_its_tasks_through_indexes_and_only_its_open_ones(self, c, monkeypatch):
         at = "2026-12-01T00:00:00Z"
         for tid, owner, status in (
@@ -911,6 +918,7 @@ class TestSeekingReads:
             )
         sent = []
         monkeypatch.setattr(task_reads, "_send", lambda _c, ids, kind: sent.append((sorted(ids), kind)))
+        monkeypatch.setattr(task_reads, "_tells", lambda _c, ids, _actors: ids)  # bare rows wait on nobody
         ran = statements(c, lambda: task_reads.status_moved(c, ["ops"]))
         assert sent == [(["on-stage", "on-visit", "owned"], "status")]
         found = [s for s in ran if "FROM requirements" in s]
@@ -1020,7 +1028,7 @@ def retention_plans(c, run):
 class TestRetentionIndexes:
     """Reads that run on every wake or every pass seek their own rows: a computer's stream reads only that computer's
     `runner` rows (changes_runner), the minute diagnostics sweep finds week-old failed-tool summaries on their index, and
-    the event retention sweep reads its candidates from events_action_ts alone, never the wide audit rows."""
+    the event retention sweep reads its candidates from events_action_created_id alone, never the wide audit rows."""
 
     @pytest.fixture
     def c(self, booted, tmp_path):
@@ -1043,7 +1051,7 @@ class TestRetentionIndexes:
 
     def test_the_runner_bell_reads_only_the_rows_past_its_last_look(self, c):
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + events.RUNNER_NEWS, (0,)))
-        assert plan.startswith("SEARCH changes USING INDEX changes_topic (topic=? AND seq>?)"), plan
+        assert plan.startswith("SEARCH changes USING COVERING INDEX changes_runner_seq (seq>?)"), plan
 
     def test_the_diagnostics_sweep_seeks_old_failed_tool_summaries(self, c):
         found = retention_plans(c, lambda: run_diagnostics.sweep(c, H.now(), H.now()))
@@ -1057,6 +1065,485 @@ class TestRetentionIndexes:
 
     def test_the_event_retention_scan_is_covered_by_the_action_index(self, c):
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + EVENT_TIER_SQL, ("sql.query", "", "z", 500)))
-        assert (
-            plan == "SEARCH events USING COVERING INDEX events_action_ts (action=? AND created_at>? AND created_at<?)"
+        assert plan == (
+            "SEARCH events USING COVERING INDEX events_action_created_id (action=? AND created_at>? AND created_at<?)"
         )
+
+
+# A large company's events statistics on Dec 18 2026, and what ANALYZE gives the partial cost indexes: each counts only its
+# own action's rows, so the planner rates the action and actor indexes above them unless a read names them.
+SPEND_STATS = [
+    ("events", "events_action_created_id", "779695 63 1 1"),
+    ("events", "events_action_target", "779695 63 1 1"),
+    ("events", "events_task_origin", "779695 251 44 6 1"),
+    ("events", "events_actor_action_created", "779695 251 44 1"),
+    ("events", "events_ts", "779695 1"),
+    ("events", "sqlite_autoindex_events_1", "779695 1"),
+    ("events", "events_spend_cost", "123358 123358 2 2"),
+    ("events", "events_judge_call_cost", "120506 110000 110000 2 2 2 2"),
+]
+
+
+class TestDecideSpend:
+    """The month's Decide spend (tasks/done, every metered call after a start) and the people's rule-check cost (the
+    Rules page, the hourly health scan) sum their cost from a partial index alone, never a month of wide event rows (22 s
+    and 18 s cold)."""
+
+    @pytest.fixture(params=[None, SPEND_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request, monkeypatch):
+        from types import SimpleNamespace
+
+        from backend import channel_hooks
+
+        monkeypatch.setattr(channel_hooks, "_mail", SimpleNamespace(readable_intake_inboxes=lambda c, who: []))
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_the_month_spend_and_the_people_cost_read_their_cost_index_alone(self, c, monkeypatch, tmp_path):
+        from backend import judge, org_rule_check
+
+        monkeypatch.setattr(judge, "_SPEND", {})  # summed from the month's start, as after a restart
+        settings = Settings(db_path=tmp_path / "hub.sqlite")
+        found = retention_plans(c, lambda: (judge.spent_this_month(c), org_rule_check.stats(c, settings)))
+        sums = {sql: plan for sql, plan in found.items() if "sum(json_extract(detail,'$.cost_usd'))" in sql}
+        assert sorted(sums.values()) == [
+            "SEARCH events USING COVERING INDEX events_judge_call_cost (actor=? AND action=? AND created_at>?)",
+            "SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)",
+        ], found
+
+
+# A large company's audit_log statistics on Dec 18 2026, with what ANALYZE gives the actor index.
+AUDIT_STATS = [
+    ("audit_log", "audit_log_at", "1211120 1"),
+    ("audit_log", "audit_log_object", "1211120 2 1"),
+    ("audit_log", "audit_log_actor", "1211120 170000 1"),
+    ("audit_log", "sqlite_autoindex_audit_log_1", "1211120 1"),
+]
+
+
+class TestAuditPage:
+    """A person's audit page seeks their own rows: a scan and sort of the whole log took 37 s."""
+
+    @pytest.fixture(params=[None, AUDIT_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_a_persons_audit_page_seeks_their_own_rows(self, c):
+        from backend import audit_log
+
+        found = retention_plans(c, lambda: audit_log.rows(c, actor="human:ana", who=Identity("human:ana", "human")))
+        page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
+        assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_actor (actor=?)"), found
+
+    def test_a_persons_changes_to_one_object_are_found_by_the_object(self, c):
+        from backend import audit_log
+
+        who = Identity("human:ana", "human")
+        found = retention_plans(c, lambda: audit_log.rows(c, obj="goal:g1", actor="human:ana", who=who))
+        page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
+        assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_object (object=?)"), found
+
+    @pytest.mark.parametrize(
+        "actor, seek",
+        [
+            (None, "SEARCH audit_log USING INDEX audit_log_at (created_at<?)"),
+            ("human:ana", "SEARCH audit_log USING INDEX audit_log_actor (actor=? AND created_at<?)"),
+        ],
+    )
+    def test_an_older_page_seeks_its_place_and_does_not_sort_every_older_row(self, c, actor, seek):
+        from backend import audit_log
+
+        class Bound:
+            """The connection, keeping each statement with its parameters: a trace holds the values written in, and
+            SQLite plans two equal values better than the two parameters the page is read with."""
+
+            def __init__(self):
+                self.asked = []
+
+            def execute(self, sql, args=()):
+                self.asked.append((sql, args))
+                return c.execute(sql, args)
+
+        bound = Bound()
+        who = Identity("human:ana", "human" if actor else "owner")
+        audit_log.rows(bound, actor=actor, who=who, before="2026-12-01T00:00:00Z|a")
+        [(sql, args)] = [asked for asked in bound.asked if asked[0].startswith("SELECT * FROM audit_log")]
+        plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args))
+        assert plan.startswith(seek), plan
+        assert "FOR ORDER BY" not in plan, "only rows sharing a time are sorted, never the whole log"
+
+
+HOT_SWEEP_STATS = [
+    ("messages", None, "500000"),
+    ("messages", "messages_refs_automation", "5000 50 1"),
+    ("messages", "messages_conversation", "500000 20 1"),
+    ("notes", None, "200000"),
+    ("notes", "notes_message", "150000 1"),
+    ("task_delegations", None, "100000"),
+    ("task_delegations", "task_delegations_task", "100000 3 2 1"),
+    ("task_delegations", "task_delegations_delegate", "100000 500 50 1"),
+    ("perf_points", None, "200000"),
+    ("perf_points", "perf_points_span_created", "200000 100000 10"),
+    ("perf_usage", None, "500000"),
+    ("perf_usage", "perf_usage_span_created", "500000 250000 25"),
+    ("runner_load_samples", None, "200000"),
+    ("runner_load_samples", "runner_load_samples_created", "200000 10"),
+    ("tool_calls", None, "500000"),
+    ("tool_calls", "tool_calls_created", "500000 1"),
+    ("tool_calls", "tool_calls_by_tool", "500000 25000 1 1 1"),
+    ("tool_checks", None, "200000"),
+    ("tool_checks", "tool_checks_checked", "200000 1"),
+    ("tool_checks", "tool_checks_by_tool", "200000 10000 1"),
+    ("automation_runs", None, "200000"),
+    ("automation_runs", "automation_runs_finished", "50000 1"),
+    ("automation_runs", "automation_runs_trigger_ref", "200000 2"),
+    ("automation_runs", "automation_runs_started", "200000 1"),
+    ("automation_runs", "automation_runs_trigger", "200000 1000 2"),
+    ("automation_effects", None, "300000"),
+    ("automation_effects", "automation_effects_created", "300000 1"),
+    ("automation_turn_answers", None, "300000"),
+    ("automation_turn_answers", "automation_turn_answers_created", "300000 1"),
+    ("screening_verdicts", None, "300000"),
+    ("screening_verdicts", "screening_verdicts_created", "300000 1"),
+    ("refusals", None, "200000"),
+    ("refusals", "refusals_created", "200000 1"),
+    ("refusals", "refusals_actor_ts", "200000 10000 1"),
+    ("automations", None, "200"),
+]
+
+
+HOT_SWEEP_CASES = [
+    (
+        "messages_refs_automation",
+        "SELECT ref_task_id AS task FROM message_refs "
+        "WHERE json_extract(refs,'$.automation')=? ORDER BY created_at DESC LIMIT 1",
+        ("a1",),
+    ),
+    ("notes_message", "UPDATE notes SET body=? WHERE message_id=?", ("x", "m1")),
+    (
+        "task_delegations_task",
+        "SELECT 1 FROM task_delegations WHERE task_id=? AND delegate=? AND expires_at>?",
+        ("t1", "bot:ops", AT),
+    ),
+    (
+        "task_delegations_delegate",
+        "SELECT DISTINCT task_id FROM task_delegations WHERE delegate=? AND expires_at>?",
+        ("bot:ops", AT),
+    ),
+    (
+        "perf_points_span_created",
+        "SELECT min(created_at) FROM perf_points WHERE span=? AND created_at<?",
+        (60, 1000),
+    ),
+    (
+        "perf_usage_span_created",
+        "DELETE FROM perf_usage WHERE span=? AND created_at>=? AND created_at<?",
+        (60, 0, 1000),
+    ),
+    ("runner_load_samples_created", "DELETE FROM runner_load_samples WHERE created_at<?", (1000,)),
+    (
+        "tool_calls_created",
+        "DELETE FROM tool_calls WHERE rowid IN (SELECT rowid FROM tool_calls WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "tool_checks_checked",
+        "DELETE FROM tool_checks WHERE rowid IN (SELECT rowid FROM tool_checks WHERE checked_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "automation_runs_finished",
+        "UPDATE automation_runs SET saved_state=NULL WHERE rowid IN "
+        "(SELECT rowid FROM automation_runs WHERE saved_state IS NOT NULL AND finished_at IS NOT NULL "
+        "AND finished_at<? AND wake_at IS NULL LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "automation_runs_trigger_ref",
+        "SELECT r.trigger_ref, a.name FROM automation_runs r JOIN automations a ON a.id=r.automation_id "
+        "WHERE r.trigger_ref IN (?, ?) ORDER BY r.started_at",
+        ("mail:1", "mail:2"),
+    ),
+    (
+        "automation_effects_created",
+        "DELETE FROM automation_effects WHERE rowid IN "
+        "(SELECT rowid FROM automation_effects WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "automation_turn_answers_created",
+        "DELETE FROM automation_turn_answers WHERE rowid IN "
+        "(SELECT rowid FROM automation_turn_answers WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "screening_verdicts_created",
+        "DELETE FROM screening_verdicts WHERE rowid IN "
+        "(SELECT rowid FROM screening_verdicts WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "refusals_created",
+        "SELECT actor, detail FROM refusals WHERE severity IN ('sensitive','escape') "
+        "AND created_at>=? AND created_at<=?",
+        (AT, AT),
+    ),
+]
+
+
+class TestHotAndSweepIndexes:
+    """Hot read paths and retention sweeps seek their indexes whether sqlite_stat1 is absent or large."""
+
+    @pytest.fixture(params=[None, HOT_SWEEP_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    @pytest.mark.parametrize("index,sql,args", HOT_SWEEP_CASES, ids=[c[0] for c in HOT_SWEEP_CASES])
+    def test_hot_and_sweep_queries_seek_their_index(self, c, index, sql, args):
+        steps = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args)]
+        assert any(f"INDEX {index}" in step for step in steps), (index, steps)
+        assert not any(step.startswith("SCAN ") for step in steps), (index, steps)
+
+
+ORIGIN_FLEET_STATS = [
+    *HOT_SWEEP_STATS,
+    ("attempts", None, "600000"),
+    ("attempts", "attempts_created_id", "600000 1 1 1"),
+    ("attempts", "attempts_live_lease", "40 1 1"),
+]
+
+
+class TestOriginAndFleetSeeks:
+    """ "Why is this here?" counts an automation's or a rule's tasks by seeking its refs index (a LIKE on refs read every
+    message in the window), and the fleet snapshot's live attempts read attempts_live_lease even before ANALYZE (ordered
+    by attempts_created_id it walked every attempt ever made)."""
+
+    @pytest.fixture(params=[None, ORIGIN_FLEET_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_why_here_seeks_the_automations_messages(self, c):
+        from backend import why_here
+
+        for i, (cause, task) in enumerate([("c1", "t1"), ("c1", "t2"), ("c2", "t3"), ("c1", None)]):
+            refs = json.dumps({"automation": cause, "task": task} if task else {"automation": cause})
+            c.execute(
+                "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
+                (f"m{i}", "conv", "bot:ops", "made", refs, H.now()),
+            )
+        found = {}
+        ran = retention_plans(
+            c, lambda: found.update(made=why_here.siblings_and_stops(c, {}, {"type": "automation", "id": "c1"}))
+        )
+        siblings = found["made"][0]
+        assert siblings["made"] == 2  # t1 and t2: c2's and the one naming no task are not counted
+        [plan] = [plan for sql, plan in ran.items() if "FROM messages" in sql]
+        assert "INDEX messages_refs_automation" in plan and "SCAN" not in plan, plan
+
+    def test_why_here_still_counts_a_rules_messages(self, c):
+        from backend import why_here
+
+        for i, (rule, task) in enumerate([("r1", "t1"), ("r2", "t2")]):
+            c.execute(
+                "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
+                (f"m{i}", "conv", "human:ana", "made", json.dumps({"rule": rule, "task": task}), H.now()),
+            )
+        siblings, _ = why_here.siblings_and_stops(c, {}, {"type": "rule", "id": "r1"})
+        assert siblings["made"] == 1
+
+    def test_the_fleets_live_attempts_seek_the_live_ones(self, c):
+        from backend import views
+
+        plan = seek_plan(c, views.LIVE_ATTEMPTS_SQL, (AT,))
+        assert any("INDEX attempts_live_lease" in step for step in plan), plan
+        assert not any(step.startswith("SCAN") for step in plan), plan
+
+
+MENTION_STATS = [
+    ("entity_mentions", "entity_mentions_entity", "36237 56 2"),
+    ("entity_mentions", "entity_mentions_mentionable", "36237 18119 3"),
+    ("entity_mentions", "sqlite_autoindex_entity_mentions_1", "36237 1"),
+]
+
+
+class TestMentionCount:
+    """Each text the linker reads counts its entities' mentions again, under the write lock: the count reads an index
+    alone, whether or not ANALYZE has seen that index yet, and never opens the mentions."""
+
+    @pytest.fixture(params=[None, MENTION_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_counting_an_entitys_mentions_again_opens_none_of_them(self, c):
+        from backend.entities import store as entities
+
+        c.execute(
+            "INSERT INTO entity_mentions(id, mentionable_type, mentionable_id, entity_id, role, method, status, created_at) "
+            "VALUES('men','message','m','acme','mentioned','exact','linked','2026-12-01T00:00:00Z')"
+        )
+        found = retention_plans(c, lambda: entities.replace_link_mentions(c, "message", "m", "2", []))
+        count = [plan for sql, plan in found.items() if "SET mentions_count" in sql]
+        assert len(count) == 1 and "SEARCH m USING COVERING INDEX entity_mentions_linked (entity_id=?)" in count[0], (
+            found
+        )
+
+
+FINANCE_WRITE_STATS = [
+    ("fin_holds", None, "47000"),
+    ("fin_holds", "fin_holds_expiry", "47000 15000 1"),
+    ("attempts", None, "600000"),
+    ("attempts", "attempts_job", "600000 2"),
+    ("usage_facts", None, "600000"),
+    ("usage_facts", "usage_facts_run", "600000 1 1"),
+]
+
+
+class TestFinanceReadsUnderTheWriteLock:
+    """What the hourly Gateway usage posting reads inside its write transactions stays on the few rows it wants. Each
+    once read a whole table there (every hold, every run's usage), and the company's other writes waited behind it."""
+
+    @pytest.fixture(params=[None, FINANCE_WRITE_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_a_settled_holds_runs_are_looked_up_by_id(self, c):
+        from backend.modules.finance.finance.store import tico
+
+        def run(rid, job, *models, trigger=None, usage_model=None):
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at,"
+                "settled_at,trigger,usage_model) VALUES(?,?,'ops','mac',1,?,'completed',?,?,?,?,?)",
+                (rid, job, rid, AT, AT, AT, trigger, usage_model),
+            )
+            for n, (model, billing) in enumerate(models):
+                c.execute(
+                    "INSERT INTO usage_facts(source,run_id,position,model,billing,started_at,metered_at,created_at) "
+                    "VALUES('estimate',?,?,?,?,?,?,?)",
+                    (rid, n, model, billing, AT, AT, AT),
+                )
+
+        run("a1", "images", ("tico-image", None))
+        run("a2", "images", ("tico-paint", None), ("gpt", None))  # a meter's image model; one not on the Gateway
+        run("b1", "mixed", ("tico-image", None))
+        run("b2", "mixed", ("tico-high", None))
+        run("c1", "text", ("tico-high", None))
+        run("d1", "own-plan", ("tico-image", "subscription"))
+        run("e1", "no-facts", trigger="message", usage_model="tico-image")  # its own row says what it ran on
+        jobs = ["images", "mixed", "text", "own-plan", "no-facts", "never-ran"]
+        found = {}
+        ran = retention_plans(c, lambda: found.update(jobs=tico.video_jobs(c, jobs, ["tico-paint"])))
+        assert found["jobs"] == {"images", "no-facts"}
+        for plan in ran.values():
+            assert not re.search(r"SCAN [aft]\b", plan) and "SCAN attempts" not in plan, plan
+
+    def test_settled_holds_are_read_without_the_ones_already_taken_in(self, c):
+        from backend.modules.finance.finance.store import tico
+
+        for hid, status, at in [
+            ("h3", "settled", "2026-01-05T00:00:00.000000Z"),
+            ("h1", "settled", "2026-01-04T00:00:00.000000Z"),
+            ("h2", "released", "2026-01-04T00:00:00.000000Z"),
+            ("h4", "settled", "2026-02-01T00:00:00.000000Z"),
+            ("h5", "settled", "2026-01-04T00:00:00.000000Z"),
+        ]:
+            c.execute(
+                "INSERT INTO fin_holds(id,budget_id,amount,currency,source,source_id,held_on,status,settled_at,"
+                "created_at,created_by) VALUES(?,'b',1,'USD','run',?,?,?,?,?,'tico')",
+                (hid, "job:" + hid, at[:10], status, at, at),
+            )
+        c.execute("UPDATE fin_holds SET entry_id='e' WHERE id='h5'")  # taken in by an entry, and still settled
+        found = {}
+        ran = retention_plans(
+            c, lambda: found.update(rows=tico.run_holds_settled(c, "2026-01", "2026-01-31T00:00:00.000000Z", page=1))
+        )
+        assert found["rows"] == [("h1", "job:h1"), ("h3", "job:h3")]  # in order, a page at a time
+        assert ran
+        for plan in ran.values():
+            assert "INDEX fin_holds_untaken (id>?)" in plan and "TEMP B-TREE" not in plan, plan
+
+
+def test_a_search_of_the_bank_feed_compares_words_in_the_index(initialized, tmp_path):
+    """A feed row holds the bank's whole raw answer: a search that finds little must not read them all."""
+    from backend.modules.finance.finance.store import banking
+
+    path = tmp_path / "hub.sqlite"
+    copy_of(initialized, path)
+    with closing(sqlite3.connect(path)) as c:
+        c.row_factory = sqlite3.Row
+        asked: list[str] = []
+        c.set_trace_callback(asked.append)
+        banking.feed_page(c, before=None, most=50, money_account_ids=["bank"], q="coffee")
+        c.set_trace_callback(None)
+        [sql] = asked
+        steps = c.execute("EXPLAIN " + sql).fetchall()
+        root = c.execute("SELECT rootpage FROM sqlite_master WHERE name='fin_feed_txns_account_day'").fetchone()[0]
+    index = next(s["p1"] for s in steps if s["opcode"] == "OpenRead" and s["p2"] == root)
+    compared = [n for n, s in enumerate(steps) if s["opcode"] == "Function" and s["p4"].startswith("like")]
+    words = [s["p1"] for s in steps[: compared[1]] if s["opcode"] == "Column"]
+    assert len(compared) == 2 and set(words) == {index}, [tuple(s) for s in steps]
+
+
+def test_the_links_counts_seek_each_link_whatever_the_stats_say(initialized, tmp_path):
+    """Rules › Links counts a link's checks by its own index range. With few actions in the log the planner would rather
+    read every check of the company and look for each one in the list of links."""
+    path = tmp_path / "hub.sqlite"
+    copy_of(initialized, path)
+    with sqlite3.connect(path) as setup:
+        setup.execute("ANALYZE")
+        setup.execute("DELETE FROM sqlite_stat1")
+        setup.execute("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES('events','events_action_target','779695 63 1 1')")
+    with closing(sqlite3.connect(path)) as c:  # a fresh connection loads the stats
+        asked: list[str] = []
+        c.set_trace_callback(asked.append)
+        rule_links.counts(c, {f"tool:{n}": "2026-12-01T00:00:00Z" for n in range(100)})
+        c.set_trace_callback(None)
+        steps = [row[3] for sql in asked for row in c.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert any("events_action_target (action=? AND target=? AND created_at>?)" in step for step in steps), steps

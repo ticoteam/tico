@@ -45,9 +45,9 @@ def test_a_long_backlog_is_settled_in_short_writes_each_through_the_writer_gate(
     store = api.app.state.store
     backlog(store, 5)
     settled = []
-    original = read_deps.settle
+    original = read_deps._flush
     monkeypatch.setattr(
-        read_deps, "settle", lambda conn, keys, walk=None: settled.append(len(keys)) or original(conn, keys, walk)
+        read_deps, "_flush", lambda conn, want, ok: settled.append(len(want)) or original(conn, want, ok)
     )
     monkeypatch.setattr(read_deps, "HOLD_MS", 0)  # every write gives the lock back after one row
     gate = Gate(store.writer)
@@ -97,6 +97,38 @@ def test_a_later_pass_searches_only_past_the_rows_already_searched_and_still_set
         assert c.execute("SELECT count(*) FROM read_dirty").fetchone()[0] == 0
     searches = [s for s in statements if "FROM read_deps d WHERE d.key='m:'" in s]
     assert searches and all(f"rowid>{top} " in s for s in searches)
+
+
+def test_the_first_pass_after_a_start_finds_unwalked_history_from_the_id_index_alone(api):
+    """History an older server wrote is in no queue: a first pass finds it whatever page it falls in, without opening
+    the messages it passes over."""
+    store = api.app.state.store
+    backlog(store, 7)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at,refs) "
+            "SELECT '',conversation_id,sender_id,recipient_id,kind,body,created_at,refs FROM messages WHERE id='old-0'"
+        )
+    with store.read() as c:
+        read_deps.sweep(c)
+    missed = ["m:", "m:old-0", "m:old-3", "m:old-6"]  # the first id a page can hold is an empty one
+    with store.transaction() as c:
+        for table in ("read_deps", "read_index", "read_dirty"):
+            c.executemany(f"DELETE FROM {table} WHERE key=?", [(key,) for key in missed])
+    statements, searched = [], {}
+    with store.read() as c:
+        c.set_trace_callback(statements.append)
+        walked = read_deps.sweep(c, span=2, searched=searched)
+        c.set_trace_callback(None)
+        settled = [r[0] for r in c.execute("SELECT key FROM read_index WHERE key LIKE 'm:old-%' ORDER BY key")]
+        assert walked == 4 and settled == [f"m:old-{i}" for i in range(7)]
+        assert c.execute("SELECT 1 FROM read_index WHERE key='m:'").fetchone()
+        assert searched["messages"] == c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+        searches = [s for s in statements if "FROM read_deps d WHERE d.key='m:'" in s]
+        assert len(searches) >= 4
+        for search in searches:
+            plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + search)]
+            assert plan[0].startswith("SEARCH t USING COVERING INDEX"), plan
 
 
 def test_a_run_is_walked_once_per_write_and_every_message_naming_it_still_depends_on_it(api, monkeypatch):
@@ -154,6 +186,28 @@ def test_a_walk_built_under_the_write_lock_checks_no_private_tasks_readers(api, 
     assert checked == []
 
 
+def test_a_fresh_pool_on_the_same_file_does_not_search_history_again(api, monkeypatch):
+    """retire_pool (after every planner statistics refresh) opens new connections on the same file: rows already
+    searched stay searched. Only another file is searched from its first row."""
+    store = api.app.state.store
+    backlog(store, 5)
+    settling, given, sweep = read_deps.Settling(store, threading.Event()), [], read_deps.sweep
+
+    def recorded(conn, **kw):
+        given.append(dict(kw["searched"]))
+        return sweep(conn, **kw)
+
+    monkeypatch.setattr(read_deps, "sweep", recorded)
+    settling.one_pass()
+    with store.read() as c:
+        top = c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+    store.retire_pool()
+    settling.one_pass()
+    settling.file = ("another", "file")
+    settling.one_pass()
+    assert given == [{}, {"messages": top}, {}]
+
+
 def test_the_loop_waits_before_its_first_pass_and_the_first_wait_is_sixty_seconds(api, monkeypatch):
     """A server that has just started has every runner replaying its queued writes at once, so the first pass waits."""
     assert inspect.signature(read_deps.periodic).parameters["first_wait"].default == 60
@@ -188,21 +242,21 @@ def test_a_slow_row_ends_the_write_after_the_row_that_passes_the_budget(api, mon
     clock = [0.0]
     monkeypatch.setattr(read_deps, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(read_deps, "HOLD_MS", 200)
-    original, calls = read_deps.settle, []
+    original, calls = read_deps.Walk.message, []
 
-    def slow_settle(conn, keys, walk=None):
-        calls.append(list(keys))
+    def slow_message(self, row):
+        calls.append("m:" + row["id"])
         clock[0] += 0.15
-        return original(conn, keys, walk)
+        return original(self, row)
 
-    monkeypatch.setattr(read_deps, "settle", slow_settle)
+    monkeypatch.setattr(read_deps.Walk, "message", slow_message)
     with store.read() as c:
         keys = [r[0] for r in c.execute("SELECT key FROM read_dirty ORDER BY key LIMIT ?", (read_deps.BATCH,))]
         assert len(keys) == 10
         settled = read_deps._settle_some(c, keys)
         left = [r[0] for r in c.execute("SELECT key FROM read_dirty ORDER BY key")]
         index = {r[0] for r in c.execute("SELECT key FROM read_index")}
-    assert settled == 2 and calls == [keys[:1], keys[1:2]]
+    assert settled == 2 and calls == keys[:2]
     assert left == sorted(keys[2:])
     assert set(keys[:2]) <= index and not index & set(keys[2:])
 

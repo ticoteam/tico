@@ -6,10 +6,12 @@ roster tables and the task steps are shared between snapshots, at an unchanged c
 so is every bot's row (backend/row_clock.py).
 """
 
+import functools
+import re
 import sqlite3
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from copy import deepcopy
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from . import bot_settings as BS
 from . import roster_clock, row_clock
@@ -56,19 +58,13 @@ def _bots(c, _statement):
 
 def configs(c, slugs=None):
     statement = BS.ROW_SQL
-    values = cache(c)
-    full = values.get((statement, ())) if values is not None else None
+    full = rows(c, statement)
     if slugs is None:
-        return rows(c, statement)
+        return full
     wanted = set(slugs)
-    if full is not None:
-        return tuple(row for row in full if row['bot'] in wanted)
-    out = []
-    ordered = sorted(wanted)
-    for start in range(0, len(ordered), 500):
-        part = ordered[start : start + 500]
-        out.extend(rows(c, statement + ' WHERE bc.bot IN (' + ','.join('?' * len(part)) + ')', part))
-    return tuple(out)
+    if not wanted:
+        return ()
+    return tuple(row for row in full if row["bot"] in wanted)
 
 
 METADATA = 'SELECT value FROM registry_metadata WHERE key=?'
@@ -92,7 +88,7 @@ def prime_metadata(c: Any, keys: Iterable[str]) -> None:
     for row in c.execute(
         'SELECT value,key FROM registry_metadata WHERE key IN (' + ','.join('?' * len(wanted)) + ')', wanted
     ):
-        found[(row[1],)].append(row)
+        found[(row[1],)].append(one_col('value', row[0]))
     prime_rows(c, METADATA, found)
 
 
@@ -167,20 +163,187 @@ def one_dict(c: Any, statement: str, args: Iterable[Any] = ()) -> Any:  # dict |
     return dict(kept[1])
 
 
-def prime(c: Any, statement: str, found: Mapping[tuple[Any, ...], Any]) -> None:
+class _OneColumn(tuple[Any, ...]):
+    name: str
+
+    def __getitem__(self, key: Any) -> Any:
+        return tuple.__getitem__(self, 0 if key == self.name else key)
+
+    def keys(self) -> list[str]:
+        return [self.name]
+
+
+def one_col(name: str, value: Any) -> Any:
+    """The row SQLite answers for a one-column SELECT, to `prime` with a value read another way: `row[0]` and
+    `row[name]` are the value and dict(row) is {name: value}. Callers of one statement share its row and may read it
+    either way, so a bare tuple or a wider row breaks one of them."""
+    row = _OneColumn((value,))
+    row.name = name
+    return row
+
+
+class _ProjectedRow(tuple[Any, ...]):
+    cols: tuple[str, ...]
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            if key not in self.cols:
+                raise IndexError("No item with that key")  # as sqlite3.Row answers
+            key = self.cols.index(key)
+        return tuple.__getitem__(self, key)
+
+    def keys(self) -> list[str]:
+        return list(self.cols)
+
+
+def projected(row: Any, cols: tuple[str, ...]) -> Any:
+    """The row SQLite answers for a SELECT of just `cols`, to `prime` from a batch's wider row (one_col for several
+    columns). A batch also selects the key it groups by, which would move every column a caller reads by place."""
+    kept = _ProjectedRow(row[col] for col in cols)
+    kept.cols = cols
+    return kept
+
+
+@runtime_checkable
+class PrimedRow(Protocol):
+    """Row shape accepted by `prime` / `prime_rows`: sqlite3.Row, one_col, projected, or a row mapping."""
+
+    def keys(self) -> Any: ...
+    def __getitem__(self, key: Any, /) -> Any: ...
+    def __len__(self) -> int: ...
+
+
+_AS_ALIAS = re.compile(r"\bAS\s+([`\"'\[]?[A-Za-z_][A-Za-z0-9_]*[`\"'\]]?)\s*$", re.I)
+_PLAIN_COL = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*\.)?([`\"'\[]?[A-Za-z_][A-Za-z0-9_]*[`\"'\]]?)$")
+
+
+def _unquote(ident: str) -> str:
+    if len(ident) >= 2 and ((ident[0] == ident[-1] and ident[0] in "\"'`") or (ident[0] == "[" and ident[-1] == "]")):
+        return ident[1:-1]
+    return ident
+
+
+@functools.lru_cache(maxsize=512)
+def _select_projection(statement: str) -> tuple[int | None, tuple[str, ...] | None]:
+    """(column_count, column_names_or_None) for a simple top-level SELECT, or (None, None) for SELECT * / CTEs."""
+    text = statement.lstrip()
+    m = re.match(r"SELECT\s+(?:DISTINCT\s+|ALL\s+)?", text, re.I)
+    if not m:
+        return None, None
+    i, n = m.end(), len(text)
+    depth, quote = 0, ""
+    items: list[str] = []
+    start = i
+    found_from = False
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                if i + 1 < n and text[i + 1] == quote:
+                    i += 2
+                    continue
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if ch == ",":
+                items.append(text[start:i].strip())
+                start = i + 1
+            elif (
+                text[i : i + 4].upper() == "FROM"
+                and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+                and (i + 4 == n or not (text[i + 4].isalnum() or text[i + 4] == "_"))
+            ):
+                items.append(text[start:i].strip())
+                found_from = True
+                break
+        i += 1
+    if not found_from:
+        items.append(text[start:].strip())
+    items = [item for item in items if item]
+    if not items:
+        return None, None
+    names: list[str] = []
+    all_named = True
+    for item in items:
+        if item == "*" or item.endswith(".*"):
+            return None, None
+        alias = _AS_ALIAS.search(item)
+        if alias:
+            names.append(_unquote(alias.group(1)))
+            continue
+        plain = _PLAIN_COL.fullmatch(item)
+        if plain:
+            names.append(_unquote(plain.group(1)))
+            continue
+        all_named = False
+    return len(items), tuple(names) if all_named else None
+
+
+# Turned on in conftest.py so tests catch mismatched row shapes without adding per-request overhead or turning a
+# benign latent mismatch into a production 500.
+_CHECK_SHAPES: bool = False
+
+
+def _check_primed_row(statement: str, row: Any) -> None:
+    """Fail fast (under tests) when a primed row's shape disagrees with the SELECT statement it is cached under."""
+    if not hasattr(row, "keys") and not isinstance(row, tuple):
+        raise ValueError(
+            f"read_cache primed non-row value of type {type(row).__name__!r} for {statement!r}; "
+            f"use read_cache.value() for scalars or read_cache.one_col()/projected() for rows"
+        )
+    expected_len, expected_names = _select_projection(statement)
+    if expected_len is None and expected_names is None:
+        return
+    if hasattr(row, "keys"):
+        actual = tuple(row.keys())
+        if expected_names is not None:
+            if actual != expected_names:
+                hint = (
+                    f"read_cache.one_col({expected_names[0]!r}, ...)"
+                    if len(expected_names) == 1
+                    else f"read_cache.projected(row, {expected_names!r})"
+                )
+                raise ValueError(
+                    f"read_cache primed row columns {actual!r} do not match SELECT columns {expected_names!r} "
+                    f"for {statement!r}; project the row with {hint}"
+                )
+        elif expected_len is not None and len(actual) != expected_len:
+            raise ValueError(
+                f"read_cache primed row has {len(actual)} column(s), expected {expected_len} for {statement!r}"
+            )
+        return
+    if expected_len is not None and len(row) != expected_len:
+        raise ValueError(f"read_cache primed tuple has length {len(row)}, expected {expected_len} for {statement!r}")
+
+
+def prime(c: Any, statement: str, found: Mapping[tuple[Any, ...], PrimedRow | tuple[Any, ...] | None]) -> None:
     """Seed `one` with rows read together in this snapshot, {args: row or None}, so a loop of one-row lookups that
     follows reads none of them again. A row already cached stays as it is."""
     values = cache(c)
     if values is None:
         return
     for args, row in found.items():
+        if _CHECK_SHAPES and row is not None:
+            _check_primed_row(statement, row)
         values.setdefault(("one", statement, tuple(args)), row)
 
 
-def prime_rows(c: Any, statement: str, found: Mapping[tuple[Any, ...], Iterable[Any]]) -> None:
+def prime_rows(c: Any, statement: str, found: Mapping[tuple[Any, ...], Iterable[PrimedRow | tuple[Any, ...]]]) -> None:
     """Seed `rows` as `prime` seeds `one`: {args: the rows that statement returns for them}."""
     values = cache(c)
     if values is None:
         return
     for args, value in found.items():
-        values.setdefault((statement, tuple(args)), tuple(value))
+        kept = tuple(value)
+        if _CHECK_SHAPES:
+            for row in kept:
+                if row is not None:
+                    _check_primed_row(statement, row)
+        values.setdefault((statement, tuple(args)), kept)

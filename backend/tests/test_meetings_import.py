@@ -1,7 +1,7 @@
 """One import API for every source (`POST /api/v2/meetings/import`, docs/meetings.md)."""
 
 from backend.tests.helpers.api import headers, runner, setup_attempt  # noqa: F401
-from backend.tests.helpers.media import import_meeting, media_post
+from backend.tests.helpers.media import import_meeting
 
 TEXT = "[00:05] Ana: Let's raise the annual plan.\n[01:10] Ben: Ten percent, then."
 
@@ -35,7 +35,8 @@ def test_the_same_source_and_id_updates_the_meeting_and_never_duplicates_it(api)
     assert import_meeting(api, transcript=TEXT, source="otter", external_id="g-1")["id"] != first["id"]
     assert import_meeting(api, "ben-test", transcript=TEXT, source="granola", external_id="g-1")["id"] != first["id"]
     # A meeting somebody deleted is not brought back.
-    media_post(api, f"meetings/{first['id']}/delete", {})
+    response = api.post(f"/api/v2/meetings/{first['id']}/delete", json={}, headers=headers())
+    assert response.status_code == 200, response.text
     gone = import_meeting(api, transcript=TEXT, source="granola", external_id="g-1")
     assert gone == {"id": first["id"], "status": "deleted", "existing": True, "changed": False}
 

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useAction } from '@/actions';
+import { thenClose, useAction } from '@/actions';
 import type { Audience } from '@/api/schema';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -38,10 +38,7 @@ export function WorksForDialog({ open, onOpenChange, slug, name, now }: Open & {
           <Button
             variant="primary"
             disabled={!pick.length || same}
-            onClick={() => {
-              onOpenChange(false);
-              void save.run({ slug, people: pick });
-            }}
+            onClick={() => thenClose(save.run({ slug, people: pick }), onOpenChange)}
           >
             Save
           </Button>
@@ -122,10 +119,7 @@ export function GiveTaskDialog({ open, onOpenChange, person, name }: Open & { pe
   const give = useAction('people.giveTask');
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
-  const send = () => {
-    onOpenChange(false);
-    void give.run({ person, title: title.trim(), ...(message.trim() ? { message: message.trim() } : {}) });
-  };
+  const send = () => thenClose(give.run({ person, title: title.trim(), ...(message.trim() ? { message: message.trim() } : {}) }), onOpenChange);
   return (
     <Dialog
       open={open}
@@ -163,14 +157,15 @@ export function AccessDialog({ open, onOpenChange, kind, id, name, now }: Open &
   const people = useQuery(peopleQuery);
   const groups = useQuery(groupsQuery);
   const save = useAction('team.setAccess');
-  const [draft, setDraft] = useState<Levels>({ see: now.see, read: now.read, write: now.write });
+  const saved: Levels = { see: now.see, read: now.read, write: now.write };
+  const [draft, setDraft] = useState(saved);
   const set = (key: keyof Levels, a: Audience) => setDraft((d) => ({ ...d, [key]: a }));
   const toggle = (list: string[], v: string, on: boolean) => (on ? [...list, v] : list.filter((x) => x !== v));
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (o) setDraft({ see: now.see, read: now.read, write: now.write });
+        if (o) setDraft(saved);
         onOpenChange(o);
       }}
       title={`Who can reach ${name}`}
@@ -179,10 +174,8 @@ export function AccessDialog({ open, onOpenChange, kind, id, name, now }: Open &
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            onClick={() => {
-              onOpenChange(false);
-              void save.run({ kind, id, ...draft });
-            }}
+            disabled={JSON.stringify(draft) === JSON.stringify(saved)}
+            onClick={() => thenClose(save.run({ kind, id, ...draft }), onOpenChange)}
           >
             Save
           </Button>
@@ -263,7 +256,7 @@ export function PasswordDialog({ open, onOpenChange, person, name }: Open & { pe
 
 const OPERATOR = '-';
 
-/** Archive, asked first: who takes its open tasks, the person who runs it unless another agent is picked (ui settingsArchiveConfirm). */
+/** Archive, asked first: who takes its open tasks. Unless another agent is picked, a pipeline's tasks go to its next builder and the rest to the person who runs it (backend/task_handover.py). */
 export function ArchiveDialog({ open, onOpenChange, slug, name, row }: Open & { slug: string; name: string; row: AgentRow | undefined }) {
   const roster = useQuery(agentsQuery);
   const people = useQuery(peopleQuery);
@@ -282,16 +275,14 @@ export function ArchiveDialog({ open, onOpenChange, slug, name, row }: Open & { 
         onOpenChange(o);
       }}
       title={`Archive ${name}?`}
+      description="Tasks in a pipeline go to its next builder unless you pick one."
       alert
       actions={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            onClick={() => {
-              onOpenChange(false);
-              void archive.run({ slug, ...(heir === OPERATOR ? {} : { successor: heir }) });
-            }}
+            onClick={() => thenClose(archive.run({ slug, ...(heir === OPERATOR ? {} : { successor: heir }) }), onOpenChange)}
           >
             Archive
           </Button>

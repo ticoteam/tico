@@ -27,7 +27,7 @@ const KEPT = [
   'Bank webhooks and events received while off, applied on turning back on',
   'Holds are released; money already sent stays sent',
 ];
-const VM_CAPS = "Per-ticket VM caps are Core's: a ticket's VM-minutes cap still refuses runs with Finance off.";
+const VM_CAPS = "A ticket's own limit on computer minutes still applies with Finance off.";
 
 type CardItem = { id: string; label: string; kept: boolean };
 type KeyItem = { id: string; state: string; kept: boolean };

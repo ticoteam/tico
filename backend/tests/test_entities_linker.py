@@ -87,9 +87,8 @@ def test_an_ambiguous_name_links_nothing_and_a_unique_name_links(api):
 
 def test_an_entity_its_readers_cannot_see_is_never_linked(api):
     with tx(api) as c:
-        ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
         hidden = org(c, "private.example", "Private Co")
-        ES.add_source(c, ANA, hidden, "mailbox", ben_box["id"], visibility="restricted")
+        ES.add_source(c, ANA, hidden, "note_me", "human:ben", visibility="restricted")
         acme = org(c, "acme.example", "Acme Lights")
         ES.record_lookup(c, "turn_hidden", hidden)
         LK.link_output(
@@ -109,10 +108,9 @@ def test_an_entity_its_readers_cannot_see_is_never_linked(api):
 
 def test_a_hidden_entity_still_makes_a_shared_name_ambiguous(api):
     with tx(api) as c:
-        ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
         org(c, "acme.example", "Acme Lights")
         shadow = org(c, "shadow.example", "Acme Lights")
-        ES.add_source(c, ANA, shadow, "mailbox", ben_box["id"], visibility="restricted")
+        ES.add_source(c, ANA, shadow, "note_me", "human:ben", visibility="restricted")
         acme = c.execute("SELECT id FROM entities WHERE primary_domain = 'acme.example'").fetchone()["id"]
         LK.link_output(c, "message", "msg_shadow", "rev1", "Acme Lights shipped to acme.example.")
         rows = ES.mentions(c, ANA, "message", "msg_shadow")
@@ -199,3 +197,23 @@ def test_inbound_outside_mail_and_its_revisions_do_not_link_company_contacts(api
     with tx(api) as c:
         assert ES.mentions(c, ANA, "message", sent["id"]) == []
         assert c.execute("SELECT mentions_count FROM entities WHERE id=?", (contact,)).fetchone()[0] == 0
+
+
+def test_a_wave_of_messages_recounts_a_shared_entity_once(api):
+    with tx(api) as c:
+        acme = org(c, "acme.example", "Acme Lights")
+        other = org(c, "other.example", "Other Lights")
+        LK.link_output(c, "message", "a", "old", "See other.example.")
+        texts = [LK.Text("message", name, "new", "See acme.example.") for name in ("a", "b", "c")]
+        plans = LK.plan(c, texts)
+        statements = []
+        c.set_trace_callback(statements.append)
+        try:
+            ES.replace_link_batch(
+                c, [(t.mentionable_type, t.mentionable_id, t.revision, p) for t, p in zip(texts, plans, strict=True)]
+            )
+        finally:
+            c.set_trace_callback(None)
+        counts = dict(c.execute("SELECT id,mentions_count FROM entities WHERE id IN (?,?)", (acme, other)))
+        assert counts == {acme: 3, other: 0}
+        assert sum(sql.startswith("UPDATE entities SET mentions_count") for sql in statements) == 1

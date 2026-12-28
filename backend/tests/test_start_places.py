@@ -105,7 +105,7 @@ def test_overload_holds_only_new_starts_and_calm_load_resumes_them(api, cpu, mem
     sent_by(api, post(api, 'chat/finance', {'text': 'New work'})['id'], 'bot:ops')
     overload(api, computer, cpu=cpu, mem=mem)
     assert claim(api, computer, 'finance') is None
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == computer['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == computer['runner_id'])
     assert any(w['reason'] == 'computer busy' for w in machine['turn_counts']['waits'])
     with api.app.state.store.read() as c:
         assert c.execute("SELECT state,stop_requested_at FROM attempts WHERE id='attempt-0'").fetchone()[:] == (
@@ -380,6 +380,112 @@ def test_a_persons_message_on_an_overloaded_computer_still_needs_a_free_turn(api
     }
 
 
+def routine(api, n):
+    """The first `n` synthetic attempts answer another bot, not a person."""
+    for i in range(n):
+        sent_by(api, f'message-{i}', 'bot:finance')
+
+
+def limit(api, computer, turns):
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE runners SET turns_at_once=? WHERE id=?', (turns, computer['runner_id']))
+
+
+def counts(api, computer):
+    from backend import start_places
+
+    with api.app.state.store.read() as c:
+        rid = computer['runner_id']
+        return sum(start_places.held(c, rid).values()), sum(start_places.live(c, rid).values())
+
+
+def finish(api, aid):
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id=?", (aid,))
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id=?", (aid,))
+
+
+def test_person_turn_starts_in_reserved_slot_within_hard_turn_limit(api):
+    """Routine work on a computer of three holds two places and five of its six leases, so a person's message is both
+    claimed and started at once. The hard limit still holds the next person's message, and routine work never takes
+    the place back."""
+    computer = waiters(api, n=3, running=2)
+    routine(api, 5)
+    limit(api, computer, 3)
+    for bot in ('finance', 'cpo', 'doc-updater'):
+        assign(api, computer, bot)
+    ready(api, computer, ['ops', 'finance', 'cpo', 'doc-updater'])
+    sent_by(api, post(api, 'chat/doc-updater', {'text': 'Older routine work'})['id'], 'bot:ops')
+    assert counts(api, computer) == (2, 5)
+    assert claim(api, computer) is None, 'routine work takes neither the last place nor the last lease'
+    assert post(api, 'attempts/attempt-0/start-place', {}, computer['token'])['reserved'] is False
+
+    post(api, 'chat/finance', {'text': 'Close the books'})
+    person = claim(api, computer)
+    assert person['bot'] == 'finance' and person['start_reserved']
+    assert post(api, f"attempts/{person['id']}/started", {'thread_id': 'person'}, computer['token'])['started']
+    assert counts(api, computer) == (3, 6)
+
+    post(api, 'chat/cpo', {'text': 'Review the contract'})
+    assert claim(api, computer) is None, 'the hard limits hold a person too'
+    finish(api, 'attempt-0')
+    second = claim(api, computer)
+    assert second['bot'] == 'cpo' and not second.get('start_reserved')
+    assert counts(api, computer) == (3, 6)
+
+    # The first place to free is the waiting person's, though the routine turns were claimed first.
+    finish(api, 'attempt-3')
+    assert post(api, 'attempts/attempt-1/start-place', {}, computer['token'])['reserved'] is False
+    assert post(api, f"attempts/{second['id']}/start-place", {}, computer['token'])['reserved']
+    assert counts(api, computer)[0] == 3
+
+
+def test_a_computer_of_one_turn_gives_its_first_freed_place_to_the_waiting_person(api):
+    from backend import start_places
+
+    computer = waiters(api, n=2, running=1)
+    routine(api, 1)
+    limit(api, computer, 1)
+    for i in (0, 1):
+        assert post(api, f'attempts/attempt-{i}/start-place', {}, computer['token'])['reserved'] is False
+    finish(api, 'attempt-2')
+    assert post(api, 'attempts/attempt-0/start-place', {}, computer['token'])['reserved'] is False
+    assert post(api, 'attempts/attempt-1/start-place', {}, computer['token'])['reserved']
+    finish(api, 'attempt-1')
+    assert post(api, 'attempts/attempt-0/start-place', {}, computer['token'])['reserved'], 'routine work still runs'
+    limits = {n: start_places.routine_limit({'capacity': 9, 'turns_at_once': n}) for n in (0, 1, 2, 40)}
+    assert limits == {0: 0, 1: 1, 2: 1, 40: 39}
+
+
+@pytest.mark.parametrize('hold', ['memory', 'paused', 'company'])
+def test_the_place_kept_for_people_still_obeys_every_hold(api, hold):
+    computer = waiters(api, n=0, running=2)
+    routine(api, 2)
+    limit(api, computer, 3)
+    assign(api, computer, 'finance')
+    ready(api, computer, ['ops', 'finance'])
+    post(api, 'chat/finance', {'text': 'Close the books'})
+    if hold == 'memory':
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE runners SET platform='linux' WHERE id=?", (computer['runner_id'],))
+        memory(api, computer, 0.96)
+    elif hold == 'paused':
+        limit(api, computer, 0)
+    else:
+        from backend.tests.helpers.org_turns import one_person
+
+        one_person(api)
+        post(api, 'settings/turn-levels', {'warning_per_person': 1, 'stop_per_person': 2})
+    assert claim(api, computer) is None
+    if hold == 'memory':
+        memory(api, computer, 0.3)
+    elif hold == 'paused':
+        limit(api, computer, 3)
+    else:
+        post(api, 'settings/turn-levels', {'warning_per_person': 8, 'stop_per_person': 9})
+    assert claim(api, computer)['bot'] == 'finance'
+
+
 def test_an_overloaded_computer_hands_out_a_persons_chat_but_not_a_bots_message(api):
     """The claim holds the queue on an overloaded computer, or one with turns waiting to start there, except for a
     person's own message: before, a person's chat never reached a start place to be let through."""
@@ -430,7 +536,7 @@ def test_a_persons_thread_message_to_a_bot_starts_before_the_bots_older_queued_w
 
 
 def waits_of(api, computer):
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == computer['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == computer['runner_id'])
     return machine['turn_counts']['waits']
 
 
@@ -549,6 +655,84 @@ def test_memory_between_80_and_85_admits_a_start_when_none_waits(api):
     assert claim(api, computer, 'finance') is not None
 
 
+def test_memory_psi_at_10_holds_new_starts_and_clears_below_5(api):
+    """Linux PSI `some avg10` >= 10% holds starts even when MemAvailable is below 85%, clearing below 5%."""
+    import time
+
+    computer = bot_waiting_for_finance(api)
+
+    def sample(mem, psi=None, offset=0):
+        s = point(int(time.time()) // 60 * 60 + offset, cpu=10, mem=mem)
+        if psi is not None:
+            s['mem_psi'] = psi
+        post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+
+    sample(0.70, psi=12.0, offset=1)
+    assert claim(api, computer, 'finance') is None
+    assert any(w['reason'] == 'computer busy: memory' for w in waits_of(api, computer))
+    # Hysteresis: 7% stays held.
+    sample(0.70, psi=7.0, offset=2)
+    assert claim(api, computer, 'finance') is None
+    # Below 5% releases.
+    sample(0.70, psi=4.0, offset=3)
+    assert claim(api, computer, 'finance') is not None
+
+
+def test_memory_hold_transitions_from_mem_to_psi_and_clears_without_psi(api):
+    """Memory and PSI latches track hysteresis independently without cross-contaminating each other."""
+    import time
+
+    computer = bot_waiting_for_finance(api)
+
+    def sample(mem, psi=None, offset=0):
+        s = point(int(time.time()) // 60 * 60 + offset, cpu=10, mem=mem)
+        if psi is not None:
+            s['mem_psi'] = psi
+        post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+
+    # (1) High mem + low PSI, then mem drops to 82% while PSI spikes and clears: mem hold must remain active.
+    sample(0.86, psi=0.0, offset=1)
+    sample(0.82, psi=12.0, offset=2)
+    sample(0.82, psi=3.0, offset=3)
+    assert claim(api, computer, 'finance') is None
+    # (2) Mem drops below 80% while PSI is 7% (never reached 10% after clearing): must not spuriously hold.
+    sample(0.78, psi=7.0, offset=4)
+    from backend.start_places import computer_hold
+
+    with api.app.state.store.read() as c:
+        assert computer_hold(c, computer['runner_id']) is None
+    # (3) High mem + high PSI -> mem drops below 80% while PSI is 7%: PSI bit keeps it held.
+    sample(0.86, psi=12.0, offset=5)
+    sample(0.78, psi=7.0, offset=6)
+    assert claim(api, computer, 'finance') is None
+    # (4) Sample without mem_psi (e.g. legacy runner) clears PSI hold rather than wedging.
+    sample(0.70, psi=None, offset=7)
+    assert claim(api, computer, 'finance') is not None
+
+
+def test_psi_hold_respects_person_platform_and_harness_allocated(api):
+    """Server-side PSI hold blocks a person on Linux, skips darwin, and yields to harness_allocated=True."""
+    import time
+    from backend.start_places import computer_hold
+
+    computer = bot_waiting_for_finance(api, sender='human:ana')
+    s = point(int(time.time()) // 60 * 60 + 1, cpu=10, mem=0.70)
+    s['mem_psi'] = 12.0
+    post(api, 'runners/performance', {'samples': [s]}, computer['token'])
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET platform='linux' WHERE id=?", (computer['runner_id'],))
+    with api.app.state.store.read() as c:
+        assert computer_hold(c, computer['runner_id'], person=True) == (
+            'computer busy: memory',
+            'computer busy: memory pressure',
+        )
+        assert computer_hold(c, computer['runner_id'], person=True, harness_allocated=True) is None
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET platform='darwin' WHERE id=?", (computer['runner_id'],))
+    with api.app.state.store.read() as c:
+        assert computer_hold(c, computer['runner_id'], person=True) is None
+
+
 def test_a_computer_whose_sample_is_stale_refuses_bot_starts_and_admits_a_persons_message(api):
     """A frozen computer stops sampling; with diagnostics on its last sample is old and it admits no bot's start."""
     import time
@@ -556,7 +740,7 @@ def test_a_computer_whose_sample_is_stale_refuses_bot_starts_and_admits_a_person
     computer = bot_waiting_for_finance(api)
     memory(api, computer, 0.3, at=int(time.time()) // 60 * 60 - 300)
     assert claim(api, computer, 'finance') is None
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == computer['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == computer['runner_id'])
     assert any(w['reason'] == 'computer not reporting' for w in machine['turn_counts']['waits'])
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE messages SET sender_id='human:chris' WHERE sender_id='bot:ops'")
@@ -740,7 +924,7 @@ def test_the_fourth_build_waits_on_a_three_build_computer_while_a_repo_free_turn
         'reserved': False,
         'waiting': 'builds at once',
     }
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == rid)
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == rid)
     assert any(w['reason'] == 'builds at once' for w in machine['turn_counts']['waits'])
     assert 'waiting: builds at once' in machine['turn_summary']
     # A turn with no repo work is not held by the builds: it takes a place beside the three builds.
@@ -757,3 +941,48 @@ def test_the_fourth_build_waits_on_a_three_build_computer_while_a_repo_free_turn
     post(api, f'attempts/{fourth}/started', {'thread_id': 'build-4'}, computer['token'])
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM attempts WHERE id=?', (fourth,)).fetchone()[0] == 'running'
+
+
+def test_turn_and_compute_jobs_share_host_ceiling(api):
+    """Turns and Pool jobs share one memory limit: what the jobs were promised is not given to one more turn, nor the
+    turns' share to one more job, however idle the computer looks."""
+    from backend import compute_jobs as CJ
+    from backend import start_places
+    from backend.tests.helpers.pools import sample
+
+    gb = 1024**3
+    computer = waiters(api, n=3, running=0)
+    rid, token = computer['runner_id'], computer['token']
+    post(api, 'pools', {'name': 'Default'})
+    post(api, 'pools/default/members', {'runner_id': rid})
+
+    def beat(limit):
+        says = {'plain': True, 'docker': False, 'work_bytes': limit}
+        body = {'version': '2', 'platform': 'linux', 'capabilities': [CJ.CAPABILITY, CJ.PLAIN], 'capacity': 8}
+        post(api, 'runners/heartbeat', {**body, 'readiness': {'schema_version': 1, 'compute': says}}, token=token)
+
+    def reserve(i, **more):
+        return post(api, f'attempts/attempt-{i}/start-place', more, token)
+
+    beat(8 * gb)
+    sample(api, computer, used=1)
+    job = post(api, 'compute/jobs', {'command': 'true', 'memory_gb': 4, 'disk_gb': 1}, 'ana-test')
+    assert job['state'] == 'running'
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE compute_jobs SET memory_gb=6 WHERE id=?', (job['id'],))
+    assert [reserve(i)['reserved'] for i in (0, 1)] == [True, True]
+    held = reserve(2)
+    assert held == {'reserved': False, 'waiting': start_places.MEMORY_HOLD}
+    assert reserve(2, harness_allocated=True)['reserved'], 'a process that already runs keeps its place'
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE compute_jobs SET memory_gb=1 WHERE id=?', (job['id'],))
+    more = post(api, 'compute/jobs', {'command': 'true', 'memory_gb': 3, 'disk_gb': 1}, 'ana-test')
+    assert more['state'] == 'running', 'three turns and four gigabytes of jobs fit in eight'
+    last = post(api, 'compute/jobs', {'command': 'true', 'memory_gb': 2, 'disk_gb': 1}, 'ana-test')
+    assert (last['state'], last['reason']) == ('queued', 'Waiting for memory on a computer')
+    # A computer without the shared limit is held by its measured memory alone, as before.
+    beat(None)
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE compute_jobs SET memory_gb=100 WHERE id=?', (job['id'],))
+        runner = c.execute('SELECT * FROM runners_with_state WHERE id=?', (rid,)).fetchone()
+        assert not start_places.crowded(c, runner)

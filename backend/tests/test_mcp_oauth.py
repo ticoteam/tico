@@ -5,10 +5,15 @@ import base64
 from contextlib import contextmanager
 import hashlib
 import re
+import secrets
 import threading
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import pytest
+
+from backend import setup_handoff, task_asks, team_rules
+from backend.store import H, digest
 
 from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
 from backend.tests.helpers.retired_rules import store_retired
@@ -38,6 +43,7 @@ def approve(api, client_id, token="ana-test", decision="allow"):
         headers=headers(token),
     )
     assert page.status_code == 200 and "Connect Dots?" in page.text and "agent.example" in page.text
+    assert "Settings &gt; Account &gt; API tokens" in page.text  # where the person takes it back
     grant = re.search(r'name="grant" value="([^"]+)"', page.text).group(1)
     r = api.post(
         "/oauth/authorize", data={"grant": grant, "decision": decision}, headers=headers(token), follow_redirects=False
@@ -110,6 +116,62 @@ def test_an_agent_discovers_signs_in_and_works_as_the_person(api):
         ]
         == "invalid_grant"
     )
+
+
+@pytest.mark.parametrize("source", ["oauth", "setup_handoff"])
+def test_agent_credentials_cannot_act_as_a_person_directly(api, source):
+    store = api.app.state.store
+    if source == "oauth":
+        client_id = register(api)
+        issued = token(
+            api,
+            grant_type="authorization_code",
+            code=approve(api, client_id)["code"],
+            client_id=client_id,
+            redirect_uri=REDIRECT,
+            code_verifier=VERIFIER,
+        )
+        credential = issued.json()["access_token"]
+    else:
+        secret = secrets.token_urlsafe(32)
+        settings = api.app.state.auth.settings
+        settings.setup_handoff_hash = digest(secret)
+        setup_handoff.place_first(settings, store)
+        issued = api.post("/api/v2/setup/handoff", json={"secret": secret})
+        credential = issued.json()["token"]
+    assert issued.status_code == 200 and whoami(api, credential)[0] == 200
+    personal = post(api, "me/tokens", {"label": "Owner's API token"})["token"]
+
+    with store.transaction() as c:
+        private = H.task_create(c, "human:cara", "Private report", "", "human:cara", private=True)
+        asked = task_asks.ask_ok(
+            c,
+            H.TICO_ACTOR,
+            "human:ana",
+            "Post the reply?",
+            shows=[],
+            subject="hq_reply:agent-approval",
+            content={"text": "Thanks for the update."},
+        )
+    for path in ("assistant/feed", "me/assistant", "outcome-stats/readers"):
+        get(api, path, token=credential, expected=403)
+        get(api, path, token=personal)
+    get(api, f"tasks/{private['id']}", token=credential, expected=404)
+    get(api, f"tasks/{private['id']}", token=personal)
+
+    rid = asked["requirement_id"]
+    path = f"tasks/{asked['task_id']}/asks/{rid}"
+    for enabled in (True, False):
+        if not enabled:
+            put(api, "access/rules", {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+        shown = get(api, f"oks/{rid}", token=credential)
+        with store.read() as c:
+            assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (rid,)).fetchone()
+        refused = post(api, f"{path}/ok", {"shown_hash": shown["shown_hash"]}, token=credential, expected=403)
+        assert refused["error"]["code"] == "identity"
+        refused = post(api, f"{path}/answer", {"value": "ok"}, token=credential, expected=403)
+        assert refused["error"]["code"] == "ok_not_yours"
+    post(api, f"{path}/answer", {"value": "ok"})
 
 
 def test_a_code_works_once_and_a_second_use_ends_the_first(api):

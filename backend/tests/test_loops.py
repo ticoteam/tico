@@ -322,7 +322,7 @@ WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps", "thread_retenti
 WAVE_3 = ["granola", "inbound", "media", "timing"]
 # Finance's own (backend/modules/finance/finance/lifespan.py), started through its module's lifespan registration.
 MODULES = ["finance_upkeep"]
-LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3 + MODULES)
+LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3 + MODULES + ["compute_jobs", "pool_keeper"])
 
 
 def test_each_run_of_the_lifespan_starts_its_loops_in_its_own_registry_and_the_way_out_ends_them(tmp_path):
@@ -358,7 +358,7 @@ def runs_of(store, job):
 def a_real_pass_fails(app, periodic, table):
     """Two real passes of `periodic` (its own tick, on a thread, under the guard) against a store whose `table` is gone,
     so each fails where a broken database would fail it, and the first failure does not end the loop. Returns the system routines its failure recorded
-    (Settings > Routines keeps the last run of each; a quiet "Done" of a job that does not apply here is not kept)."""
+    (Automations > Routines keeps the last run of each; a quiet "Done" of a job that does not apply here is not kept)."""
     with app.state.store.transaction() as c:
         c.execute(f"ALTER TABLE {table} RENAME TO gone_{table}")
     periodic.rest = Script([], stop_at=3 if periodic.wait_first else 2)
@@ -378,7 +378,7 @@ def test_the_directory_ticks_at_once_then_every_minute_and_a_failure_goes_to_tel
     with monkeypatch.context() as patched:
         patched.setattr(app.state.directory, "tick", lambda record=False: calls.append(record))
         periodic.work()
-    assert calls == [True], "the server's own timer records its run (Settings > Routines)"
+    assert calls == [True], "the server's own timer records its run (Automations > Routines)"
     a_real_pass_fails(app, app.state.directory.periodic(telemetry), "registry_metadata")
     assert telemetry.captured == [("directory", "OperationalError")] * 2
 
@@ -552,7 +552,7 @@ def test_letters_sync_at_once_then_every_thirty_seconds_and_a_supplier_failure_i
         "Letters sync failed: OSError",
         "Letters sync failed: ValueError",
     ]
-    assert "letters" in failed_runs(app.state.store), "Settings > Routines shows the failed run"
+    assert "letters" in failed_runs(app.state.store), "Automations > Routines shows the failed run"
 
 
 def test_a_letters_pass_that_fails_any_other_way_ends_the_loop_as_before(app):
@@ -774,7 +774,7 @@ def test_library_files_pass_after_five_seconds_then_every_minute_carrying_the_li
         calls.append(("live", after))
         return next(cursors)
 
-    monkeypatch.setattr(file_library, "backfill", lambda store, blobs: calls.append(("index",)) and False)
+    monkeypatch.setattr(file_library, "backfill", lambda store, blobs, **_: calls.append(("index",)) and False)
     monkeypatch.setattr(file_library, "backfill_live", backfill_live)
     monkeypatch.setattr(file_library, "drain", lambda store, blobs: calls.append(("purge",)))
     periodic = file_library.periodic(app.state.store, app.state.blobs, stop)
@@ -789,7 +789,7 @@ def test_library_files_pass_after_five_seconds_then_every_minute_carrying_the_li
 def test_a_library_files_pass_stops_indexing_part_way_at_the_way_out(app, monkeypatch):
     stop, calls = threading.Event(), []
 
-    def backfill(store, blobs):
+    def backfill(store, blobs, **_):
         calls.append(("index",))
         stop.set()  # the way out, while the pass indexes
         return True
@@ -1036,3 +1036,24 @@ def test_a_bell_rest_with_no_ring_lasts_its_seconds_and_a_cancelled_one_leaves_n
 
     asyncio.run(go())
     assert not bell._waiters and not bell.is_set()
+
+
+def test_served_loops_stagger_non_urgent_first_wait_while_keeping_urgent_immediate(monkeypatch):
+    async def go():
+        workers = lifespan_workers.Workers(Store(), Telemetry())
+        stop = asyncio.Event()
+        workers.on_stop("loops", stop.set)
+        registry = Loops(workers, stop, stagger=True)
+        inbound = Periodic("inbound", lambda: None, every=15)
+        directory = Periodic("directory", lambda: None, every=60)
+        timing = Periodic("timing", lambda: None, every=0.5, on_loop=True)
+        explicit = Periodic("docs", lambda: None, every=5, first_wait=0)
+        for loop in (inbound, directory, timing, explicit):
+            registry.start(loop)
+        assert inbound.wait_first is True and inbound.first_wait == loops_module.STARTUP_STAGGER["inbound"]
+        assert directory.wait_first is True and directory.first_wait == loops_module.STARTUP_STAGGER["directory"]
+        assert timing.wait_first is False and timing.first_wait is None
+        assert explicit.first_wait == 0
+        await asyncio.wait_for(workers.shutdown(), HANG)
+
+    asyncio.run(go())

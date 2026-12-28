@@ -145,7 +145,7 @@ def read(c, gh, number=1):
 
 FAILED = (R.NOT_MET, B, "Checks failed on acme/app#1: checks")
 PASSED = (R.MET, None, "Checks pass")
-SKIPPED = (R.NOT_MET, B, "No checks ran on acme/app#1: every check was skipped")
+SKIPPED = (R.MET, None, "All checks skipped")
 
 
 @pytest.mark.parametrize("first", ["success", "failure"])
@@ -190,14 +190,33 @@ def test_a_re_run_in_the_same_suite_is_the_same_check_and_its_newest_run_counts(
         (("skipped", "pending"), (R.WAITING, "github", "Checks running")),
     ],
 )
-def test_a_skipped_check_fails_nothing_but_alone_it_is_not_passing(c, states, want):
-    """ticoteam/pipeline-sandbox PR #11: GitHub counts a skipped check as passing; Tico wants one that ran and passed."""
+def test_skipped_checks_meet_the_task_gate_but_a_failed_check_still_blocks(c, states, want):
     engineering(c)
     task_id = new(c, 1)
     gh = FakeGitHub()
     gh.set_checks(REPO, gh.open_pr(REPO, 1), *states)
     read(c, gh)
     assert line(c, task_id, "checks_pass") == want
+
+
+def test_all_skipped_needs_required_contexts_on_a_ready_head(c):
+    engineering(c)
+    task_id = new(c, 1)
+    gh = FakeGitHub()
+    gh.required[REPO] = ["checks"]
+    head = gh.open_pr(REPO, 1, draft=True)
+    gh.prs[(REPO, 1)]["base_ref"] = "main"
+    gh.run(REPO, head, "advisory", "skipped")
+    read(c, gh)
+    assert line(c, task_id, "checks_pass")[0] == R.NOT_MET
+
+    gh.prs[(REPO, 1)]["draft"] = False
+    read(c, gh)
+    assert line(c, task_id, "checks_pass") == (R.WAITING, "github", "Waiting for the required check checks")
+
+    gh.run(REPO, head, "checks", "skipped")
+    read(c, gh)
+    assert line(c, task_id, "checks_pass") == SKIPPED
 
 
 def test_neutral_and_skipped_runs_read_as_skipped_and_a_tico_run_does_not_rescue_them(c):
@@ -1036,7 +1055,8 @@ def test_queue_again_refuses_until_it_can_and_then_owes_a_fresh_queue(company):
         assert [(e["state"], e["pinned"]) for e in owed] == [("owed", head)]
         assert effects(c, task_id) == [("act", "moot"), ("act", "owed")]
         assert line(c, task_id, "pr_merged") == (R.WAITING, "github", "Queuing the PR")
-        assert E.task(c, task_id)["version"] == version + 1
+        assert E.task(c, task_id)["version"] == version
+        assert H.task_update(c, RM, task_id, note="Queued the reviewed PR.", seen_version=version)["note"]
     MQ.run(company, gh)
     with company.transaction() as c:
         assert F.pr(c, REPO, 1)["queue_state"] == "queued"
@@ -1323,7 +1343,7 @@ def test_a_webhook_delivered_twice_is_taken_once(hook_api):
     def send(delivery):
         body = json.dumps({"zen": "x", "repository": {"full_name": REPO}}).encode()
         sig = "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
-        headers = {"X-Hub-Signature-256": sig, "X-GitHub-Event": "status", "X-GitHub-Delivery": delivery}
+        headers = {"X-Hub-Signature-256": sig, "X-GitHub-Event": "push", "X-GitHub-Delivery": delivery}
         return hook_api.post("/api/v2/github/webhook", content=body, headers=headers).json()
 
     assert "repeat" not in send("d-1")

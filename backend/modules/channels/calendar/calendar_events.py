@@ -53,6 +53,8 @@ def emit(
     H.event(c, actor, name, subject, facts)
     if action != "created" and CALL_FOLLOWERS:
         _follow_call(c, subject, facts)
+    if action == "cancelled" and mailbox:
+        _cancel_booking(c, subject, mailbox)
     if H.NO_TRIGGERS.get():
         return
     try:
@@ -67,6 +69,16 @@ def emit(
         A.on_event(c, name, subject, facts, actor, access=hears if box else None)
     except Exception:  # noqa: BLE001 - logged, never raised into the calendar write
         LOG.warning("automations did not hear %s", name, exc_info=True)
+
+
+def _cancel_booking(c: sqlite3.Connection, subject: str, mailbox: str) -> None:
+    """The booking made for this event (availability.py), if any, is cancelled with it, in the same write."""
+    try:
+        from . import availability as _availability
+
+        _availability.event_cancelled(c, subject, mailbox)
+    except Exception:  # noqa: BLE001 - logged, never raised into the calendar write
+        LOG.warning("a booking did not hear its event was cancelled", exc_info=True)
 
 
 def _follow_call(c: sqlite3.Connection, subject: str, facts: dict[str, object]) -> None:

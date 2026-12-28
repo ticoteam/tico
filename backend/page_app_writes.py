@@ -232,8 +232,8 @@ def action(apps: "PageApps", c: Any, who: Any, writer: Any, kind: Any, payload: 
 
 
 def person(who: Any) -> None:
-    """Only a person's own session asks and taps: never a bot, the Assistant or a token."""
-    if who.role not in ("owner", "human") or who.via or who.via_token:
+    """Page actions require the person's own credential."""
+    if not who.is_person_self():
         raise Problem("forbidden", "Only a person viewing the page in Tico writes through it", 403)
 
 

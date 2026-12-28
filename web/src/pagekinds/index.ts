@@ -12,6 +12,7 @@ export { CenteredCard, type CenteredCardProps } from './CenteredCard';
 // What pages fill the slots with, and what the shell needs for the side panel.
 export {
   FrameButtons,
+  PageHead,
   FilterRow,
   Section,
   SidePanel,

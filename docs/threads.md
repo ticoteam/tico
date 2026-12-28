@@ -229,9 +229,6 @@ person or bot did; that actor is not shown as a name.
 
 A gray line is always one line. Text that does not fit ends in "…"; hover over a long line to read its text.
 
-In a direct chat with a bot, its task messages you can read appear among your chat messages as collapsed task updates.
-Open a group to see each task's title and a short excerpt of the bot's message. The title opens the task.
-
 Which label a line gets changes what you see only. Who or what wakes a bot, what is delivered and what counts as
 unread stay as they were. A bot's turn reads the same labels ("Task update", "Stuck check"), never Tico's stored actor.
 Task
@@ -275,7 +272,7 @@ Each command is also an MCP tool with the same name and arguments ([Connect an a
 | `tico thread open-earlier <thread>` | `tico_thread_open_earlier` | a manager of a bot opens its earlier messages to its Home readers |
 | `tico thread task <message-id> --title T --owner O` | `tico_thread_task` | a task from a message, private unless the thread is company-wide |
 | `tico thread delete <message-id>` | `tico_thread_delete` | delete your message: a marker stays and the asks it answered reopen |
-| `tico thread upload <thread> <file> [--text ..] [--kind say\|ask] [--to ACTOR] [--under MESSAGE]` | `tico_thread_upload` | a message with a local file streamed to the thread (or to a message's sub-thread) |
+| `tico thread upload <thread> <file> [--text ..] [--to ACTOR] [--under MESSAGE]` | `tico_thread_upload` | a message with a local file streamed to the thread (or to a message's sub-thread) |
 | `tico thread follow <thread> [--notify ...]` | `tico_thread_follow` | follow at a level |
 | `tico thread unfollow <thread>` | `tico_thread_unfollow` | stop following |
 | `tico thread read <thread> [--seq N \| --all]` | `tico_thread_read` | mark read |
@@ -324,7 +321,7 @@ thread yet and sends no event ([Webhooks](webhooks.md)).
 
 `tico conversation show` and `/api/v2/conversations/*` keep working as aliases for one release. Older conversations
 map onto threads as follows: a bot's main chat becomes its Home, and a person's personal chat with a bot moves into
-that bot's Home with its messages, unless its owner may not read that Home. The Assistant's and the Strategy Owner's
+that bot's Home with its messages, unless its owner may not read that Home. The Assistant's and the retired Strategy Owner's
 chats, the Librarian's per-person docs chats, and chats with a bot synced from another app, stay where they are. A
 bot's shared chat becomes a thread for its members, a task's discussion stays with the task, and a direct conversation
 becomes a thread among its participants.

@@ -5,9 +5,12 @@ import {
   type MonitorRule,
   type StagePreviewWatchRuleDraft,
 } from '@/features/routines/routing';
+import { Select } from '@/kit/Select';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { newId } from '@/lib';
+import { SkeletonRows } from '@/kit/Skeleton';
+import { fmtHours, newId } from '@/lib';
+import { InlineNumber } from './InlineNumber';
 
 export type WatchWhenKind = 'quiet' | 'in_stage' | 'waiting_person';
 export type WatchDoKind = 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
@@ -197,10 +200,10 @@ export async function syncWatchRules(
 }
 
 export function whenLabel(w: Pick<WatchDraft, 'when'>): string {
-  const h = w.when.hours;
-  if (w.when.kind === 'in_stage') return `After ${h} h in stage`;
-  if (w.when.kind === 'waiting_person') return `After ${h} h waiting on a person`;
-  return `After ${h} h quiet`;
+  const h = fmtHours(w.when.hours);
+  if (w.when.kind === 'in_stage') return `After ${h} in stage`;
+  if (w.when.kind === 'waiting_person') return `After ${h} waiting on a person`;
+  return `After ${h} quiet`;
 }
 
 export function doLabel(
@@ -230,6 +233,8 @@ interface MonitorListProps {
   managerName?: string;
   managerIsAgent?: boolean;
   onChange: (next: WatchEdits) => void;
+  /** More rules acting while a task is here that this list does not edit (an agent's snooze, the board's, the company's). */
+  extra?: ReactNode;
 }
 
 export function MonitorList({
@@ -242,6 +247,7 @@ export function MonitorList({
   managerName,
   managerIsAgent,
   onChange,
+  extra,
 }: MonitorListProps) {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [tagInputFor, setTagInputFor] = useState<string | null>(null);
@@ -297,9 +303,7 @@ export function MonitorList({
         {canMutate && <IconButton icon="plus" label="Add to When stuck" size="sm" quiet className="sp-tb" onClick={addRule} data-target="rules:add" />}
       </BlockHead>
       {loading && !hasAny && (
-        <p className="sf-none" role="status">
-          Loading…
-        </p>
+        <SkeletonRows rows={2} />
       )}
       {hasAny && (
         <div className="sp-box">
@@ -313,30 +317,21 @@ export function MonitorList({
               <div key={rule.k} className="sp-ml-edit" data-target={`rule-edit:${rule.k}`}>
                 <span className="sp-ml-lab">After</span>
                 <div className="sp-ml-row">
-                  <input
-                    type="number"
+                  <InlineNumber
+                    label="Hours"
                     min={0.5}
                     step="any"
-                    className="sp-inl-input sp-hrs"
-                    aria-label="Hours"
                     value={rule.when.hours}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      patchRule(rule, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
-                    }}
+                    onChange={(hours) => hours && patchRule(rule, { when: { ...rule.when, hours } })}
                   />
-                  <select
-                    className="sp-inl-select"
-                    aria-label="When"
+                  <Select
+                    look="quiet"
+                    label="When"
+                    labelHidden
                     value={rule.when.kind}
-                    onChange={(e) => patchRule(rule, { when: { ...rule.when, kind: asWhenKind(e.target.value) } })}
-                  >
-                    {WHEN_KINDS.map(([v, label]) => (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                    options={WHEN_KINDS.map(([value, label]) => ({ value, label }))}
+                    onValueChange={(kind) => patchRule(rule, { when: { ...rule.when, kind } })}
+                  />
                   {tag ? (
                     <span className="sf-chip">
                       <span>{tag}</span>
@@ -382,18 +377,14 @@ export function MonitorList({
                 />
                 <span className="sp-ml-lab">Do</span>
                 <div className="sp-ml-row">
-                  <select
-                    className="sp-inl-select"
-                    aria-label="Do"
+                  <Select
+                    look="quiet"
+                    label="Do"
+                    labelHidden
                     value={rule.do}
-                    onChange={(e) => patchRule(rule, { do: asDoKind(e.target.value) })}
-                  >
-                    {doOptions.map(([v, label]) => (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                    options={doOptions.map(([value, label]) => ({ value, label }))}
+                    onValueChange={(action) => patchRule(rule, { do: action })}
+                  />
                 </div>
                 <div className="sp-ml-acts">
                   <button type="button" className="sp-mini danger" onClick={() => removeRule(rule)}>
@@ -427,6 +418,7 @@ export function MonitorList({
           })}
         </div>
       )}
+      {extra}
     </section>
   );
 }

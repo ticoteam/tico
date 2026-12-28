@@ -1,16 +1,19 @@
 """GET /api/v2/health reads each computer, its bots and its failed runs in batches, so the statements it takes grow by a
 constant (at most one a computer, for a computer's login hold) rather than by a few a computer or a bot."""
 
+import json
 import random
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from backend import health, queue_refusals as Q
+from backend import health, performance, queue_refusals as Q
 from backend.store import H, encode
-from backend.tests.helpers.api import post, runner
+from backend.tests.helpers.api import claim, post, ready, runner
+from backend.tests.helpers.pools import GB, pool
 from backend.tests.helpers.run_failures import at, failing, setup
 from backend.tests.helpers.status_reads import busy
 from backend.tests.helpers.health_queries import counted
+from backend.tests.helpers.statement_scope import measuring, recorder
 
 
 def test_health_statement_count_excludes_background_media_reads(api, monkeypatch):
@@ -90,6 +93,81 @@ def test_health_takes_the_same_statements_however_many_computers_bots_and_failed
         f"GET /api/v2/health takes {many} statements with 15 computers against {few} with 3: a read runs once per "
         "computer or bot again instead of once for the whole page. Read the rows for all of them at once."
     )
+
+
+def add_full_computers(api, monkeypatch, pid, machines, first, last):
+    """Pool computers first..last-1, each online with 4 of 100 GB free and one agent whose work has waited 40 minutes."""
+    at(monkeypatch, api, "2026-10-24T12:00:00.000000Z")
+    for k in range(first, last):
+        machine = runner(api, "ana", label=f"Mac {k}")
+        machines.append((machine, f"busy-{k}"))
+        busy(api, machine, k, 1, live=0)
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,0,'now')",
+                (machine["runner_id"], pid),
+            )
+    at(monkeypatch, api, "2026-10-24T12:40:00.000000Z")
+    disk = json.dumps({"free_bytes": 4 * GB, "total_bytes": 100 * GB})
+    for machine, slug in machines:
+        ready(api, machine, [slug])
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE runner_states SET readiness=json_set(readiness,'$.disk',json(?)) WHERE runner_id=?",
+                (disk, machine["runner_id"]),
+            )
+
+
+def test_health_names_the_disk_hold_in_the_same_statements_however_many_computers_are_full(api, monkeypatch):
+    assert claim(api, setup(api, monkeypatch, tasks=2))  # a run on record, which `busy` needs
+    pid, machines = pool(api), []
+    words = "is low on disk space (4.0 GB, 4% free). Free space or add a computer"
+
+    def held(body):
+        summary = next(row for row in body["checks"] if row["id"] == "queue")["items"]
+        return sum(words in item["text"] for item in summary)
+
+    add_full_computers(api, monkeypatch, pid, machines, 0, 3)
+    counted(api, monkeypatch, "/api/v2/health")  # warm: the table checks each connection keeps
+    body, few = counted(api, monkeypatch, "/api/v2/health")
+    assert held(body) == 3
+    add_full_computers(api, monkeypatch, pid, machines, 3, 15)
+    body, many = counted(api, monkeypatch, "/api/v2/health")
+    assert held(body) == 15
+    # 12 more full computers. A few statements of slack, as with roomy ones; one read a computer would be 12.
+    assert many - few <= 4, (
+        f"GET /api/v2/health takes {many} statements with 15 full computers against {few} with 3: why the claim holds "
+        "a full computer is read for each one again instead of once for all of them (start_places.full_disks)."
+    )
+
+
+def test_the_newest_disk_reading_of_every_computer_takes_one_statement(api):
+    """However many computers, past any batch size: each one's own newest reading of a real disk that is still fresh."""
+    at, put = 1_800_000_000, "INSERT INTO perf_points(runner_id,span,created_at,n,cpu,cpu_max,disk_free,disk_total) "
+    ids = [f"c{k:03}" for k in range(1201)]
+    with api.app.state.store.transaction() as c:
+        c.executemany(
+            put + "VALUES(?,?,?,1,0,0,?,?)",
+            [
+                *((rid, 60, at - age, free, 100) for k, rid in enumerate(ids) for age, free in ((120, 1), (60, k))),
+                ("c000", 600, at - 5, 7, 100),  # a ten-minute roll, not a reading
+                ("c001", 60, at - 30, 7, 0),  # newer, but of no disk
+                ("c002", 60, at - 30, None, 100),  # the newest does not say what is free
+                ("old", 60, at - 601, 7, 100),
+            ],
+        )
+        for count in (200, 201, 1201):
+            seen = []
+            c.set_trace_callback(recorder(seen))
+            with measuring(seen):
+                found = performance.latest_disks(c, [*ids[:count], "old", "none"], at)
+            c.set_trace_callback(None)
+            assert len(seen) == 1, (count, len(seen))
+            assert {rid: disk["free_bytes"] for rid, disk in found.items()} == {
+                rid: k for k, rid in enumerate(ids[:count]) if rid != "c002"
+            }
+        plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + performance.LATEST_DISKS_SQL, ("[]", 60, at))]
+    assert not [step for step in plan if step.startswith("SCAN") and " k " not in step + " "], plan
 
 
 def test_health_takes_the_same_statements_however_many_refused_queues_it_shows(api, monkeypatch):

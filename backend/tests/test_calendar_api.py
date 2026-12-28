@@ -63,14 +63,12 @@ class FakeGoogle:
         monkeypatch.setattr(gcal_live, "events", self.events)
         monkeypatch.setattr(gcal_live, "event", self.event)
         monkeypatch.setattr(gcal_live, "freebusy", self.freebusy)
-        monkeypatch.setattr(gcal_live, "time_zone", lambda c, address: "UTC")
         monkeypatch.setattr(gcal_live, "calendar_list", lambda c, address: list(self.listed))
         monkeypatch.setattr(gcal_live, "insert", self.insert)
         monkeypatch.setattr(gcal_live, "patch", self.patch)
         monkeypatch.setattr(
             gcal_live, "delete", lambda c, a, cal, eid, **k: self.writes.append(("delete", a, cal, eid))
         )
-        calendar_api._ZONES.clear()
 
     def events(self, c, as_mailbox, cal, start, end, *, q=None, limit=250, calendar=None, people=None, bot=None):
         self.reads.append((as_mailbox, cal, q, bot))
@@ -175,7 +173,7 @@ def test_google_tico_and_runs_merge_into_one_list(api, google):
     assert any(o["kind"] == "run" for o in answer["occurrences"])
     assert answer["errors"] == []
     google_one = next(o for o in answer["occurrences"] if o["home"] == "google")
-    assert google_one["calendar"]["ref"] == "human:ben" and google_one["can"]["edit"] is False  # people view
+    assert google_one["calendar"]["ref"] == "human:ben" and google_one["can"]["edit"] is False  # no mailbox write grant
 
 
 def test_a_persons_calendar_leaves_out_the_runs_of_bots_that_report_to_them_until_one_is_added(api, google):
@@ -216,8 +214,9 @@ def test_a_private_tico_event_is_busy_to_a_non_attendee(api, google):
     assert [o["title"] for o in on_caras_own] == ["Salary talk"]  # an invitation shows on the attendee's calendar
 
 
-def test_a_window_over_62_days_is_refused(api, google):
-    r = api.get("/api/v2/calendar/events?from=2026-01-01&to=2026-03-10", headers=headers())
+def test_a_year_of_calendar_events_is_allowed(api, google):
+    assert events(api, "from=2026-01-01&to=2027-01-01")["occurrences"] == []
+    r = api.get("/api/v2/calendar/events?from=2026-01-01&to=2027-01-02", headers=headers())
     assert r.status_code == 422 and r.json()["error"]["code"] == "range"
 
 
@@ -282,15 +281,39 @@ def test_a_bot_write_is_refused_by_book_rule_none(api, google):
     assert free.status_code == 403 and free.json()["error"]["code"] == "book_rule"
 
 
-def test_a_person_writing_someone_elses_calendar_is_view_only(api, google):
+def test_a_connected_person_can_create_and_edit_an_event_on_their_google_calendar(api, google):
+    people(api)
+    address = "ben@acme.example"
+    google.connected.add(address)
+    made = create(api, {"title": "Design review", "start": at(9), "end": at(10)}, "ben-test")
+    assert made["home"] == "google"
+    assert google.writes[0][:3] == ("insert", address, address)
+    google.cals[address] = [made]
+    shown = events(api, WINDOW, "ben-test")
+    assert shown["calendars"][0]["can_write"]
+    assert shown["occurrences"][0]["can"]["edit"]
+
+    path = "/api/v2/calendar/events/" + made["occurrence_id"]
+    changed = api.patch(path, json={"title": "Updated review"}, headers=headers("ben-test"))
+    assert changed.status_code == 200 and changed.json()["title"] == "Updated review", changed.text
+    assert google.writes[1][:4] == ("patch", address, address, made["event_id"])
+
+
+def test_a_person_cannot_write_an_ungranted_calendar(api, google):
     people(api)
     _, bot_id = bot(api)
-    for calendar in ("human:ben", "bot:" + bot_id):
-        refused = create(api, {"calendar": calendar, "title": "X", "start": at(9), "end": at(10)}, "ana-test", 403)
-        assert refused["error"]["code"] == "view_only"
-    google.connected.add("ana@acme.example")
-    refused = create(api, {"title": "Mine on Google", "start": at(9), "end": at(10)}, "ana-test", 403)
-    assert refused["error"]["code"] == "view_only" and google.writes == []
+    google.connected.add("cara@acme.example")
+    for calendar in ("human:eve", "bot:" + bot_id, "human:cara"):
+        refused = create(api, {"calendar": calendar, "title": "X", "start": at(9), "end": at(10)}, "ben-test", 403)
+        assert refused["error"]["code"] == "forbidden"
+    event = g_occ("cara@acme.example", "c1", "Private appointment", at(9), at(10))
+    path = "/api/v2/calendar/events/" + event["occurrence_id"]
+    for response in (
+        api.patch(path, json={"title": "Moved"}, headers=headers("ben-test")),
+        api.delete(path, headers=headers("ben-test")),
+    ):
+        assert response.status_code == 403
+    assert not google.writes
 
 
 def test_a_bot_changes_and_cancels_only_the_event_it_added_to_a_persons_calendar(api, google):
@@ -593,3 +616,152 @@ def test_a_create_retried_after_a_lost_receipt_adopts_only_the_event_its_own_req
     monkeypatch.setattr(gcal_live, "own_event", busy)
     r = send("Review", "busy-read")
     assert r.status_code == 503 and r.json()["error"]["code"] == "gcal_unavailable", r.text
+
+
+def test_a_person_sets_their_own_hours_and_an_admin_anyones(api):
+    def put(person, body, token):
+        return api.put(f"/api/v2/calendar/settings/{person}", json=body, headers=headers(token))
+
+    day = {"time_zone": "America/Los_Angeles", "work_starts": "08:00", "work_ends": "17:00", "work_days": "mon,tue,wed"}
+    assert put("human:cara", day, "cara-test").status_code == 200
+    assert put("human:ben", day, "cara-test").status_code == 403
+    assert api.get("/api/v2/calendar/settings/ben", headers=headers("cara-test")).status_code == 403
+    changed = put("cara", {"work_ends": "16:00"}, "ben-test")
+    assert changed.status_code == 200 and changed.json() == {**day, "work_ends": "16:00", "time_zone_set": True}
+    # It is the person's own setting, whoever wrote it, and the log says who did.
+    assert api.get("/api/v2/calendar/settings", headers=headers("cara-test")).json() == changed.json()
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT actor FROM events WHERE action='calendar.settings.changed'").fetchall()
+    assert sorted(row["actor"] for row in rows) == ["human:ben", "human:cara"]
+    assert put("cara", {"work_ends": "07:00"}, "ben-test").status_code == 422
+
+    def settable(token):
+        listed = api.get("/api/v2/calendar/calendars", headers=headers(token)).json()["calendars"]
+        return {c["ref"] for c in listed if c["type"] == "human" and c["can_set_hours"]}
+
+    assert settable("cara-test") == {"human:cara"}
+    assert settable("ben-test") >= {"human:ana", "human:ben", "human:cara"}
+    assert put("nobody", day, "ben-test").status_code == 404
+
+
+def test_free_times_respect_absences_in_person_timezone(api):
+    # Los Angeles (UTC-8 in early March): absence on 2027-03-10 must block 09:00-17:30 LA on Mar 10,
+    # without eating into Mar 9 16:00-17:30 LA.
+    from backend.modules.channels.calendar import calendar_store as cal_store
+
+    assert (
+        api.put(
+            "/api/v2/calendar/settings",
+            json={"time_zone": "America/Los_Angeles", "work_starts": "09:00", "work_ends": "17:30"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    with api.app.state.store.transaction() as c:
+        cal_store.add_absence(c, "ana", "2027-03-10", "2027-03-10", "Day off", "human:ana")
+    r = api.get(
+        "/api/v2/calendar/free?who=human:ana&minutes=30&within=4d&from=2027-03-08T08:00:00Z",
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    slots = r.json()["slots"]
+    # Mar 9 in LA is 17:00Z..Mar 10 01:30Z (full 8.5h day); Mar 10 in LA (Mar 10 17:00Z..Mar 11 01:30Z) has no slots.
+    assert {"start": "2027-03-09T17:00:00Z", "end": "2027-03-10T01:30:00Z"} in slots
+    assert all(not (s["start"] < "2027-03-11T08:00:00Z" and s["end"] > "2027-03-10T08:00:00Z") for s in slots)
+
+    # Sydney (UTC+11): morning hours of 2027-03-10 (starting 2027-03-09T22:00:00Z) must also be blocked.
+    assert (
+        api.put(
+            "/api/v2/calendar/settings",
+            json={"time_zone": "Australia/Sydney", "work_starts": "09:00", "work_ends": "17:30"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    r_syd = api.get(
+        "/api/v2/calendar/free?who=human:ana&minutes=30&within=4d&from=2027-03-08T00:00:00Z",
+        headers=headers("ana-test"),
+    )
+    assert r_syd.status_code == 200, r_syd.text
+    # 2027-03-10 00:00..24:00 AEDT = 2027-03-09T13:00:00Z..2027-03-10T13:00:00Z.
+    assert all(
+        not (s["start"] < "2027-03-10T13:00:00Z" and s["end"] > "2027-03-09T13:00:00Z") for s in r_syd.json()["slots"]
+    )
+
+
+def test_the_app_saves_a_device_zone_once_and_never_over_a_saved_one(api):
+    people(api)
+
+    def save(zone, token="cara-test"):
+        body = {"time_zone": zone, "only_if_unset": True}
+        return api.put("/api/v2/calendar/settings", json=body, headers=headers(token))
+
+    with api.app.state.store.transaction() as c:
+        calendar_store.calendar_for(c, "human", "cara")
+    unset = api.get("/api/v2/calendar/settings", headers=headers("cara-test")).json()
+    assert unset["time_zone"] == "UTC" and unset["time_zone_set"] is False
+    first = save("Europe/Lisbon")
+    assert first.status_code == 200 and first.json()["time_zone"] == "Europe/Lisbon", first.text
+    # A second device (or a race with the person's own pick) never replaces it.
+    assert save("Asia/Tokyo").json()["time_zone"] == "Europe/Lisbon"
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT time_zone FROM calendars WHERE owner_type='human' AND owner_id='cara'").fetchone()
+    assert row["time_zone"] == "Europe/Lisbon"  # their Tico calendar follows the zone they saved
+    assert save("Not/AZone").status_code == 422
+    both = {"time_zone": "Asia/Tokyo", "work_ends": "16:00", "only_if_unset": True}
+    assert api.put("/api/v2/calendar/settings", json=both, headers=headers("cara-test")).status_code == 422
+    other = {"time_zone": "Asia/Tokyo", "only_if_unset": True}
+    assert api.put("/api/v2/calendar/settings/ben", json=other, headers=headers("ana-test")).status_code == 422
+    # Only the person's own session: an assistant acting for them does not save its machine's zone as theirs.
+    from backend.auth import Identity
+
+    api.app.state.auth.settings.test_identities["ben-assistant"] = Identity(
+        "human:ben", "human", "ben@acme.example", via="assistant"
+    )
+    assert save("Asia/Tokyo", "ben-assistant").status_code == 403
+    assert api.get("/api/v2/calendar/settings", headers=headers("ben-test")).json()["time_zone_set"] is False
+
+
+def test_the_watcher_fills_a_connected_persons_zone_from_google_once(api, google, monkeypatch):
+    people(api)
+    google.connected |= {"ana@acme.example", "ben@acme.example"}
+    asked = []
+
+    def zone(c, address):
+        asked.append(address)
+        return {"ana@acme.example": "America/Chicago", "ben@acme.example": "Nowhere/Real"}[address]
+
+    monkeypatch.setattr(gcal_live, "time_zone", zone)
+    monkeypatch.setattr(calendar_api, "_zone_asked", set())
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE humans SET time_zone='Europe/Paris' WHERE id='cara'")
+    assert calendar_api.fill_zones(api.app.state.store) == 1
+    assert sorted(asked) == ["ana@acme.example", "ben@acme.example"]  # cara has one; eve is not connected
+    view = api.get("/api/v2/calendar/settings", headers=headers("ana-test")).json()
+    assert view["time_zone"] == "America/Chicago" and view["time_zone_set"] is True
+    assert api.get("/api/v2/calendar/settings", headers=headers("ben-test")).json()["time_zone_set"] is False
+    assert calendar_api.fill_zones(api.app.state.store) == 0 and len(asked) == 2  # each address is asked once
+
+
+def test_the_calendar_list_waits_for_google_a_bounded_time(api, google, monkeypatch):
+    people(api)
+    google.connected.add("ana@acme.example")
+    hold = threading.Event()
+
+    def slow(c, address):
+        hold.wait(10)
+        return [{"id": "team@group.calendar.google.com", "name": "Team", "primary": False}]
+
+    monkeypatch.setattr(gcal_live, "calendar_list", slow)
+    monkeypatch.setattr(calendar_api, "LIST_SECONDS", 0.2)
+    try:
+        r = api.get("/api/v2/calendar/calendars", headers=headers("ana-test"))
+    finally:
+        hold.set()
+    assert r.status_code == 200, r.text
+    assert {c["ref"] for c in r.json()["calendars"]} >= {"human:ana", "human:ben"}
+    assert [e["ref"] for e in r.json()["errors"]] == ["google:ana@acme.example"]
+    monkeypatch.setattr(calendar_api, "LIST_SECONDS", 5.0)
+    listed = api.get("/api/v2/calendar/calendars", headers=headers("ana-test")).json()
+    assert "google:team@group.calendar.google.com" in {c["ref"] for c in listed["calendars"]}
+    assert listed["errors"] == []

@@ -2,9 +2,10 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { approvalCard, useApprovalCards, type ApprovalScope } from './ThreadCards';
+import { approvalCard, useApprovals, type ApprovalScope } from './ThreadCards';
 import type { TaskData } from './queries';
 import { plainTaskUrl } from '@/test/taskReads';
+import type { ChatMessage } from '@/conversation';
 
 /* An approval an agent asked for, as a card in its thread: it names the case and who the email goes to, shows the
    letter, opens the email, and never decides. Made-up rows only; every answer is stubbed. */
@@ -71,6 +72,7 @@ function answer(url: string): Reply {
   if (url.includes('/needs-you')) return { body: { actor: 'human:me', items: needs } };
   if (url.endsWith('/api/v2/tasks/t1')) return { body: { task: okTask('t1') } };
   if (url.endsWith('/api/v2/tasks/t2')) return { body: { task: okTask('t2', 'bot:other') } };
+  if (url.endsWith('/api/v2/tasks/t3')) return { body: { task: okTask('t3', 'human:me') } };
   if (url.endsWith('/api/v2/tasks/t4')) {
     const ok = (rid: string, send: string) => ({ requirement_id: rid, kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: [`email:${send}`], asked_by: 'bot:lo' });
     return { body: { task: { ...okTask('t4'), to_leave: [ok('r1', 's1'), ok('r5', 's5')] } } };
@@ -149,9 +151,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 /** The rows a thread gets, drawn as the conversation draws them: each through `approvalCard`. */
 function Thread({ scope, chat }: { scope: ApprovalScope; chat?: string }) {
-  const rows = useApprovalCards(scope, chat);
+  const { cards: rows, pending } = useApprovals(scope, chat);
   return (
-    <div role="log">
+    <div role="log" aria-busy={pending}>
       {rows.map((m) => (
         <div key={m.id} data-from={m.sender_id} data-at={m.created_at}>
           {approvalCard(m)}
@@ -330,6 +332,23 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     expect(screen.queryByRole('link')).toBeNull();
   });
 
+  it('an email the person’s Assistant queued for them is a card in the Assistant’s chat, though the person asked it', async () => {
+    // The send gate asks the OK as the person (they send it); `via` names the agent that wrote it in their chat.
+    const own = ask('t3', 'human:me', 's1');
+    needs = [{ ...own, ask: { ...own.ask, via: 'bot:lo' } }];
+    show({ agent: 'bot:lo' });
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.textContent).toContain('dana@example.test');
+    expect(card.parentElement?.dataset.from).toBe('bot:lo');
+  });
+
+  it('an email the person queued themselves stays out of every agent’s chat', async () => {
+    needs = [ask('t3', 'human:me', 's1')];
+    show({ agent: 'bot:lo' });
+    await waitFor(() => expect(queryClient.getQueryData(['flow'])).toBeTruthy());
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
   it('a case’s chat shows the emails hung on it', async () => {
     show({ task: matter as unknown as TaskData });
     expect(await screen.findByRole('link', { name: /Approve/ })).toBeTruthy();
@@ -341,5 +360,38 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     needs = [];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
     await waitFor(() => expect(screen.queryByRole('link')).toBeNull());
+  });
+});
+
+/* A person's comment asked a bot to give an OK bound to exactly what was asked: the server's line under the comment
+   (backend/comment_cards.py ok_note) carries the ask, and is drawn as that ask's card, opening its preview and Approve. */
+describe('a comment’s OK on exactly what was asked, as a card under the comment @approvals', () => {
+  const line = (task: string, requirement: string): ChatMessage => ({ id: 'm9', kind: 'notice', sender_id: 'tico', body: 'For Cara: …', refs: { comment_ok: { task, requirement, to: 'human:me' } } });
+  const draw = (m: ChatMessage) =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <div role="log">{approvalCard(m)}</div>
+      </QueryClientProvider>,
+    );
+
+  it('opens the ask it names, where its preview and Approve are', async () => {
+    draw(line('p1', 'r2'));
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.getAttribute('href')).toBe('/tasks/ops/41/release-report?ask=r2');
+  });
+
+  it('an email’s OK opens that email, as its own card does', async () => {
+    draw(line('t1', 'r1'));
+    const card = await screen.findByRole('link', { name: /Approve/ });
+    expect(card.getAttribute('href')).not.toContain('?ask=');
+  });
+
+  it('draws nothing once the OK no longer waits on the reader', async () => {
+    draw(line('p1', 'gone'));
+    await waitFor(() => expect(read.some((u) => u.endsWith('/api/v2/tasks/p1'))).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole('link')).toBeNull();
+    // the line itself stays, for everyone in the thread
+    expect(screen.getByRole('log').textContent).toContain('For Cara: …');
   });
 });

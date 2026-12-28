@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w20b_read_deps_diff.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

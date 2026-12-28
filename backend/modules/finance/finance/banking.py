@@ -23,6 +23,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any, cast
 
+from ....plain_time import counted
 from . import budgeting, documents, key_use, payments, posting, posting_rules, shared
 from . import receipts as RCP
 from .context import Ctx
@@ -325,7 +326,7 @@ def _connection_plan(ctx: Ctx, who: str, p: V.Payload) -> Plan:
             "approval_note": note or None,
         }
 
-    return Plan(K.ALLOW, f"Connect Mercury ({len(accounts)} account(s), {len(credit)} credit)", apply)
+    return Plan(K.ALLOW, f"Connect Mercury ({counted(len(accounts), 'account')}, {len(credit)} credit)", apply)
 
 
 def reuse_money(ctx: Ctx, cid: str, a: Mapping[str, object], provider: str = "mercury") -> Result | None:
@@ -1983,7 +1984,8 @@ def reconcile(ctx: Ctx, who: str, p: V.Payload) -> Plan:
         missing = [i for i in ids if i not in window]
         if missing:
             raise invalid(
-                f"{len(missing)} row(s) are not settled rows of this account through {end}, or are already cleared"
+                f"{counted(len(missing), 'row is not a settled row', 'rows are not settled rows')} of this account "
+                f"through {end}, or already cleared"
             )
     else:
         ids = sorted(window)
@@ -2123,7 +2125,7 @@ def connection_disconnect(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     if paying or calls:
         raise FinanceError(
             CONFLICT,
-            f"{paying} payment(s) and {calls} card or recipient call(s) are still in flight "
+            f"{counted(paying, 'payment')} and {counted(calls, 'card or recipient call')} are still in flight "
             "on this connection; let them finish or cancel them first",
         )
 
@@ -2178,7 +2180,11 @@ def connection_map(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     return Plan(
         K.ALLOW,
         f"Map {money['name']} to {gl.code} {gl.name}"
-        + (f" ({posted} posted row(s) stay on {old.code} {old.name})" if posted and old else ""),
+        + (
+            f" ({counted(posted, 'posted row stays', 'posted rows stay')} on {old.code} {old.name})"
+            if posted and old
+            else ""
+        ),
         apply,
     )
 

@@ -2,8 +2,7 @@
 
 An endpoint belongs to a person (`created_by`), who sees through it what they could see in Tico: `publish` builds one
 message per distinct owner, and a task they cannot read produces nothing for them. A bot cannot make an endpoint. It
-asks, a person approves, and the person owns what is made (`requested_by` names the bot). The Strategy Owner sends
-nothing.
+asks, a person approves, and the person owns what is made (`requested_by` names the bot).
 
 `publish` runs in the caller's write transaction and only inserts: one `webhook_events` row for the event and one
 `webhook_sends` row for each endpoint that should hear of it, so a rolled-back change tells nobody. The workers in
@@ -52,7 +51,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-MAX_PER_EVENT = 20  # endpoints one event reaches; the rest are skipped and Health says so
+MAX_PER_EVENT = 100  # endpoints one event reaches; the rest are skipped and Health says so
 MAX_PER_PERSON = 50
 MAX_DATA = 64 * 1024
 LISTED = 100
@@ -177,8 +176,8 @@ def links_for(type_, subject, data):
         api = f"/api/v2/threads/{subject}/timeline"
     elif group == "message" and data.get("thread_id"):
         api = f"/api/v2/threads/{data['thread_id']}/timeline"
-    elif group in ("meeting", "strategy", "market", "health"):
-        app = {"meeting": "#/meetings", "strategy": "#/strategy", "market": "#/market", "health": "#/health"}[group]
+    elif group in ("meeting", "health"):
+        app = {"meeting": "#/meetings", "health": "#/health"}[group]
     out = {}
     if app:
         out["app"] = f"{base}/{app}" if base else app
@@ -225,13 +224,16 @@ def _admin(c, actor, cache):
     return bool(who and (who.role == "owner" or _state["auth"].bot_admin(who)))
 
 
-def _task_readable(c, actor, task_id, cache):
-    row = H.task(c, task_id) if task_id else None
+def _task_readable(c, actor, row, cache):
     if not row:
         return False
     auth = _state["auth"]
     who = _identity(c, actor, cache) if auth else None
     if auth and who:
+        from . import task_privacy
+
+        if task_privacy.snapshot(c):  # outside a transaction: read again, in one snapshot with the checks of it
+            row = H.task_untagged(c, row["id"])
         try:
             auth.task_row(c, who, row)
             return True
@@ -243,15 +245,14 @@ def _task_readable(c, actor, task_id, cache):
 def view_for(c, actor, type_, subject, data, cache):
     """`data` as this person may have it, or None when none of it is theirs. The event's own rules, one per group:
     a task by the task's privacy, a bot by who may
-    read it; Health and inbound mail are for owners and admins; the rest is company-wide."""
+    read it; Health and inbound mail are for owners and admins; a booking, which holds an outside person's address and
+    answers, is also for its availability endpoint's owner and the bots it lists; the rest is company-wide."""
     if _left(c, actor, cache):
         return None
-    group = type_.split(".")[0]
-    if group == "task":
-        return data if _task_readable(c, actor, subject, cache) else None
+    group, row = type_.split(".")[0], H.task_untagged(c, subject)
     # Whatever the event is called, a subject that is a task is that task's to give: a rule or a person may send a
     # custom event about one.
-    if H.task(c, subject) and not _task_readable(c, actor, subject, cache):
+    if (row or group == "task") and not _task_readable(c, actor, row, cache):
         return None
     if group == "bot":
         auth, who = _state["auth"], _identity(c, actor, cache)
@@ -260,9 +261,21 @@ def view_for(c, actor, type_, subject, data, cache):
         return data
     if group in ("health", "inbound", "webhook"):
         return data if _admin(c, actor, cache) or not _state["auth"] else None
+    if group == "booking":
+        return data if _books(c, actor, subject) or _admin(c, actor, cache) or not _state["auth"] else None
     if group in ("thread", "message"):
         return _thread_view(c, actor, type_, subject, data, cache)
     return data
+
+
+def _books(c, actor, booking_id):
+    """Whether the booking's availability endpoint is this actor's own, or lists them as a caller."""
+    row = c.execute(
+        "SELECT e.owner, e.callers FROM availability_bookings b JOIN availability_endpoints e ON e.id=b.endpoint_id "
+        "WHERE b.id=?",
+        (booking_id,),
+    ).fetchone()
+    return row is not None and (actor == row["owner"] or actor in json.loads(row["callers"]))
 
 
 def _thread_view(c, actor, type_, subject, data, cache):
@@ -294,12 +307,6 @@ def listening(c):
     return c.execute("SELECT 1 FROM webhooks WHERE deleted_at IS NULL LIMIT 1").fetchone() is not None
 
 
-def _is_strategy_bot(actor):
-    from . import strategy_bot
-
-    return actor == H.bot_actor(strategy_bot.SLUG)
-
-
 def _refresh(c):
     if hasattr(c, "after_commit"):
         c.after_commit.append(D.ring)
@@ -311,11 +318,19 @@ def _event_row(c, event_id, type_, subject, data, actor, skipped=0, only=""):
     payload = json.dumps(data, separators=(",", ":"), default=str)
     if len(payload) > MAX_DATA:
         payload = json.dumps({"truncated": True, "bytes": len(payload)})
-    c.execute(
+    inserted = c.execute(
         "INSERT OR IGNORE INTO webhook_events(id,type,subject,version,payload,actor,skipped,created_at,only_id) "
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (event_id, type_, str(subject), version_of(type_), payload, actor, skipped, H.now(), only),
     )
+    if skipped and inserted.rowcount:
+        log.warning(
+            "Webhook event %s (%s) skipped %d endpoints after reaching its cap of %d",
+            event_id,
+            type_,
+            skipped,
+            MAX_PER_EVENT,
+        )
 
 
 def _queue(c, hook, event_id, type_, subject, data, at=None):
@@ -342,7 +357,7 @@ def publish(c, type, subject, data, actor, *, only=None, revision=None):
     journal while any endpoint exists (paused ones too, for "Send missed"), and every enabled endpoint subscribed to
     `type` gets a message built through its owner's read view, at most MAX_PER_EVENT of them. With
     `only` (an endpoint id) it sends to that one and raises Refused when it cannot: the endpoint is missing, paused
-    or deleted, the sender is the Strategy Owner or a bot whose send switch is off, or the endpoint's owner may not read
+    or deleted, the sender is a bot whose send switch is off, or the endpoint's owner may not read
     the subject. `revision` makes the event id repeatable, so a retried write queues nothing twice."""
     if only is not None:
         return _publish_only(c, str(type), str(subject), data or {}, actor, only, revision)
@@ -350,7 +365,7 @@ def publish(c, type, subject, data, actor, *, only=None, revision=None):
         name = canonical(type)
         # One indexed query when nobody listens, which is nearly always.
         every = c.execute("SELECT * FROM webhooks WHERE deleted_at IS NULL ORDER BY created_at, id").fetchall()
-        if not name or not every or _is_strategy_bot(actor):
+        if not name or not every:
             return 0
         hooks = [h for h in every if h["enabled"] and subscribed(json.loads(h["events"]), name)]
         c.execute("SAVEPOINT webhook_publish")
@@ -403,8 +418,6 @@ def publishable(c, type_, subject, data, actor, only):
         raise Refused("That endpoint does not exist")
     if not hook["enabled"]:
         raise Refused("That endpoint is paused")
-    if _is_strategy_bot(actor):
-        raise Refused("The Strategy Owner does not send webhooks")
     if H.is_bot(actor):
         from . import channel_hooks
 
@@ -422,16 +435,17 @@ def publishable(c, type_, subject, data, actor, only):
 
 
 # ----------------------------------------------------------------------------------------------------- endpoint filters
+def _named_tasks(subject, data):
+    """The ids that may name an event's task: its subject, then the item it is about."""
+    item = data.get("item") if isinstance(data, dict) else None
+    return [g for g in (subject, item.get("task") if isinstance(item, dict) else None) if g and isinstance(g, str)]
+
+
 def _facts(c, name, subject, data, actor):
     """What an event is about, for an endpoint's filter: the bots in it (a task's owner and whoever acted), the task's
     owner (whose department counts) and the task's pipeline. A key is missing when the event has no such thing, and a
     filter on a missing key lets the event through: a release note is not a department's."""
-    data = data if isinstance(data, dict) else {}
-    row = None
-    for guess in (subject, (data.get("item") or {}).get("task")):
-        row = H.task(c, str(guess)) if guess and isinstance(guess, str) else None
-        if row:
-            break
+    row = next((row for guess in _named_tasks(subject, data) if (row := H.task_untagged(c, guess))), None)
     if row:
         who = {a for a in (row.get("owner_id"), actor) if a and H.is_bot(a)}
         return {"bots": who, "owner_id": row.get("owner_id"), "pipeline": row.get("pipeline_id")}
@@ -635,10 +649,12 @@ def may_redirect(who, hook):
         )
 
 
-def readable_send(c, owner, row):
+def readable_send(c, owner, row, cache=None):
     """Whether `owner` may still have the send `row` (type, subject, body): they have not left or lost sign-in, and may
-    read its subject now. A test message (`send_example`, no journaled event) carries no one's data."""
-    if _left(c, owner, {}):
+    read its subject now. A test message (`send_example`, no journaled event) carries no one's data. `cache` keeps who
+    the owner is between the sends of one batch."""
+    cache = {} if cache is None else cache
+    if _left(c, owner, cache):
         return False
     # Only an example send (send_example: a `we_` id, subject "example", never journaled) skips the subject check. A
     # real send whose journal row was pruned is still checked from its own type, subject and body.
@@ -649,16 +665,16 @@ def readable_send(c, owner, row):
         data = json.loads(row["body"]).get("data") or {}
     except (ValueError, AttributeError):
         data = {}
-    return view_for(c, owner, row["type"], row["subject"], data, {}) is not None
+    return view_for(c, owner, row["type"], row["subject"], data, cache) is not None
 
 
 def may_send(c, who, hook, name):
     """Who may send a custom event to an endpoint: a person who manages it; a bot only with its send switch on, and
-    only to an endpoint that listens for that name; never the Strategy Owner."""
+    only to an endpoint that listens for that name."""
     if is_person(who):
         may_manage(who, hook)
         return
-    if who.role != "bot" or _is_strategy_bot(who.actor):
+    if who.role != "bot":
         raise Problem("forbidden", "Only people and bots with sending switched on send webhooks", 403)
     from . import channel_hooks
 
@@ -947,7 +963,7 @@ def create(c, vault, who, body):
     if is_person(who):
         owner_only_http(who, spec["allow_http"])
         return _insert(c, vault, who, spec, who.actor, headers=body.headers)
-    if who.role != "bot" or _is_strategy_bot(who.actor):
+    if who.role != "bot":
         raise Problem("forbidden", "Only people and bots ask for webhook endpoints", 403)
     if body.headers:
         raise Problem("forbidden", "A person sets custom headers; a bot asks without them", 403)
@@ -1132,7 +1148,7 @@ def pause(c, who, hook_id, reason=""):
     may_manage(who, hook)
     c.execute(
         "UPDATE webhooks SET enabled=0, paused_reason=?, revision=revision+1, updated_at=? WHERE id=?",
-        (reason or f"Paused by {who.actor}", H.now(), hook_id),
+        (reason or f"Paused by {H.actor_name(c, who.actor)}", H.now(), hook_id),
     )
     H.event(c, who.actor, "webhook.paused", hook_id, {})
     return view(_row(c, hook_id), who, counts(c, [hook_id]).get(hook_id))
@@ -1306,20 +1322,22 @@ def recover_failed(c, who, hook_id, since):
         (hook_id, at, REPLAY_BATCH + 1),
     ).fetchall()
     more, rows = len(rows) > REPLAY_BATCH, rows[:REPLAY_BATCH]
-    ids = []
+    H.prime_tasks(c, [row["subject"] for row in rows], with_tags=False)
+    cache, ids, gone = {}, [], []
     for row in rows:
-        if readable_send(c, hook["created_by"], row):
-            ids.append(row["id"])
-        else:
-            # Its owner may no longer read it: it is canceled, never sent again.
-            c.execute(
-                "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=? WHERE id=?",
-                (GONE, H.now(), row["id"]),
-            )
-    for send_id in ids:
+        (ids if readable_send(c, hook["created_by"], row, cache) else gone).append(row["id"])
+    now = H.now()
+    for part in H.chunks(gone):  # its owner may no longer read it: it is canceled, never sent again
         c.execute(
-            "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' WHERE id=?",
-            (H.now(), send_id),
+            "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=? "
+            f"WHERE id IN ({','.join('?' * len(part))})",
+            (GONE, now, *part),
+        )
+    for part in H.chunks(ids):
+        c.execute(
+            "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' "
+            f"WHERE id IN ({','.join('?' * len(part))})",
+            (now, *part),
         )
     H.event(c, who.actor, "webhook.recovered", hook_id, {"since": at, "sends": len(ids)})
     if ids:
@@ -1347,19 +1365,26 @@ def replay_missing(c, who, hook_id, since, after=""):
         (*params, hook_id, hook_id, REPLAY_BATCH + 1),
     ).fetchall()
     more, rows = len(rows) > REPLAY_BATCH, rows[:REPLAY_BATCH]
-    cache, queued = {}, 0
+    heard = []
     for row in rows:
         if not subscribed(events, row["type"]):
             continue
         try:
-            data = json.loads(row["payload"])
+            heard.append((row, json.loads(row["payload"])))
         except ValueError:
             continue
+    H.prime_tasks(c, [t for row, data in heard for t in _named_tasks(row["subject"], data)], with_tags=False)
+    cache, shown = {}, []
+    for row, data in heard:
         if filt and not passes(c, filt, _facts(c, row["type"], row["subject"], data, row["actor"])):
             continue
-        shown = view_for(c, hook["created_by"], row["type"], row["subject"], data, cache)
-        if shown is not None:
-            queued += _queue(c, hook, row["id"], row["type"], row["subject"], shown, at=row["created_at"])
+        mine = view_for(c, hook["created_by"], row["type"], row["subject"], data, cache)
+        if mine is not None:
+            shown.append((row, mine))
+    # Queued after every check: a write empties the snapshot the tasks were read into.
+    queued = sum(
+        _queue(c, hook, row["id"], row["type"], row["subject"], mine, at=row["created_at"]) for row, mine in shown
+    )
     H.event(c, who.actor, "webhook.replayed", hook_id, {"since": at, "sends": queued})
     if queued:
         _refresh(c)
@@ -1423,7 +1448,7 @@ def auto_disable(c, now=None):
                 H.TICO_ACTOR,
                 f"Webhook {hook['name']} was turned off",
                 f"Every attempt to reach it failed for {DISABLE_DAYS} days, so Tico stopped sending. "
-                f"Fix the address, then turn it on in Tools › Webhooks or `tico webhook enable {hook['id']}`; "
+                f"Fix the address, then turn it on in Library > Apps or `tico webhook enable {hook['id']}`; "
                 f"Tico then offers to send again what it held back.",
                 hook["created_by"],
                 question=f"Can you fix webhook {hook['name']}'s address and turn it on?",
@@ -1440,6 +1465,10 @@ def auto_disable(c, now=None):
 
 
 # ------------------------------------------------------------------------------------------------------------- Health
+# Read from webhook_events_skipped, which keeps only the events that skipped one: never a day of events.
+SKIPPED_SQL = "SELECT count(*) FROM webhook_events WHERE skipped>0 AND created_at>=?"
+
+
 def health_summary(c):
     """What Health shows for outgoing webhooks, from the rows: sends that gave up in the last day, endpoints failing
     more than half their attempts, and events that skipped endpoints past the per-event cap."""
@@ -1462,7 +1491,7 @@ def health_summary(c):
     ):
         if r["webhook_id"] in names and r["n"] >= 5 and r["bad"] * 2 > r["n"] and names[r["webhook_id"]] not in failed:
             flaky.append(names[r["webhook_id"]])
-    skipped = c.execute("SELECT count(*) FROM webhook_events WHERE skipped>0 AND created_at>=?", (day,)).fetchone()[0]
+    skipped = c.execute(SKIPPED_SQL, (day,)).fetchone()[0]
     off = [
         r["name"] for r in c.execute("SELECT name FROM webhooks WHERE disabled_at IS NOT NULL AND deleted_at IS NULL")
     ]
@@ -1527,7 +1556,7 @@ def webhook_list(request: Request, deps: Injected, limit: int = LISTED, offset: 
     store = deps.store
     who = request.state.identity
     _person_or_bot(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         return listing(c, who, limit, offset)
 
 
@@ -1562,7 +1591,7 @@ def webhook_show(request: Request, hook_id: str, deps: Injected):
     store = deps.store
     who = request.state.identity
     _person_or_bot(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         hook = _reach(c, who, hook_id)
         shown = view(hook, who, counts(c, [hook_id]).get(hook_id))
         recent = (
@@ -1766,7 +1795,7 @@ def webhook_sends(
     store = deps.store
     who = request.state.identity
     _person_or_bot(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         return sends(c, who, hook_id, state or None, limit, offset)
 
 
@@ -1779,7 +1808,7 @@ def webhook_send_one(request: Request, hook_id: str, send_id: str, deps: Injecte
     store = deps.store
     who = request.state.identity
     _person_or_bot(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         return {"send": one_send(c, who, hook_id, send_id)}
 
 

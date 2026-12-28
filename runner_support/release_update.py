@@ -79,6 +79,85 @@ def kind(env=os.environ, exists=os.path.exists):
     return "mac" if sys.platform == "darwin" else "linux"
 
 
+GIT_TERM_GRACE_S = 5
+
+
+def _signal_group(pid, sig):
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def _close_pipes(proc):
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _kill_and_reap(proc):
+    _signal_group(proc.pid, signal.SIGKILL)
+    out = err = None
+    try:
+        out, err = proc.communicate(timeout=1)
+    except subprocess.TimeoutExpired:
+        _close_pipes(proc)
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+    return out, err
+
+
+def _run_git(command, *, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=None):
+    """Run Git in its own process group so a timeout sends SIGTERM first, letting Git unlink its own .lock files
+    before falling back to SIGKILL (subprocess.run sends SIGKILL immediately on timeout)."""
+    pipe = subprocess.PIPE if capture_output else None
+    proc = subprocess.Popen(
+        command,
+        stdin=stdin,
+        stdout=pipe,
+        stderr=pipe,
+        text=text,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc.pid, signal.SIGTERM)
+            try:
+                out, err = proc.communicate(timeout=GIT_TERM_GRACE_S)
+            except subprocess.TimeoutExpired:
+                out, err = _kill_and_reap(proc)
+            except BaseException:
+                _kill_and_reap(proc)
+                raise
+            else:
+                # Mop up any non-stdio grandchild still lingering in the process group.
+                _signal_group(proc.pid, signal.SIGKILL)
+            raise subprocess.TimeoutExpired(command, timeout, output=out, stderr=err) from None
+        except BaseException:
+            _signal_group(proc.pid, signal.SIGTERM)
+            try:
+                proc.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                _kill_and_reap(proc)
+            except BaseException:
+                _kill_and_reap(proc)
+                raise
+            else:
+                _signal_group(proc.pid, signal.SIGKILL)
+            raise
+        return subprocess.CompletedProcess(command, proc.returncode, out, err)
+    finally:
+        _close_pipes(proc)
+
+
 def git(root, *args, run=subprocess.run, timeout=60):
     from . import git_locks
 
@@ -88,11 +167,12 @@ def git(root, *args, run=subprocess.run, timeout=60):
         text=True,
         timeout=timeout,
         stdin=subprocess.DEVNULL,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
     )
+    runner = _run_git if run is subprocess.run else run
     try:
         with git_locks.command_lock(root, wait=min(timeout, 10)) as common:
-            done = run(command, **kwargs)
+            done = runner(command, **kwargs)
             if done.returncode:
                 note = git_locks.report(root, done.stderr or "", common)
                 if note:
@@ -879,6 +959,8 @@ def update(
     recovery_note = ""
 
     def say(state, error="", **extra):
+        from . import git_locks
+
         # A blocked checkout's message holds file names, which may look like a disk error (test_enospc.py).
         error = error if state == "blocked" else disk_error_message(error)
         disk = {}
@@ -887,6 +969,9 @@ def update(
                 disk["disk_free"] = shutil.disk_usage(directory).free
             except OSError:
                 pass
+        lock = git_locks.reported_lock_path(error)
+        if lock and "lock_path" not in extra:
+            extra = {**extra, "lock_path": lock}
         note = "; ".join(filter(None, (repair_note, recovery_note)))
         notes = {"note": note} if note else {}
         write_status(directory, state=state, target=version, error=error[:300], at=clock(), **notes, **disk, **extra)
@@ -894,6 +979,16 @@ def update(
 
     def g(*args, timeout=60):
         return git(root, *args, run=run, timeout=timeout)
+
+    def transient_git_reason(done):
+        from . import git_locks
+
+        stderr = done.stderr or ""
+        if stderr == GIT_BUSY:
+            return GIT_BUSY
+        if not stderr.startswith("repository copy needs attention:") and git_locks.transient_lock(root, stderr):
+            return "another Git command holds a repository lock"
+        return ""
 
     if not key(version):
         return say("failed", f"{version!r} is not a release version")
@@ -905,7 +1000,14 @@ def update(
     branch, recover = checked["branch"], checked["recover"]
     if checked["error"] and not recover:
         return say("blocked", checked["error"])
-    dirty = [line for line in g("status", "--porcelain", "--untracked-files=no").stdout.splitlines() if line]
+    status_done = g("status", "--porcelain", "--untracked-files=no")
+    if status_done.returncode:
+        busy_reason = transient_git_reason(status_done)
+        if busy_reason:
+            return defer_update(directory, version, busy_reason, clock=clock, transient=True)
+        if (status_done.stderr or "").startswith("repository copy needs attention:"):
+            return say("failed", status_done.stderr)
+    dirty = [line for line in status_done.stdout.splitlines() if line]
     flattened = []
     if dirty:
         found = checkout_links.restore(root, run) if repair_links else checkout_links.inspect(root, run)
@@ -937,6 +1039,9 @@ def update(
         )
     fetched = g("fetch", "--quiet", "origin", f"refs/tags/{tag}:refs/tags/{tag}", timeout=120)
     if fetched.returncode:
+        busy_reason = transient_git_reason(fetched)
+        if busy_reason:
+            return defer_update(directory, version, busy_reason, clock=clock, transient=True)
         return say(
             "failed",
             fetched.stderr
@@ -1006,14 +1111,33 @@ def update(
             )
         preview = g("read-tree", "--dry-run", "-m", "-u", "HEAD", target)
         if preview.returncode:
-            return say("blocked", f"the checkout is on branch {branch}; cannot recover: local files are in the way")
+            busy_reason = transient_git_reason(preview)
+            if busy_reason:
+                return defer_update(directory, version, busy_reason, clock=clock, transient=True)
+            return say(
+                "blocked",
+                preview.stderr
+                if preview.stderr.startswith("repository copy needs attention:") or disk_space_error(preview.stderr)
+                else f"the checkout is on branch {branch}; cannot recover: local files are in the way",
+            )
         stamp = datetime.fromtimestamp(clock(), timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         ref = f"refs/tico/recovered/{stamp}-{branch}"
         saved = g("update-ref", ref, old, "0" * len(old))
         if saved.returncode:
-            return say("blocked", f"the checkout is on branch {branch}; cannot save a recovery ref")
+            busy_reason = transient_git_reason(saved)
+            if busy_reason:
+                return defer_update(directory, version, busy_reason, clock=clock, transient=True)
+            return say(
+                "blocked",
+                saved.stderr
+                if saved.stderr.startswith("repository copy needs attention:") or disk_space_error(saved.stderr)
+                else f"the checkout is on branch {branch}; cannot save a recovery ref",
+            )
     switched = g("checkout", "--quiet", "--detach", target)
     if switched.returncode:
+        busy_reason = transient_git_reason(switched)
+        if busy_reason:
+            return defer_update(directory, version, busy_reason, clock=clock, transient=True)
         return say(
             "blocked" if recover else "failed",
             switched.stderr

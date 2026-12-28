@@ -57,7 +57,7 @@ def zone(name: str | None) -> ZoneInfo:
     """The caller's time zone by its IANA name, UTC when none is given; a name nobody knows is refused."""
     try:
         return ZoneInfo(name or "UTC")
-    except (ZoneInfoNotFoundError, ValueError) as e:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as e:
         raise Problem("validation", f"Unknown time zone {name!r}", 422) from e
 
 

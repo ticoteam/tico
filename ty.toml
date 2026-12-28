@@ -37,6 +37,7 @@ mismatched-enum-name = "error"
 mismatched-namedtuple-name = "error"
 possibly-missing-attribute = "error"
 possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
 unsound-yield = "error"
 
 [analysis]

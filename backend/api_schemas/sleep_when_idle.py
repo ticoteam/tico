@@ -26,6 +26,7 @@ SCHEMAS.update(
                                 'run_in_progress',
                                 'task_session',
                                 'runner_job',
+                                'compute_job',
                                 'computer_online',
                                 'send_pending',
                                 'routine_due',

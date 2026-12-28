@@ -34,17 +34,16 @@ HISTORY_MAX = 100  # message ids one history call returns (whole records); the r
 HISTORY_PAGES = 20
 SCAN_MAX = 20000  # message ids `all_ids` lists
 HTTP_MAX_BYTES = 8 * 1024 * 1024
-PAGE_MAX_BYTES = 256 * 1024
-OPEN_MAX_BYTES = 2 * 1024 * 1024
+PAGE_MAX_BYTES = 1024 * 1024
+OPEN_MAX_BYTES = 12 * 1024 * 1024
+OPEN_HTTP_MAX_BYTES = google_mcp.GMAIL_OPEN_HTTP_MAX_BYTES  # Gmail's wire body wraps base64 MIME parts in JSON
+PARTIAL_PAGE = "tico-page:"
 # A list page's fields. resultSizeEstimate is always there, so a search that finds nothing still has a field to send
 # (Gmail answers a mask that leaves nothing with an empty body).
 LIST_PAGE_FIELDS = "messages(id),nextPageToken,resultSizeEstimate"
 METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Date", "List-Id", "List-Unsubscribe")
 MUTABLE_SYSTEM_LABELS = frozenset(("INBOX", "UNREAD", "STARRED", "IMPORTANT"))
 PROTECTED_LABELS = frozenset(("TRASH", "SPAM", "SENT", "DRAFT", "DRAFTS"))
-
-
-ATTACHMENT_MAX_BYTES = 6 * 1024 * 1024  # one attachment read through Tico; a bigger one is opened in Gmail
 
 
 def _use_mcp():
@@ -78,7 +77,7 @@ def gmail_call(url, *, token, data=None, max_bytes=HTTP_MAX_BYTES, method=None):
         return 0, {}
     if not reply.ok:
         return reply.status, {}
-    if len(reply.content) > max_bytes:
+    if max_bytes is not None and len(reply.content) > max_bytes:
         raise Problem("gmail_size", "This Gmail response is too large; open it in Gmail", 502)
     if not reply.content.strip() and reply.status in (200, 204):
         # An empty success is an empty object: a search that finds nothing, read with a `fields` mask, comes back as a
@@ -104,7 +103,7 @@ def gmail_delete_call(url, *, token):
 _ORIGINAL_GMAIL_CALL = gmail_call
 
 
-def _call(mailbox, path, token, *, data=None, max_bytes=None, method=None, **query):
+def _call(mailbox, path, token, *, data=None, max_bytes=HTTP_MAX_BYTES, method=None, **query):
     url = BASE + urllib.parse.quote(mailbox, safe="") + "/" + path
     if query:
         url += "?" + urllib.parse.urlencode(query, doseq=True)
@@ -112,7 +111,7 @@ def _call(mailbox, path, token, *, data=None, max_bytes=None, method=None, **que
         url,
         token=token,
         **({"data": data} if data is not None else {}),
-        **({"max_bytes": max_bytes} if max_bytes else {}),
+        **({"max_bytes": max_bytes} if max_bytes != HTTP_MAX_BYTES else {}),
         **({"method": method} if method else {}),
     )
     if status in (200, 201, 204) and isinstance(body, dict) and "error" not in body:
@@ -135,14 +134,26 @@ def _get(mailbox, path, token, **query):
     return _call(mailbox, path, token, **query)
 
 
+class Held:
+    """A mailbox's read token, taken while a connection was open. Given to these readers in the connection's place, so
+    they wait on Gmail with no connection open. It reads this one mailbox and changes nothing."""
+
+    def __init__(self, c, mailbox):
+        self.mailbox, self.token = mailbox, _token(c, mailbox)
+
+
 def _token(c, mailbox, write=False):
+    if isinstance(c, Held):
+        if write or mailbox != c.mailbox:
+            raise Problem("scope", "This Gmail access reads one mailbox", 500)
+        return c.token
     return google_tokens.token(c, mailbox, "gmail", write=write)
 
 
-def _message(raw):
+def _message(raw, *, load_body=None):
     if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
-    return channel_hooks.mail().normalize(raw)
+    return channel_hooks.mail().normalize(raw, load_body=load_body)
 
 
 def _bounded(value, cap):
@@ -151,28 +162,76 @@ def _bounded(value, cap):
     return value
 
 
+def _page_position(cursor, cap):
+    """Reuse the provider page size when resuming partway through a Gmail page."""
+    if not cursor.startswith(PARTIAL_PAGE):
+        return cursor, cap, 0
+    size, sep, rest = cursor[len(PARTIAL_PAGE) :].partition(":")
+    offset, has_token, token = rest.partition(":")
+    if sep and has_token and all(len(n) <= 2 and n.isascii() and n.isdigit() for n in (size, offset)):
+        page_size, start = int(size), int(offset)
+        if 0 < start < page_size <= LIMIT_MAX:
+            return token, page_size, start
+    raise Problem("gmail_query", "Invalid Gmail page cursor", 422)
+
+
+def _continuation(token, page_size, offset):
+    return f"{PARTIAL_PAGE}{page_size}:{offset}:{token}"
+
+
+def _listed_page(key, rows, read, q, next_at):
+    """Keep ordered rows within the JSON budget. On overflow the previous cursor points to the omitted row."""
+    cursor = next_at(0)
+    items = []
+    size = 0
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for start in range(0, len(rows), WORKERS):
+            for item in pool.map(read, rows[start : start + WORKERS]):
+                following = next_at(len(items) + 1)
+                item_size = len(json.dumps(item).encode()) + (2 if items else 0)
+                envelope = len(json.dumps({key: [], "next_cursor": following, "q": q}).encode())
+                if envelope + size + item_size > PAGE_MAX_BYTES:
+                    if not items:
+                        return _bounded({key: [item], "next_cursor": following, "q": q}, PAGE_MAX_BYTES)
+                    return {key: items, "next_cursor": cursor, "q": q}
+                items.append(item)
+                size += item_size
+                cursor = following
+    return _bounded({key: items, "next_cursor": cursor, "q": q}, PAGE_MAX_BYTES)
+
+
 def list(c, mailbox, q="", page_token="", limit=50):
     """One bounded page of metadata, with Gmail's opaque continuation token."""
     cap = min(LIMIT_MAX, max(1, limit))
     token = _token(c, mailbox)
-    query = {"maxResults": cap, "fields": LIST_PAGE_FIELDS}
+    provider_token, page_size, start = _page_position(page_token, cap)
+    query = {"maxResults": page_size, "fields": LIST_PAGE_FIELDS}
     if q:
         query["q"] = q
-    if page_token:
-        query["pageToken"] = page_token
+    if provider_token:
+        query["pageToken"] = provider_token
     page = _get(mailbox, "messages", token, **query)
     ids = page.get("messages", [])
     nxt = page.get("nextPageToken") or None
     if (
         not isinstance(ids, builtins.list)
-        or len(ids) > cap
+        or len(ids) > page_size
         or any(not isinstance(item, dict) or not item.get("id") for item in ids)
         or (nxt is not None and not isinstance(nxt, str))
     ):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete page; try again", 502, retryable=True)
 
-    messages = _metadata(mailbox, token, [item["id"] for item in ids])
-    return _bounded({"messages": messages, "next_cursor": nxt, "q": q}, PAGE_MAX_BYTES)
+    def next_at(count):
+        offset = start + count
+        return _continuation(provider_token, page_size, offset) if 0 < offset < len(ids) else nxt
+
+    return _listed_page(
+        "messages",
+        [item["id"] for item in ids[start : start + cap]],
+        lambda mid: _read_metadata(mailbox, token, mid),
+        q,
+        next_at,
+    )
 
 
 def _parts_mask(depth):
@@ -199,14 +258,15 @@ def _listed(raw):
     return _message(raw)
 
 
-def _metadata(mailbox, token, ids):
-    def one(mid):
-        return _listed(
-            _get(mailbox, "messages/" + urllib.parse.quote(mid, safe=""), token, format="full", fields=LIST_FIELDS)
-        )
+def _read_metadata(mailbox, token, mid):
+    return _listed(
+        _get(mailbox, "messages/" + urllib.parse.quote(mid, safe=""), token, format="full", fields=LIST_FIELDS)
+    )
 
+
+def _metadata(mailbox, token, ids):
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        return builtins.list(pool.map(one, ids))
+        return builtins.list(pool.map(lambda mid: _read_metadata(mailbox, token, mid), ids))
 
 
 def metadata(c, mailbox, ids):
@@ -218,9 +278,13 @@ def metadata(c, mailbox, ids):
 
 # The Inbox's Mail lane: a message's sender, subject, date, list, labels and thread, never its snippet or any of its
 # body (format=metadata with only these headers, and a field mask that names nothing else).
+INBOX_MAX_AGE_DAYS = 45
 INBOX_HEADERS = ("From", "Subject", "Date", "List-Id")
 INBOX_FIELDS = "id,threadId,labelIds,internalDate,payload/headers"
-INBOX_QUERY = "in:inbox is:unread"
+INBOX_THREAD_FIELDS = f"id,messages({INBOX_FIELDS})"
+INBOX_QUERY = f"in:inbox is:unread newer_than:{INBOX_MAX_AGE_DAYS}d -in:sent"
+INBOX_THREAD_WORKERS = min(WORKERS, 5)  # threads.get costs 10 Gmail quota units vs 5 for messages.get
+_INACTIVE_MAIL_LABELS = frozenset({"DRAFT", "TRASH", "SPAM"})
 
 
 def _header_map(raw):
@@ -236,39 +300,88 @@ def _header_map(raw):
     return out
 
 
-def inbox_unread(c, mailbox, limit=50):
-    """The newest `limit` unread messages in the mailbox's INBOX, newest first, each {id, thread_id, from, subject, date,
-    list_id, label_ids, internal_date}: headers and labels only, no snippet and no body (INBOX_FIELDS)."""
-    token = _token(c, mailbox)
-    ids = message_ids(c, mailbox, INBOX_QUERY, min(LIMIT_MAX, max(1, limit)))
+def _inbox_message(raw):
+    if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
+        raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
+    headers = _header_map(raw)
+    labels_found = raw.get("labelIds")
+    return {
+        "id": str(raw["id"]),
+        "thread_id": str(raw["threadId"]),
+        "from": headers.get("From", ""),
+        "subject": headers.get("Subject", ""),
+        "date": headers.get("Date", ""),
+        "list_id": headers.get("List-Id", ""),
+        "label_ids": [str(x) for x in labels_found] if isinstance(labels_found, builtins.list) else [],
+        "internal_date": str(raw.get("internalDate") or ""),
+    }
 
-    def one(mid):
-        raw = _get(
-            mailbox,
-            "messages/" + urllib.parse.quote(mid, safe=""),
-            token,
-            format="metadata",
-            metadataHeaders=builtins.list(INBOX_HEADERS),
-            fields=INBOX_FIELDS,
-        )
-        if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
-            raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
-        headers = _header_map(raw)
-        labels_found = raw.get("labelIds")
-        return {
-            "id": str(raw["id"]),
-            "thread_id": str(raw["threadId"]),
-            "from": headers.get("From", ""),
-            "subject": headers.get("Subject", ""),
-            "date": headers.get("Date", ""),
-            "list_id": headers.get("List-Id", ""),
-            "label_ids": [str(x) for x in labels_found] if isinstance(labels_found, builtins.list) else [],
-            "internal_date": str(raw.get("internalDate") or ""),
-        }
 
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        found = builtins.list(pool.map(one, ids))
-    return sorted(found, key=lambda m: int(m["internal_date"]) if m["internal_date"].isdigit() else 0, reverse=True)
+def _msg_ms(m):
+    raw = m["internal_date"]
+    return int(raw) if raw.isascii() and raw.isdigit() else 0
+
+
+def inbox_unread(c, mailbox, limit=50, token=None):
+    """Unread INBOX messages from the newest `limit` recent (`INBOX_MAX_AGE_DAYS`) unread hits, newest first, each
+    {id, thread_id, from, subject, date, list_id, label_ids, internal_date}: headers and labels only, no snippet and no
+    body (INBOX_THREAD_FIELDS). Threads whose newest active (non-draft/trash/spam) message is SENT are omitted so
+    self-sent emails and threads the owner already replied to do not surface until someone else replies. `token`: one
+    the caller already holds for the mailbox, so the call needs no database (`c` may be None)."""
+    tk = token or _token(c, mailbox)
+    cap = min(LIMIT_MAX, max(1, limit))
+    page = _get(
+        mailbox,
+        "messages",
+        tk,
+        q=INBOX_QUERY,
+        maxResults=cap,
+        fields="messages(id,threadId),resultSizeEstimate",
+    )
+    rows = page.get("messages") or []
+    if (
+        not isinstance(rows, builtins.list)
+        or len(rows) > cap
+        or any(not isinstance(r, dict) or not r.get("id") or not r.get("threadId") for r in rows)
+    ):
+        raise Problem("gmail_unavailable", "Gmail returned an incomplete page; try again", 502, retryable=True)
+    thread_ids = builtins.list(dict.fromkeys(str(r["threadId"]) for r in rows))
+    if not thread_ids:
+        return []
+
+    def one_thread(tid):
+        try:
+            raw = _get(
+                mailbox,
+                "threads/" + urllib.parse.quote(tid, safe=""),
+                tk,
+                format="metadata",
+                metadataHeaders=builtins.list(INBOX_HEADERS),
+                fields=INBOX_THREAD_FIELDS,
+            )
+        except Problem as exc:
+            if exc.code == "not_found":
+                return []
+            raise
+        raw_msgs = raw.get("messages") if isinstance(raw, dict) else None
+        if not isinstance(raw_msgs, builtins.list):
+            raise Problem("gmail_unavailable", "Gmail returned an incomplete thread; try again", 502, retryable=True)
+        parsed = [_inbox_message(m) for m in raw_msgs]
+        active = [(idx, m) for idx, m in enumerate(parsed) if not (_INACTIVE_MAIL_LABELS & set(m["label_ids"]))]
+        if not active:
+            return []
+        _, newest = max(active, key=lambda pair: (_msg_ms(pair[1]), pair[0]))
+        if "SENT" in newest["label_ids"]:
+            return []
+        return [
+            m
+            for _, m in active
+            if "INBOX" in m["label_ids"] and "UNREAD" in m["label_ids"] and "SENT" not in m["label_ids"]
+        ]
+
+    with ThreadPoolExecutor(max_workers=INBOX_THREAD_WORKERS) as pool:
+        found = [m for batch in pool.map(one_thread, thread_ids) for m in batch]
+    return sorted(found, key=lambda m: (_msg_ms(m), m["id"]), reverse=True)
 
 
 def first(c, mailbox, q):
@@ -301,7 +414,13 @@ def thread(c, mailbox, thread_id):
             )
         except google_mcp.McpFallback:
             pass
-    raw = _get(mailbox, "threads/" + urllib.parse.quote(thread_id, safe=""), _token(c, mailbox), format="full")
+    raw = _get(
+        mailbox,
+        "threads/" + urllib.parse.quote(thread_id, safe=""),
+        _token(c, mailbox),
+        format="full",
+        max_bytes=OPEN_HTTP_MAX_BYTES,
+    )
     messages = raw.get("messages")
     if not isinstance(messages, builtins.list) or not messages:
         raise Problem("gmail_unavailable", "Gmail returned an incomplete thread; try again", 502, retryable=True)
@@ -338,8 +457,14 @@ def message(c, mailbox, message_id, *, include_provider_time=False, require_orig
             return _bounded(found, OPEN_MAX_BYTES)
         except google_mcp.McpFallback:
             pass
-    raw = _get(mailbox, "messages/" + urllib.parse.quote(message_id, safe=""), _token(c, mailbox), format="full")
-    found = _message(raw)
+    raw = _get(
+        mailbox,
+        "messages/" + urllib.parse.quote(message_id, safe=""),
+        _token(c, mailbox),
+        format="full",
+        max_bytes=OPEN_HTTP_MAX_BYTES,
+    )
+    found = _message(raw, load_body=lambda ref: _body_attachment(c, mailbox, message_id, ref))
     if include_provider_time:
         found["provider_timestamp_ms"] = _internal_date_ms(raw)
     return _bounded(found, OPEN_MAX_BYTES)
@@ -356,15 +481,16 @@ def sent_timestamp_ms(mailbox, token, message_id, thread_id) -> int | None:
     return _internal_date_ms(raw) if (raw.get("id"), raw.get("threadId")) == (message_id, thread_id) else None
 
 
-def message_ids(c, mailbox, query, limit=100):
-    """Resolve a bounded selection before changing labels, so paging never sees our own changes."""
+def message_ids(c, mailbox, query, limit=100, token=None):
+    """Resolve a bounded selection before changing labels, so paging never sees our own changes. `token`: one the caller
+    already holds for the mailbox, so the call needs no database (`c` may be None)."""
     cap = min(500, max(1, limit))
-    token, ids, seen_pages, cursor = _token(c, mailbox), [], set(), ""
+    tk, ids, seen_pages, cursor = token or _token(c, mailbox), [], set(), ""
     while len(ids) < cap:
         params = {"q": query, "maxResults": cap - len(ids), "fields": LIST_PAGE_FIELDS}
         if cursor:
             params["pageToken"] = cursor
-        page = _get(mailbox, "messages", token, **params)
+        page = _get(mailbox, "messages", tk, **params)
         rows, cursor = page.get("messages", []), page.get("nextPageToken") or ""
         if (
             not isinstance(rows, builtins.list)
@@ -538,29 +664,38 @@ def organize(c, mailbox, ids, add=(), remove=()):
         raise Problem("gmail_label", "Tico may only change INBOX, UNREAD, STARRED, IMPORTANT or user labels", 422)
     if not ids:
         return
+    remaining = builtins.list(ids)
     if _use_mcp():
         try:
             token = _token(c, mailbox, write=True)
             add_list = builtins.list(add)
             remove_list = builtins.list(remove)
-            for mid in ids:
+            for idx, mid in enumerate(remaining):
                 args = {"messageId": mid}
                 if add_list:
                     args["addLabelIds"] = add_list
                 if remove_list:
                     args["removeLabelIds"] = remove_list
-                google_mcp.gmail("update_message_labels", args, token=token, identity=mailbox)
+                try:
+                    google_mcp.gmail("update_message_labels", args, token=token, identity=mailbox)
+                except Problem as exc:
+                    # Gmail MCP may reject specific label updates (e.g. removing INBOX) with an RPC/HTTP error
+                    # without a policy, approval, auth, not_found or quota reason; in auto mode, fall back to REST.
+                    if google_mcp.mode() == "auto" and exc.code == "google_mcp_error":
+                        remaining = remaining[idx:]
+                        raise google_mcp.McpFallback() from None
+                    raise
             return
         except google_mcp.McpFallback:
             pass
     token = _token(c, mailbox, write=True)
-    for start in range(0, len(ids), 1000):
+    for start in range(0, len(remaining), 1000):
         _call(
             mailbox,
             "messages/batchModify",
             token,
             data={
-                "ids": ids[start : start + 1000],
+                "ids": remaining[start : start + 1000],
                 "addLabelIds": builtins.list(add),
                 "removeLabelIds": builtins.list(remove),
             },
@@ -570,22 +705,29 @@ def organize(c, mailbox, ids, add=(), remove=()):
 def spam(c, mailbox, ids, restore=False):
     """Report these messages as spam (out of the inbox), or with `restore` bring them back to the inbox. Gmail keeps
     spam 30 days; nothing here deletes."""
+    remaining = builtins.list(ids)
     if _use_mcp():
         try:
             token = _token(c, mailbox, write=True)
             tool = "unmark_message_spam" if restore else "mark_message_spam"
-            for mid in ids:
-                google_mcp.gmail(tool, {"messageId": mid}, token=token, identity=mailbox)
+            for idx, mid in enumerate(remaining):
+                try:
+                    google_mcp.gmail(tool, {"messageId": mid}, token=token, identity=mailbox)
+                except Problem as exc:
+                    if google_mcp.mode() == "auto" and exc.code == "google_mcp_error":
+                        remaining = remaining[idx:]
+                        raise google_mcp.McpFallback() from None
+                    raise
             return
         except google_mcp.McpFallback:
             pass
-    for start in range(0, len(ids), 1000):
+    for start in range(0, len(remaining), 1000):
         _call(
             mailbox,
             "messages/batchModify",
             _token(c, mailbox, write=True),
             data={
-                "ids": ids[start : start + 1000],
+                "ids": remaining[start : start + 1000],
                 "addLabelIds": ["INBOX"] if restore else ["SPAM"],
                 "removeLabelIds": ["SPAM"] if restore else ["INBOX"],
             },
@@ -966,9 +1108,15 @@ def send(mailbox, token, raw, thread_id=""):
     return "unknown", "", "Gmail did not confirm delivery", ""
 
 
-def payload(c, mailbox, message_id):
-    """One message as Gmail has it (format full): its parts tree, for the attachments a message carries."""
-    raw = _get(mailbox, "messages/" + urllib.parse.quote(message_id, safe=""), _token(c, mailbox), format="full")
+def payload(c, mailbox, message_id, *, max_bytes=HTTP_MAX_BYTES):
+    """The message parts tree, which can include inline attachment data."""
+    raw = _call(
+        mailbox,
+        "messages/" + urllib.parse.quote(message_id, safe=""),
+        _token(c, mailbox),
+        max_bytes=max_bytes,
+        format="full",
+    )
     if not isinstance(raw, dict) or not raw.get("id"):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
     return raw
@@ -1003,20 +1151,31 @@ def raw_message(c, mailbox, message_id):
         raise Problem("gmail_unavailable", "Gmail returned an unreadable message", 502) from bad
 
 
-def attachment(c, mailbox, message_id, attachment_id):
-    """One attachment's base64url data and size, at most ATTACHMENT_MAX_BYTES."""
-    found = _get(
+def attachment(c, mailbox, message_id, attachment_id, *, max_bytes=None):
+    """One Gmail attachment's base64url data and size."""
+    found = _call(
         mailbox,
         "messages/"
         + urllib.parse.quote(message_id, safe="")
         + "/attachments/"
         + urllib.parse.quote(attachment_id, safe=""),
         _token(c, mailbox),
+        max_bytes=max_bytes,
     )
     data, size = found.get("data"), found.get("size")
     if not isinstance(data, str):
         raise Problem("gmail_unavailable", "Gmail returned an attachment without data; try again", 502, retryable=True)
     return {"data": data, "size": size if isinstance(size, int) and size >= 0 else 0}
+
+
+def _body_attachment(c, mailbox, message_id, ref):
+    try:
+        return attachment(c, mailbox, message_id, ref, max_bytes=HTTP_MAX_BYTES)
+    except Problem as exc:
+        if exc.code != "gmail_size" and exc.status not in (404, 422):
+            raise
+        # The message may still have an alternative body. A permanently unreadable part cannot hold the mail cursor.
+        return None
 
 
 def _draft(found):
@@ -1036,7 +1195,7 @@ def draft_find(c, mailbox, message_id):
 
 
 def signature(c, mailbox):
-    """The HTML signature Gmail adds for the mailbox's own address (Settings > Signature), or "" when it has none."""
+    """The HTML signature Gmail adds for the mailbox's own address (Gmail's settings), or "" when it has none."""
     found = _get(mailbox, "settings/sendAs/" + urllib.parse.quote(mailbox, safe=""), _token(c, mailbox))
     value = found.get("signature") if isinstance(found, dict) else None
     return value.strip() if isinstance(value, str) else ""
@@ -1133,9 +1292,19 @@ def drafts(c, mailbox, q="", thread="", page_token="", limit=50):
     if thread:
         matched = draft_scan(c, mailbox, lambda row: row["thread"] == thread, q)
         start = int(page_token) if page_token.isdigit() else 0
-        rows, nxt = matched[start : start + cap], str(start + cap) if start + cap < len(matched) else None
+        rows = matched
+
+        def next_at(count):
+            offset = start + count
+            return str(offset) if offset < len(rows) else None
     else:
-        rows, nxt = _draft_page(c, mailbox, q, page_token, cap)
+        provider_token, page_size, start = _page_position(page_token, cap)
+        rows, nxt = _draft_page(c, mailbox, q, provider_token, page_size)
+
+        def next_at(count):
+            offset = start + count
+            return _continuation(provider_token, page_size, offset) if 0 < offset < len(rows) else nxt
+
     token = _token(c, mailbox)
 
     def one(row):
@@ -1144,15 +1313,19 @@ def drafts(c, mailbox, q="", thread="", page_token="", limit=50):
         )
         return {"draft": row["id"], **_listed(found.get("message"))}
 
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        listed = builtins.list(pool.map(one, rows))
-    return _bounded({"drafts": listed, "next_cursor": nxt, "q": q}, PAGE_MAX_BYTES)
+    return _listed_page("drafts", rows[start : start + cap], one, q, next_at)
 
 
 def draft_message(c, mailbox, draft_id):
     """A draft's message read whole, with `draft` its id; None when Gmail has no draft by that id."""
     try:
-        found = _get(mailbox, "drafts/" + urllib.parse.quote(draft_id, safe=""), _token(c, mailbox), format="full")
+        found = _get(
+            mailbox,
+            "drafts/" + urllib.parse.quote(draft_id, safe=""),
+            _token(c, mailbox),
+            format="full",
+            max_bytes=OPEN_HTTP_MAX_BYTES,
+        )
     except Problem as missing:
         if missing.code in ("not_found", "gmail_query"):
             return None

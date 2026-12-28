@@ -271,7 +271,7 @@ function PausedCard({ it }: { it: NeedsYouItem }) {
   ) : (pause.data?.state === 'paused' && pause.data.can_control !== false) || agent.resuming ? (
     resumeButton(agent)
   ) : fix ? (
-    <Link className="btn btn-primary" href={fix}>
+    <Link className="btn btn-fill" href={fix}>
       Open settings
     </Link>
   ) : one && actor ? (

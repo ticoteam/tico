@@ -1,5 +1,5 @@
-"""`tico doc fetch <url>`: read one public link for the Librarian (docs/librarian.md). Runs on the
-computer that runs the bot, never on the Tico server, and never with more reach than a stranger has.
+"""Read one public link (docs/librarian.md). `tico doc fetch <url>` runs on the bot's computer.
+Server features that read public links also use this fetcher.
 
 What it enforces, on every hop of every request:
 
@@ -10,8 +10,8 @@ What it enforces, on every hop of every request:
   IPv6. The connection then goes to the addresses that were checked, in the order the system resolved
   them (an address that cannot be reached falls back to the next), so the name cannot be re-resolved to
   something else between the check and the connection (DNS rebinding);
-* at most 5 redirects, each one checked as if it were the first request;
-* 5 MB, 20 seconds for the whole fetch, and only text, markdown, HTML, JSON, XML (a sitemap) and PDF;
+* at most 10 redirects, each one checked as if it were the first request;
+* a shared 60-second deadline, up to 50 MiB for PDF and 25 MiB for text, markdown, HTML, JSON and XML (including sitemaps);
 * credentials only where they belong: the GitHub token goes to api.github.com and nowhere else, a Google
   token to googleapis.com and docs.google.com and nowhere else. Every hop builds its own headers from
   its own host, so a redirect can never carry one along.
@@ -35,9 +35,11 @@ import time
 from html.parser import HTMLParser
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
-MAX_REDIRECTS = 5
-MAX_BYTES = 5 * 1024 * 1024
-TIMEOUT_S = 20
+MAX_REDIRECTS = 10
+MAX_BYTES = 25 * 1024 * 1024
+PDF_MAX_MB = 50
+PDF_MAX_BYTES = PDF_MAX_MB * 1024 * 1024
+TIMEOUT_S = 60
 DEFAULT_MAX_CHARS = 30_000
 MAX_LINKS = 200
 PORTS = {80, 443, 8080, 8443}
@@ -164,7 +166,7 @@ def credential_headers(host, env):
 
 
 class Fetcher:
-    """One fetch: a shared 20 second deadline over every request it makes."""
+    """Share one TIMEOUT_S deadline across every request a fetch makes."""
 
     def __init__(self, env=None, resolver=resolve, opener=connect, clock=time.monotonic):
         self.env = os.environ if env is None else env
@@ -210,7 +212,7 @@ class Fetcher:
         return found
 
     def get(self, url, accept="*/*", extra=None):
-        """(final_url, content_type, body bytes, truncated) after following at most 5 redirects."""
+        """Return (final_url, content_type, body bytes, truncated) after following up to MAX_REDIRECTS redirects."""
         for _ in range(MAX_REDIRECTS + 1):
             parts, host, port = self.check_url(url)
             ips = self.addresses(host, port)
@@ -256,24 +258,24 @@ class Fetcher:
                         "content_type",
                         f"{ctype or 'An unknown type'} is not fetched; only text, markdown, HTML, JSON, XML and PDF",
                     )
-                body, truncated = self.read(response)
+                body, truncated = self.read(response, PDF_MAX_BYTES if ctype == "application/pdf" else MAX_BYTES)
                 return url, ctype, body, truncated
             finally:
                 conn.close()
         raise FetchError("redirects", f"More than {MAX_REDIRECTS} redirects")
 
-    def read(self, response):
+    def read(self, response, limit):
         chunks, size = [], 0
-        while size <= MAX_BYTES:
+        while size <= limit:
             self.left()
-            chunk = response.read(min(65536, MAX_BYTES + 1 - size))
+            chunk = response.read(min(65536, limit + 1 - size))
             if not chunk:
                 break
             chunks.append(chunk)
             size += len(chunk)
         body = b"".join(chunks)
-        if len(body) > MAX_BYTES:
-            return body[:MAX_BYTES], True
+        if len(body) > limit:
+            return body[:limit], True
         return body, False
 
 
@@ -471,7 +473,7 @@ def _page(fetcher, url, accept="text/html,text/markdown,text/plain,application/j
 def _convert(final, ctype, body, truncated):
     if ctype == "application/pdf":
         if truncated:
-            raise FetchError("too_large", "That PDF is larger than 5 MB")
+            raise FetchError("too_large", f"That PDF is larger than {PDF_MAX_MB} MB")
         return {"final_url": final, "title": "", "text": pdf_to_text(body), "links": []}
     source = decode(body, ctype)
     path = urlsplit(final).path.lower()

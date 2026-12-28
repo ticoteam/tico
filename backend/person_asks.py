@@ -141,6 +141,8 @@ def ask(
     owner = owner_bot(conn, bot) or target
     create.setdefault("lint", False)
     made: Row = H.task_create(conn, by, title, body, owner, **create)
+    if made.get("reused"):
+        return made
     writer = asker if _here(conn, asker) else author(conn, owner if is_bot(owner) else None, by)
     if not writer:
         log.warning("No bot here to ask %s about task %s; it stays in their Tasks", target, made["id"])
@@ -243,13 +245,14 @@ def _waits_on(conn: "sqlite3.Connection", person: str, task_id: str | None) -> b
 
 
 def open_mention(conn: "sqlite3.Connection", message_id: str) -> bool:
-    """Whether a comment `mention` wrote still waits on the person it asks: not deleted, they have posted nothing in
-    its chat since, and it can still wait on them (`_waits_on`: still here, its task open and theirs to read)."""
+    """Whether a comment `mention` wrote still waits on the person it asks: not deleted or withdrawn, they have posted
+    nothing in its chat since, and it can still wait on them (`_waits_on`: still here, its task open and theirs to
+    read)."""
     found: Any = conn.execute(
         "SELECT m.conversation_id, m.created_at, json_extract(m.refs, '$.' || ?), "
         "COALESCE(c.task_id, json_extract(m.refs, '$.task')) FROM messages m "
         "LEFT JOIN conversations c ON c.id = m.conversation_id "
-        "WHERE m.id=? AND m.deleted_at IS NULL AND json_valid(m.refs)",
+        "WHERE m.id=? AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL AND json_valid(m.refs)",
         (ASKS, message_id),
     ).fetchone()
     if not found or not found[2]:
@@ -263,15 +266,22 @@ def open_mention(conn: "sqlite3.Connection", message_id: str) -> bool:
 
 def open_on_task(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Whether a comment on the task's chat that asks a person (`mention`) still waits on them (`open_mention`)."""
+    return bool(open_asked(conn, task_id))
+
+
+def open_asked(conn: "sqlite3.Connection", task_id: str) -> set[str]:
+    """The people a comment on the task's chat asks (`mention`) that still waits on them: none of theirs since, and
+    they can still act on it (`_waits_on`)."""
     people: Any = conn.execute(
         "SELECT DISTINCT json_extract(m.refs, '$.' || ?) FROM tasks t JOIN messages m "
         "ON m.conversation_id = t.conversation_id WHERE t.id=? AND t.status='open' "
-        "AND m.deleted_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?) IS NOT NULL "
+        "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL AND json_valid(m.refs) "
+        "AND json_extract(m.refs, '$.' || ?) IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id "
         "AND r.sender_id = json_extract(m.refs, '$.' || ?) AND r.created_at > m.created_at AND r.deleted_at IS NULL)",
         (ASKS, task_id, ASKS, ASKS),
     ).fetchall()
-    return any(_waits_on(conn, str(p[0]), task_id) for p in people)
+    return {str(p[0]) for p in people if _waits_on(conn, str(p[0]), task_id)}
 
 
 def asking_bots(conn: "sqlite3.Connection", conversation_id: str, person: str, exclude: str | None = None) -> list[str]:
@@ -280,7 +290,8 @@ def asking_bots(conn: "sqlite3.Connection", conversation_id: str, person: str, e
     the post being delivered, which is not an answer to itself."""
     rows: Any = conn.execute(
         "SELECT m.id, m.sender_id FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.sender_id LIKE 'bot:%' "
-        "AND m.deleted_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS "
+        "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL AND json_valid(m.refs) "
+        "AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS "
         "(SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id AND r.sender_id=? AND r.id<>? "
         "AND r.created_at > m.created_at AND r.deleted_at IS NULL) ORDER BY m.created_at, m.id",
         (conversation_id, exclude or "", ASKS, person, person, exclude or ""),
@@ -299,8 +310,8 @@ def replied(conn: "sqlite3.Connection", message: Row, room: Row, person: str) ->
     if not task_id:
         return
     asked: Any = conn.execute(
-        "SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.deleted_at IS NULL AND json_valid(m.refs) "
-        "AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS (SELECT 1 FROM messages r WHERE "
+        "SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.deleted_at IS NULL "
+        "AND m.withdrawn_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS (SELECT 1 FROM messages r WHERE "
         "r.conversation_id = m.conversation_id AND r.sender_id=? AND r.id<>? AND r.created_at > m.created_at "
         "AND r.deleted_at IS NULL) LIMIT 1",
         (room["id"], message["id"], ASKS, person, person, message["id"]),

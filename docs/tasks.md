@@ -57,7 +57,7 @@ The stage panel says what a stage does, top to bottom:
   enters, **Queue PRs** (the linked PRs go to the merge queue) or **File into…** (a linked task is filed into another
   pipeline, and the stage waits on it). No line means the stage is never skipped.
 - **When stuck**: below.
-- **Move on when…** (**Done when…** on the last stage): one plain-English text the decision model judges before a task
+- **Move on when** (**Done when** on the last stage): one plain-English text the decision model judges before a task
   leaves. A stage has one; a save with a second is refused. Stages that had extra checks were upgraded with each one
   appended as a `- ` line of the first, unless that took the text past 1000 characters: then the stage keeps them
   and its panel asks for them to be folded in by hand.
@@ -121,12 +121,13 @@ caller's rights; a task that can't change stays, and the board says how many and
   oldest first, each with one history line ("Numbered when General got the prefix G"); a number never changes.
 - The old stage's open asks are withdrawn, a snooze ends, and what the old stage did on entering is undone as a back
   move undoes it. Sub-tasks stay in their own pipelines, linked as they were.
-- A Done or Closed task lands in the new pipeline's Done or Closed, never reopened.
-- Refused, and listed in a move of many: a task whose bot is mid-turn (`task_turn_running`), or one the mover can't read.
+- A Done or Closed task keeps its status by default. To reopen it, name a destination work stage and use an account
+  with permission to reopen the task.
+- A bot's move of a task another bot is working returns `task_turn_running`. A person can move the task while the turn runs.
   There is no undo: move it back the same way.
 - Anyone who can read the task may move it, into any pipeline. A bot never lands a task past a person's OK, and only a
   person moves a task into a private pipeline (entering one makes it private and adds the pipeline's readers).
-- The history reads "Steven moved it from Dev › Ideas to Backlog › On ice — why". The event is `task.moved` (from and
+- The history reads "Ben moved it from Dev › Ideas to Backlog › On ice — why". The event is `task.moved` (from and
   to pipeline and stage, who, and the bulk move's id); the old stage's leaves and the new stage's enters fire on
   `task.step_changed`.
 
@@ -161,11 +162,11 @@ not leave the stage until it is answered, withdrawn or pushed past. The person a
 and the notes go to the bot word for word. A question is not an ask: a bot asks it in a comment (below).
 
 ```sh
-tico task ask <id> --to <person> --kind ok "Approve the launch post" --show page:12 --version N
+tico task ask <id> --to <person> --kind ok "OK to move the launch to Friday?" --version N
 tico task ask <id> --withdraw -m "why"
 ```
 
-A bot has one ask of its own open on a task at a time: asking again replaces it. An ask never expires. A person
+Add `--show` to include a URL, page or file reference. A bot has one ask of its own open on a task at a time: asking again replaces it. An ask never expires. A person
 answers it from Needs you. A bot named on one answers with `tico task answer <id> <requirement> ok|no`, or gives it to
 someone else with `tico task give <id> <requirement> --to <person>`.
 
@@ -215,9 +216,9 @@ tico task unsnooze <id>
 ```
 
 A bare date is the start of that day, Pacific. A bot gives a reason and should give a date. A bot's snooze with no
-date defaults to 7 days. A bot's snoozes are bounded by the `task.snooze` rate limit (6 a day, 15 a week) and a 30-day
-maximum horizon: a bot's snooze past either is refused, never shortened, and says what to do instead
-(`tico task relate <id> depends_on #N`, or a question to a person in a comment). When a
+date defaults to 7 days. A bot's snoozes are bounded by the `task.snooze` rate limit (20 a day, 60 a week) and a 30-day
+maximum. For a reminder more than 30 days out, use the calendar. If another task must finish first, record the
+dependency with `tico task relate <id> depends_on #N`. If you need a person's input, ask them in a comment. When a
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 
@@ -256,10 +257,12 @@ Tico.
 
 `tico task done <id> -m "what was done"` says the work of this stage is finished. In General that makes the task Done.
 Done never pushes past anything: if something is still missing, it is refused with what is missing and what you can do
-next.
+next. Add `--dry-run` to check `task done`, `task move`, `task close`, `task snooze`, `task comment`, `thread post`,
+or `message send`. It checks one text-only request with the words you plan to send. It leaves tasks and conversations as
+they were, even when sending would open a new chat. Company rules can still run their usual metered checks.
 
 Close takes a task out of the pipeline from any stage, with a reason from a bot. "Declined" is Closed with a reason.
-Closing stops work still running on the task and closes its open sub-tasks. Done does not finish sub-tasks.
+Closing stops work still running on the task, with any command a finished turn on it left running, and closes its open sub-tasks. Done does not finish sub-tasks.
 
 ```sh
 tico task done <id> -m "Sent the invoices" --version N
@@ -297,10 +300,10 @@ blocked on another task (depends_on; never a snooze). While its own pull request
 Anything else is "stopped early". The never-stuck check then wakes the bot again after 2 minutes, 15 minutes and 50
 minutes (inside the hour its session stays cached); then its manager bot, three tries more. Then the ladder rests: the
 task stays with its bot and nobody more is woken for it. A quiet timer rule that covers its stage (Support's reply-time
-alerts, or a company's own) tells the pipeline's manager (one batched wake per manager). Otherwise (no such rule, no
-manager, the manager owns it or may not read it, it was Late already, a person owns it, or it waits only on a release a
-person cuts), the bot that stalled asks a person who reads it, in its own words, once ("I'm stuck on Build: ... Can you help
-or tell me what to do?"), and Agent Ops asks for it when it cannot run; the question goes when the task moves on. Any change to the task starts the count again. See
+alerts, or a company's own) tells the pipeline's manager (one batched wake per manager). After three quiet days the
+Quiet floor wakes a manager bot once (its own manager bot, else the pipeline's, else General Manager; a bot no manager
+can take, General Manager included, is woken itself); then the task stays where it is. A stall never asks a person. Any
+change to the task starts the count again. See
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 
 Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a
@@ -309,14 +312,10 @@ Rules page's form asks for a pipeline and a stage, and a new rule on a whole pip
 (`POST /api/v2/monitors/{on}`, `POST /api/v2/stage-rules` and Improve's proposals), as is an edit that takes a rule off
 its stages. One made before on a whole pipeline or the company is still read and applies to every stage it covers (the
 stage's preview asks it after the stage's own rules, 20 in all, and the stage's list does not show it); it can still
-be edited or retired. A new
-company or pipeline has none, but Support's reply-time alerts, made on each Support stage tasks don't leave by hand. A
-company upgraded from a release with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet,
-the decision model asks whether the task stalled, it wakes the owner and then the pipeline's manager), and each rule it
-had on a whole pipeline or the company onto each stage that rule watched (a timer rule onto the stages its timer read),
-editable and removable there. A stage added later gets none of them.
+be edited or retired. A new company or pipeline has none, except Support's reply-time alerts (made on each Support stage tasks don't leave by hand). Older default Stuck check copies are retired; any other whole-pipeline or company rules copied onto stages during upgrade remain editable and removable there, and a stage added later gets none of them.
 
-A person hands a task back to its owner with **Try again** (`POST /api/v2/tasks/{id}/try-again`).
+A person hands a task back to its owner with **Try again**. Personal API tokens and Agent Ops acting for a person can
+use `POST /api/v2/tasks/{id}/try-again`.
 
 ## Needs you
 
@@ -329,8 +328,7 @@ take no further. An @ is not on Needs you, a bot's question included: it is in t
 So whatever needs a person to act asks them, and only bots write questions, never Tico. A bot that files a task for a
 person (`tico task create --owner <person>`) files its own task, with the title as its question to them; Tico's own
 notices to a person (an automation on hold, legal mail, a held webhook, a rule that asks for a person, a stopped bot)
-are the person's task with Agent Ops' question on it; the Strategy Owner's asks are its own tasks with its question, which
-Agent Ops asks for it while it cannot run. The question goes when the task moves on.
+are the person's task with Agent Ops' question on it. The question goes when the task moves on.
 
 `GET /api/v2/needs-you` returns the list, one row per task: a task with more than one wait on the person (two OKs,
 say) is one row with each wait in `children`, each keeping its own id. With `?count=true`, `count` is the number of
@@ -407,8 +405,7 @@ that @mentions you, so they arrive in your Inbox as they are filed. Asking nothi
 asks its owner this way ([Onboarding](onboarding.md)), and for a day it may ask the person it was set up for even when
 they are not its manager ([Reach](reach.md)); a bot that uses the skill unprompted asks its own supervisor. A
 supervisor bot answers only from a recorded rule or decision, citing it, and otherwise passes the question up as asked.
-When the answer comes, the bot updates what it owns first, in the section the answer belongs to (the Strategy Owner,
-the strategy's sections), then remembers it (`memory/decisions.md` or its learnings), and closes the question's task.
+When the answer comes, the bot updates what it owns first, then remembers it (`memory/decisions.md` or its learnings), and closes the question's task.
 
 ## Sub-tasks
 
@@ -435,7 +432,7 @@ tico task child <parent-id> --check-model codex:gpt-6.2-sol --title "Check the m
 ```
 
 `--check-model` takes a runtime or `runtime:model`. With no value it takes the company's check model (Settings >
-Models), from a provider other than the parent's authors when one can run it. The sub-task is the filing bot's own.
+Providers), from a provider other than the parent's authors when one can run it. The sub-task is the filing bot's own.
 Only the runtime, model, harness and effort change: the bot's repository, tools and credentials stay its own. The API
 takes `check_model` and `check_role` on task create.
 
@@ -468,6 +465,9 @@ and what a merge would move. `POST /api/v2/tasks/{id}/merge` takes `{"into": "<o
 ## Related tasks
 
 A relation is a note between two tasks. A task never waits on one, except an order in Merge.
+Anyone who can read both tasks, an agent too, can add `related`, `duplicate_of` or `follow_up`, and take off one they
+added. An order is set by whoever can change the later task. Taking off someone else's link needs the right to change
+both tasks.
 
 | Kind | Means |
 |---|---|
@@ -489,7 +489,7 @@ later one only once the earlier one has merged ([Pipelines](dev/pipelines-v3.md)
 "After #40 · Merge" and "Before #42", read-only.
 
 The API is `POST /api/v2/tasks/{id}/relations` with `{"task": "<other id>", "kind": "...", "remove": false}`. In SQL
-they are the `task_relations` table ([Hub SQL](hub-sql.md)).
+they are the `task_relations` table ([Hub SQL](dev/hub-sql.md)).
 
 ## Links and pull requests
 
@@ -511,7 +511,9 @@ agent holding the task. A question is answered by a Reply to its own comment. A 
   reply to a bot waits for that bot's next turn unless what it answers asked for an answer (needs-action, or a wait).
 - **A session message** (`to: <agent>`, `--to <agent>`): a message in that agent's session, which wakes it. Only
   someone who may direct the task sends one (`can_direct` on the task read); `to` must be an active agent you may see
-  that can read the task, and goes without `public`, `goal` or `in_reply_to`.
+  that can read the task, and goes without `public`, `goal` or `in_reply_to`. The app’s session composer can attach
+  files with or without text. API clients can send the same message as multipart to
+  `POST /api/v2/uploads/tasks/{id}/comments` with `to`, `files`, and optional `text`.
 
 Each agent on a task has its own **session view**: its messages in the task's one thread (its runs' replies, its stage
 wakes and the messages written to it, stamped `session_agent_id`) and those that @mention it. The task read lists them
@@ -528,9 +530,12 @@ have not posted since ("↩ QA: Which DSN should…", sent as a Reply to it), el
 never you, else nothing. ↩ on a message aims the box there, and Request changes on an approval opens a box of its own
 for the note (the comment's words and files wait under it). With the chip removed the comment is plain. Where the box
 was aimed is kept with its draft. The
-task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
-agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
-messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,
+task's history shows as quiet lines among the messages (a stage move from where to where and by whom, "by Tico" when it
+moved on by itself; done, closed, reopened, a handoff, an approval given) and an agent's files, links and sub-tasks
+between two messages as one bundle that opens in place, only for the time the loaded messages cover. Under a move, why:
+its note, the stages it skipped and the rule that let it, and what the stage asked that was met. Snoozes and edits stay
+silent. The head shows who is on the task as small faces (requester, owner, assignee, whom it waits on), each once, its
+roles on hover. A link with `?ask=<id>` lands on that ask while it waits,
 and `#msg-<id>` on that message.
 
 How a comment reaches the agents it addresses says how it arrives
@@ -543,8 +548,10 @@ tico task comment <id> "For later." --to build --defer 4h
 
 [Reach someone](connect-an-agent.md#reach-someone-mentions-replies-and-sessions) shows each way in the API, MCP and CLI.
 
-When an agent finishes its stage, its done note is one comment on the task. When the task is done or closed, each
-person who asked for it and can still read it gets one line saying so, once per completion.
+When an agent finishes its stage, its done note is one comment on the task. If the run already posted in the
+conversation that started it, Tico keeps the final text on the run and skips the automatic reply in that conversation.
+When the task is done or closed, each person who asked for it and can still read it gets one line saying so, once per
+completion.
 
 A comment is talk. It is not progress: a bot that only comments has still stopped early.
 
@@ -622,12 +629,11 @@ tico task attach <id> page:<file id>[@<version>] --req "Spec page" --version N \
   --answered "Phone picture: not done, it needs a person's phone"
 ```
 
-`POST /api/v2/tasks/{id}/pages` takes `requirement`, `page`, `version`, and, all optional, `note` (500 characters),
-`changed` (up to 5 one-line bullets of 120 characters: what changed in this version) and `answered` (up to 12 entries
-`"<point>: done|not done, <why>"`, one per point of the person's last send back; the bot splits their note into points).
-An entry not in that form is refused with the form. A note or line that repeats 12 or more words in a row from the
-person's last send back is refused: "Don't quote their note back; say what you did with each point (--answered)". The
-MCP tool `tico_task_attach` takes the same fields. The decision view shows them on the next OK of the page.
+`POST /api/v2/tasks/{id}/pages` takes `requirement`, `page`, `version`, and three optional fields:
+`note` (up to 2,000 characters), `changed` (up to 15 bullets of 500 characters each, with newlines converted to
+spaces), and `answered` (up to 12 entries of 1,000 characters each). Describe what you did about each review point. The optional
+`"<point>: done|not done, <why>"` format records a status for that point. The MCP tool
+`tico_task_attach` takes the same fields. The decision view shows them on the next OK of the page.
 
 `GET /api/v2/tasks/{id}/asks/{requirement id}/rounds` lists every version attached to that page requirement, oldest
 first: when and by whom, the note, `changed` and `answered` given with it, Jev's verdict and reason (no p-value), and
@@ -644,9 +650,13 @@ release that made it so, older clients keep working: `follow` on create is accep
 A new task is readable by the company's people and bots. Reading does not give the right to change it.
 
 Turn on **Private** to limit reads to the requester, the owner, a person assignee, its readers and the managers of any
-bot on it (not of an agent assignee). Only
-the person who asked for it can make it company-visible again; a bot never can. Reassigning a private task gives the
-new owner access and takes it from the old one, unless they are still the requester, a reader or a manager.
+bot on it (not of an agent assignee). Access through the org chart is only for people acting directly, signed in as
+themselves: a bot that manages another bot does not read its private tasks, nor does an agent acting for a person gain
+them this way. The human requester can make it company-visible again. For a bot's request,
+a company Owner or Admin who can already read the task can do this directly. Tasks in private pipelines stay private.
+Reassigning a private task takes access from the old owner unless they still read it through another role or the reader
+list. When the assigner can manage readers, the assigned bot goes on that list at creation or handoff. Bots that hold
+a stage temporarily, such as a reviewer, can read the task for the duration of that stage.
 
 ### Who can see a private task
 
@@ -661,7 +671,8 @@ assignee or owner, a reader taken off) no longer reaches it or is reached on it.
 - API: `GET /api/v2/tasks/{id}/readers`; `POST` with `{"add": [...], "remove": [...]}`; `PUT` with
   `{"readers": [...]}`. A task lists at most 50 readers. `shared_with` is the same list by its newer name: the task's
   read and the `/readers` answers carry both, and create and `PUT` take either (both, naming different people, is
-  refused).
+  refused). Adding or replacing readers on a company task succeeds with the note `company task: visible to all` and
+  leaves the reader list empty.
 - A reader reads that task only: not the task above it or its other sub-tasks.
 - A private task stuck because the next stage's owner or someone it asks can't see it says so on its person's Needs
   you card, naming everyone shut out ("Stuck in Build: Reviewer 1 can't see this task"), with **Let Reviewer 1 see
@@ -702,6 +713,14 @@ tico task comment-edit <id> <comment-id> "Use the August numbers."
 tico task comment-delete <id> <comment-id>
 ```
 
+When an @ you wrote was answered somewhere else, such as a reply on the pull request, withdraw it instead of deleting
+the comment. The comment stays, marked withdrawn, and leaves the Inbox of everyone it named. Only its author can. A new
+@ or message raises the thread again as usual. The chat offers the same on your own message as **Withdraw @**.
+
+```sh
+tico task comment-withdraw <id> <comment-id>
+```
+
 ## Deleting tasks made by mistake
 
 Closing keeps a task as history. A task made by mistake, such as a duplicate, can be deleted instead: by its human
@@ -728,6 +747,19 @@ python -m backend.manage delete-tasks /data/hub.sqlite --ids-file ids.txt --appl
 python -m backend.manage restore-tasks /data/hub.sqlite --ids-file ids.txt         # puts them back
 python -m backend.manage purge-deleted-tasks /data/hub.sqlite --older-than-days 30 --apply  # removes for good
 ```
+
+## Requesters
+
+A task's requesters are who asked for it, teammates and outside contacts. They show in its Facts panel and are
+internal: `GET`/`POST /api/v2/tasks/{id}/requesters`, `POST .../requesters/{requester_id}` (partial update: omitted
+fields keep their current values, and an empty update is rejected) and `POST .../requesters/{requester_id}/delete`,
+and `tico task requesters`, `tico task requester-save`, `tico task requester-remove`. Lists are paged and never return
+tokens. Teammate status comes from a verified actor, never from an email claim.
+
+The public roadmap, its pages under `/public/roadmaps/{label}`, its settings and its visitor routes, is removed, but
+for one: `DELETE /public/roadmaps/{label}/tasks/{id}/requesters/{token}` still removes an outside requester's details
+with no sign-in, so the token handed back when they were recorded always takes them back, from a task in the trash
+too. Tokens are bound to one task; an unknown or spent token gets 404. The old `/roadmap` address opens Tasks.
 
 ## CLI and MCP
 
@@ -777,7 +809,7 @@ refusal never counts toward a bot's quarantine.
 | `POST /api/v2/tasks/{id}/done` | `note?, version` | the work of this stage is finished |
 | `POST /api/v2/tasks/{id}/move` | `to, why?, version` | forward, push past, back, done, close, reopen |
 | `POST /api/v2/tasks/{id}/move` | `to_pipeline, to?, why?, version` | to another pipeline |
-| `POST /api/v2/tasks/move` | `ids` or `from: {pipeline, stage}`, `to_pipeline?, to?, why?` | many: to another pipeline, or (`to` alone) each in its own: `{batch_id, moved, skipped: [{id?, code, reason}]}`, at most 500 |
+| `POST /api/v2/tasks/move` | `ids` or `from: {pipeline, stage}`, `to_pipeline?, to?, why?, undo?` | many: to another pipeline, or (`to` alone) each in its own: `{batch_id, moved, skipped: [{id?, code, reason}]}`, at most 500 |
 | `POST /api/v2/tasks/owner` | `ids` or `from`, `owner, why?` | reassign many; a person's: `{batch_id, changed, unchanged, skipped}` |
 | `POST /api/v2/tasks/snooze` | `ids` or `from`, `until?, why?` | snooze many; a person's: as above |
 | `POST /api/v2/tasks/{id}/owner` | `owner, why?, version` | reassign |

@@ -2,7 +2,8 @@
   "body": {
     "actors": {
       "bot:ops": "ops",
-      "human:ana": "Ana"
+      "human:ana": "Ana",
+      "keeper": "Tico"
     },
     "can_close": false,
     "can_comment": true,
@@ -69,7 +70,8 @@
         "session_agent_id": null,
         "source_message_id": null,
         "superseded_at": null,
-        "wait_s": null
+        "wait_s": null,
+        "withdrawn_at": null
       }
     ],
     "events": [
@@ -80,6 +82,7 @@
         "created_at": "<time>",
         "field": "move",
         "from_kind": null,
+        "from_stage": null,
         "id": "<id3>",
         "move": "new",
         "new": "general-todo",
@@ -94,11 +97,13 @@
         },
         "task_id": "<task>",
         "to_kind": "work",
+        "to_stage": "To do",
         "via": null
       },
       {
         "action_id": null,
         "actor": "keeper",
+        "actor_name": "Tico",
         "created_at": "<time>",
         "field": "number",
         "id": "<id4>",
@@ -170,9 +175,11 @@
       {
         "action_id": null,
         "actor": "keeper",
+        "actor_name": "Tico",
         "created_at": "<time>",
         "field": "move",
         "from_kind": "work",
+        "from_stage": "To do",
         "id": "<id8>",
         "move": "done",
         "new": "general-done",
@@ -180,6 +187,9 @@
         "old": "general-todo",
         "owner": "bot:ops",
         "owner_name": "ops",
+        "reasons": [
+          "Owner says done"
+        ],
         "source": {
           "kind": "system",
           "link": null,
@@ -187,6 +197,7 @@
         },
         "task_id": "<task>",
         "to_kind": "done",
+        "to_stage": "Done",
         "via": null,
         "was_owner": "bot:ops"
       }
@@ -261,7 +272,8 @@
         "session_agent_id": null,
         "source_message_id": null,
         "superseded_at": null,
-        "wait_s": null
+        "wait_s": null,
+        "withdrawn_at": null
       }
     ],
     "mover": true,
@@ -321,6 +333,7 @@
       "live_meeting_id": null,
       "next": null,
       "note": "",
+      "notify_done": false,
       "number": 1,
       "organization": null,
       "origin_actor": null,

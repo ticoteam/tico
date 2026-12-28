@@ -1,8 +1,9 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { useActorIdentity, useWorking } from '@/data/directory';
+import { useActorIdentity, useFace, useNaming, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
+import { idWords } from '@/lib/actors';
 
 /* Small parts the task view repeats: a face by actor id, a link to an app address. */
 
@@ -11,16 +12,16 @@ export const isActor = (id: string | null | undefined): id is string => !!id && 
 
 /** A person's or an agent's face, by any id form the directory answers. */
 export function Face({ id, size = 22, decorative }: { id: string | null | undefined; size?: AvatarSize; decorative?: boolean }) {
-  const a = useActorIdentity(id);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? id.slice(id.indexOf(':') + 1)} hue={a?.hue} size={size} live={working} decorative={decorative} />;
+  return id ? <Avatar {...face} size={size} live={working} decorative={decorative} /> : null;
 }
 
 /** A name by actor id, for text beside a face. */
 export function NameOf({ id }: { id: string | null | undefined }) {
   const a = useActorIdentity(id);
-  return <>{a?.name ?? (id ? id.slice(id.indexOf(':') + 1) : '')}</>;
+  const naming = useNaming();
+  return <>{a?.name ?? (id && !naming ? idWords(id) : '')}</>;
 }
 
 /** The met mark, or the hollow ring of not yet. */

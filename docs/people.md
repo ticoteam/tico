@@ -44,7 +44,7 @@ Cancel keeps the current access. Sign-in switches show **Saved** on success; a r
   is one) read the same list with `tico human remove <person> --preview` (or `tico human leaving <person>`) or
   `GET /api/v2/humans/{id}/leaving`, which changes nothing. Remove waits until the list has loaded.
   **Restore** (under **Left**) brings them back (their old tokens stay revoked), moves their reports back to them (except
-  anyone whose manager someone set by hand since), and names each plan that went: they reconnect it in Settings > Models, then the
+  anyone whose manager someone set by hand since), and names each plan that went: they reconnect it in Settings > Providers, then the
   bots it names are set to it again.
 - **Remove** (under **Left**, owner only) deletes someone added by mistake for good, with their unused tokens, sent invites
   and allow-list address. Only a left human with no history can be removed: nothing they did (an event, a message, a task, an
@@ -157,7 +157,7 @@ Two revisioned records in `registry_metadata`, like the AI provider choice:
 `TICO_OWNER_EMAIL` and `registry/hub-access.yaml` only seed them on the first boot (or when
 upgrading a database that has neither). Once the records exist those settings are never read again, so
 editing `api.env` or the file changes nothing. `private_owners` and `routing_permissions` in
-`hub-access.yaml` are no longer read: who may see, read and write to each bot is set per bot in Settings > Bots
+`hub-access.yaml` are no longer read: who may see, read and write to each bot is set per bot in Settings > Agents
 ([permissions.md](permissions.md)).
 
 ## Add a human behind Cloudflare Access

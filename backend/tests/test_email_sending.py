@@ -41,20 +41,54 @@ def approved(api, queued, token="ana-test", expected=200):
     )
 
 
-def test_resolution_default_opt_in_and_unbreakable_restrictions(inbox):
+def test_policy_inheritance_uses_the_most_specific_setting_and_can_reset(inbox):
     with inbox.app.state.store.transaction() as c:
-        assert S.effective(c)["mode"] == "ask_first"
-        assert S.effective(c)["what"] == "replies_only"
+        assert S.effective(c)["max_outside_recipients"] == 10
         who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
-        S.update_policy(c, who, "bot:ops", S.PolicyUpdate(mode="on_their_own", daily_cap=200, ask_new_address=False))
+        S.update_policy(
+            c, who, "company", S.PolicyUpdate(mode="ask_first", daily_cap=2, blocked_recipients=["vendor.example"])
+        )
+        S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mode="ask_first", daily_cap=8, blocked_recipients=[]))
+        S.update_policy(c, who, "bot:ops", S.PolicyUpdate(mode="on_their_own", daily_cap=20, ask_new_address=False))
         found = S.effective(c, BOX, "ops")
-        assert found["mode"] == "on_their_own" and found["sources"]["mode"] == "bot"
-        assert found["daily_cap"] == 50 and found["ask_new_address"] is True
-        S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mode="never"))
-        assert S.effective(c, BOX, "ops")["mode"] == "never"
-        assert S.effective(c, BOX, "ops")["sources"]["mode"] == "inbox"
-        S.update_policy(c, who, "company", S.PolicyUpdate(mode="never"))
-        assert S.effective(c, BOX, "ops")["sources"]["mode"] == "company"
+        assert (found["mode"], found["daily_cap"], found["ask_new_address"]) == ("on_their_own", 20, False)
+        assert found["sources"]["daily_cap"] == "bot"
+        assert found["blocked_recipients"] == [] and found["sources"]["blocked_recipients"] == "inbox"
+        assert S.effective(c)["blocked_recipients"] == ["vendor.example"]
+        assert S.effective(c)["mode"] == "ask_first"
+        S.update_policy(c, who, "bot:ops", S.PolicyUpdate(inherit=True))
+        found = S.effective(c, BOX, "ops")
+        assert (found["mode"], found["daily_cap"], found["ask_new_address"]) == ("ask_first", 8, True)
+        assert found["sources"]["mode"] == "inbox"
+
+
+def test_only_company_admins_manage_scoped_sending_policy(inbox):
+    box = "cara@acme.example"
+    with inbox.app.state.store.transaction() as c:
+        mailbox_access.ensure_mailbox(c, box, person_id="cara", created_by="human:cara")
+        c.execute("UPDATE bot_config SET bot_owners=? WHERE bot='ops'", (json.dumps(["cara"]),))
+    policy(inbox, blocked_recipients=["vendor.example"])
+    bot = "/api/v2/bots/ops/email-sending-policy"
+    mailbox = f"/api/v2/email/inboxes/{box}/sending-policy"
+    for path in (bot, mailbox):
+        assert inbox.put(path, json={"blocked_recipients": []}, headers=headers("cara-test")).status_code == 403
+    response = inbox.put(bot, json={"blocked_recipients": []}, headers=headers())
+    assert response.status_code == 200 and response.json()["effective"]["blocked_recipients"] == []
+
+
+def test_aggregate_caps_use_the_scope_they_count(inbox):
+    with inbox.app.state.store.transaction() as c:
+        who = inbox.app.state.auth.identity_for_actor(c, "human:ana")
+        S.update_policy(c, who, "company", S.PolicyUpdate(company_daily_cap=100, mailbox_daily_cap=20))
+        S.update_policy(c, who, "inbox:" + BOX, S.PolicyUpdate(mailbox_daily_cap=10))
+        c.execute(
+            "INSERT INTO email_sending_policies VALUES(?,?,?,?)",
+            ("bot:ops", S.dump({"company_daily_cap": 500, "mailbox_daily_cap": 200}), H.now(), who.actor),
+        )
+        found = S.effective(c, BOX, "ops")
+        assert (found["company_daily_cap"], found["mailbox_daily_cap"]) == (100, 10)
+    path = "/api/v2/bots/ops/email-sending-policy"
+    assert inbox.put(path, json={"company_daily_cap": 500}, headers=headers()).status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -208,6 +242,31 @@ def test_an_ok_from_the_preview_releases_the_frozen_send_and_is_used(inbox):
     with inbox.app.state.store.read() as c:
         assert c.execute("SELECT state FROM outbound_email WHERE id=?", (queued["id"],)).fetchone()[0] == "sent"
         assert task_asks.standing(c, queued["approval_id"]) == task_asks.USED
+
+
+def test_a_personal_token_approves_the_exact_email_by_default_and_the_owner_can_disable_it(inbox):
+    token = post(inbox, "me/tokens", {"label": "CLI"})["token"]
+    rule = {"personal_token_approvals": False}
+    for caller in ("ben-test", token):
+        denied = inbox.put("/api/v2/access/rules", json=rule, headers=headers(caller))
+        assert denied.status_code == 403, denied.text
+
+    first = queue(inbox, actor="bot:ops")
+    approved(inbox, first, token=token)
+    second = queue(inbox, raw=mime("A different reply"), actor="bot:ops")
+    preview = inbox.get("/api/v2/email/sends/" + second["id"], headers=headers(token))
+    assert preview.status_code == 200, preview.text
+
+    updated = inbox.put("/api/v2/access/rules", json=rule, headers=headers())
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["company_rules"]["personal_token_approvals"] is False
+    # Even a hash from a preview recorded before the switch flipped gives no token approval.
+    with inbox.app.state.store.read() as c:
+        task = task_asks.task_of(c, second["approval_id"])
+    path = f"tasks/{task}/asks/{second['approval_id']}/ok"
+    refused = post(inbox, path, {"shown_hash": preview.json()["shown_hash"]}, token=token, expected=403)
+    assert refused["error"]["code"] == "identity"
+    approved(inbox, second)
 
 
 def test_an_approval_id_tico_does_not_know_neither_approves_nor_blocks(inbox):
@@ -406,11 +465,18 @@ def test_pacing_duplicate_hash_and_reply_loop_protection(inbox):
     assert len(dispatch(inbox)) == 1 and dispatch(inbox) == []  # paced: the second waits a minute
     with inbox.app.state.store.transaction() as c:
         incoming(c, facts={"auto-submitted": "auto-replied"}, mid="automatic")
-    blocked = queue(
+    held = queue(
         inbox,
         raw=mime(body="No loop", In_Reply_To="<automatic@vendor.example>"),
         reply_to_id="automatic",
         thread_id="thread",
+    )
+    assert held["state"] == "waiting_approval" and held["decision"]["reasons"] == ["reply_loop"]
+    with inbox.app.state.store.transaction() as c:
+        incoming(c, mid="bounce", sender="mailer-daemon@vendor.example")
+    blocked = queue(
+        inbox,
+        raw=mime(to=["mailer-daemon@vendor.example"], In_Reply_To="<bounce@vendor.example>"),
     )
     assert blocked["state"] == "blocked" and "reply_loop" in blocked["decision"]["reasons"]
 
@@ -496,6 +562,55 @@ def test_assistant_acting_for_a_person_queues_as_that_person_and_cannot_change_p
         "/api/v2/email/sending-policy", json={"mode": "on_their_own"}, headers=headers("assistant-test")
     )
     assert response.status_code == 403
+
+
+def test_an_email_the_assistant_queued_waits_on_the_persons_ok_in_its_chat(inbox):
+    """A reply the person's Assistant queues for them waits on their own OK, and that OK names the Assistant as the
+    agent it goes with (`via`), so the Assistant's chat shows it as the send card. One they queued themselves names
+    none, and the OK is still the person's own click on the preview, given and used as before."""
+    from backend import task_calls, views_needs
+    from backend.auth import Identity
+
+    policy(inbox, undo_seconds=0, pacing_seconds=0)
+    machine, _, _ = setup_attempt(inbox, "assistant")
+    with inbox.app.state.store.read() as c:
+        attempt_id = c.execute(
+            "SELECT id FROM attempts WHERE runner_id=? AND bot_id='assistant' ORDER BY rowid DESC LIMIT 1",
+            (machine["runner_id"],),
+        ).fetchone()[0]
+    inbox.app.state.store.settings.test_identities["assistant-test"] = Identity(
+        "human:ana",
+        "owner",
+        BOX,
+        via="assistant",
+        task_actor="bot:assistant",
+        runner_id=machine["runner_id"],
+        attempt_id=attempt_id,
+    )
+    assisted = post(inbox, "email/sends", {"mailbox": BOX, "raw": mime()}, token="assistant-test")["send"]
+    own = queue(inbox, raw=mime(subject="My own words"))
+    assert assisted["state"] == own["state"] == "waiting_approval"
+
+    response = inbox.get("/api/v2/needs-you", headers=headers("ana-test"))
+    assert response.status_code == 200, response.text
+    view = response.json()
+    asks = {
+        i["ask"]["requirement_id"]: i
+        for i in (view["items"] if isinstance(view, dict) else view)
+        if i["kind"] == "ask" and i.get("ask")
+    }
+    card, mine = asks[assisted["approval_id"]], asks[own["approval_id"]]
+    assert card["ask"]["via"] == "bot:assistant" and "via" not in mine["ask"]
+    assert views_needs.needs_actor(card, "human:ana") == "bot:assistant"
+    assert views_needs.needs_actor(mine, "human:ana") is None
+    with inbox.app.state.store.read() as c:
+        # Only the OK the send gate asked for this send names the Assistant: another OK that shows the same email does not.
+        other = {"id": own["approval_id"], "kind": "ok"}
+        assert task_calls._written_via(c, other, ["email:" + assisted["id"]]) is None
+    approved(inbox, assisted)
+    assert len(dispatch(inbox) + dispatch(inbox)) == 1  # the first pass lets it go, a later one sends it
+    with inbox.app.state.store.read() as c:
+        assert task_asks.standing(c, assisted["approval_id"]) == task_asks.USED
 
 
 def test_a_bot_at_ask_first_cannot_send_without_approval(inbox):
@@ -1332,7 +1447,7 @@ def test_a_retired_registry_mail_policy_carries_its_safeguards_over_once(inbox):
         company, found = S.saved(c, "company"), S.effective(c, BOX, "ops")
     assert company["blocked_recipients"] == ["rival.example", "spam@vendor.example"]
     assert company["owner_handles"] == ["bank.example"] and company["daily_cap"] == 5
-    assert "max_outside_recipients" not in company  # 3 is looser than the default 1: not carried
+    assert company["max_outside_recipients"] == 3
     assert found["mode"] == "never" and found["sources"]["mode"] == "inbox"
     # Read once: a person's later change stands, and the file is not read again.
     with store.transaction() as c:
@@ -1397,3 +1512,59 @@ def test_an_email_the_write_will_not_queue_is_found_before_the_rule_check_and_a_
             rules=S._raced,
         )
     assert raced.value.status == 409
+
+
+def test_send_detail_parses_mime_outside_write_lock_and_skips_writes_when_unneeded(inbox, monkeypatch):
+    """GET /api/v2/email/sends/{sid} parses MIME outside the write lock, records a preview once for an own-click
+    waiting send, and takes zero write transactions on repeat views, non-own-click reads, or already-sent emails."""
+    store = inbox.app.state.store
+    queued = queue(inbox, operation_id="detail-read-first")
+    assert queued["state"] == "waiting_approval"
+
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        import sys
+
+        if sys._getframe(1).f_code.co_name == "send_detail":
+            txns.append(kwargs)
+        return real_txn(*args, **kwargs)
+
+    snap_under_writer = []
+    real_snapshot = S.snapshot
+
+    def checked_snapshot(*args, **kwargs):
+        snap_under_writer.append(bool(store.writer.queue))
+        return real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted_txn)
+    monkeypatch.setattr(S, "snapshot", checked_snapshot)
+
+    first = inbox.get("/api/v2/email/sends/" + queued["id"], headers=headers("ana-test"))
+    assert first.status_code == 200 and first.json()["shown_hash"]
+    assert snap_under_writer == [False]
+    assert len(txns) == 1 and txns[0].get("durable") is True
+
+    txns.clear()
+    snap_under_writer.clear()
+    second = inbox.get("/api/v2/email/sends/" + queued["id"], headers=headers("ana-test"))
+    assert second.status_code == 200 and second.json()["shown_hash"] == first.json()["shown_hash"]
+    assert snap_under_writer == [False]
+    assert txns == []
+
+    # An OK using the returned shown_hash still passes after read-first preview recording.
+    approved(inbox, queued)
+    txns.clear()
+    assert inbox.get("/api/v2/email/sends/" + queued["id"], headers=headers("ana-test")).status_code == 200
+    assert txns == []
+
+    # A non-own-click caller (Assistant acting for the owner) never opens a write transaction.
+    from backend.auth import Identity
+
+    store.settings.test_identities["ana-assistant"] = Identity("human:ana", "owner", via="assistant")
+    waiting2 = queue(inbox, raw=mime(body="Second held email."), operation_id="detail-read-first-bot")
+    txns.clear()
+    assistant_view = inbox.get("/api/v2/email/sends/" + waiting2["id"], headers=headers("ana-assistant"))
+    assert assistant_view.status_code == 200 and assistant_view.json()["shown_hash"]
+    assert txns == []

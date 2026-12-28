@@ -74,7 +74,7 @@ do not wait.
    existing code makes the change hard, plan one PR that reshapes the code with no behaviour change, then the PR
    that changes behaviour. Never mix the two.
    **Stateful protocols.** When the change touches a subsystem the repository models (Tico's are in `formal/`, listed
-   in `docs/formal-verification.md`) or adds one (a lock, a queue, retries, a reconnecting stream, a lease or claim
+   in `docs/dev/formal-verification.md`) or adds one (a lock, a queue, retries, a reconnecting stream, a lease or claim
    handed between owners, a lifecycle of several steps), write its invariants in the plan: one-line promises that hold
    on every path, such as "at most one claim per job". Say whether an existing model or its `everystate conform` trace
    changes in the same PR, or whether a new tiny model is needed. Where the repository has `scripts/check_formal.py`,

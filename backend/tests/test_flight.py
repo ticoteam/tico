@@ -8,10 +8,12 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import yaml
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -35,7 +37,7 @@ def initialized(tmp_path_factory, request):
         return None
     folder = tmp_path_factory.mktemp("flight-schema")
     template = Store(Settings(db_path=folder / "hub.db", registry_dir=folder), flight.Recorder())
-    template.initialize(seed_market=False)
+    template.initialize()
     template.close()
     return folder / "hub.db"
 
@@ -46,7 +48,7 @@ def store(tmp_path, initialized):
         with closing(sqlite3.connect(initialized)) as source, closing(sqlite3.connect(tmp_path / "hub.db")) as target:
             source.backup(target)
     s = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=tmp_path), flight.Recorder())
-    s.initialize(seed_market=False)
+    s.initialize()
     return s
 
 
@@ -97,7 +99,7 @@ def test_a_slow_request_names_its_costliest_statements_and_keeps_no_values(store
         finally:
             flight.request_finished(token)
     assert cost[2] == 5 and len(cost[3]) == 3
-    rec.request("GET /api/status", "human", 200, 1500, 10, "human:ana", cost, "token:muse")
+    rec.request("GET /api/status", "human", 200, 1500, 10, "human:ana", cost, "token:tico")
     rec.request("GET /api/status", "human", 200, 1600, 10, "human:ana", [900.0, 0.0, 40])  # an older-shaped cost
     rec.drain(MINUTE)
     taken = rec.take(MINUTE)
@@ -112,18 +114,80 @@ def test_a_slow_request_names_its_costliest_statements_and_keeps_no_values(store
     filed = rec.pop_slow()
     assert [r["top"] for r in filed if "top" in r] == [named["top"]]
     # And says how the person reached the server, so a burst can be traced to the assistant or script behind it.
-    assert [r.get("client") for r in filed] == ["token:muse", None]
+    assert [r.get("client") for r in filed] == ["token:tico", None]
 
 
-def test_a_slow_request_names_how_a_person_reached_the_server():
-    """A person's personal API token by its label, the Assistant, or the browser; nothing for bots and runners."""
-    from backend.auth import Identity
+def test_a_slow_samples_parts_reach_the_database_view_and_file_queue(store):
+    rec = store.recorder
+    rec.request(
+        "GET /api/v2/threads/catch-up", "human", 200, 1500, 10, "human:ben", [9.0, 0.0, 3, {}, {"walk": 1200.4}]
+    )
+    rec.request("GET /api/v2/tasks", "human", 200, 1600, 10, "human:ben", [9.0, 0.0, 3, {}])
+    taken = rec.take(MINUTE)
+    with flight.tables(store, write=True) as c:
+        flight.write(c, taken)
+        slow = flight.view(c, minutes=10, sections={"slow"}, now=int(time.time()) + 60)["slow"]
 
-    assert flight.client_of(Identity("human:ana", "human", via_token=True, token_label="muse")) == "token:muse"
-    assert flight.client_of(Identity("human:ana", "human", via_token=True)) == "token:unnamed"
-    assert flight.client_of(Identity("human:ana", "owner", via="assistant")) == "assistant"
-    assert flight.client_of(Identity("human:ana", "human")) == "browser"
-    assert flight.client_of(Identity("bot:ops", "bot")) == flight.client_of(None) == ""
+    for rows in (slow, rec.pop_slow()):
+        by_route = {row["route"]: row for row in rows}
+        assert by_route["GET /api/v2/threads/catch-up"]["parts"] == {"walk": 1200.4}
+        assert "parts" not in by_route["GET /api/v2/tasks"]
+
+
+def test_a_client_is_a_known_program_and_version_never_what_a_person_wrote():
+    person = Identity("human:ana", "human")
+    token = Identity("human:ana", "human", via_token=True, token_label="Ana's laptop")
+    runner = Identity("runner:one", "runner")
+    assert flight.client_of(person, "Mozilla/5.0 (Macintosh) Chrome/143.0") == "web"
+    assert flight.client_of(token, "Tico-Client/0.2.1") == "token:tico/0.2.1"
+    assert flight.client_of(runner, "Tico-Client/0.2.1") == "runner/0.2.1"
+    assert flight.client_of(Identity("bot:ops", "bot"), "Tico-Client/0.2.1") == "tico/0.2.1"
+    assert flight.client_of(token, "Mozilla/5.0 (Ana) BotDesk/1.4 Chrome/143.0") == "token:bot-desk/1.4"
+    assert flight.client_of(token, "python-requests/2.32.3") == "token:python/2.32.3"
+    assert flight.client_of(Identity("human:ana", "owner", via="assistant"), "Tico-Client/0.2.1") == (
+        "assistant:tico/0.2.1"
+    )
+    # A header a caller filled with something of their own leaves none of it behind.
+    assert flight.client_of(token, "ana-example/tk_secret") == "token:other"
+    assert flight.client_of(token, "Tico-Client/tk_secret") == "token:tico"
+    assert flight.client_of(token) == "token:" and flight.client_of(None) == ""
+
+
+def test_answers_of_400_and_over_are_counted_by_status_and_client(store, monkeypatch):
+    """One event a minute holds the counts, so a request adds no write; new kinds past the cap go in one row."""
+    monkeypatch.setattr(flight, "ERROR_KEYS", 3)
+    rec = store.recorder
+    for status, client, n in ((200, "", 5), (404, "web", 2), (429, "token:python/2.32.3", 4), (503, "web", 1)):
+        for _ in range(n):
+            rec.request("GET /api/v2/tasks", "human", status, 5, 10, "human:ana", None, client)
+    rec.request("GET /api/v2/tasks", "bot", 403, 5, 10, "bot:ops", None, "tico/0.2.1")
+    rec.request("GET /api/v2/tasks", "bot", 409, 5, 10, "bot:ops", None, "tico/0.2.1")
+    taken = rec.take(MINUTE)
+    assert [kind for _, kind, _ in taken["events"]] == ["error_answers"]
+    assert "human:ana" not in json.dumps(taken["events"])
+    with flight.tables(store, write=True) as c:
+        flight.write(c, taken)
+        read = lambda **kw: flight.view(c, since=MINUTE, sections={"requests", "events"}, **kw)  # noqa: E731
+        every, people = read(), read(caller="human")
+    rows = [(r["route"], r["caller"], r["client"], r["status"], r["n"]) for r in every["requests"]["error_answers"]]
+    assert rows == [
+        ("GET /api/v2/tasks", "human", "token:python/2.32.3", 429, 4),
+        ("GET /api/v2/tasks", "human", "web", 404, 2),
+        ("(other)", "", "", 0, 2),
+        ("GET /api/v2/tasks", "human", "web", 503, 1),
+    ]
+    assert [r["status"] for r in people["requests"]["error_answers"]] == [429, 404, 503]
+    assert every["requests"]["errors"] == 1 and every["events"]["recent"] == []
+
+
+def test_a_refused_request_is_recorded_with_the_program_that_sent_it(tmp_path):
+    ended = []
+    app = FastAPI()
+    app.state.timing = SimpleNamespace(begin=lambda: None, end=lambda *a: ended.append(a))
+    flight.install_middleware(app, None)
+    with TestClient(app) as api:
+        api.get("/api/none", headers={"User-Agent": "Tico-Client/0.2.1"})
+    assert ended[0][4] == 404 and ended[0][-1] == "tico/0.2.1"
 
 
 def test_a_stall_behind_the_write_lock_reaches_the_file_and_the_summary(store, capsys):
@@ -657,7 +721,7 @@ def test_a_real_request_holding_the_lock_is_named_while_held_and_after(tmp_path,
         )
     )
     store, rec = app.state.store, app.state.flight
-    store.initialize(seed_market=False)
+    store.initialize()
     with store.transaction() as c:
         H.sync_registry(c, {}, {"people": [{"id": "ana", "email": "ana@acme.example"}]})
     entered, release = threading.Event(), threading.Event()
@@ -719,6 +783,8 @@ def test_hourly_sizes_read_a_tables_rowid_span_not_every_row(tmp_path):
     c.execute("DELETE FROM log WHERE id<=20")  # pruned from the oldest end
     assert _rows(c, "log") == 30 and _rows(c, "keyed") == 7
 
+    c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 1000)
+
     def steps():
         seen = []
         c.set_progress_handler(lambda: seen.append(1), 1)
@@ -726,6 +792,155 @@ def test_hourly_sizes_read_a_tables_rowid_span_not_every_row(tmp_path):
         c.set_progress_handler(None, 0)
         return len(seen)
 
-    few = steps()
-    c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 5000)
-    assert steps() == few, "the span reads two ends of the rowid b-tree, not each row"
+    at_1k = steps()
+    c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 10000)
+    at_11k = steps()
+    assert at_11k < at_1k * 2, "per-segment sampling bounds work at O(SAMPLE_WINDOWS * SAMPLE_ROWS), not O(N)"
+
+
+def test_flight_row_estimator_handles_sparse_tiny_and_fts_shadow_tables(store):
+    import sqlite3
+    from backend.flight import _rows, _sample, db_stats
+
+    with store.transaction() as c:
+        c.execute("CREATE TABLE sparse_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO sparse_tbl VALUES (5, 'first')")
+        c.executemany("INSERT INTO sparse_tbl VALUES (?, 'body')", [(600_000 + i,) for i in range(200)])
+
+        c.execute("CREATE TABLE one_row_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO one_row_tbl VALUES (42, 'solo')")
+
+        c.execute("CREATE TABLE tiny_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.executemany("INSERT INTO tiny_tbl VALUES (?, 't')", [(10,), (11,)])
+
+        c.execute("CREATE TABLE max_rowid_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO max_rowid_tbl VALUES (?, 'edge')", ((1 << 63) - 1,))
+
+        c.execute("CREATE VIRTUAL TABLE flight_test_fts USING fts5(title, body)")
+        c.executemany(
+            "INSERT INTO flight_test_fts(title, body) VALUES (?, ?)",
+            [(f"Doc {i}", f"searchable content block {i} " * 200) for i in range(60)],
+        )
+
+        # A regular table whose name happens to end in `_data` (no `plain` virtual table) is NOT misclassified.
+        c.execute("CREATE TABLE plain_data(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO plain_data VALUES (5, 'first')")
+        c.executemany("INSERT INTO plain_data VALUES (?, 'body')", [(600_000 + i,) for i in range(200)])
+
+    with store.read() as c:
+        assert _rows(c, "sparse_tbl") == 201
+        assert _sample(c, "sparse_tbl")[0] == 201
+        assert _rows(c, "one_row_tbl") == 1
+        assert _sample(c, "one_row_tbl")[0] == 1
+        assert _rows(c, "tiny_tbl") == 2
+        assert _sample(c, "tiny_tbl")[0] == 2
+        assert _rows(c, "max_rowid_tbl") == 1
+        assert _sample(c, "max_rowid_tbl")[0] == 1
+        assert _rows(c, "plain_data") == 201
+        # Real FTS5 itself allocates 64-bit block IDs (> 10^10) in flight_test_fts_data.
+        fts_data_rows, max_block_id = c.execute("SELECT count(*), max(id) FROM flight_test_fts_data").fetchone()
+        assert fts_data_rows > 0 and max_block_id > 10**10
+
+    size, _wal, _free, detail = db_stats(store, sizes=True)
+    objects = detail["objects"]
+    assert "flight_test_fts" not in objects, "virtual tables themselves are skipped"
+    assert "flight_test_fts_data" in objects, "FTS shadow _data bytes remain honestly reported"
+    # Even with FTS5's 64-bit block id (~137 billion), bytes must be realistic (KB/MB, never petabytes!).
+    assert objects["flight_test_fts_data"] < max(size * 10, 10 * 1024 * 1024)
+    with store.read() as c:
+        actual = c.execute("SELECT count(*) FROM flight_test_fts_data").fetchone()[0]
+        assert _sample(c, "flight_test_fts_data", exact=True)[0] == actual
+    assert sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def test_a_partial_index_is_sized_by_the_rows_its_where_keeps_not_every_row_of_its_table(store):
+    """A partial index over a rare action was reported at its whole table's size (1.7 GB for a 16 KB index)."""
+    from backend.flight import db_stats
+
+    with store.transaction() as c:
+        c.execute("CREATE TABLE audit(id INTEGER PRIMARY KEY, action TEXT, detail TEXT)")
+        c.execute("CREATE INDEX audit_rare ON audit(action, detail) WHERE action='rare'")
+        c.execute("CREATE INDEX audit_half ON audit(detail) WHERE id % 2 = 0")
+        c.execute("CREATE INDEX audit_all ON audit(action, detail)")
+        c.executemany(
+            "INSERT INTO audit(action, detail) VALUES(?, ?)",
+            [("rare" if i == 5000 else "common", "x" * 200) for i in range(20000)],
+        )
+    page = 4096
+    objects = db_stats(store, sizes=True)[3]["objects"]
+    assert objects.get("audit_rare", 0) <= page  # never sampled: one page, below the 40 largest
+    assert 0.4 < objects["audit_half"] / objects["audit_all"] < 0.6
+
+
+def test_record_start_captures_timestamp_before_start_event_and_defers_provenance(store, monkeypatch):
+    clock = [MINUTE + 10.0]
+    monkeypatch.setattr(flight, "_now", lambda: clock[0])
+    calls = []
+
+    def slow_start_event(settings, check=True):
+        calls.append(("start_event", check))
+        clock[0] += 11.0  # simulate slow work inside start_event
+        return {"version": "0.6.513", "provenance": "match" if check else "unknown"}
+
+    monkeypatch.setattr(flight, "start_event", slow_start_event)
+    monkeypatch.setattr(
+        flight, "provenance", lambda settings, version: (calls.append(("provenance", version)), "match")[1]
+    )
+
+    sampler = flight.Flight(store.recorder, store, store.settings, folder=store.settings.db_path.parent / "flight")
+    sampler.record_start()
+    sampler.file.close()
+    assert calls == [("start_event", False)]
+    assert sampler.provenance_next == MINUTE + 21.0 + flight.PROVENANCE_DELAY_S
+    with flight.tables(store) as c:
+        row = flight.last_start(c)
+        assert row["at"] == MINUTE + 10 and row["provenance"] == "unknown"
+
+    # Once the deferred provenance check runs, the start event is updated in place without adding a second row.
+    sampler.record_provenance()
+    assert calls == [("start_event", False), ("provenance", "0.6.513")]
+    assert sampler.provenance_next is None
+    with flight.tables(store) as c:
+        assert c.execute("SELECT count(*) FROM flight_events WHERE kind='start'").fetchone()[0] == 1
+        row = flight.last_start(c)
+        assert row["at"] == MINUTE + 10 and row["provenance"] == "match"
+
+
+def test_a_streams_body_runs_outside_its_recorded_request():
+    """A request is recorded as its answer starts, holding its cost list by reference; a stream's body (the events
+    feed, a live meeting) runs on for minutes after, and its queries must not keep adding to that recorded cost while
+    the recorder drains it, nor be counted under its route."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from starlette.responses import StreamingResponse
+
+    ended = []
+    timing = SimpleNamespace(begin=lambda: None, end=lambda *args: ended.append(args))
+    during = []
+
+    async def body():
+        during.append((flight._COST.get(), flight._ROUTE.get()))
+        yield b"first"
+
+    async def route(scope, receive, send):
+        during.append((flight._COST.get(), flight._ROUTE.get()))
+        await StreamingResponse(body())(scope, receive, send)
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        await asyncio.Event().wait()  # the client stays connected
+
+    scope = {"type": "http", "method": "GET", "path": "/api/v2/events", "query_string": b"", "headers": []}
+    scope["app"] = SimpleNamespace(state=SimpleNamespace(timing=timing))
+    asyncio.run(flight.RequestTiming(route, recorder=object())(scope, receive, send))
+    (cost, held), streamed = during
+    assert cost is not None and held == ("GET", scope)
+    assert streamed == (None, None)
+    assert len(ended) == 1 and ended[0][4] == 200 and ended[0][7] is cost
+    assert "server-timing" in dict((k.decode(), v) for k, v in sent[0]["headers"])
+    assert flight._COST.get() is None and flight._ROUTE.get() is None

@@ -176,7 +176,10 @@ def tools_of(c: Any, who: Any, admins: Any, auth: Any, only: str | None = None) 
     )
     known = who.role in ("owner", "human", "bot") and not getattr(who, "support", None)
     out = Tools({}, {}, set())
-    for tool in c.execute("SELECT * FROM tools WHERE kind='api' ORDER BY lower(name), id").fetchall():
+    all_tools = c.execute("SELECT * FROM tools WHERE kind='api' ORDER BY lower(name), id").fetchall()
+    if only is None:  # a write asks for one vendor: it does not read every key while it holds the write lock
+        api_tools.prime_tools(c, all_tools)
+    for tool in all_tools:
         tid = tool["id"]
         host = tool["base_url"] or tool["mcp_url"] or ""
         vendor = TS.vendor_of(tool["service"] or "", tool["name"], envs.get(tid, []), host)
@@ -240,10 +243,15 @@ def _agent(bot: Any, actor: Any) -> str | None:
     return actor[len("bot:") :] if actor.startswith("bot:") else None
 
 
-def usage(c: Any, vrows: list[Row]) -> dict[str, dict[str, list[Any]]]:
+# Whose calls: an agent's in its runs, then as itself (`_agent`). Each has an index of its own: whose, tool, time.
+_CALLS_OF = (("bot=? AND bot<>''", ""), ("bot='' AND actor=?", "bot:"))
+
+
+def usage(c: Any, vrows: list[Row], bot: str = "") -> dict[str, dict[str, list[Any]]]:
     """{tool id: {agent: [uses, last used]}} over the last USED_DAYS, as a tool's activity counts them
     (api_tools.activity): its calls through Tico's proxy, and for a tool whose keys go to computers, one for each
-    agent's latest key read (credential_uses keeps one row a caller). Read by tool id, which both tables index."""
+    agent's latest key read (credential_uses keeps one row a caller). Read by tool id, which both tables index. With
+    `bot`, that agent's uses alone, reading no other agent's calls (30 days of a company's are many)."""
     calls = sorted({r["tool_id"] for r in vrows})
     keyed = sorted({r["tool_id"] for r in vrows if r["delivery"] != "proxy"})
     out: dict[str, dict[str, list[Any]]] = {}
@@ -252,29 +260,40 @@ def usage(c: Any, vrows: list[Row]) -> dict[str, dict[str, list[Any]]]:
     since = H.shift(H.now(), days=-USED_DAYS)
 
     def add(tid: str, agent: str | None, uses: int, at: Any) -> None:
-        if agent:
+        if agent and (not bot or agent == bot):
             seen = out.setdefault(tid, {}).setdefault(agent, [0, None])
             seen[0] += uses
             seen[1] = max(seen[1] or "", at or "") or None
 
     for part in H.chunks(calls):
-        for tid, bot, actor, uses, at in c.execute(
-            "SELECT tool_id, bot, actor, count(*), max(created_at) FROM tool_calls "
-            f"WHERE tool_id IN ({','.join('?' * len(part))}) AND created_at>=? GROUP BY tool_id, bot, actor",
+        marks = ",".join("?" * len(part))
+        if bot:
+            for whose, prefix in _CALLS_OF:
+                for tid, uses, at in c.execute(
+                    "SELECT tool_id, count(*), max(created_at) FROM tool_calls "
+                    f"WHERE {whose} AND tool_id IN ({marks}) AND created_at>=? GROUP BY tool_id",
+                    [prefix + bot, *part, since],
+                ):
+                    add(tid, bot, uses, at)
+            continue
+        # The index holds every column read; by time alone (tool_calls_created) each call would be a table row read.
+        for tid, by, actor, uses, at in c.execute(
+            "SELECT tool_id, bot, actor, count(*), max(created_at) FROM tool_calls INDEXED BY tool_calls_by_tool "
+            f"WHERE tool_id IN ({marks}) AND created_at>=? GROUP BY tool_id, bot, actor",
             [*part, since],
         ):
-            add(tid, _agent(bot, actor), uses, at)
+            add(tid, _agent(by, actor), uses, at)
     tool_of: dict[str, str] = {}
     for part in H.chunks(keyed):
         marks = ",".join("?" * len(part))
         tool_of.update(c.execute(f"SELECT id, tool_id FROM credentials WHERE tool_id IN ({marks})", part).fetchall())
     for part in H.chunks(sorted(tool_of)):
-        for key, bot, actor, at in c.execute(  # credential_uses_at: by key, then time
+        for key, by, actor, at in c.execute(  # credential_uses_at: by key, then time
             "SELECT credential_id, bot, actor, used_at FROM credential_uses "
             f"WHERE credential_id IN ({','.join('?' * len(part))}) AND used_at>=?",
             [*part, since],
         ):
-            add(tool_of[key], _agent(bot, actor), 1, at)
+            add(tool_of[key], _agent(by, actor), 1, at)
     return out
 
 
@@ -683,7 +702,7 @@ def list_for_bot(c: Any, who: Any, auth: Any, admins: Any, bot: str, limit: int 
     """`GET /api/v2/bots/{bot}/tool-guides`."""
     bot = _bot_id(c, auth, who, bot)
     reg = registry(c, tools_of(c, who, admins, auth))
-    rows = bot_rows(c, who, auth, admins, bot, reg, usage(c, [r for e in reg.values() for r in e[1]]))
+    rows = bot_rows(c, who, auth, admins, bot, reg, usage(c, [r for e in reg.values() for r in e[1]], bot))
     shown, after = _page(rows, limit, cursor)
     return {"bot": bot, "tool_guides": shown, "next": after}
 
@@ -793,7 +812,7 @@ def tool_guides(
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return list_page(c, who, auth, _admins(request), q, category, origin, bot, limit, cursor)
 
 
@@ -812,7 +831,7 @@ def tool_guide(request: Request, slug: str, deps: Injected) -> Any:
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return detail(c, who, auth, _admins(request), slug)
 
 
@@ -879,7 +898,7 @@ def bot_tool_guides(
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return list_for_bot(c, who, auth, _admins(request), bot, limit, cursor)
 
 

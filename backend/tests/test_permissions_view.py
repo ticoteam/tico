@@ -82,8 +82,8 @@ def test_me_and_subject_s13_404_parity(acme):
     assert _err_shape(r_exp_bad_res) == expected
 
 
-def test_support_delegated_and_token_identities_cannot_elevate(acme):
-    """Blocker 3 & Blocker 4: Support, delegated Assistant/Agent Ops, and CLI tokens never gain org-wide or org-chain reads."""
+def test_direct_personal_tokens_keep_chain_reads_and_delegated_identities_cannot_elevate(acme):
+    """Blocker 3 & Blocker 4: Support and delegated turns cannot use direct org-chain access."""
     api, _tokens = acme
     store = api.app.state.store
     now = H.now()
@@ -95,7 +95,7 @@ def test_support_delegated_and_token_identities_cannot_elevate(acme):
         "human:ana", "owner", email="ana@acme.example", via="assistant", task_actor="bot:analyst", agent=True
     )
     store.settings.test_identities["dee-token"] = Identity(
-        "human:dee", "human", email="dee@acme.example", via_token=True, token_label="cli"
+        "human:dee", "human", email="dee@acme.example", via_token=True, direct_human=True, token_label="cli"
     )
     store.settings.test_identities["cara-delegated"] = Identity(
         "human:cara", "human", email="cara@acme.example", via="assistant", task_actor="bot:analyst", agent=True
@@ -151,12 +151,9 @@ def test_support_delegated_and_token_identities_cannot_elevate(acme):
     assert eve_rules.status_code == 200
     assert eve_rules.json()["can_edit_all"] is False and eve_rules.json()["can_edit_admin_rules"] is False
 
-    # Manager Dee via personal API token (via_token=True) cannot perform browser-only org-chart inspection on Cara
-    assert _err_shape(api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-token"))) == (
-        404,
-        "not_found",
-        "Not found",
-    )
+    # A manager can inspect a report with a direct personal API token.
+    report = api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-token"))
+    assert report.status_code == 200 and report.json()["chain_browser_only"] is True
 
     # Round 2 polish: non-direct-human callers (delegated, CLI/MCP token, bot) only see their own row on /resource
     for tok, own_actor in (
@@ -185,7 +182,7 @@ def test_org_chart_subordinate_owner_admin_and_redaction(acme):
     api.app.state.store.settings.test_identities["dee-browser"] = Identity(
         "human:dee", "human", "dee@acme.example", via_proxy=True, direct_human=True
     )
-    # Non-browser bearer token (`direct_human=False`) must NOT gain browser-only org-chart inspection.
+    # A bare test identity has no direct org-chart inspection.
     assert _err_shape(api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-test"))) == (
         404,
         "not_found",
@@ -246,7 +243,7 @@ def test_private_bot_resource_explain_and_per_action_provenance(acme):
         == expected
     )
 
-    # Dee sits above secret-helper -> allowed via Org chart (browser only); Owner Ana is Owner/Admin (not chain_browser_only!)
+    # Dee sits above secret-helper -> allowed via Org chart (direct access); Owner Ana is Owner/Admin (not chain_browser_only!)
     r_exp_dee = api.get(
         "/api/v2/permissions/explain",
         params={"actor": "human:dee", "kind": "bot", "id": "secret-helper", "action": "read"},
@@ -278,6 +275,42 @@ def test_private_bot_resource_explain_and_per_action_provenance(acme):
     assert r_req_bot_eve.status_code == 200
     assert r_req_bot_eve.json()["audience_mode"] == "requests_only"
     assert [e["actor"] for e in r_req_bot_eve.json()["entries"]] == ["human:eve"]
+
+
+def test_the_page_list_reads_access_only_as_far_down_as_it_fills(acme, monkeypatch):
+    """The newest pages the person can open, a full list of them: one they cannot open leaves room for the next, and the
+    pages below the last one listed are never checked."""
+    api, _tokens = acme
+    with api.app.state.store.transaction() as c:
+        hidden = H.task_create(c, "human:cara", "Private HR note", "secret", "human:cara", private=True)
+        for day, title in enumerate(["Oldest", "Older", "Third", "Second", "Hidden"], start=1):
+            at, scope = f"2026-01-0{day}T00:00:00Z", f"task:{hidden}" if title == "Hidden" else "public"
+            c.execute(
+                "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,task_id,"
+                "first_activity_at,last_activity_at,archived) VALUES(?,?,?,?,?,?,?,?,1,'ready',?,?,?,0)",
+                (title, "analyst", scope, title, title, "page", "text/html", title, None, at, at),
+            )
+            c.execute(
+                "INSERT INTO pages(file_id,cadence,archived,created_at,updated_at) VALUES(?,'none',0,?,?)",
+                (title, at, at),
+            )
+    primed: list[str] = []
+    prime = PV.files.prime_visible
+
+    def noted(c, rows):
+        primed.extend(row["title"] for row in rows)
+        return prime(c, rows)
+
+    def listed():
+        primed.clear()
+        answer = api.get("/api/v2/permissions/me", headers=headers("eve-test"))
+        assert answer.status_code == 200, answer.text
+        return [page["title"] for page in answer.json()["pages"]]
+
+    monkeypatch.setattr(PV.files, "prime_visible", noted)
+    assert listed() == ["Second", "Third", "Older", "Oldest"]
+    monkeypatch.setattr(PV, "PAGE_LIST_LIMIT", 2)
+    assert listed() == ["Second", "Third"] and primed == ["Hidden", "Second", "Third", "Older"]
 
 
 def test_resource_scoping_grant_lists_pages_join_and_repos(acme):
@@ -702,7 +735,7 @@ def test_cli_and_mcp_permissions_flat_kwargs_and_discovery(acme):
     """Blocker 1 & Should-fix 10: Flat kwargs match real tico.py/mcp.py; MCP discovery includes permissions tools."""
     api_client, _tokens = acme
 
-    # MCP discovery profiles (default, developer, feature, assistant) all list permissions tools
+    # The permissions tools are offered to agents and listed to the Assistant
     expected_tools = {
         "tico_permissions_me",
         "tico_permissions_show",
@@ -712,8 +745,7 @@ def test_cli_and_mcp_permissions_flat_kwargs_and_discovery(acme):
     for name in expected_tools:
         assert name in hubtools.BY_NAME
         assert hubtools.BY_NAME[name]["writes"] is False
-    assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="bot", profile="developer")}
-    assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="bot", profile="feature")}
+    assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="bot")}
     assert expected_tools <= {t["name"] for t in cmd_access.listing(kind="assistant")}
 
     # Strict API adapter matching clients/tico.py:315 & backend/mcp.py:192 `get(self, path, /, **query)`
@@ -737,7 +769,7 @@ def test_cli_and_mcp_permissions_flat_kwargs_and_discovery(acme):
     )
     assert chk_out["allowed"] is True
 
-    # CLI parser & renderer (including groups + Org chart (browser only))
+    # CLI parser & renderer (including groups + Org chart (direct access))
     parser = hubcli.parser()
     assert parser.parse_args(["permissions", "me"]).fn == "permissions me"
     assert parser.parse_args(["permissions", "check", "human:ana", "bot", "analyst"]).action == "read"
@@ -940,13 +972,15 @@ def test_is_direct_human_unified_with_visibility_viewer(acme):
     cases = [
         (browser_dee, True),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=False), False),
-        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, via_token=True), False),
+        (Identity("human:dee", "human", "dee@acme.example", direct_human=True, via_token=True), True),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=True, via="assistant"), False),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=True, support="full"), False),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=True, view="v1"), False),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=True, agent=True), False),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=True, attempt_id="att-1"), False),
         (Identity("human:dee", "human", "dee@acme.example", direct_human=True, task_actor="bot:analyst"), False),
+        (Identity("human:dee", "human", direct_human=True, runner_id="runner-1"), False),
+        (Identity("service:test", "service", direct_human=True, scope="tasks"), False),
         (Identity("bot:analyst", "bot", direct_human=True), False),
     ]
     for ident, expected in cases:
@@ -971,7 +1005,7 @@ def test_is_direct_human_unified_with_visibility_viewer(acme):
     assert len(local_owner.json()["entries"]) > 1
 
     api.app.state.store.settings.test_identities["ana-token"] = Identity(
-        "human:ana", "owner", "ana@acme.example", via_token=True, token_label="cli"
+        "human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True, token_label="cli"
     )
     token_owner = api.get("/api/v2/permissions/resource/bot/analyst", headers=headers("ana-token"))
     assert token_owner.status_code == 200

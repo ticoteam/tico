@@ -1,7 +1,7 @@
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
-import { queryClient } from '@/data';
+import { configQuery, queryClient, selfHosted } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -20,6 +20,7 @@ import { FiguresStrip, ReadFault, Section } from '@/pagekinds';
 import { StateBody } from '@/pagekinds';
 import { placeMonitorsQuery, saveMonitor, type PlaceMonitor } from '@/features/routines/exports';
 import { fixHref } from './fixes';
+import { PendingSection } from './Company';
 import { Foot, NO_ACCESS, Verb, Word, act, isForbidden, micros } from './parts';
 import { billingFor, changelogQuery, healthQuery, type BillingMonth, type HealthFix, type SessionWorktrees } from './queries';
 import type { ChangelogEntry, ChangelogList } from '@/api/schema';
@@ -109,19 +110,14 @@ function Pay({ b }: { b: BillingMonth }) {
   if (!pay && !book) return null;
   return (
     <Foot>
-      {pay && (
-        <a className="verb" href={pay} target="_blank" rel="noreferrer">
-          Change plan
-        </a>
-      )}
-      {cloud && pay && cloud.access === 'frozen' && (
-        <a className="verb" href={pay} target="_blank" rel="noreferrer">
-          Add credit
-        </a>
-      )}
       {cloud && pay && cloud.access === 'locked' && (
         <a className="verb" href={pay} target="_blank" rel="noreferrer">
           Pay now
+        </a>
+      )}
+      {cloud && pay && cloud.access !== 'locked' && (
+        <a className="verb" href={pay} target="_blank" rel="noreferrer">
+          Add credit
         </a>
       )}
       {!cloud && book && (
@@ -133,9 +129,27 @@ function Pay({ b }: { b: BillingMonth }) {
   );
 }
 
+const PAYG_PLAN = /^(?:pay[\s_-]*as[\s_-]*you[\s_-]*go|payg)$/i;
+
+/** Whether this Tico Cloud company is on a no-period, zero-price pay-as-you-go plan. */
+function isPayAsYouGo(cloud: BillingMonth['cloud']): boolean {
+  if (!cloud) return false;
+  if (cloud.period_end || (cloud.price_micros != null && cloud.price_micros !== 0)) return false;
+  const raw = cloud.plan?.trim() ?? '';
+  return !raw || PAYG_PLAN.test(raw) || /^starter$/i.test(raw);
+}
+
+/** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a priced or custom plan. */
+function billingPlan(b: BillingMonth): string {
+  if (!b.cloud) return 'Self-hosted';
+  if (isPayAsYouGo(b.cloud)) return 'Pay as you go';
+  return b.cloud.plan?.trim() || 'Tico Cloud';
+}
+
 export function Billing() {
   const [month, setMonth] = useState('');
   const billing = useQuery({ ...billingFor(month), placeholderData: keepPreviousData });
+  const { data: config } = useQuery(configQuery);
   const b = billing.data as BillingMonth | undefined;
   if (!b) {
     if (!billing.isError) return null;
@@ -155,7 +169,16 @@ export function Billing() {
         </a>
       </Empty>
     );
-  if (!['active', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage)) return <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'} />;
+  if (!['active', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage))
+    return (
+      <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'}>
+        {b.state === 'no_gateway' && selfHosted(config) && (
+          <To className="verb" href="/settings/general?open=setting:tico-company">
+            Link company
+          </To>
+        )}
+      </Empty>
+    );
   const total = b.usage.reduce((n, u) => n + u.total_micros, 0);
   const credits = b.credits.filter((c) => c.left_micros > 0 || c.current);
   return (
@@ -165,9 +188,18 @@ export function Billing() {
         figures={[
           { label: 'Balance', value: micros(b.balance_micros), target: 'setting:balance', sub: status(b) },
           { label: month ? monthWords(b.month) : 'This month', value: micros(total) },
-          { label: 'Plan', value: b.cloud?.plan ?? 'Your own servers' },
+          { label: 'Billing', value: billingPlan(b) },
         ]}
       />
+      {!inIosApp() && isPayAsYouGo(b.cloud) && (
+        <Section name="Pay as you go" target="setting:payg">
+          <Facts label="Pay as you go">
+            <LabelValue label="Credits">
+              No monthly subscription. Add credit or turn on auto-recharge on your billing page, or connect your own Claude or ChatGPT subscription in Settings, Providers so your agents' model calls run on your subscription.
+            </LabelValue>
+          </Facts>
+        </Section>
+      )}
       <Section name="Credit" count={credits.length} target="setting:credit">
         {credits.length === 0 ? (
           <Empty title="No credit" />
@@ -184,7 +216,7 @@ export function Billing() {
                 <span className="row-title">{c.label}</span>
                 <span className="row-fig">{micros(c.amount_micros)}</span>
                 <span className="row-fig is-strong">{micros(c.left_micros)}</span>
-                <span className="row-fig">{c.expires ? new Date(c.expires).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Never'}</span>
+                <span className="row-fig">{c.expires ? fmtDate(c.expires) : 'Never'}</span>
               </div>
             ))}
           </>
@@ -197,7 +229,15 @@ export function Billing() {
   );
 }
 
-const SAY: Record<string, string> = { ok: 'Fine', info: 'Note', warn: 'Look', bad: 'Broken', resting: 'Paused', rest: 'Paused' };
+const SAY: Record<string, string> = {
+  ok: 'Fine',
+  info: 'Note',
+  warn: 'Look',
+  bad: 'Broken',
+  unknown: "Can't tell",
+  resting: 'Paused',
+  rest: 'Paused',
+};
 
 /** A link where the new app has the page, else the fix's words. */
 function Fix({ f }: { f: HealthFix }) {
@@ -305,7 +345,7 @@ function HealthRules() {
   const [conflict, setConflict] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (q.isPending) return null;
+  if (q.isLoading) return <PendingSection />;
 
   const startEdit = () => {
     if (!rule) return;
@@ -348,8 +388,8 @@ function HealthRules() {
       name="Rules"
       target="setting:health-rules"
       actions={
-        <To className="verb" href="/limits">
-          Limits
+        <To className="verb" href="/permissions?tab=caps">
+          Access & Budgets
         </To>
       }
     >
@@ -392,7 +432,7 @@ function HealthRules() {
         <div className="hl-rule">
           <div className="hl-rule-main">
             <span className="hl-rule-top">On a health warning → Create task for Agent Ops</span>
-            <span className={shownAsk ? 'hl-rule-if' : 'hl-rule-if is-free'}>{shownAsk || 'Always runs'}</span>
+            <span className="hl-rule-if">{shownAsk || 'Always runs'}</span>
           </div>
           {rule.can_edit && <IconButton icon="edit" size="sm" quiet label="Edit rule" onClick={startEdit} />}
         </div>
@@ -464,7 +504,7 @@ function AddUpdate() {
         title="Product update"
         actions={
           <>
-            <Button variant="quiet" onClick={() => setOpen(false)}>
+            <Button onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => publish()}>

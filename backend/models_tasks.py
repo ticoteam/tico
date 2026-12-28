@@ -229,6 +229,8 @@ class TaskUpdate(Contract):
     entity: str | None = Field(default=None, max_length=500)  # the Contacts entity it is for; "" takes it off
     lane: Lane | None = None
     labels: list[str] | None = Field(default=None, max_length=20)
+    labels_add: list[str] | None = Field(default=None, max_length=20)
+    labels_remove: list[str] | None = Field(default=None, max_length=20)
     rank: float | None = None
     number: TaskNumber | None = None  # a mover's, for a task that has none
     # Replace the people in the roles named: {role: [actors]}; [] clears one.
@@ -246,13 +248,20 @@ class TaskUpdate(Contract):
         sent, and sent as null it is "" (both take the role off): a held edit that never named it replays without it,
         and a null in a held edit is one stored before this (`rule_replay_update` drops it)."""
         out = super().model_dump(**kwargs)
-        if out.get("entity") is None:
-            out.pop("entity", None)
+        for omit_none in ("entity", "labels_add", "labels_remove"):
+            if out.get(omit_none) is None:
+                out.pop(omit_none, None)
         if "human" not in self.model_fields_set:
             out.pop("human", None)
         elif "human" in out and out["human"] is None:
             out["human"] = ""
         return out
+
+    @model_validator(mode="after")
+    def no_mixed_labels(self) -> "TaskUpdate":
+        if self.labels is not None and (self.labels_add is not None or self.labels_remove is not None):
+            raise ValueError("Send either labels or labels_add/labels_remove, not both")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -268,6 +277,8 @@ class TaskUpdate(Contract):
 class TaskDone(Contract):
     """The work of this stage is finished (H.task_done). It never pushes past anything."""
 
+    dry_run: StrictBool = Field(default=False, exclude=True)
+
     note: str | None = Field(default=None, max_length=200_000)
     version: Version | None = None
     on_behalf_of: ID | None = None
@@ -277,11 +288,21 @@ class TaskMove(Contract):
     """`to` is next, done, closed, reopen, or a stage's id or name (H.task_move). With `to_pipeline` (another
     pipeline's id or name) it moves there (H.task_move_to): `to` names that pipeline's stage, its first when left out."""
 
+    dry_run: StrictBool = Field(default=False, exclude=True)
     to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     to_pipeline: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     why: Why | None = None
     version: Version | None = None
     on_behalf_of: ID | None = None
+    closes_too: list[ID] | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "With to closed: every open task this close may close with it (the sub-tasks a Confirm card listed). The "
+            "close is refused (409 task_changed) when it would close any other, so work filed since is never closed "
+            "unseen."
+        ),
+    )
     # A person lets exactly this one see a private task and moves it on (the stuck card's one fix, task #392): `to` is
     # next. Refused when the task now waits on someone else (H.task_let_see).
     let_see: list[ID] | None = Field(default=None, min_length=1, max_length=50)
@@ -327,6 +348,9 @@ class TaskMoveMany(TaskManyOf):
 
     to_pipeline: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    undo: bool | None = Field(
+        default=None, description="With to reopen, alone: takes back the closes this caller made a moment ago."
+    )
 
     @model_validator(mode="after")
     def somewhere(self):
@@ -375,6 +399,7 @@ class TaskOwner(Contract):
 
 
 class TaskSnooze(Contract):
+    dry_run: StrictBool = Field(default=False, exclude=True)
     # An ISO-8601 date (the start of that day in the team's zone) or a date-time; none is On ice.
     until: str | None = Field(default=None, min_length=10, max_length=40)
     why: Why | None = None
@@ -409,7 +434,7 @@ class TaskWhy(Contract):
 
 
 class TaskAsk(Contract):
-    """Ask a person on the task for an OK of what it `show`s (H.task_ask). `answer`, a question, is what an older
+    """Ask a person on the task for an OK (H.task_ask). `show` supplies optional references. `answer`, a question, is what an older
     client sends: it is refused with how to ask one now, a comment that @mentions the person."""
 
     to: ID
@@ -426,10 +451,13 @@ class TaskAsk(Contract):
     title: Annotated[str, Field(max_length=60)] | None = None
 
 
+ShownHash = Annotated[str, Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")]
+
+
 class TaskOkGive(Contract):
     """A person's own OK of exactly what they were shown: the `shown_hash` of the preview they opened."""
 
-    shown_hash: Annotated[str, Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")]
+    shown_hash: ShownHash
 
 
 class TaskOkAsk(Contract):
@@ -448,11 +476,12 @@ class OkUse(Contract):
 
     subject: Annotated[str, Field(min_length=3, max_length=200)]
     content: Any
-    note: Annotated[str, Field(max_length=300)] = ""
+    note: str = ""
 
 
 class TaskAskAnswer(Contract):
     """ok, or no (send it back, with a note) (H.task_answer).
+    `shown_hash`: a preview hash, when supplied, must match the bound OK's content.
     `page_version`: on a page, the `<file id>@<version>` the person was shown; refused when another is attached now.
     `visit_id`: on a document approval, the visit it was asked on: with `page_version`, the approval's key. A stale key
     is refused (`task_changed`) with the version submitted now in `approval`."""
@@ -465,20 +494,21 @@ class TaskAskAnswer(Contract):
         | None
     ) = None
     visit_id: ID | None = None
+    shown_hash: ShownHash | None = Field(default=None, exclude_if=lambda value: value is None)
     on_behalf_of: ID | None = None
 
 
 class TaskPageAttach(Contract):
     """Attach a page to a page requirement of the task's stage (task_pages.attach). `requirement` is its id or name;
     `page` is page:<file id> (its newest version) or page:<file id>@<version>. `version` is the task's, as on every
-    task write. `note`, `changed` (up to 5 one-line bullets) and `answered` (up to 12 "<point>: done|not done, <why>")
+    task write. `note`, `changed` (up to 15 bullets of 500 characters each) and `answered` (up to 12 bullets of 1000 characters each)
     are what the bot says with this version (backend/page_rounds.py); all optional. On a document approval a different
     page replaces the pages submitted to it on this visit; `add` keeps them, judged together."""
 
     requirement: Annotated[str, Field(min_length=1, max_length=500)]
     page: Annotated[str, Field(min_length=1, max_length=200)]
     add: bool = False
-    note: str | None = Field(default=None, max_length=2000)
+    note: str | None = None
     changed: list[Annotated[str, Field(max_length=2000)]] | None = Field(default=None, max_length=50)
     answered: list[Annotated[str, Field(max_length=2000)]] | None = Field(default=None, max_length=50)
     version: Version | None = None
@@ -574,7 +604,7 @@ class ReleaseScheduleUpdate(Contract):
 class ReleaseNow(Contract):
     """Ask the Release Owner for a release now; `note` goes in its task."""
 
-    note: str | None = Field(default=None, max_length=1000)
+    note: str | None = None
 
 
 class FileReview(Contract):
@@ -591,10 +621,12 @@ class FileReview(Contract):
 
 
 class FileVersionEdit(Contract):
-    note: Annotated[StrictStr, Field(max_length=500)] | None = None
+    note: StrictStr | None = None
 
 
 class TaskComment(Contract):
+    watch: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    dry_run: StrictBool = Field(default=False, exclude=True)
     public: bool = False
     # As MessageCreate.needs_action: a bot's comment to a bot wakes it now only when this is set.
     needs_action: bool = False

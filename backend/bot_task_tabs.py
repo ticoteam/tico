@@ -60,8 +60,8 @@ SHOWN = {
 # A built-in added later goes last, so a saved layout keeps its order and gains it at the bottom (widgets_of).
 WIDGETS = ("updates", "tasks", "files", "tools")
 DEFAULT_WIDGETS = [{"id": w, "hidden": False, "height": None} for w in WIDGETS]
-# Pages and cards pinned to the sidebar (backend/cards.py): any number, beside or instead of the built-ins.
-ITEM = re.compile(r"(page|card):[A-Za-z0-9_.-]{1,100}")
+# Library pages pinned to the sidebar (backend/pins.py): any number, beside or instead of the built-ins.
+ITEM = re.compile(r"page:[A-Za-z0-9_.-]{1,100}")
 
 
 def tabs():
@@ -88,7 +88,7 @@ def may_edit(c, auth, settings, who, bot):
 
 
 def widgets_of(stored):
-    """The saved widgets in order, built-ins, pages and cards, with any built-in the saved list lacks after them as it
+    """The saved widgets in order, built-ins and pages, with any built-in the saved list lacks after them as it
     comes by default."""
     out, seen = [], set()
     for w in stored or []:
@@ -119,20 +119,20 @@ def unsaved(settings, bot):
 
 
 def read(c, settings, who, bot, ctx=None):
-    """`ctx` (backend/cards.py Ctx) leaves out the pages its reader may not read, so a widget never names one. A row
+    """`ctx` (backend/pins.py Ctx) leaves out the pages its reader may not read, so a widget never names one. A row
     saved with no widgets (only the filters it once held) is no saved layout."""
     row = stored(c, settings, who, bot)
     if not (row and row["widgets"]):
         return unsaved(settings, bot)
     widgets = widgets_of(json.loads(row["widgets"]))
     if ctx is not None:
-        from . import cards
+        from . import pins
 
         # Its pages read and checked a chunk at a time (as a place's pins are), not one by one in the loop.
         pages = [{"item": w["id"]} for w in widgets if w["id"].startswith("page:")]
         if pages:
-            cards.prime_pins(ctx, pages, views=False)
-        widgets = [w for w in widgets if cards.readable_item(ctx, w["id"])]
+            pins.prime_pins(ctx, pages, views=False)
+        widgets = [w for w in widgets if pins.readable_item(ctx, w["id"])]
     return {
         **unsaved(settings, bot),
         "widgets": widgets,
@@ -155,19 +155,19 @@ def clean_widgets(widgets):
 
 def keep_unread(ctx, before, after):
     """The saved pages a writer may not read stay where they were: a save never drops what it could not see."""
-    from . import cards
+    from . import pins
 
     sent = {w["id"] for w in after}
     out = list(after)
     for at, w in enumerate(before):
-        if w["id"] not in sent and not cards.readable_item(ctx, w["id"]):
+        if w["id"] not in sent and not pins.readable_item(ctx, w["id"]):
             out.insert(min(at, len(out)), w)
     return out
 
 
 def write_widgets(ctx, bot, widgets):
     """Save the sidebar's widgets and its pins with them."""
-    from . import cards
+    from . import pins
 
     c, settings, who = ctx.c, ctx.settings, ctx.who
     if any(ITEM.fullmatch(w["id"]) for w in widgets) and personal(settings, bot):
@@ -182,7 +182,7 @@ def write_widgets(ctx, bot, widgets):
     if not personal(settings, bot):
         from . import events
 
-        cards.sync_bot(ctx, bot, widgets)
+        pins.sync_bot(ctx, bot, widgets)
         events.sidebar_moved(c, bot)
 
 
@@ -193,9 +193,9 @@ def saved_widgets(ctx, bot):
 
 def known(ctx, widgets):
     """The widgets this reader may know are there, as `read` gives them: a page they may not read leaves no trace."""
-    from . import cards
+    from . import pins
 
-    return [w for w in widgets if cards.readable_item(ctx, w["id"])]
+    return [w for w in widgets if pins.readable_item(ctx, w["id"])]
 
 
 def spot(ctx, widgets, position):
@@ -212,13 +212,13 @@ def add_widget(ctx, bot, item, position=None):
     if any(w["id"] == item for w in widgets):
         raise Problem("conflict", "Already pinned here", 409)
     if len([w for w in widgets if ITEM.fullmatch(w["id"])]) >= M.SIDEBAR_ITEMS:
-        raise Problem("too_many", f"A sidebar holds {M.SIDEBAR_ITEMS} pages and cards", 409)
+        raise Problem("too_many", f"A sidebar holds {M.SIDEBAR_ITEMS} pages", 409)
     widgets.insert(spot(ctx, widgets, position), {"id": item, "hidden": False, "height": None})
     write_widgets(ctx, bot, widgets)
 
 
 def edit_widget(ctx, bot, wid, hidden=None, position=None):
-    """Hide, show or move one widget (a built-in, or a pinned page or card) in the saved list, as it stands in this
+    """Hide, show or move one widget (a built-in, or a pinned page) in the saved list, as it stands in this
     write: nothing else in it changes. A position counts the widgets its reader may know (spot),
     0 the top."""
     widgets = saved_widgets(ctx, bot)
@@ -240,7 +240,7 @@ def remove_widget(ctx, bot, item):
 
 
 def order_widgets(ctx, bot, items):
-    """The pages and cards in this order, in the slots they hold among the built-ins."""
+    """The pages in this order, in the slots they hold among the built-ins."""
     widgets = saved_widgets(ctx, bot)
     by_id, queue = {w["id"]: w for w in widgets}, iter(items)
     write_widgets(ctx, bot, [by_id[next(queue)] if ITEM.fullmatch(w["id"]) else w for w in widgets])
@@ -335,16 +335,15 @@ router = api_routing.router()
     **api_v2(
         "Bots",
         "getBotSidebar",
-        "A bot's sidebar: its widgets (built-ins, pinned pages and cards) in order and its task tabs, as the caller "
-        "sees it",
+        "A bot's sidebar: its widgets (built-ins and pinned pages) in order and its task tabs, as the caller sees it",
         "BotSidebar",
     ),
 )
 def task_tabs(request: Request, bot: str, deps: Injected):
     """The bot's sidebar: its widgets in order (the defaults until someone saves a layout) and its tabs, and whether
     the caller may change the layout. The Assistant's is the caller's own. One who may see the bot but not read it gets
-    the defaults: none of its pages or cards (as GET /api/v2/bots/{bot})."""
-    from .cards import Ctx
+    the defaults: none of its pages (as GET /api/v2/bots/{bot})."""
+    from .pins import Ctx
 
     store = deps.store
     auth = deps.auth
@@ -431,7 +430,7 @@ def task_tabs_tasks(request: Request, bot: str, deps: Injected, tab: str = "", b
 def task_tabs_save(request: Request, bot: str, body: M.BotSidebarLayout, deps: Injected):
     """Save the bot's sidebar widgets in order; `widgets: null` goes back to the defaults, keeping the pages its writer
     may not read."""
-    from .cards import Ctx
+    from .pins import Ctx
 
     store = deps.store
     auth = deps.auth
@@ -473,14 +472,14 @@ def task_tabs_save(request: Request, bot: str, body: M.BotSidebarLayout, deps: I
     **api_v2(
         "Bots",
         "updateBotSidebarWidget",
-        "Hide, show or move one thing on a bot's sidebar (updates, tasks, files, tools, page:<id> or card:<id>); "
+        "Hide, show or move one thing on a bot's sidebar (updates, tasks, files, tools or page:<id>); "
         "a position counts everything there, 0 the top",
         "BotSidebar",
     ),
 )
 def task_tabs_widget(request: Request, bot: str, widget: str, body: M.BotSidebarWidgetEdit, deps: Injected):
     """One widget hidden, shown or moved in the same write that reads the list, so a pin saved meanwhile stays."""
-    from .cards import Ctx
+    from .pins import Ctx
 
     store = deps.store
     auth = deps.auth
@@ -496,10 +495,10 @@ def task_tabs_widget(request: Request, bot: str, widget: str, body: M.BotSidebar
         auth.require_see(c, who, bot)
         if not may_edit(c, auth, settings, who, bot):
             raise Problem("forbidden", "Only the bot or a person who manages it changes its sidebar", 403)
-        from . import cards
+        from . import pins
 
         ctx = Ctx(c, auth, who, settings)
-        if not cards.readable_item(ctx, widget):
+        if not pins.readable_item(ctx, widget):
             raise Problem("not_found", "Not on this sidebar", 404)
         edit_widget(ctx, bot, widget, body.hidden, body.position)
         if not viewer_key(settings, who, bot):

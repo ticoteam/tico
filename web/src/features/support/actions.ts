@@ -1,32 +1,43 @@
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
+import { configQuery, supportOn } from '@/data';
 import { newId } from '@/lib';
 import { SUPPORT_CHAT } from './address';
-import { deleteHistory, markTicketRead, sendToSupport } from './queries';
+import { setSupportOpen, supportOpen } from './open';
+import { deleteHistory, IMAGE_TYPES, markTicketRead, MAX_IMAGES, sendToSupport } from './queries';
 
 export { SUPPORT_CHAT } from './address';
 
-/* Tico support: the second chat (`?chat=support`) and what can be said in it. Tico may open it and write in it for the
-   person; attaching diagnostics (data about this install) and deleting the history are the person's own presses. */
-
+/* Tico support: its popover over any page (open.ts) and what can be said in it. Tico may open it and write in it for
+   the person; attaching diagnostics (data about this install) and deleting the history are the person's own presses. */
 
 const here = () => ({ kind: 'chat', id: SUPPORT_CHAT });
 const message = z.string().check(z.minLength(1), z.maxLength(4000), z.describe('the message'));
 const key = z.optional(z.string().check(z.minLength(1), z.maxLength(200)));
 // A ticket id, or 'new' for a new conversation; left out, the newest open one (or a new one when none is open).
 const ticket = z.optional(z.string().check(z.minLength(1), z.maxLength(64), z.describe('a ticket id or new')));
-const openChat = (router: { navigate: (o: never) => unknown }) =>
-  router.navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, chat: SUPPORT_CHAT }) } as never);
 
 export const open = defineAction({
   id: 'support.open',
   title: 'Open Tico support',
   kind: 'view',
   input: z.strictObject({}),
-  run: ({ router }) => openChat(router),
-  show: ({ router }) => openChat(router),
+  // search offers no way into a chat this server has off
+  can: ({ queryClient }) => supportOn(queryClient.getQueryData(configQuery.queryKey)),
+  run: () => setSupportOpen(true),
+  show: () => setSupportOpen(true),
   did: () => 'Opened Tico support',
   target: here,
+});
+
+export const close = defineAction({
+  id: 'support.close',
+  title: 'Close Tico support',
+  kind: 'view',
+  input: z.strictObject({}),
+  can: () => supportOpen(),
+  run: () => setSupportOpen(false),
+  did: () => 'Closed Tico support',
 });
 
 export const send = defineAction({
@@ -72,6 +83,41 @@ export const sendDiagnostics = defineAction({
       to: i.ticket ?? 'latest',
       key: i.key ?? newId(),
       diagnostics: i.diagnostics,
+      ...(i.edited !== undefined && { edited: i.edited }),
+    });
+  },
+  did: () => 'Sent to Tico support',
+  target: here,
+});
+
+export const sendImages = defineAction({
+  id: 'support.sendImages',
+  title: 'Message Tico support with images',
+  kind: 'change',
+  // Images the person picked, pasted or dropped: only their own press sends them.
+  tico: false,
+  input: z.strictObject({
+    // no words with them: the images alone (a new conversation's go after its words, queries.ts sendToSupport)
+    message: z.string().check(z.maxLength(4000), z.describe('the message, or nothing')),
+    images: z.array(
+      z.strictObject({
+        name: z.string().check(z.minLength(1), z.maxLength(200)),
+        type: z.enum(IMAGE_TYPES),
+        data: z.string().check(z.minLength(1), z.maxLength(7_000_000)),
+      }),
+    ).check(z.minLength(1), z.maxLength(MAX_IMAGES), z.describe('images as base64')),
+    diagnostics: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+    edited: z.optional(z.string().check(z.maxLength(300_000))),
+    ticket,
+    key,
+  }),
+  run: async (_ctx, i) => {
+    await sendToSupport({
+      message: i.message,
+      to: i.ticket ?? 'latest',
+      key: i.key ?? newId(),
+      images: i.images,
+      ...(i.diagnostics && { diagnostics: i.diagnostics }),
       ...(i.edited !== undefined && { edited: i.edited }),
     });
   },

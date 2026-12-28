@@ -58,7 +58,8 @@ def _mover(c, who):
 
 def _require_tag(c, who, ident):
     row = H.tag(c, ident)
-    if not row or not privacy.tag_readable(c, who, row):
+    # The list's check, not the one-tag `tag_readable`: that looks up every task the tag was ever put on, one by one.
+    if not row or not privacy.tags_readable(c, who, [row]):
         raise Problem("not_found", "Tag not found", 404)
     return row
 
@@ -92,7 +93,8 @@ def show_tag(request: Request, tag_id: str, deps: Injected, limit: int = 500, of
     task_views = _services(request).task_views
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
+    # One snapshot, so the read checks share its read cache (a plain read keeps none).
+    with store.read_transaction() as c:
         row = _require_tag(c, who, tag_id)
         limit, offset = max(1, min(limit, 500)), max(0, offset)
         tasks = H.tasks(c, label=row["key"], visible=auth.task_sql(c, who), limit=limit + 1, offset=offset)

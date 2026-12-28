@@ -32,23 +32,30 @@ struct PageAlert: Identifiable {
     let confirm: Bool
     private let reply: Reply
 
-    init(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+    init(message: String, confirm: Bool, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         self.message = message
         self.confirm = confirm
         reply = Reply(completion)
     }
 
     /// Answers the page; any later answer is ignored.
+    @MainActor
     func complete(_ ok: Bool) { reply.run(ok) }
 
     private final class Reply {
-        private var completion: ((Bool) -> Void)?
-        init(_ completion: @escaping (Bool) -> Void) { self.completion = completion }
+        private var completion: (@MainActor @Sendable (Bool) -> Void)?
+        init(_ completion: @escaping @MainActor @Sendable (Bool) -> Void) { self.completion = completion }
 
+        @MainActor
         func run(_ ok: Bool) {
             let completion = self.completion
             self.completion = nil
             completion?(ok)
+        }
+
+        deinit {
+            guard let completion else { return }
+            Task { @MainActor in completion(false) }
         }
     }
 }
@@ -72,6 +79,8 @@ final class AppModel {
     /// A company the person asked to remove: the confirmation is up.
     var pendingRemoval: Company?
     var pageAlert: PageAlert?
+    /// Queued by SignInErrorView before dismissing its sheet so ASWebAuthenticationSession starts after UIKit finishes dismissing.
+    @ObservationIgnored var pendingSignInRetry: (companyId: String, prompt: String?)?
     @ObservationIgnored private var launched = false
     @ObservationIgnored private var healthGate = HealthRefreshGate()
 
@@ -82,18 +91,47 @@ final class AppModel {
     func launch() {
         guard !launched else { return }
         launched = true
-        store.syncLaunchers()
-        calls.sweepOrphanActivities()
-        if let active = store.activeId { show(active, url: nil) }
+        // Create and start loading the active WKWebView first so cold launch reaches first paint without waiting
+        // on App Group/WidgetKit sync, Live Activity cleanup, or temp-download sweeps.
+        if let active = store.activeId { show(active, url: nil, syncLaunchersNow: false) }
         router.markReady()
         askServers(force: true)
+        Task { @MainActor in
+            await Task.yield()
+            store.syncLaunchers()
+            calls.sweepOrphanActivities()
+            CompanySession.sweepTemporaryDownloads()
+        }
+    }
+
+    /// Entering background: pause call-level timers and release inactive warm WebViews to stay well below Jetsam limits.
+    func background() {
+        guard launched else { return }
+        calls.appBackgrounded()
+        pool.memoryWarning()
     }
 
     /// Back in the foreground: ask each server again (at most once a minute); a page whose server now offers more (or
     /// less) loads again.
     func foreground() {
         guard launched else { return }
+        if let active = pool.session(pool.activeId) {
+            if active.needsReloadOnForeground {
+                active.reload()
+            } else {
+                active.wake()
+            }
+        }
+        calls.appVisibilityChanged()
         askServers(force: false)
+    }
+
+    /// Active again without having been in the background (Control Center, a system alert): a page that needs it
+    /// loads again, and call state held back while the app was inactive reaches the page, with level metering resumed.
+    func reactivated() {
+        guard launched else { return }
+        if let active = pool.session(pool.activeId), active.needsReloadOnForeground { active.reload() }
+        calls.appVisibilityChanged()
     }
 
     private func askServers(force: Bool) {
@@ -126,8 +164,7 @@ final class AppModel {
 
     /// The page was made for other capabilities than its server's now.
     private func pageOutdated(_ session: CompanySession) -> Bool {
-        let now = probe.caps(session.companyId)
-        return session.capabilities.nativeBridge != now.nativeBridge || session.capabilities.nativeSignIn != now.nativeSignIn
+        !session.capabilities.samePage(as: probe.caps(session.companyId))
     }
 
     private func rebuildIfIdle(_ companyId: String) {
@@ -142,14 +179,17 @@ final class AppModel {
 
     // MARK: Companies
 
-    func show(_ id: String, url: String?) {
+    func show(_ id: String, url: String?, syncLaunchersNow: Bool = true) {
         guard let company = store.company(id) else {
             sheet = .switcher
             return
         }
-        store.activate(id)
+        let wasLoaded = pool.session(id)?.isLoaded == true
+        store.activate(id, syncLaunchersNow: syncLaunchersNow)
         pool.show(company, url: url, store: store.dataStore(for: company), capabilities: probe.caps(id), callCompany: calls.ownerCompanyId)
+        if wasLoaded { pool.session(id)?.wake() }
         chromeColor = ThemeColors.color(for: id)
+        calls.appVisibilityChanged()
         pushCompanies()
         signIn.companyShown(id)
     }
@@ -190,11 +230,16 @@ final class AppModel {
         pendingRemoval = store.company(id)
     }
 
-    /// Removes a company the person confirmed: its call ends, its page closes, then its data store is deleted.
+    /// Removes a company the person confirmed: its sign-ins/calls end, its page closes, then its data store is deleted.
     func remove(_ id: String) async {
+        signIn.cancelCompany(id)
         await calls.endIfOwned(by: id)
         pool.tearDown(id)
         probe.forget(id)
+        ThemeColors.forget(id)
+        // Let SwiftUI drop the old view hierarchy reference before WebKit removes the website data store.
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(50))
         await store.remove(id)
         if let next = store.activeId { show(next, url: nil) } else { chromeColor = .systemBackground }
         pushCompanies()
@@ -239,7 +284,7 @@ final class AppModel {
 
     /// A dialog that arrives while another is up answers the earlier one first (Cancel for a confirm), so its page
     /// is never left waiting on a handler that would otherwise never run.
-    func presentAlert(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+    func presentAlert(message: String, confirm: Bool, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         let previous = pageAlert
         pageAlert = nil
         previous?.complete(false)
@@ -266,23 +311,29 @@ final class AppModel {
             requestRemove(try BridgeArgs.companyId(dict?["id"]))
         case "companies.reportSelf":
             let info = try BridgeArgs.selfInfo(args)
-            store.reportSelf(me, info: info)
+            let changed = store.reportSelf(me, info: info)
             signIn.reportSelf(companyId: me, signedOut: info.signedOut)
-            pushCompanies()
+            session.recheckKeyboardBar()
+            if changed { pushCompanies() }
         case "setBadge":
             // Counts on the icon wait for push notifications; the count is checked and dropped.
             _ = try BridgeArgs.count(args)
         case "reportCall":
             _ = try BridgeArgs.bool(args)
         case "signingOut":
+            session.stopCapture()
             await calls.endIfOwned(by: me)
             store.setSignedOut(me, true)
             pushCompanies()
         case "setFilesOrigin":
             session.filesOrigin = try BridgeArgs.filesOrigin(args, companyOrigin: session.origin)
+        case "calls.liveMicrophone":
+            if try BridgeArgs.bool(args) { return session.beginLiveMicrophone() }
+            session.stopCapture()
+            return true
         case "calls.join":
             let join = try BridgeArgs.callJoin(args)
-            try await calls.join(companyId: me, join)
+            try await calls.join(from: session, join)
         case "calls.leave":
             await calls.leave(companyId: me)
         case "calls.setMuted":

@@ -66,6 +66,7 @@ from typing import Any, Literal, get_args
 
 from .batch_work import isolated as isolated
 from . import idempotency_messages as idempotency_messages
+from . import read_cache
 from . import task_relations as TR  # noqa: F401  (moved task code reads it as H.TR)
 from .task_rights import (
     represents as task_represents,  # noqa: F401
@@ -90,17 +91,6 @@ from .hubdb_core import (
 )
 from .hubdb_text import (
     LINT_CODES as LINT_CODES,
-    LINT_IDENT,  # noqa: F401
-    LINT_HEX_ID,  # noqa: F401
-    LINT_CURRENCY,  # noqa: F401
-    LINT_NAMED_NUMBER,  # noqa: F401
-    LINT_PR_REF,  # noqa: F401
-    LINT_BARE_REF,  # noqa: F401
-    LINT_S3,  # noqa: F401
-    LINT_PATH,  # noqa: F401
-    LINT_TOOL,  # noqa: F401
-    LINT_ERROR,  # noqa: F401
-    lint_plain,  # noqa: F401
     person_ask_of_body as person_ask_of_body,
     ASK_MAX_CHARS,  # noqa: F401
     plain_ask_refusal as plain_ask_refusal,
@@ -119,7 +109,6 @@ from .hubdb_text import (
 # are unchanged; a new helper goes in its domain module, not here (landmines no-new-hubdb-def).
 from .hubdb_history import (
     HISTORY_SUBJECTS as HISTORY_SUBJECTS,
-    MARKET_SUBJECTS_SQL as MARKET_SUBJECTS_SQL,
     TASK_EVENT_COLUMNS as TASK_EVENT_COLUMNS,
     history_event as history_event,
     _task_event as _task_event,
@@ -170,10 +159,13 @@ from .hubdb_task_wakes import (
     setup_finished as setup_finished,
     HELD_REVIEW_TITLE as HELD_REVIEW_TITLE,
     HELD_OPERATOR_REVIEW_TITLE as HELD_OPERATOR_REVIEW_TITLE,
+    KEEPS_STOPPING_TITLE as KEEPS_STOPPING_TITLE,
+    CLOUD_MACHINE_TITLE as CLOUD_MACHINE_TITLE,
     HELD_OPERATOR_REVIEW_BOT as HELD_OPERATOR_REVIEW_BOT,
     BOT_REVIEW_ID as BOT_REVIEW_ID,
     _BOT_REVIEW_ID as _BOT_REVIEW_ID,
     bot_review_tasks as bot_review_tasks,
+    last_bot_review as last_bot_review,
     task_run_now as task_run_now,
     _wake as _wake,
 )
@@ -389,6 +381,11 @@ from .hubdb_task_access import (
     general_manager_acts as general_manager_acts,
     task_private as task_private,
     task_private_readable as task_private_readable,
+    direct_task_human as direct_task_human,
+    company_task_collaborator as company_task_collaborator,
+    company_task_bot_collaborator as company_task_bot_collaborator,
+    company_task_role_bot as company_task_role_bot,
+    company_task_stage_mover as company_task_stage_mover,
     assigned_tasks as assigned_tasks,
     stage_read_held as stage_read_held,
     STAGE_READ_FILED as STAGE_READ_FILED,
@@ -508,13 +505,13 @@ from .hubdb_tasks import (
     human_roles as human_roles,
     task_create as task_create,
     title_key as title_key,
-    find_similar as find_similar,
     _same_title as _same_title,
     AUTOMATION_TURN as AUTOMATION_TURN,
     _reuse_occurrence as _reuse_occurrence,
     _turn_identity as _turn_identity,
     _retitle as _retitle,
     task_update as task_update,
+    is_scalar_metadata_update as is_scalar_metadata_update,
     person_name as person_name,
     actor_name as actor_name,
     _task_party as _task_party,
@@ -625,9 +622,6 @@ TASK_LANES = ("company", "product")
 # Labels are a mover's (Owner or Admin) too, except that a bot may change a classification label on a task it manages
 # (_label_writer). Labels Tico acts on stay a mover's: a task goal (execution.task_goal).
 WORKFLOW_LABELS = ("goal:on", "goal:off")
-# A label refusal counts toward a quarantine once per task in this window (_escalate), so a bot
-# retrying a refusal it already had cannot quarantine itself in seconds.
-LABEL_REFUSAL_WINDOW_S = 3600
 # A task link's kind; the API's TaskLinkView (backend/api_answers/tasks.py) declares the same type.
 LinkKind = Literal["pr", "issue", "url", "doc", "worktree", "session"]
 LINK_KINDS: tuple[str, ...] = get_args(LinkKind)
@@ -704,16 +698,16 @@ OWN_HAND_VIA = ("slack",)
 
 
 def delegated(refs) -> bool:
-    """Whether a message's refs say it was written in a person's name but not by their hand (refs.via). The same notion
-    as task_asks.refuses_ok_by for a request: the Assistant, Agent Ops, a token, anything acting for the person."""
+    """Whether a message's refs say it was written in a person's name but not by their hand (refs.via). This matters
+    when judging written replies: the Assistant, Agent Ops, a token, anything acting for the person."""
     via = str((_json(refs, {}) or {}).get("via") or "")
     return bool(via) and via not in OWN_HAND_VIA
 
 
 def by_own_hand(actor) -> bool:
     """Whether this request's act is a person's own, in their own session: not the Assistant, Agent Ops, an automation or
-    a personal token acting as them (VIA, BY_TOKEN, set by backend/app.py for the request). The engine's twin of
-    task_asks.refuses_ok_by, and the act's twin of typed_by_person: only this lifts a task Late brought to a person."""
+    a personal token acting as them (VIA, BY_TOKEN, set by backend/app.py for the request). Like typed_by_person,
+    this is used to lift a task Late brought to a person."""
     return is_human(actor) and not (VIA.get() or BY_TOKEN.get())
 
 
@@ -999,9 +993,7 @@ def _rows(cur):
 
 
 def _one(conn, sql, args=()):
-    from .read_cache import one_dict
-
-    return one_dict(conn, sql, args)
+    return read_cache.one_dict(conn, sql, args)
 
 
 # ----------------------------------------------------------------------------- messages
@@ -1044,7 +1036,6 @@ PRODUCT_BOT_SLUGS = frozenset(
         "doc-updater",
         "support-owner",
         "assistant",
-        "market-analyst",
         "social-media-manager",
         "cpo",
         "updates-owner",

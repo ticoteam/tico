@@ -7,6 +7,8 @@ This is an invalidation clock, never a permission cache.
 
 import sqlite3
 
+from . import read_cache, row_clock
+
 # Sources used by task_privacy.attempt_tasks/message_tasks/references. Over-invalidation is
 # intentional: e.g. any new task may turn a formerly unresolved structured reference into a task.
 SOURCES = {
@@ -49,15 +51,14 @@ def ensure(c):
 
 
 def current(c):
-    from . import hubdb as H
-    from . import read_cache, row_clock
-
     values = read_cache.cache(c)
     if values is not None:
         try:
             return row_clock.counters(c, values)['provenance']
         except sqlite3.OperationalError:
             pass  # a database whose clocks are not all made yet reads its own below
+    from . import hubdb as H
+
     if not H._has_table(c, 'provenance_clock'):
         return None
     return read_cache.one(c, 'SELECT value FROM provenance_clock WHERE id=1')[0]
@@ -103,6 +104,25 @@ def cached(c, key, build):
     if version is None or writing and version != getattr(c, 'provenance_start', None):
         return build()
     return cache.read(version, key, build, publish=not writing)
+
+
+def peek(c, key):
+    """The shared cached frozenset for `key` at this connection's clock, or None on a miss or moved writer."""
+    cache = getattr(c, 'provenance_cache', None)
+    if cache is None:
+        return None
+    version = current(c)
+    writing = getattr(c, 'write_transaction', False) or c.total_changes != getattr(
+        c, 'provenance_changes', c.total_changes
+    )
+    if version is None or writing and version != getattr(c, 'provenance_start', None):
+        return None
+    full = (version, key)
+    with cache.lock:
+        hit = cache.values.get(full)
+        if hit is not None:
+            cache.values.move_to_end(full)
+        return hit
 
 
 def known(c, key):

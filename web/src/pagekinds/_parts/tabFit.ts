@@ -66,3 +66,19 @@ export function stepTab(at: number, count: number, key: string): number | null {
   if (key === 'End') return count - 1;
   return null;
 }
+
+/**
+ * Which tabs show on desktop when a tab row is wider than its room: the first ones that fit, and the open tab in place
+ * of as many trailing tabs as it needs when it would be cut; the rest move under More at the row's end.
+ */
+export function fitTabs(widths: readonly number[], gap: number, room: number, more: number, on: number): number[] {
+  const all = widths.map((_, i) => i);
+  const span = (ids: readonly number[]) => ids.reduce((sum, i) => sum + (widths[i] ?? 0), 0) + gap * Math.max(0, ids.length - 1);
+  if (span(all) <= room) return all;
+  const left = room - more - gap;
+  let k = 0;
+  while (k < widths.length && span(all.slice(0, k + 1)) <= left) k++;
+  if (on < k) return all.slice(0, k);
+  while (k > 0 && span([...all.slice(0, k), on]) > left) k--;
+  return [...all.slice(0, k), on];
+}

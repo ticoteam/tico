@@ -3,7 +3,10 @@
 from backend.tests.helpers.api import post
 
 
-def offer(api, r):
+def offer(api, r, *, width=1280, height=800, displays=None):
+    screen = {"available": True, "width": width, "height": height}
+    if displays is not None:
+        screen["displays"] = displays
     post(
         api,
         "runners/heartbeat",
@@ -11,7 +14,7 @@ def offer(api, r):
             "version": "test",
             "platform": "test",
             "capabilities": ["screen_v1"],
-            "readiness": {"schema_version": 1, "screen": {"available": True, "width": 1280, "height": 800}},
+            "readiness": {"schema_version": 1, "screen": screen},
         },
         token=r["token"],
     )

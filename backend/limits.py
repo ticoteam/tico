@@ -32,10 +32,10 @@ KEEP_DAYS = 31  # longer than the longest window
 
 # High-volume actions leave out the week and month: a check reads at most a day of their hits.
 CEILINGS: dict[str, dict[str, int]] = {
-    "task.auto_run": {"min": 2, "hr": 8, "day": 30, "wk": 100},
+    "task.auto_run": {"min": 4, "hr": 20, "day": 100, "wk": 400},
     "bot.run": {"min": 30},
     "bot.message": {"hr": 200},
-    "task.snooze": {"day": 6, "wk": 15},
+    "task.snooze": {"day": 20, "wk": 60},
     "monitor.call": {"min": 10, "hr": 120, "day": 1500},
     "monitor.action": {"min": 5, "hr": 30, "day": 200},
     "monitor.preview": {"hr": 10, "day": 40},
@@ -52,19 +52,30 @@ CEILINGS: dict[str, dict[str, int]] = {
     "decide.rules": {"day": 5_000},
     "decide.draft": {"day": 200},
     "decide.screen": {"day": 5_000},
-    "decide.rank": {"hr": 40, "day": 4_000},
+    # An Inbox read asks about up to inbox_cache.TOP items, each provider attempt one hit: room for several cold passes
+    # (a rules edit asks about every item again) an hour, per person.
+    "decide.rank": {"hr": 500, "day": 5_000},
+    # Per-viewer opt-in Inbox ask rewrites (backend/inbox_rewrite.py), bounded per hour and day per person.
+    "inbox.rewrite": {"hr": 60, "day": 300},
     # A bot's Block or Escalate rule check, one hit per Decide call it makes (org_rule_check.reserve_gate): the
     # company's room and each author's own, so drafts, Warn-only checks, Monitors and other Decide callers never spend
     # it, and one flooding bot never spends every other's.
     "decide.gate": {"day": 25_000},
     "decide.gate_author": {"hr": 1_500, "day": 10_000},
-    "pr.requeue": {"day": 3},
+    "pr.requeue": {"day": 10},
     # One "Arrived after this task ended" line in a task's history a day (task_wakes.may_start_decision).
     "task.ended_note": {"day": 1},
     # Bot-authored tasks filed for a person (backend/task_creation_rule.py), per recipient person.
-    "task.for_person": {"hr": 3, "day": 10},
+    "task.for_person": {"hr": 15, "day": 50},
     # Daily/hourly Decide call cap for Task Creation Rule checks so they never starve company Block gates.
     "decide.task_create": {"hr": 200, "day": 1_000},
+    # Bookings made through an availability endpoint (backend/modules/channels/calendar/availability.py): per endpoint,
+    # per booker (a hash of the address or the IP, never itself), and the bookings held for the endpoint's owner.
+    "availability.book": {"min": 10, "hr": 60, "day": 300},
+    "availability.book_email": {"day": 3},
+    "availability.book_ip": {"hr": 5, "day": 10},
+    "availability.hold": {"hr": 10},
+    "decide.availability": {"hr": 120, "day": 1_000},
 }
 SEMANTICS: dict[str, str] = {
     "task.auto_run": DEFER,
@@ -86,12 +97,52 @@ SEMANTICS: dict[str, str] = {
     "decide.draft": REFUSE,
     "decide.screen": REFUSE,
     "decide.rank": DEFER,
+    "inbox.rewrite": REFUSE,
     "decide.gate": REFUSE,
     "decide.gate_author": REFUSE,
     "pr.requeue": DEFER,
     "task.ended_note": REFUSE,
     "task.for_person": REFUSE,
     "decide.task_create": REFUSE,
+    "availability.book": REFUSE,
+    "availability.book_email": REFUSE,
+    "availability.book_ip": REFUSE,
+    "availability.hold": REFUSE,
+    "decide.availability": REFUSE,
+}
+# Each action as a limit's words name it ("20 snoozes in the last day"): what a person or an agent is told was counted.
+NAMES: dict[str, str] = {
+    "task.auto_run": "automatic runs",
+    "bot.run": "runs",
+    "bot.message": "messages",
+    "task.snooze": "snoozes",
+    "monitor.call": "checks",
+    "monitor.action": "actions",
+    "monitor.preview": "previews",
+    "manager.tell": "messages to the manager",
+    "manager.tell_urgent": "urgent messages to the manager",
+    "quiet.flag": "flags",
+    "health.file": "Health tasks",
+    "health.file_sig": "tasks about this problem",
+    "health.report": "Health reports",
+    "gate.hold": "writes held unchecked",
+    "decide.call": "Decide calls",
+    "decide.rules": "rule checks",
+    "decide.draft": "draft checks",
+    "decide.screen": "screenings",
+    "decide.rank": "Inbox rankings",
+    "inbox.rewrite": "Inbox rewrites",
+    "decide.gate": "rule checks",
+    "decide.gate_author": "rule checks",
+    "pr.requeue": "requeues",
+    "task.ended_note": "notes",
+    "task.for_person": "tasks",
+    "decide.task_create": "task checks",
+    "availability.book": "bookings",
+    "availability.book_email": "bookings",
+    "availability.book_ip": "bookings",
+    "availability.hold": "bookings",
+    "decide.availability": "booking checks",
 }
 
 
@@ -150,10 +201,16 @@ class Limited:
         return iso(self.readmit_at)
 
     def words(self) -> str:
+        from . import plain_time
+
         o = self.first
-        return (
-            f"{o.count} {o.action} in the last {WORDS[o.window]} (the limit is {o.limit}); room again at {self.until}"
-        )
+        words = f"{o.count} {NAMES.get(o.action, o.action)} in the last {WORDS[o.window]} (the limit is {o.limit})"
+        # To the minute, rounded up: at the time it says, there is room.
+        until = iso(-(-self.readmit_at // 60_000) * 60_000) if self.readmit_at else ""
+        # A Unix timestamp in seconds rendered as milliseconds also lands near the epoch.
+        if until and not until.startswith("1970-"):
+            words += f"; room again from {plain_time.day_time(until)}"
+        return words
 
 
 def clock_ms() -> int:
@@ -397,16 +454,34 @@ def count(conn: Any, scope: str, action: str, since_ms: int) -> int:
     )
 
 
-def release_action(conn: Any, action_id: str) -> int:
+def release_action(conn: Any, action_id: str, *, only: Iterable[str] | None = None) -> int:
     """Give back every hit of `action_id`: the action it was charged for never happened (a leased run that expired
-    before it started). Answers how many went."""
-    return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+    before it started). `only`: just the hits of these actions. Answers how many went."""
+    if only is None:
+        return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+    sql = "DELETE FROM limit_hits WHERE action_id=? AND action IN (SELECT value FROM json_each(?))"
+    return int(conn.execute(sql, (action_id, json.dumps(list(only)))).rowcount or 0)
 
 
-def prune(conn: Any, now_ms: int | None = None) -> int:
-    """Delete the hits older than KEEP_DAYS (Maintenance's clean up)."""
+def prune(target: Any, now_ms: int | None = None, batch: int | None = None) -> int:
+    """Delete hits older than KEEP_DAYS in short batches (Maintenance's clean up). Yields the writer between batches
+    when given a Store, and runs directly when given a connection."""
+    from .store import SWEEP_BATCH
+
+    step = SWEEP_BATCH if batch is None else batch
     at = clock_ms() if now_ms is None else now_ms
-    return int(conn.execute("DELETE FROM limit_hits WHERE at<?", (at - KEEP_DAYS * 86_400_000,)).rowcount or 0)
+    cutoff = at - KEEP_DAYS * 86_400_000
+    sql = "DELETE FROM limit_hits WHERE rowid IN (SELECT rowid FROM limit_hits WHERE at<? LIMIT ?)"
+    total = 0
+    while True:
+        if hasattr(target, "transaction"):
+            with target.transaction() as tx:
+                took = int(tx.execute(sql, (cutoff, step)).rowcount or 0)
+        else:
+            took = int(target.execute(sql, (cutoff, step)).rowcount or 0)
+        total += took
+        if took < step:
+            return total
 
 
 # ---------------------------------------------------------------------------------------------- deferred runs

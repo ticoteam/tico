@@ -1,0 +1,5 @@
+{
+  "scripts/check_node_types.py": {
+    "no-multiline-bol-whitespace-regex": 1
+  }
+}

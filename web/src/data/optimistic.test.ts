@@ -1,10 +1,14 @@
+import { QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import { clearHeld, connectionChanged, heldCount, sessionEpoch, shouldHold } from './held';
-import { NeedsConnection, QUIET_STALE_MS, quietRoot, write } from './optimistic';
+import { takeOwed } from './onScreen';
+import { cancelQuietRefetch, NeedsConnection, QUIET_STALE_MS, quietRoot, refetchQuiet, write } from './optimistic';
 import { queryClient } from './query-client';
 
 afterEach(() => {
+  cancelQuietRefetch();
+  takeOwed();
   clearHeld();
   queryClient.clear();
 });
@@ -356,5 +360,55 @@ describe('write', () => {
       clearHeld();
       expect(sessionEpoch()).toBeGreaterThan(second);
     });
+  });
+});
+
+describe('refetchQuiet', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'visibilityState');
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('does not fire network fetches in hidden tabs, deferring active quiet queries to owed', () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    quietRoot('quiet-hidden-test', Infinity);
+    const read = vi.fn(async () => 'fresh');
+    queryClient.setQueryData(['quiet-hidden-test'], 'stale');
+    const stop = new QueryObserver(queryClient, { queryKey: ['quiet-hidden-test'], queryFn: read, staleTime: Infinity }).subscribe(() => {});
+    try {
+      refetchQuiet(3_000);
+      expect(read).not.toHaveBeenCalled();
+      expect(queryClient.getQueryState(['quiet-hidden-test'])?.isInvalidated).toBe(true);
+      expect(takeOwed()).toContain(JSON.stringify(['quiet-hidden-test']));
+    } finally {
+      stop();
+    }
+  });
+
+  it('staggers visible quiet roots with jitter and cancels pending timers on sign-out', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    quietRoot('quiet-jitter-test', Infinity);
+    const read = vi.fn(async () => 'fresh');
+    queryClient.setQueryData(['quiet-jitter-test'], 'old');
+    const stop = new QueryObserver(queryClient, { queryKey: ['quiet-jitter-test'], queryFn: read, staleTime: Infinity }).subscribe(() => {});
+    try {
+      refetchQuiet(2_000);
+      expect(read).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(999);
+      expect(read).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // Pending staggered invalidations are cancelled on sign-out.
+      refetchQuiet(2_000);
+      connectionChanged('signed-out');
+      vi.advanceTimersByTime(5_000);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      rand.mockRestore();
+    }
   });
 });

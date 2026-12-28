@@ -612,6 +612,30 @@ def human_availability_set(api, args):
     return api.call("PUT", f"humans/{quote(pid, safe='')}/availability", body, _key(args))
 
 
+@tool(
+    "tico_human_hours_set",
+    "Set a person's time zone and working hours, which their calendar, free times and booking links follow. Only what "
+    "you give changes. Your own, or anyone's as the owner or an admin.",
+    {
+        "human": _s("The person: their id, email or exact name, or me"),
+        "time_zone": _s("An IANA zone such as America/Los_Angeles"),
+        "starts": _s("When their day starts, HH:MM in that zone"),
+        "ends": _s("When their day ends, HH:MM in that zone"),
+        "days": _s("Their working days: mon,tue,wed,thu,fri"),
+    },
+    required=("human",),
+    writes=True,
+    audience=PEOPLE,
+)
+def human_hours_set(api, args):
+    names = {"time_zone": "time_zone", "starts": "work_starts", "ends": "work_ends", "days": "work_days"}
+    body = {field: args[name] for name, field in names.items() if args.get(name)}
+    if not body:
+        raise APIError("validation", "Give a time zone, starts, ends or days", 422)
+    pid = _me_or_person(api, args["human"])
+    return api.call("PUT", f"calendar/settings/{quote(pid, safe='')}", body, _key(args))
+
+
 def _me_or_person(api, ref):
     """A person's id: `me` is the caller (a person), else one on the roster by id, email or exact name."""
     if str(ref).strip().lower() == "me":
@@ -769,6 +793,68 @@ def reach_set(api, args):
     return _person_api(api).call("PUT", f"reach/settings/{party}", body, _key(args))
 
 
+def _since_iso(value):
+    """Accept either an ISO-8601 timestamp or a short relative span like `24h` or `2d`."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if raw[-1:].lower() in ("h", "d") and raw[:-1].isdigit():
+        from datetime import datetime, timedelta, timezone
+
+        n = int(raw[:-1])
+        try:
+            delta = timedelta(hours=n) if raw[-1:].lower() == "h" else timedelta(days=n)
+            return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OverflowError as exc:
+            raise ValueError(f"Relative time out of range: {raw}") from exc
+    return raw
+
+
+@tool(
+    "tico_history_list",
+    "Pull recent changes (kind='change': docs, pages, rules, automations, goals, tools, social) or activity from History.",
+    {
+        "kind": _s(
+            "Comma-separated kinds: change, task, run, decision, permission.changed, outbound.blocked, credential.revealed"
+        ),
+        "person": _s("Person id, or `me`"),
+        "bot": _s("Bot slug"),
+        "team": _s("Team id"),
+        "since": _s("Start time: ISO-8601 or `24h`, `2d`, `7d`"),
+        "until": _s("End time: ISO-8601"),
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+        "before": _s("Page cursor"),
+    },
+)
+def history_list(api, args):
+    params = {}
+    if args.get("kind"):
+        params["kind"] = args["kind"]
+    person = args.get("person")
+    if person:
+        if str(person).strip().lower() == "me":
+            actor = str((api.get("me") or {}).get("actor") or "")
+            if actor.startswith("human:"):
+                person = actor[len("human:") :]
+            else:
+                raise ValueError("person='me' requires a person actor; pass a person id or omit person")
+        if person:
+            params["person"] = str(person).removeprefix("human:")
+    if args.get("bot"):
+        params["bot"] = str(args["bot"]).removeprefix("bot:")
+    if args.get("team"):
+        params["team"] = args["team"]
+    if args.get("since"):
+        params["from"] = _since_iso(args["since"])
+    if args.get("until"):
+        params["to"] = _since_iso(args["until"])
+    if args.get("limit") is not None:
+        params["limit"] = int(args["limit"])
+    if args.get("before"):
+        params["before"] = args["before"]
+    return api.get("history", **params)
+
+
 # ----------------------------------------------------------------------------- the `tico` commands
 def _names(text):
     return [x.strip() for x in text.split(",") if x.strip()]
@@ -832,6 +918,17 @@ HUMAN = (
         example="tico human availability-set me --availability async --until 2030-01-01T09:00:00Z",
     ),
     Command(
+        "human hours-set",
+        "set a person's time zone and working hours (yours, or anyone's as an admin)",
+        args=(
+            Arg("time_zone", "--time-zone"),
+            Arg("starts", "--starts"),
+            Arg("ends", "--ends"),
+            Arg("days", "--days"),
+        ),
+        example="tico human hours-set ben --time-zone America/Los_Angeles --starts 08:00 --ends 17:00",
+    ),
+    Command(
         "human leaving",
         "what removing someone would move, changing nothing (`human remove <person> --preview` runs it too)",
         example="tico human leaving ben",
@@ -875,5 +972,18 @@ SPEND = (
             Arg("replies_only", action="store", type=str),
         ),  # a number/bool, or inherit
         example="tico reach set bot:builder --mode closed --tasks-per-day 20",
+    ),
+)
+
+HISTORY = (
+    Group("history", "recent company changes and activity log (Settings > Status > History)"),
+    Command(
+        "history list",
+        "pull recent changes (docs, pages, rules, automations, goals, tools, social) or activity",
+        args=(
+            Arg("since", "--from"),
+            Arg("until", "--to"),
+        ),
+        example="tico history list --kind change --person me --from 2d",
     ),
 )

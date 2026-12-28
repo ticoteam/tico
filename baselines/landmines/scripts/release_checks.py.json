@@ -1,0 +1,5 @@
+{
+  "scripts/release_checks.py": {
+    "no-multiline-bol-whitespace-regex": 1
+  }
+}

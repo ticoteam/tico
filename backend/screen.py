@@ -7,12 +7,14 @@ publishes grants only after their opening audit transaction commits, and records
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import anyio.to_thread
 from fastapi import Request
 
 from . import api_routing
 from . import models as M
 from .api_contract import api_v2, error
 from .deps import Injected
+from .fast_json import answering_json
 from .store import H, Problem
 from .views import human_only
 
@@ -47,9 +49,26 @@ def first_offer(c, rid):
         H.event(c, "system", "runner.screen", rid, {"mode": "control", "reason": "first offer"})
 
 
+def displays(row):
+    """Active per-turn virtual displays reported by the computer's last heartbeat (empty on older runners)."""
+    screen = (H._json(row["readiness"], {}) or {}).get("screen") or {}
+    raw = screen.get("displays")
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if isinstance(item, dict) and isinstance(item.get("display"), str) and isinstance(item.get("bot"), str):
+            out.append({"display": item["display"], "bot": item["bot"]})
+    return out
+
+
 def listing(row):
     """The fields a computer's row carries in the Operations and Computers listings."""
-    return {"screen": row["screen"] if row["screen"] in MODES else "off", "screen_available": available(row)}
+    out = {"screen": row["screen"] if row["screen"] in MODES else "off", "screen_available": available(row)}
+    active = displays(row)
+    if active:
+        out["screen_displays"] = active
+    return out
 
 
 def may_change(auth, who, runner):
@@ -193,21 +212,19 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
         if body.control and mode != "control":
             raise Problem("screen_view_only", "This computer's screen is view only", 403)
         width, height = size(runner)
-        session, ticket = sessions.admit(rid, who.actor, body.control, width, height, mode)
+        extra = {"display": body.display} if body.display is not None else {}
+        session, ticket = sessions.admit(rid, who.actor, body.control, width, height, mode, **extra)
         admitted.append(session)
-        H.event(
-            c,
-            who.actor,
-            "runner.screen_open",
-            rid,
-            {"session_id": session.id, "control": body.control, "relay_lease": session.relay_lease},
-        )
+        detail = {"session_id": session.id, "control": body.control, "relay_lease": session.relay_lease}
+        if body.display is not None:
+            detail["display"] = body.display
+        H.event(c, who.actor, "runner.screen_open", rid, detail)
         # A `runner` change row is the runner's `screen_open` event (backend/events.py runner_read).
         c.execute(
             "INSERT INTO changes(topic,kind,subject_id,ref,created_at) VALUES('runner','screen_open',?,?,?)",
             (rid, session.id, H.now()),
         )
-        return {
+        answer = {
             "session_id": session.id,
             "ticket": ticket,
             "control": body.control,
@@ -215,6 +232,9 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
             "width": width,
             "height": height,
         }
+        if body.display is not None:
+            answer["display"] = body.display
+        return answer
 
     try:
         result = store.write(who, work)  # never `mutate`: its replay record would keep the ticket
@@ -227,14 +247,26 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
 
 
 @router.get("/api/v2/runners/me/screen/sessions")
-def pending_screens(request: Request, deps: Injected):
+async def pending_screens(request: Request, deps: Injected):
     """The screen sessions waiting for this computer to answer: the backup for a missed `screen_open` event."""
+    lanes = request.app.state
+    runner_id = await anyio.to_thread.run_sync(_registered, request, deps, limiter=lanes.runner_threads)
+    # The relay answers over HTTP, so no thread of the computers' other calls waits for it.
+    return await anyio.to_thread.run_sync(
+        answering_json(_pending_screens), request, runner_id, limiter=lanes.screen_threads
+    )
+
+
+def _registered(request: Request, deps: Injected):
     store = deps.store
-    sessions = _services(request).sessions
     execution: Execution = request.app.state.execution
     who = request.state.identity
     with store.read() as c:
         runner = execution.runner(c, who)
         if not runner:
             raise Problem("forbidden", "This computer is no longer registered", 403)
-    return {"sessions": sessions.pending(who.runner_id)}
+    return who.runner_id
+
+
+def _pending_screens(request: Request, runner_id: str):
+    return {"sessions": _services(request).sessions.pending(runner_id)}

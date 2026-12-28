@@ -92,7 +92,7 @@ def old_graph(c):
     return rows, found, deleted, restricted
 
 
-def old_page_references(aliases, value, c=None, *, file_ids=None):
+def old_page_references(aliases, value, c=None, *, file_ids=None, seen=None):
     """files.page_references before this change, over the whole alias map."""
     found = set()
 
@@ -109,6 +109,8 @@ def old_page_references(aliases, value, c=None, *, file_ids=None):
                 candidate = re.sub(r"^/(?:api/(?:v2/)?)?files/", "", candidate)
                 candidate = re.sub(r"^(?:page|file|blob):", "", candidate)
                 candidate = re.split(r"[/?@]", candidate, maxsplit=1)[0]
+                if c is not None and seen is not None:
+                    seen.add(candidate)
                 resolved = aliases.get(candidate, ()) if c is not None else ()
                 if (
                     resolved
@@ -315,6 +317,10 @@ def test_page_checks_read_no_whole_page_table_and_a_fixed_number_of_statements(a
     many = [made(api, attempt, task, f"many-{n}.html", html(f"many {n}")) for n in range(30)]
     who = Identity("human:cara", "human", "cara@acme.example")
 
+    # Warm row_clock's shared page_identities map once after the setup writes above.
+    with store.read_transaction() as c:
+        files.all_page_identities(c)
+
     def statements(check):
         seen = []
         with store.read() as c:
@@ -365,7 +371,7 @@ def test_a_message_list_looks_its_pages_up_once(api):
     def lookups(listed):
         seen = []
         with store.read() as c:
-            c.set_trace_callback(lambda q: seen.append(q) if "page_identities WHERE identity IN" in q else None)
+            c.set_trace_callback(lambda q: seen.append(q) if "FROM page_identities" in q else None)
             files.prime_page_references(c, listed)
             for message in listed:
                 files.readable_page_refs(c, api.app.state.auth, Identity("human:cara", "human"), message)
@@ -373,11 +379,10 @@ def test_a_message_list_looks_its_pages_up_once(api):
             assert read_cache.cache(c) is not None
         return seen
 
+    # First read builds row_clock's shared page_identities map once across all twelve messages; the next read hits it.
     twelve = lookups(messages)
-    # The messages' pages in one lookup. Deciding a page a run wrote also reads that run's inputs, in one lookup of
-    # their own (files.prime_visible), so the total is the same for one message as for twelve.
-    assert len([q for q in twelve if any(fid in q for fid in pages)]) == 1, twelve
-    assert len(twelve) == len(lookups(messages[:1])), twelve
+    assert len(twelve) == 1, twelve
+    assert lookups(messages[:1]) == []
 
 
 def test_a_failed_lookup_is_not_remembered_as_allowed(api, monkeypatch):

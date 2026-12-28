@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
-import { meQuery, useActorIdentity } from '@/data';
+import { meQuery, useActorIdentity, useIdentities } from '@/data';
 import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
-import { ConfirmCard } from '@/kit/ConfirmCard';
+import { ConfirmCard, type ConfirmStep } from '@/kit/ConfirmCard';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
@@ -13,24 +13,28 @@ import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { toast } from '@/kit/Toast';
 import { DidLine } from '@/kit/DidLine';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
+import { agentWords, isTico, TICO_NAME } from '@/lib/actors';
 import { fmtWhen } from '@/lib/format';
 import { newAddressFor } from '@/oldAddress/map';
 import { Dot } from '@/tico/dot';
+import { dotFor } from './TicoDot';
 import { clock, took } from './dates';
 import { Markdown } from '@/kit/Markdown';
 import { PictureViewer, type Picture } from '@/kit/PictureViewer';
 import { Viewer } from '@/kit/Viewer';
 import { faultHides, ReadFault } from '@/pagekinds';
-import { agentWords, Quote } from './Quote';
+import { Quote } from './Quote';
+import { namedMentions } from './mentions';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, retryWake, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace, withdrawMentions } from './queries';
 import type { WakeRetry } from './replying';
-import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
+import type { BotFix, ChatMessage, LeftRunning, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
 
 export interface Who {
@@ -39,12 +43,12 @@ export interface Who {
   hue: number;
 }
 
-/** A teammate's avatar, or Tico's face: the Dot in its `.av-dot` frame (parts-kit.js av()), drawn still here.
+/** A teammate's avatar, or Tico's face: only a live reply moves, even with the phone bar hidden by the keyboard.
     `decorative` beside the name already (a message's line of who and when): a screen reader hears the name once. */
-export function Face({ who, size, live, decorative }: { who: Who; size: AvatarSize; live?: boolean; decorative?: boolean }) {
-  if (who.kind !== 'tico') return <Avatar kind={who.kind} name={who.name} hue={who.hue} size={size} live={live} decorative={decorative} />;
+export function Face({ who, size, live, decorative }: { who: Who; size: AvatarSize; live?: LiveRun; decorative?: boolean }) {
+  if (who.kind !== 'tico') return <Avatar kind={who.kind} name={who.name} hue={who.hue} size={size} live={!!live} decorative={decorative} />;
   const d = Math.round(size * 0.86);
-  return <Avatar kind="agent" name={who.name} size={size} live={live} decorative={decorative} dot={live ? <Dot size={d} state="rest" /> : <Dot size={d} still />} />;
+  return <Avatar kind="agent" name={who.name} size={size} live={!!live} decorative={decorative} dot={live ? <Dot size={d} state={live.ended ? 'rest' : dotFor(live)} /> : <Dot size={d} still />} />;
 }
 
 /** The face in a message's line of who and when, before the name: the words start at the chat's own edge. Drawn at 22,
@@ -69,8 +73,8 @@ export function whoOf(m: Pick<ChatMessage, 'sender_id' | 'sender_name'>, variant
   const actor = m.sender_id ?? '';
   const h = hue ?? hueOf(actor);
   if (actor && actor === me) return { name: 'You', kind: 'person', hue: h };
-  if (actor.startsWith('bot:') || actor === 'keeper') {
-    if (variant === 'tico' || actor === 'keeper') return { name: 'Tico', kind: 'tico', hue: 0 };
+  if (actor.startsWith('bot:') || isTico(actor)) {
+    if (variant === 'tico' || isTico(actor)) return { name: TICO_NAME, kind: 'tico', hue: 0 };
     return { name: m.sender_name || known || agentWords(actor), kind: 'agent', hue: h };
   }
   return { name: m.sender_name || known || 'Person', kind: 'person', hue: h };
@@ -122,12 +126,18 @@ const LONG = 1500;
 /** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
 export const FOLD_LINES = 40;
 
-/** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
-    "normal"). */
+/** How many lines the element folds at: `--msg-fold-lines` when set to a positive number, else FOLD_LINES. */
+function foldLines(style: CSSStyleDeclaration): number {
+  const raw = style.getPropertyValue('--msg-fold-lines').trim();
+  const custom = raw ? Number(raw) : NaN;
+  return Number.isFinite(custom) && custom > 0 ? custom : FOLD_LINES;
+}
+
+/** How tall the element's fold limit is, in px (its line height; 1.5 × its size when it says "normal"). */
 function foldHeight(el: HTMLElement): number {
   const style = getComputedStyle(el);
   const line = parseFloat(style.lineHeight);
-  return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
+  return foldLines(style) * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
 }
 
 /** The fewest characters a drawn line holds, in the narrowest column (a phone's bubble). */
@@ -306,7 +316,7 @@ export function browsersOf(m: Pick<ChatMessage, 'refs' | 'deleted'>, me: string 
 }
 
 // Loaded when first opened: the live view is the team feature's, and the chat never imports a feature up front.
-const BrowserDialog = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.BrowserDialog })));
+const BrowserDialog = lazyRetry(() => import('@/features/team/exports').then((m) => ({ default: m.BrowserDialog })));
 
 /** Open the live browser a message asks the person to use, in place. */
 function Browsers({ m, me }: { m: ChatMessage; me: string | undefined }) {
@@ -338,14 +348,30 @@ export function connectsGoogle(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender
 }
 
 // Loaded when first shown: the card is the library feature's, and the chat never imports a feature up front.
-const InlineGoogleConnect = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
+const InlineGoogleConnect = lazyRetry(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
+
+/** The mail setups whose Confirm card a message shows its reader (`refs.shows`, `mail_setup:<id>`,
+    backend/connect_cards.py): to any person who reads it but its sender, until it is deleted. Each card reads the
+    setup with the reader's own rights, so one they may not read says in one line that it cannot be opened. */
+export function mailSetupsShown(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined): string[] {
+  const shows: unknown = m.refs?.shows;
+  if (m.deleted || !me?.startsWith('human:') || m.sender_id === me || !Array.isArray(shows)) return [];
+  return shows.filter((s): s is string => typeof s === 'string' && s.startsWith('mail_setup:') && s.length > 11).map((s) => s.slice(11));
+}
+
+// Loaded when first shown, as the Google card is: the card is the settings feature's.
+const MailSetupCard = lazyRetry(() => import('@/features/settings/exports').then((m) => ({ default: m.MailSetupCard })));
 
 /** The Connect Google card a message shows, in place. */
 function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {
-  if (!connectsGoogle(m, me)) return null;
+  const setups = mailSetupsShown(m, me);
+  if (!connectsGoogle(m, me) && !setups.length) return null;
   return (
     <Suspense fallback={null}>
-      <InlineGoogleConnect />
+      {connectsGoogle(m, me) && <InlineGoogleConnect />}
+      {setups.map((id) => (
+        <MailSetupCard key={id} id={id} />
+      ))}
     </Suspense>
   );
 }
@@ -362,11 +388,43 @@ const ASKED: Record<string, string> = {
 };
 
 /** An agent asks first: the filled button names the act, "Not now" turns it down. Answered, one quiet line. */
+/** What a card's change writes, when its body is the person's own words: an Inbox Rules card shows the whole new text,
+ * line by line, or that it clears them, so nothing is confirmed unseen (the server's description names only the act). */
+export function proposalSteps(p: Pick<Card, 'method' | 'path' | 'body'>): ConfirmStep[] {
+  if (p.method !== 'PUT' || p.path !== '/api/v2/inbox/rules') return [];
+  const rules = typeof p.body?.rules === 'string' ? p.body.rules : '';
+  const lines = rules.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return [{ icon: 'rules', title: 'No rules', detail: 'Nothing in your Inbox is ranked or hidden by a rule' }];
+  return lines.map((title) => ({ icon: 'rules', title }));
+}
+
+/** A new API token, shown once to the person who tapped its card: copy it now, it is not kept anywhere. */
+function ShownToken({ once }: { once: ShownOnce }) {
+  const token = once.token ?? '';
+  return (
+    <section className="ask" aria-label="Your new API token">
+      <div className="ask-head t-label-2">
+        <span>Your new API token{once.label ? ` “${once.label}”` : ''}</span>
+      </div>
+      <p className="ask-note">Copy it now: it is shown once, here, and never again.</p>
+      <div className="ask-secret">{token}</div>
+      <div className="ask-row">
+        <Button variant="primary" onClick={() => copy(token)}>
+          Copy
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 function Proposal({ aid }: { aid: string }) {
   const { data } = useQuery(proposalQuery(aid));
   const yes = useAction('conversation.confirm');
   const no = useAction('conversation.cancel');
   const reconcile = useAction('conversation.reconcile');
+  // Only in this card's own state, gone when it closes: reopening the card never shows the token again.
+  const [once, setOnce] = useState<ShownOnce | null>(null);
+  if (once?.token) return <ShownToken once={once} />;
   if (!data) return null;
   if (data.status === 'outcome_unknown') {
     const note =
@@ -411,11 +469,12 @@ function Proposal({ aid }: { aid: string }) {
       <ConfirmCard
         mark={<Dot state="wait" size={12} />}
         question={data.description || data.summary}
-        steps={[]}
+        steps={[...proposalSteps(data), ...(data.listed ?? []).map((title) => ({ icon: 'tasks' as const, title }))]}
         act={data.summary}
         busy={yes.pending || no.pending}
-        onAct={() => yes.run({ action: aid })}
+        onAct={() => void yes.run({ action: aid }).then(() => setOnce(takeShownOnce(aid)))}
         onNotNow={() => no.run({ action: aid })}
+        notNow={data.decline}
       />
     </div>
   );
@@ -455,7 +514,7 @@ const copy = (text: string) =>
  * On a phone there is no hover: a long press on a message opens its actions as a sheet, the same ones a computer
  * shows on it (Reply), and Copy, since the press takes the place of selecting the text.
  */
-function Held({ text, reply, read, children }: { text: string; reply: (() => void) | null; read: (() => void) | null; children: ReactElement }) {
+function Held({ text, reply, read, withdraw = null, children }: { text: string; reply: (() => void) | null; read: (() => void) | null; withdraw?: (() => void) | null; children: ReactElement }) {
   const cards = useCards();
   if (!cards || (!text && !reply)) return children;
   const link = firstLink(text);
@@ -467,6 +526,7 @@ function Held({ text, reply, read, children }: { text: string; reply: (() => voi
           {reply && <MenuItem icon="reply" label="Reply" onSelect={reply} />}
           {link && <MenuItem icon="popout" label="Open link" onSelect={() => void window.open(link, '_blank', 'noopener,noreferrer')} />}
           {read && <MenuItem icon="expand" label="Read" onSelect={read} />}
+          {withdraw && <MenuItem icon="bell" label="Withdraw @" onSelect={withdraw} />}
         </>
       }
     >
@@ -475,16 +535,69 @@ function Held({ text, reply, read, children }: { text: string; reply: (() => voi
   );
 }
 
-/** Reply, and Read for a long one, on the message under the pointer (a phone has the long press instead). */
-function Acts({ reply, read }: { reply: (() => void) | null; read: (() => void) | null }) {
-  if (!reply && !read) return null;
+/** How long Copy shows its check after a copy. */
+const COPIED_MS = 1500;
+
+/** Copy on the hover row: the message's words as written. A copy turns the icon into a check for a moment, with no
+    pop-up over the chat; only a refusal says so ("Couldn't copy"). A touch screen hides it (conversation.css): the long
+    press has Copy there. */
+function CopyAct({ text }: { text: string }) {
+  // which copy the check stands for: each success shows its own full COPIED_MS, and a refusal clears it at once
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(0), COPIED_MS);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const press = () =>
+    void copyText(text).then((ok) => {
+      if (ok) setCopied((n) => n + 1);
+      else {
+        setCopied(0);
+        toast({ text: "Couldn't copy", kind: 'failed' });
+      }
+    });
+  return (
+    <>
+      <IconButton className="msg-copy" icon={copied ? 'check' : 'copy'} label="Copy message" size="sm" quiet onClick={press} />
+      <span className="sr-only" role="status">
+        {copied ? 'Copied' : ''}
+      </span>
+    </>
+  );
+}
+
+/** Copy, Read for a long one, and Reply, on the message under the pointer (a phone has the long press instead). */
+function Acts({ text, reply, read, withdraw = null }: { text: string; reply: (() => void) | null; read: (() => void) | null; withdraw?: (() => void) | null }) {
+  if (!text && !reply && !read && !withdraw) return null;
   return (
     <div className="msg-acts">
+      {text && <CopyAct text={text} />}
       {read && <IconButton icon="expand" label="Read" size="sm" quiet onClick={read} />}
+      {withdraw && <IconButton icon="bell" label="Withdraw @" size="sm" quiet onClick={withdraw} />}
       {reply && <IconButton icon="reply" label="Reply" size="sm" quiet onClick={reply} />}
     </div>
   );
 }
+
+/** Whether words @ someone: what Withdraw @ takes back (the server answers 422 when nothing waits on anyone). */
+export const atsSomeone = (words: string): boolean => /(^|[^\w@])@[\w.-]/.test(words);
+
+/** Withdraw @ on a message of yours: its @s stop waiting on anyone and it leaves their Inbox; the message stays. */
+function useWithdraw(m: ChatMessage, offered: boolean): (() => void) | null {
+  const [busy, setBusy] = useState(false);
+  if (!offered) return null;
+  return () => {
+    if (busy) return;
+    setBusy(true);
+    void withdrawMentions(m)
+      .catch((e: unknown) => toast({ text: e instanceof ApiError ? e.message : "Couldn't withdraw", kind: 'failed' }))
+      .finally(() => setBusy(false));
+  };
+}
+
+/** The quiet line under a message whose author took back its @s. */
+const Withdrawn = ({ m }: { m: ChatMessage }) => (m.withdrawn_at && !m.deleted ? <div className="msg-approval">Withdrawn</div> : null);
 
 /** ↩ beside a message's time: Reply, always in view, on a phone too (R1). */
 const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconButton className="msg-rpl" icon="reply" label="Reply" size="sm" quiet onClick={reply} /> : null);
@@ -552,7 +665,8 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   // a Warn rule's saved break asks its question in place of the warning line; a "Yes, block" folds the words away
   const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
   const body = m.body ?? '';
-  const text = m.deleted ? 'Deleted' : ruled.breaks.length ? unwarned(body) : body;
+  const text = m.deleted ? 'Deleted' : unwarned(body);
+  const named = namedMentions(text, useIdentities()?.byId);
   const shown = m.deleted ? null : card?.(m);
   // What Copy takes: the words as written, not a card drawn in their place.
   // folded by a "Yes, block", nothing copies or reads the words until Show message
@@ -561,6 +675,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const place = reading ? slackPlaceOf(m) : null;
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');
   const reply = real && onReply ? () => onReply(m) : null;
+  const withdraw = useWithdraw(m, real && !!me && m.sender_id === me && !m.withdrawn_at && m.kind !== 'ask' && atsSomeone(body));
   const quoted = quote && !m.deleted ? <Quote q={quote} me={me} onOpen={onQuote} /> : null;
   const [frame, long] = useOverflow(words);
   const fold = !!words && long;
@@ -568,13 +683,13 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   // In a task's chat ↩ is beside the time, never only on hover: the corner keeps Read alone.
   const inline = variant === 'task';
   const acts = inline ? null : reply;
-  const md = <Markdown text={richText(text)} compact link={m.pending ? undefined : linkRender} />;
+  const md = <Markdown text={richText(named)} compact link={m.pending ? undefined : linkRender} />;
   // What opens over the page stays outside the long-pressed row: a press inside it is not a press on the message.
   const over = (
     <>
       {pics.viewer}
       {place && <SlackThread place={place} m={m} onClose={() => setReading(false)} />}
-      {full && <Reading text={text} title={whoOf(m, variant, me, known, sender?.hue).name} onClose={() => setFull(false)} />}
+      {full && <Reading text={named} title={whoOf(m, variant, me, known, sender?.hue).name} onClose={() => setFull(false)} />}
     </>
   );
   if (m.pending || (me && m.sender_id === me)) {
@@ -582,9 +697,9 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     const via = viaOf(m);
     return (
       <>
-        <Held text={words} reply={reply} read={read}>
+        <Held text={words} reply={reply} read={read} withdraw={withdraw}>
           <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed', m.pending === 'sending' && 'is-sending'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-            <Acts reply={acts} read={read} />
+            <Acts text={words} reply={acts} read={read} withdraw={withdraw} />
             <div className="mine-col" onClick={pics.onClick}>
               {/* Tico's own chat names no one over your bubble: only who wrote it for you, if not you */}
               {!cont && variant === 'tico' && !via && <b className="sr-only">You</b>}
@@ -608,11 +723,12 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
               {ask}
               <Shelf m={m} onPicture={pics.openAt} />
               <ApprovalLine m={m} />
+              <Withdrawn m={m} />
               {/* one muted line under the bubble: "Not sent · Retry" (Retry sends it again, under its first key), or
                   "Held for a check" for a send a company rule holds */}
               {failed && (
                 <div className="msg-fail" role="status">
-                  <span>{m.pending === 'held' ? 'Held for a check' : onRetry ? 'Not sent · ' : 'Not sent'}</span>
+                  <span>{m.pending === 'held' ? 'Held for a check' : `Not sent${m.sendError ? ` (${m.sendError})` : ''}${onRetry ? ' · ' : ''}`}</span>
                   {m.pending === 'failed' && onRetry && (
                     <button type="button" className="line-act" onClick={() => onRetry(m)}>
                       Retry
@@ -633,7 +749,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     <>
       <Held text={words} reply={reply} read={read}>
         <div className={['msg', cont && 'is-cont', turn && 'is-turn'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-          <Acts reply={acts} read={read} />
+          <Acts text={words} reply={acts} read={read} />
           <div className="msg-main" onClick={pics.onClick}>
             {!cont && (
               <div className="msg-meta">
@@ -660,6 +776,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 <Steps run={m.run} />
                 <Shelf m={m} onPicture={pics.openAt} />
                 <ApprovalLine m={m} />
+                <Withdrawn m={m} />
                 {aid && <Proposal aid={aid} />}
                 <Browsers m={m} me={me} />
                 <ConnectCards m={m} me={me} />
@@ -674,38 +791,60 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   );
 }
 
-/** A run counts its time on its line only once it has gone this long (P17: "Working… 3 min"). */
-const SHOW_MINUTES_MS = 2 * 60_000;
+/** A time gone, compact: "4s", "1m 12s", "1h 3m". */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
 
-/** What a reply being written with no words yet says it is doing: that it got the message (and what it finishes
-    first), its tool step, or "Working…", with its minutes once it has gone two (`now`). */
-function doingWords(r: LiveRun, now: number): string {
+/** The time since `since`, between `before` and `after`, written again each second straight into the page: the row it
+    sits in never draws again for it. Nothing while `since` is not a time. */
+function Ticker({ since, before = '', after = '', className }: { since?: string; before?: string; after?: string; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const at = since ? Date.parse(since) : NaN;
+    if (!el || !Number.isFinite(at)) return;
+    const tick = () => void (el.textContent = `${before}${elapsed(Date.now() - at)}${after}`);
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => {
+      clearInterval(t);
+      el.textContent = '';
+    };
+  }, [since, before, after]);
+  return <span ref={ref} className={className} />;
+}
+
+/** What a reply being written with no words yet says it is doing: that it got the message (and what it finishes first),
+    its step ("Reading a task"), that it thinks, or "Working…" while no step is known. Its time is the row's clock. */
+function doingWords(r: LiveRun): string {
   if (r.doing === 'wait') return r.label ? `Got it · ${r.label}` : 'Got it';
-  if (r.doing === 'work' && r.label && r.label !== 'Working') return r.label;
-  const gone = r.since ? now - Date.parse(r.since) : NaN;
-  return gone >= SHOW_MINUTES_MS ? `Working… ${Math.floor(gone / 60_000)} min` : 'Working…';
+  if (r.label === THINKING) return 'Thinking…';
+  return r.label && r.label !== 'Working' ? r.label : 'Working…';
 }
 
-/** A reply being written: its text so far, or what it is doing, with the typing dots; from the moment the agent got
-    the message (`doing: 'wait'`). The streaming words are drawn only: a screen reader is told that the agent got the
-    message, or, while it works with no words yet, what it is doing and for how long ("QA: Working… 3 min"). */
-export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
-  // a new start counts from a fresh now
-  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} />;
+/** A live row stands for a run of the server's only once its id is a run's, not a wait's or a send's own. */
+const realRun = (run: string) => !run.startsWith('wait:') && !run.startsWith('sending:');
+
+/** A reply being written: its text so far, or what it is doing and for how long, with the typing dots; from the moment
+    the agent got the message (`doing: 'wait'`). Its steps open under it on a press (`Steps`); in an agent's DM
+    (`stoppable`) a Stop asks its turn to stop; `queued`: a newer message waits for its next turn. The streaming words
+    are drawn only: a screen reader is told that the agent got the message, or what it is doing. */
+export function LiveRow({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Variant; text: string; queued?: boolean; stoppable?: boolean }) {
+  // one run, one row: its start arriving mid-run moves its clock (Ticker) and keeps an open drawer and a Stop in flight
+  return <Live key={r.run} r={r} variant={variant} text={text} queued={queued} stoppable={stoppable} />;
 }
 
-function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+function Live({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Variant; text: string; queued?: boolean; stoppable?: boolean }) {
   const bot = useActorIdentity(r.bot);
   const who = whoOf({ sender_id: r.bot }, variant, undefined, bot?.name, bot?.hue);
-  // now, again each half minute while its minutes count
-  const [now, setNow] = useState(() => Date.now());
-  const counts = r.doing !== 'wait' && !!r.since && !text;
-  useEffect(() => {
-    if (!counts) return;
-    const t = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(t);
-  }, [counts]);
-  const doing = text ? '' : doingWords(r, now);
+  const [open, setOpen] = useState(false);
+  const run = realRun(r.run) && !r.ended ? r.run : null;
+  const doing = text ? '' : doingWords(r);
+  const clock = r.doing !== 'wait' && !text;
   const dots = (
     <span className="typing">
       <i />
@@ -715,18 +854,121 @@ function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string
   );
   return (
     <>
-      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true" data-testid={`live:${r.run}`}>
+      <div className={['msg', 'is-live'].filter(Boolean).join(' ')} data-testid={`live:${r.run}`}>
         <div className="msg-main">
-          <div className="msg-meta">
-            <Face who={who} size={metaFace(who)} live decorative />
+          <div className="msg-meta" aria-hidden="true">
+            <Face who={who} size={metaFace(who)} live={r} decorative />
             <b>{who.name}</b>
           </div>
-          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}
+          <div className={text ? 'msg-body' : 'live-status'} aria-hidden="true">
+            {text ? (
+              <Markdown text={text} compact streaming tail={r.ended ? null : dots} />
+            ) : (
+              <p>
+                {doing}
+                {clock && <Ticker since={r.since} before=" · " className="live-clock" />}
+                {dots}
+              </p>
+            )}
+          </div>
+          {queued && <p className="live-queued">Your newer message is queued for its next turn</p>}
+          {run && (
+            <div className="live-acts">
+              <button type="button" className="line-act" aria-expanded={open} onClick={() => setOpen(!open)}>
+                {open ? 'Hide steps' : 'Steps'}
+              </button>
+              {stoppable && <StopRun bot={r.bot} run={run} />}
+            </div>
+          )}
+          {open && run && <RunSteps run={run} />}
         </div>
       </div>
       <span className="sr-only" role="status">
         {text ? '' : r.doing === 'wait' ? `${who.name} got your message` : `${who.name}: ${doing}`}
       </span>
+    </>
+  );
+}
+
+/** How often an open drawer reads its running run's new steps. */
+const STEPS_EVERY_MS = 3000;
+
+/** A running run's activity, read when its drawer opens and again every few seconds while it stays open: how many
+    tool calls, its newest lines, and how long since the last. */
+function RunSteps({ run }: { run: string }) {
+  // a refused or missing run's steps are not read again; transient 5xx failures keep polling to recover
+  const { data, isError } = useQuery({
+    ...runActivityQuery(run),
+    refetchInterval: (q) => {
+      const status = (q.state.error as { status?: number } | null)?.status;
+      return status === 403 || status === 404 ? false : STEPS_EVERY_MS;
+    },
+  });
+  if (!data) return <p className="live-steps-none">{isError ? "Its steps can't be read here" : 'Reading its steps…'}</p>;
+  const lastAt = data.lastAt ?? data.lines[data.lines.length - 1]?.at;
+  return (
+    <div className="live-steps">
+      <p className="live-steps-head">
+        {data.calls === 1 ? '1 step' : `${data.calls} steps`}
+        {lastAt && <Ticker since={lastAt} before=" · last activity " after=" ago" />}
+      </p>
+      {data.lines.length > 0 && (
+        <div className="live-steps-box">
+          <ol>
+            {data.lines.map((l) => (
+              <li key={l.seq} className={l.failed ? 'is-failed' : undefined}>
+                {l.what}
+                {l.failed && ' · failed'}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A finished turn left a command running on the agent's computer: said over the box of its DM, with a Stop. */
+export function LeftRunningLine({ left }: { left: LeftRunning }) {
+  return (
+    <div className="live-acts" role="status">
+      <span>Still running in the background</span>
+      <StopRun bot={left.actor} run={left.run_id} asked={left.stopping} />
+    </div>
+  );
+}
+
+/** A Stop on a DM's live row: busy ("Stopping…") from the press until the run ends and its row goes; a refusal is said
+    under it (only a person who manages the agent may stop it). `asked`: the server already has a Stop for it. */
+function StopRun({ bot, run, asked = false }: { bot: string; run: string; asked?: boolean }) {
+  const [pressing, setStopping] = useState(false);
+  const stopping = pressing || asked;
+  const [refused, setRefused] = useState('');
+  // a second press before the busy state draws sends no second stop
+  const pressed = useRef(false);
+  const go = async () => {
+    if (pressed.current) return;
+    pressed.current = true;
+    setStopping(true);
+    setRefused('');
+    try {
+      await stopRun(bot, run);
+    } catch (e) {
+      pressed.current = false;
+      setStopping(false);
+      setRefused(e instanceof ApiError ? e.message : 'Not stopped. Try again.');
+    }
+  };
+  return (
+    <>
+      <button type="button" className="line-act" disabled={stopping} aria-busy={stopping || undefined} onClick={() => void go()}>
+        {stopping ? 'Stopping…' : 'Stop'}
+      </button>
+      {refused && (
+        <span className="reply-err" role="alert">
+          {refused}
+        </span>
+      )}
     </>
   );
 }
@@ -785,14 +1027,21 @@ function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: Wa
   );
 }
 
-/** Where a reply ends without being one: something stops the agent (`stuck`, what), or its run ended with no reply
-    ('none': it finished; 'failed': it stopped, its `wake`, with Retry while `retry` names the stopped run of `thread`).
-    One line, so the person is never left waiting on nothing. */
-export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
+/** Where a reply ends without being one: something stops the agent (`stuck`, what), the message waits for the agent's
+    next turn or digest (`deferred`), or its run ended with no reply ('none': it finished; 'failed': it stopped, its
+    `wake`, with Retry while `retry` names the stopped run of `thread`). One line, so the person is never left waiting
+    on nothing. */
+export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck' | 'deferred'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
   const said = useActorIdentity(bot);
   const who = whoOf({ sender_id: bot }, variant, undefined, said?.name ?? (name || undefined), said?.hue);
   const [waiting, setWaiting] = useState(false);
+  if (why === 'deferred') {
+    const body = detail ? detail[0]!.toLowerCase() + detail.slice(1) : 'will see this on its next turn';
+    const local = until ? fmtWhen(until) : '';
+    const text = local ? `${who.name} ${body} (by ${local})` : `${who.name} ${body}`;
+    return <DidLine text={text} face={<Face who={who} size={22} />} status />;
+  }
   if (why === 'stuck') {
     if (waiting) return null;
     // The server writes the reset in UTC for agents; a person reads it in their own time.

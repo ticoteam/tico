@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w11c_lanes_live_turns.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

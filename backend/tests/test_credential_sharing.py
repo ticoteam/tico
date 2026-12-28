@@ -325,3 +325,39 @@ def test_an_import_completes_with_the_vault_the_routes_were_set_up_with(api, mon
     done = get(api, f"credential-imports/{asked['id']}", "ana-test")
     assert done["state"] == "done" and done["credential_id"], done
     assert post(api, f"credentials/{done['credential_id']}/reveal", {})["value"] == JIRA
+
+
+def test_show_import_takes_write_lock_only_when_imports_are_due(api, monkeypatch):
+    """GET /api/v2/credential-imports/{iid} stays read-only unless an import is due to sweep."""
+    local(api)
+    machine = runner(api, label="Jira Mac")
+    assign(api, machine, "finance")
+    ready(api, machine, ["finance"])
+    asked = post(api, "credential-imports", {"env": "JIRA_BASIC_AUTH", "bot": "finance"}, "ana-test")
+
+    store = api.app.state.store
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        txns.append(1)
+        return real_txn(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted_txn)
+    assert get(api, f"credential-imports/{asked['id']}", "ana-test")["state"] == "requested"
+    assert txns == []
+
+    # Once an import has timed out (past IMPORT_EXPIRES_S, within 2-day retention), polling sweeps it once and returns to read-only.
+    from backend.store import H
+
+    with real_txn() as c:
+        c.execute(
+            "UPDATE credential_imports SET created_at=? WHERE id=?",
+            (H.shift(H.now(), seconds=-3600), asked["id"]),
+        )
+    txns.clear()
+    swept = get(api, f"credential-imports/{asked['id']}", "ana-test")
+    assert swept["state"] == "failed" and len(txns) == 1
+    txns.clear()
+    assert get(api, f"credential-imports/{asked['id']}", "ana-test")["state"] == "failed"
+    assert txns == []

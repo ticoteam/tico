@@ -114,6 +114,11 @@ def _gateway_key():
     return _secret("TICO_GATEWAY_KEY", "TICO_GATEWAY_SECRET_ARN", "/etc/tico/gateway-key")
 
 
+def _decide_api_key():
+    """The key for the team's own decision model (backend/decide_own.py), asked only without the two above."""
+    return _secret("TICO_DECIDE_API_KEY", "TICO_DECIDE_SECRET_ARN", "/etc/tico/decide-api-key")
+
+
 def _gateway_url():
     """Where the Gateway's decisions endpoint is: `TICO_GATEWAY_URL`, else Tico HQ's (`TICO_HQ_URL`)."""
     url = os.environ.get("TICO_GATEWAY_URL", "").strip()
@@ -134,7 +139,7 @@ def slack_credentials(settings=None):
     (`{"bot_token","app_token","team_id","app_id"}`), read the way `_secret` reads the decisions keys.
 
     Only `python -m backend.slack_gateway` calls this: the API process never holds a Slack token. Unset, the
-    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/modules/channels/slack/slack_app.py`); they are
+    tokens are empty and the gateway uses the ones sealed by Library > Apps > Slack (`backend/modules/channels/slack/slack_app.py`); they are
     never read from the environment or a file. `team_id` and `app_id` from `SLACK_TEAM_ID`/`SLACK_APP_ID` win
     over the secret's, so the workspace the gateway will accept events from is fixed in the reviewed server
     configuration.
@@ -185,6 +190,7 @@ class Settings:
     app_name: str = PRODUCT_NAME
     assistant_name: str = ASSISTANT_NAME
     assistant_bot: str = "assistant"
+    live_voice_key: str = field(default="", repr=False)
     owner_email: str = ""
     github_owner: str = ""
     credential_admins: tuple[str, ...] = ()
@@ -231,7 +237,7 @@ class Settings:
     oidc_client_id: str = ""
     oidc_client_secret: str = field(default="", repr=False)
     oidc_client_secret_file: Path | None = None
-    # Tico's own Google OAuth web client for Tools > Settings > Email > Connect Google (backend/google_connect.py).
+    # Tico's own Google OAuth web client for Library > Apps > More > Email settings > Connect Google (backend/google_connect.py).
     google_oauth_client_id: str = ""
     google_oauth_client_secret: str = field(default="", repr=False)
     oidc_allowed_domains: tuple[str, ...] = ()
@@ -291,15 +297,23 @@ class Settings:
     observability_id_secret: str = field(default="", repr=False)
     posthog_key: str = field(default="", repr=False)
     posthog_host: str = field(default="", repr=False)
+    # PostHog MCP analytics capture mode (backend/mcp_analytics.py): empty/`metadata` (opt-in metadata only),
+    # `full` (redacted parameters/responses/errors, on unless owner disables), or `off`.
+    posthog_mcp_capture: str = ""
     sentry_dsn: str = field(default="", repr=False)
     sentry_server_dsn: str = field(default="", repr=False)
     # Which install a server error report comes from (backend/observability.py); unset: the company name.
     instance_name: str = ""
     # Decide's providers, in order (backend/judge.py): the Tico AI Gateway with its key, then a customer's own TypeSafe
-    # key (never set by default), then the team's own LLM; with none of them Decide is off.
+    # key (never set by default), then, with neither, the team's own model (backend/decide_own.py): the one named here,
+    # else the company's saved API key. With none of them Decide is off.
     gateway_key: str = field(default="", repr=False)
     gateway_url: str = ""
     typesafe_api_key: str = field(default="", repr=False)
+    decide_provider: str = ""  # anthropic, openai, google, openrouter, xai, or openai-compatible / local with a URL
+    decide_model: str = ""
+    decide_base_url: str = ""  # an OpenAI-compatible server, such as http://127.0.0.1:11434/v1
+    decide_api_key: str = field(default="", repr=False)
     # CI build time (backend/ci_runs.py): the VM-minutes of remote test runs one dev ticket's builder may start (one
     # extension of half of it is a manager's to grant), and the USD a job-minute costs on a 4-vCPU runner (scaled by
     # vCPUs; hosted runners cost 0). The company's daily CI share is the Finance budget "CI", not a setting here.
@@ -314,14 +328,25 @@ class Settings:
     decisions_jev_usd_per_mtok_output: float = 0.0
     # Org rule checks (backend/org_rule_check.py) spend from Decide's monthly cap above. How many checks run at once
     # (past that, an output goes through unchecked, `busy`).
-    rule_check_concurrency: int = 8
+    rule_check_concurrency: int = 24
     # Each API client's fair share of the server (backend/fair_share.py): requests running at once and requests a
     # minute, for one API token or service key, and for one bot or one person's Assistant. 0 turns that limit off.
     # The app itself reads a task once when it opens and once per change after that, a few a minute.
     fair_share_token_concurrent: int = 4
-    fair_share_token_per_minute: int = 240
+    fair_share_token_per_minute: int = 300
     fair_share_bot_concurrent: int = 8
     fair_share_bot_per_minute: int = 600
+    # Safety ceiling for human frontend sessions on /api/ routes (excluding SSE, /api/v2/me, /api/v2/mcp) and
+    # heavy full-task reads (GET /api/v2/tasks/{tid} without ?view=detail) so a polling client cannot starve workers.
+    # 24 at once: several tabs opening together over HTTP/2 stay under it.
+    # Two full reads at once is what bounds their database time; the minute count only stops a loop.
+    fair_share_session_concurrent: int = 24
+    fair_share_session_per_minute: int = 600
+    fair_share_full_task_concurrent: int = 2
+    fair_share_full_task_per_minute: int = 300
+    # One client's social requests: each is a call to HQ on the company's key, which allows 300 a minute for all of the
+    # company's calls, rule checks included.
+    fair_share_social_per_minute: int = 120
     # First-boot seed for the owner's AI provider choice (backend/providers.py). Once the
     # database holds a choice, these are never read again.
     enabled_providers: tuple[str, ...] = ()
@@ -524,6 +549,7 @@ class Settings:
             company_name=company or DEFAULT_COMPANY_NAME,
             app_name=os.environ.get("TICO_APP_NAME", "").strip() or PRODUCT_NAME,
             assistant_name=os.environ.get("TICO_ASSISTANT_NAME", "").strip() or ASSISTANT_NAME,
+            live_voice_key=quiet(os.environ.get("TICO_LIVE_GEMINI_KEY", "").strip()),
             assistant_bot=os.environ.get("TICO_ASSISTANT_BOT", "").strip() or "assistant",
             owner_email=os.environ.get("TICO_OWNER_EMAIL", ""),
             # TICO_ROUTINES_GITHUB_OWNER is the older name for the same organization.
@@ -609,12 +635,17 @@ class Settings:
             observability_id_secret=os.environ.get("TICO_OBSERVABILITY_ID_SECRET", ""),
             posthog_key=quiet(os.environ.get("TICO_POSTHOG_KEY", "")),
             posthog_host=quiet(os.environ.get("TICO_POSTHOG_HOST", "")),
+            posthog_mcp_capture=quiet(os.environ.get("TICO_POSTHOG_MCP_CAPTURE", "").strip().lower()),
             sentry_dsn=quiet(os.environ.get("TICO_SENTRY_DSN", "")),
             sentry_server_dsn=quiet(os.environ.get("TICO_SENTRY_SERVER_DSN", "")),
             instance_name=os.environ.get("TICO_INSTANCE_NAME", "").strip(),
             gateway_key="" if rehearsal else _gateway_key(),
             gateway_url=_gateway_url(),
             typesafe_api_key="" if rehearsal else _typesafe_key(),
+            decide_provider=os.environ.get("TICO_DECIDE_PROVIDER", "").strip(),
+            decide_model=os.environ.get("TICO_DECIDE_MODEL", "").strip(),
+            decide_base_url=os.environ.get("TICO_DECIDE_BASE_URL", "").strip(),
+            decide_api_key="" if rehearsal else _decide_api_key(),
             ci_minutes_per_ticket=max(0, int(os.environ.get("TICO_CI_MINUTES_PER_TICKET", "") or 120)),
             ci_rate_per_job_minute=max(0.0, float(os.environ.get("TICO_CI_RATE_PER_JOB_MINUTE", "") or 0.0016)),
             decisions_monthly_usd=max(0.0, float(os.environ.get("TICO_DECISIONS_MONTHLY_USD", "") or 50.0)),
@@ -624,11 +655,20 @@ class Settings:
             decisions_jev_usd_per_mtok_output=max(
                 0.0, float(os.environ.get("TICO_DECISIONS_JEV_USD_PER_MTOK_OUTPUT", "") or 0)
             ),
-            rule_check_concurrency=max(1, int(os.environ.get("TICO_RULE_CHECK_CONCURRENCY", "") or 8)),
+            rule_check_concurrency=max(1, int(os.environ.get("TICO_RULE_CHECK_CONCURRENCY", "") or 24)),
             fair_share_token_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_CONCURRENT", "") or 4)),
-            fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 240)),
+            fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 300)),
             fair_share_bot_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_CONCURRENT", "") or 8)),
             fair_share_bot_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_PER_MINUTE", "") or 600)),
+            fair_share_session_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_SESSION_CONCURRENT", "") or 24)),
+            fair_share_session_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_SESSION_PER_MINUTE", "") or 600)),
+            fair_share_full_task_concurrent=max(
+                0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_CONCURRENT", "") or 2)
+            ),
+            fair_share_full_task_per_minute=max(
+                0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_PER_MINUTE", "") or 300)
+            ),
+            fair_share_social_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_SOCIAL_PER_MINUTE", "") or 120)),
             enabled_providers=tuple(
                 part.strip().lower() for part in os.environ.get("TICO_ENABLED_PROVIDERS", "").split(",") if part.strip()
             ),

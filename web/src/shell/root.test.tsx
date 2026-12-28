@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Link, Outlet, redirect, RouterProvider } from '@tanstack/react-router';
+import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Link, notFound, Outlet, redirect, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
@@ -10,24 +10,24 @@ import { Route as root } from '@/routes/__root';
 import { Route as landingRoute } from '@/routes/index';
 import { resetDesktopReports, type TicoDesktop } from '@/desktop';
 import { run } from '@/actions/run';
-import { reportError } from '@/features/support/routing';
+import { reportError, setSupportOpen } from '@/features/support/routing';
 import type * as TasksRouting from '@/features/tasks/routing';
 import { forgetPlaces, holdRow } from '@/lib';
+import { List, PagePending } from '@/pagekinds';
 import { router as appRouter } from '@/router';
 import { showPageName } from '@/tico/pageName';
 import { PageFault } from './PageFault';
 import { useTabTitle } from './title';
 
-/* The root as the app draws it, with the features around the shell stood in: the second chat for Tico support, the
+/* The root as the app draws it, with the features around the shell stood in: Tico support's chat (with a dialog of its
+   own, as Delete chat history is), the
    desktop app's small call window, and what the page tells the desktop app. */
 
-const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, asks, hops, needsRead, shellDraws } = vi.hoisted(() => ({
+const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, hops, needsRead, shellDraws } = vi.hoisted(() => ({
   /** Needs you read as the app reads it (GET /needs-you), where a test serves it: else the stand-in below. */
   needsRead: { real: false },
   /** Where `/task/<n>` passes on to, as its route does once the task is read: none unless a test names one. */
   hops: {} as Record<string, string>,
-  /** The asks agents put to Maya that wait (`asks`, from Needs you's items). */
-  asks: [] as { id: string; kind?: 'ask'; by: string; pipeline: string | null; href: string | null; task?: string; wait?: string }[],
   gate: { screen: null as string | null, setup: false },
   /** Each page's owner, as GET /page-owners answers: none unless a test names one. */
   owners: {} as Record<string, { bot: string | null; own?: boolean }>,
@@ -48,6 +48,8 @@ const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners
 }));
 /** The company's config read, held back where a test holds it (a slow reload). */
 const config = vi.hoisted(() => ({ held: null as Promise<void> | null }));
+/** Who is signed in, held back where a test holds it: the app draws while it is not known yet. */
+const meRead = vi.hoisted(() => ({ held: null as Promise<void> | null }));
 /** How many more times the Risk page breaks as it draws (a 500 from its read). */
 const risk = vi.hoisted(() => ({ fails: 0 }));
 
@@ -76,6 +78,7 @@ vi.mock('@/data', async (orig) => ({
   meQuery: {
     queryKey: ['me'],
     queryFn: async () => {
+      if (meRead.held) await meRead.held;
       if (gate.screen) throw new Error('signed out');
       return { id: 'human:maya', email: 'maya@example.com' };
     },
@@ -118,8 +121,8 @@ vi.mock('@/features/calls/routing', () => ({
   TOGGLE_MUTE: 'calls.toggleMute',
   useCall: () => ({ muted: false, phase: call.phase }),
   isCallActive: (c: { phase: string }) => c.phase === 'live',
+  useDeviceZone: () => undefined,
 }));
-vi.mock('@/features/improve/routing', () => ({ improvePendingQuery: q('improve', 0) }));
 vi.mock('@/features/library/routing', () => ({ useFileOpen: () => (shellDraws.n++, false), takeHelperCode: (at: string) => at }));
 vi.mock('@/features/tasks/routing', async () => {
   const real = await vi.importActual<typeof TasksRouting>('@/features/tasks/routing');
@@ -174,11 +177,10 @@ vi.mock('@/features/tasks/routing', async () => {
   })),
   flowQuery: {
     queryKey: ['flow'],
-    queryFn: async (ctx: never) => (needsRead.real ? real.flowQuery.queryFn!(ctx) : { count: 4, items: [], asks: [...asks] }),
+    queryFn: async (ctx: never) => (needsRead.real ? real.flowQuery.queryFn!(ctx) : { count: 4, items: [] }),
     staleTime: Infinity,
   },
   pipelinesQuery: q('pipelines', []),
-  roadmapPipeline: () => null,
   firstPipeline: (p: { id: string }[]) => p[0]?.id ?? null,
   };
 });
@@ -202,7 +204,7 @@ vi.mock('@/features/team/routing', () => ({
   whoHref: (a: { id: string }) => `/team/${a.id.slice(a.id.indexOf(':') + 1)}`,
   groupsQuery: q('groups', []),
   teammateAccessQuery: () => q('team-access', null),
-  validateTeamSearch: (s: { add?: unknown }) => (s.add === 'pick' ? { add: 'pick' } : {}),
+  validateTeamSearch: (s: { add?: unknown; tab?: unknown }) => ({ ...(s.add === 'pick' && { add: 'pick' }), ...(s.tab === 'settings' && { tab: 'settings' }) }),
 }));
 vi.mock('@/features/threads/exports', () => ({
   ChatSheet: () => <p>a teammate chat</p>,
@@ -225,8 +227,28 @@ vi.mock('@/features/inbox/routing', () => ({
   inboxCountQuery: q('inbox-count', { main: 0, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: 0, mail: 0 }, mail_status: 'unconfigured' }),
   countText: (n: number) => String(n),
 }));
-vi.mock('@/features/support/exports', () => ({ SupportChat: () => <p>support chat</p> }));
-vi.mock('@/features/support/routing', () => ({ SUPPORT_CHAT: 'support', supportUnreadQuery: q('support-unread', 2), reportError: vi.fn() }));
+vi.mock('@/features/support/exports', async () => {
+  const { useState } = await import('react');
+  const { Dialog } = await import('@/kit/Dialog');
+  return {
+    SupportChat: function SupportChat() {
+      const [asking, setAsking] = useState(false);
+      return (
+        <>
+          <p>support chat</p>
+          <button type="button" onClick={() => setAsking(true)}>Delete chat history</button>
+          <Dialog open={asking} onOpenChange={setAsking} title="Delete chat history?" />
+        </>
+      );
+    },
+  };
+});
+vi.mock('@/features/support/routing', async () => ({
+  ...(await vi.importActual<object>('@/features/support/open')),
+  SUPPORT_CHAT: 'support',
+  supportUnreadQuery: q('support-unread', 2),
+  reportError: vi.fn(),
+}));
 vi.mock('@/pagekinds', async (orig) => ({
   ...(await orig<object>()),
    PanelHost: () => null, usePagePanelOpen: () => false }));
@@ -240,7 +262,7 @@ vi.mock('@/actions/run', async (orig) => {
 const MAYA = { id: 'human:maya', kind: 'person', name: 'Maya Okafor' };
 const QA = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa', team: 'Engineering' };
 // the directory knows each teammate by their full id and their bare one, as buildDirectory does
-const people = (...actors: { id: string }[]) =>
+const people = (...actors: { id: string; kind?: string; name?: string }[]) =>
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.id.slice(a.id.indexOf(':') + 1), a]])) });
 
 function show(at: string, browser = false, opened?: (p: { pipeline: string; task: string; tab?: string }) => ReactNode) {
@@ -262,6 +284,9 @@ function show(at: string, browser = false, opened?: (p: { pipeline: string; task
   const board = createRoute({
     getParentRoute: () => root,
     path: '/tasks/$pipeline',
+    loader: ({ params }) => {
+      if (params.pipeline === 'gone') throw notFound();
+    },
     component: () => (
       <main className="pane page">
         <h1>Board</h1>
@@ -289,6 +314,7 @@ function show(at: string, browser = false, opened?: (p: { pipeline: string; task
     },
   });
   const finance = createRoute({ getParentRoute: () => root, path: '/company/finance', component: () => <main className="pane page"><h1>Finance</h1></main> });
+  const fleet = createRoute({ getParentRoute: () => root, path: '/fleet', component: () => <main className="pane page"><h1>Home</h1></main> });
   // the root draws Team's page itself (AppTeam); the route only gives the address a page
   const team = createRoute({ getParentRoute: () => root, path: '/team/', component: () => null });
   const mate = createRoute({ getParentRoute: () => root, path: '/team/$who', component: () => <main className="pane page"><h1>Their page</h1></main> });
@@ -305,7 +331,7 @@ function show(at: string, browser = false, opened?: (p: { pipeline: string; task
       return <main className="pane page"><h1>Risk</h1></main>;
     },
   });
-  const router = createRouter({ routeTree: root.addChildren([page, call, calendar, task, tasks, needs, editor, board, open, tab, finance, team, mate, riskPage]),
+  const router = createRouter({ routeTree: root.addChildren([page, call, calendar, task, tasks, needs, editor, board, open, tab, finance, fleet, team, mate, riskPage]),
     context: { queryClient },
     // the window's own history where a test needs what the phone's cards push onto it (shell/phone PhoneCards)
     history: browser ? (window.history.replaceState(null, '', at), createBrowserHistory()) : createMemoryHistory({ initialEntries: [at] }),
@@ -358,11 +384,12 @@ beforeEach(() => {
   for (const k of Object.keys(owners)) delete owners[k];
   for (const k of Object.keys(hops)) delete hops[k];
   needsRead.real = false;
-  asks.length = 0;
   config.held = null;
+  meRead.held = null;
   risk.fails = 0;
   liveNow.status = 'live';
   resetDesktopReports();
+  setSupportOpen(false);
 });
 afterEach(() => {
   delete (window as { tico?: TicoDesktop }).tico;
@@ -399,14 +426,274 @@ describe('the root', () => {
     expect(catchUpRead).not.toHaveBeenCalled();
   });
 
-  it('draws Tico support across the stage for ?chat=support, the Assistant hidden, and the rail’s Help shows its unread count', async () => {
-    show('/?chat=support');
-    const sheet = await screen.findByRole('complementary', { name: 'Tico support' });
-    expect(await within(sheet).findByText('support chat')).toBeTruthy();
-    expect(sheet.closest('.desk-ws')).toBeTruthy();
-    expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
-    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('chat');
-    expect(await screen.findByRole('button', { name: 'Tico support, 2 unread' })).toBeTruthy();
+  it('keeps the old page and its strip in place until the next page is there', async () => {
+    let open!: () => void;
+    const loading = new Promise<void>((resolve) => { open = resolve; });
+    const finance = createRoute({
+      getParentRoute: () => root,
+      path: '/company/finance',
+      component: () => <List title="Finance" path="/company/finance" sections={<p>Accounts</p>} />,
+    });
+    const rules = createRoute({ getParentRoute: () => root, path: '/rules', loader: () => loading, component: () => <List title="Rules" path="/rules" sections={null} /> });
+    const router = createRouter({
+      routeTree: root.addChildren([finance, rules]),
+      context: { queryClient },
+      history: createMemoryHistory({ initialEntries: ['/company/finance'] }),
+      defaultPendingMs: 60_000,
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const words = await screen.findByText('Accounts');
+    expect(document.querySelector('.pk-head')).toBeNull();
+    await act(async () => void router.navigate({ href: '/rules' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules'));
+    // the same page, not one drawn again, its title still in its strip
+    expect(screen.getByText('Accounts')).toBe(words);
+    expect(document.querySelector('.pk-head')).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Company pages' })).toBeTruthy();
+    await act(async () => open());
+    expect(await screen.findByRole('navigation', { name: 'Alignment pages' })).toBeTruthy();
+    expect(screen.queryByText('Accounts')).toBeNull();
+    expect(document.querySelector('.pk-head')).toBeNull();
+  });
+
+  it('on a phone, a page on its way out keeps its own Back, or its lack of one, until the next page is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar', component: () => <List title="Calendar" path="/calendar" sections={<p>Friday</p>} /> });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', loader: () => loading, component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/calendar'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('Friday');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => void router.navigate({ href: '/tasks/eng/rules' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng/rules'));
+      expect(screen.getByText('Friday')).toBeTruthy();
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, an index page still loading has its own head, not the Back of the page it came from', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const page = (words: string) => () => <List title="Calendar" path="/calendar" sections={<p>{words}</p>} />;
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar/', loader: () => loading, pendingComponent: page('Loading days'), component: page('Friday') });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/tasks/eng/rules'] }),
+        defaultPendingMs: 0,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/calendar' }));
+      await screen.findByText('Loading days');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('Friday');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until the page gone to is there, their own page never showing in between', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({ getParentRoute: () => root, path: '/team/$who', component: () => <main><h1>Their page</h1></main> });
+      const slow = createRoute({ getParentRoute: () => root, path: '/slow', loader: () => loading, component: () => <main><h1>Slow page</h1></main> });
+      const router = createRouter({
+        routeTree: root.addChildren([mate, slow]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/slow' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/slow'));
+      expect(document.querySelector('.phone[data-split]')).toBeTruthy();
+      await act(async () => open());
+      await screen.findByText('Slow page');
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeNull());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until another teammate’s view is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      people(MAYA, QA, { id: 'human:omar', kind: 'person', name: 'Omar Reyes' });
+      const over = () => document.querySelector('.ph-split-name')?.textContent;
+      const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({
+        getParentRoute: () => root,
+        path: '/team/$who',
+        loader: ({ params }) => (params.who === 'human:omar' ? loading : undefined),
+        component: function View() {
+          return <main><h1>{mate.useParams().who}</h1></main>;
+        },
+      });
+      const router = createRouter({
+        routeTree: root.addChildren([mate]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(over()).toBe('QA Owner'));
+      await waitFor(() => expect(card()).toBe('chat'));
+      await act(async () => void router.navigate({ href: '/team/human:omar?tab=settings' }));
+      await waitFor(() => expect(decodeURIComponent(router.state.location.pathname)).toBe('/team/human:omar'));
+      expect(over()).toBe('QA Owner');
+      // the part of the page the next address asks for is not the last teammate's
+      expect(card()).toBe('chat');
+      await act(async () => open());
+      await screen.findByText('human:omar');
+      await waitFor(() => expect(over()).toBe('Omar Reyes'));
+      await waitFor(() => expect(card()).toBe('none'));
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('a page that loads waits under its strip as it will stand: its tab’s name, no head of its own', async () => {
+    const access = createRoute({ getParentRoute: () => root, path: '/permissions', loader: () => new Promise<void>(() => {}), pendingComponent: PagePending, component: () => null });
+    const router = createRouter({
+      routeTree: root.addChildren([access]),
+      context: { queryClient },
+      history: createMemoryHistory({ initialEntries: ['/permissions'] }),
+      defaultPendingMs: 0,
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole('main', { name: 'Access & Budgets' })).toBeTruthy();
+    expect(document.querySelector('.pk-head')).toBeNull();
+  });
+
+  it('an old ?chat=support link pops Tico support open over the page, which stays, and leaves the address', async () => {
+    const router = show('/tasks/eng?chat=support');
+    const pop = await screen.findByRole('complementary', { name: 'Tico support' });
+    expect(within(pop).getByText('support chat')).toBeTruthy();
+    expect(pop.closest('.shell-frame')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Board' }).closest('.desk-ws')).toBeTruthy();
+    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe('page');
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(screen.getByRole('complementary', { name: 'Tico support' })).toBe(pop);
+  });
+
+  it('?chat=support waits for the person to be known: no popover and the word stays for sign-in to take back', async () => {
+    let known!: () => void;
+    meRead.held = new Promise<void>((resolve) => { known = resolve; });
+    const router = show('/tasks/eng?chat=support');
+    await screen.findByRole('navigation', { name: 'Main' });
+    await act(async () => {});
+    expect(router.state.location.search).toEqual({ chat: 'support' });
+    expect(screen.queryByRole('complementary', { name: 'Tico support' })).toBeNull();
+    await act(async () => known());
+    expect(await screen.findByRole('complementary', { name: 'Tico support' })).toBeTruthy();
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
+  it('the rail’s Help pops Tico support open and closed, the Assistant and the arrangement as they were', async () => {
+    show('/');
+    const help = await screen.findByRole('button', { name: 'Tico support, 2 unread' });
+    const arrangement = document.querySelector('.shell-frame')?.getAttribute('data-arrangement');
+    expect(help.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(help);
+    const pop = await screen.findByRole('complementary', { name: 'Tico support' });
+    expect(help.getAttribute('aria-expanded')).toBe('true');
+    expect(help.classList.contains('is-on')).toBe(true);
+    expect(document.activeElement).toBe(pop);
+    expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
+    expect(document.querySelector('.shell-frame')?.getAttribute('data-arrangement')).toBe(arrangement);
+    fireEvent.click(help);
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Tico support' })).toBeNull());
+    expect(help.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('with support off on this server the rail has no Help, and an old link still opens the chat that says so', async () => {
+    queryClient.setQueryData(['config'], { company_name: 'Fernhill', support_on: false });
+    const router = show('/?chat=support');
+    await screen.findByRole('navigation', { name: 'Main' });
+    expect(await screen.findByRole('complementary', { name: 'Tico support' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Tico support/ })).toBeNull();
+    // the badges are read once the page has opened; support's is not
+    await waitFor(() => expect(router.state.resolvedLocation).toBeTruthy());
+    await act(async () => {});
+    expect(queryClient.getQueryState(['support-unread'])?.dataUpdateCount ?? 0).toBe(0);
+  });
+
+  it('Tico support opens over a teammate’s view; Esc closes a dialog of its own first, then it, then the view', async () => {
+    people(MAYA, QA);
+    const router = show('/tasks/eng');
+    await screen.findByRole('heading', { name: 'Board' });
+    await act(() => router.navigate({ href: '/team/qa' }));
+    await screen.findByRole('dialog', { name: 'Teammate' });
+    // the rail is inert behind the view, so Tico (or a link) opens it there
+    await act(() => run('support.open', {}, { via: 'click' }));
+    const pop = await screen.findByRole('complementary', { name: 'Tico support' });
+    fireEvent.click(within(pop).getByRole('button', { name: 'Delete chat history' }));
+    await screen.findByRole('dialog', { name: 'Delete chat history?' });
+    fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete chat history?' })).toBeNull());
+    expect(screen.getByRole('complementary', { name: 'Tico support' })).toBe(pop);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Tico support' })).toBeNull());
+    expect(router.state.location.pathname).toBe('/team/qa');
+    expect(screen.getByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
   });
 
   it("draws the desktop's small call window as the call page alone: no Tico, menu or call bar", async () => {
@@ -467,6 +754,17 @@ describe('the root', () => {
     }
   });
 
+  it('an address that names nothing says so in the page’s place, the menu still there: a page, and a board', async () => {
+    for (const at of ['/nosuch', '/tasks/gone']) {
+      show(at);
+      const page = await screen.findByRole('main', { name: 'Not found' });
+      expect(within(page).getByRole('heading', { name: "There's nothing at this address" })).toBeTruthy();
+      expect(within(page).queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
+      cleanup();
+    }
+  });
+
   it('opens each mode across the stage, the Assistant hidden behind it: Tasks lit on a board, Team’s page on its org chart', async () => {
     const router = show('/tasks/eng');
     const board = await screen.findByRole('heading', { name: 'Board' });
@@ -474,17 +772,57 @@ describe('the root', () => {
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
     // no Maximize: every page has the whole stage
     expect(screen.queryByRole('button', { name: 'Maximize' })).toBeNull();
-    // the rail: the Assistant's threads (tico's own part), then Tasks and Company, then the Team section
+    // the rail: the Assistant's threads (tico's own part), then Tasks and the sections, then the Team section
     const rail = within(screen.getByRole('navigation', { name: 'Main' }));
     expect(rail.getByRole('navigation', { name: 'Threads' })).toBeTruthy();
     const modes = within(document.querySelector<HTMLElement>('.desk-modes')!);
-    expect(modes.getAllByRole('link').map((l) => l.textContent)).toEqual(['Tasks', 'Company']);
+    expect(modes.getAllByRole('link').map((l) => l.textContent)).toEqual(['Tasks', 'Alignment', 'Automations', 'Calendar', 'Library', 'Company']);
     expect(modes.getByRole('link', { name: 'Tasks' }).getAttribute('aria-current')).toBe('page');
     expect(rail.getByRole('region', { name: 'Team' })).toBeTruthy();
     // Team's own page, visited directly, still draws the chart across the stage
     await act(() => router.navigate({ href: '/team' }));
     expect((await screen.findByRole('complementary', { name: 'Team' })).closest('.desk-ws')).toBeTruthy();
+    await waitFor(() => expect(document.title).toBe('Team - Tico'));
     expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
+  });
+
+  it('shows grey bars on Team’s page while everyone is first read', async () => {
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    try {
+      show('/team');
+      const page = await screen.findByRole('complementary', { name: 'Team' });
+      expect(await within(page).findByRole('status', { name: 'Loading your team' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says why Team is empty when nobody could be read, on its page and in the rail', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 }));
+    try {
+      show('/team');
+      const page = await screen.findByRole('complementary', { name: 'Team' });
+      expect(await within(page).findByRole('heading', { name: "Team didn't load · server error" })).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: 'Team' })).getByRole('alert').textContent).toBe("Team didn't load · server error");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a teammate opened from Team leaves its list where it was scrolled, behind their view', async () => {
+    const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
+    people(MAYA, em);
+    const router = show('/team');
+    const list = await vi.waitFor(() => {
+      const org = document.querySelector('.desk-ws .desk-org');
+      expect(org).toBeTruthy();
+      return org!;
+    });
+    list.scrollTop = 900;
+    fireEvent.scroll(list);
+    await act(() => router.navigate({ href: '/team/em' }));
+    expect(await screen.findByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+    expect(document.querySelector('.desk-ws[inert] .desk-org')?.scrollTop).toBe(900);
   });
 
   it('the rail’s Team: the org chart, a row with reports closing to its count, or Recent with the teammates you were last with on top; a row opens them over the page, and it folds', async () => {
@@ -508,20 +846,26 @@ describe('the root', () => {
       expect(shut.textContent).toBe('1');
       fireEvent.click(shut);
       expect(names()).toEqual(['Engineering Manager', 'QA Owner']);
-      expect(team.getByRole('button', { name: 'Org' }).getAttribute('aria-pressed')).toBe('true');
+      const flip = team.getByRole('button', { name: 'Ordered as the org chart. Show recent first' });
+      expect(flip).toBeTruthy();
       expect(team.getByRole('button', { name: 'Message' })).toBeTruthy();
       expect(team.getByRole('button', { name: 'Call' })).toBeTruthy();
       // Recent: QA Owner, written with, on top
-      fireEvent.click(team.getByRole('button', { name: 'Recent' }));
+      fireEvent.click(flip);
+      expect(team.getByRole('button', { name: 'Ordered by recent. Show the org chart' })).toBeTruthy();
       await waitFor(() => expect(names()).toEqual(['QA Owner', 'Engineering Manager']));
       // a row opens their view as a modal, the rail held behind it, and Esc comes back to the board
+      act(() => team.getByRole('link', { name: 'Engineering Manager' }).focus());
       fireEvent.click(team.getByRole('link', { name: 'Engineering Manager' }));
-      expect(await screen.findByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+      // it takes the focus, so Tab starts in it
+      expect(document.activeElement).toBe(await screen.findByRole('dialog', { name: 'Teammate' }));
       expect(router.state.location.pathname).toBe('/team/em');
       expect(screen.getByRole('navigation', { name: 'Main', hidden: true }).hasAttribute('inert')).toBe(true);
       fireEvent.keyDown(document, { key: 'Escape' });
       await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
       expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
+      // the focus is back on the row that opened it
+      await waitFor(() => expect(document.activeElement).toBe(team.getByRole('link', { name: 'Engineering Manager' })));
       // opened just now, the manager is the latest
       await waitFor(() => expect(names()).toEqual(['Engineering Manager', 'QA Owner']));
       // folded, the list goes, and stays folded
@@ -542,16 +886,24 @@ describe('the root', () => {
     expect(rail.getByRole('link', { name: 'Company' }).getAttribute('aria-current')).toBe('page');
     const strip = within(screen.getByRole('navigation', { name: 'Company pages' }));
     expect(strip.getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
+    expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Contacts', 'Usage']);
     expect(strip.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
-    expect(strip.getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
-    expect(strip.getByRole('link', { name: 'Automations' }).getAttribute('href')).toBe('/company/routines');
+    // the trail's parts above the open page are ways up, not the page you are on
+    const trail = within(screen.getByRole('navigation', { name: 'Breadcrumb' }));
+    expect(trail.getByRole('link', { name: 'Company' }).hasAttribute('aria-current')).toBe(false);
+    expect(trail.getByText('Finance').getAttribute('aria-current')).toBe('page');
+    // Routines are Automations': Company is not lit on them, Automations is, with its own strip
+    expect(rail.getByRole('link', { name: 'Automations' }).hasAttribute('aria-current')).toBe(false);
     expect(screen.getByRole('navigation', { name: 'Company pages' }).closest('.desk-wspage')).toBe(page.closest('.desk-wspage'));
   });
 
-  it('a page opened from a chat (via=thread) takes the Workspace, the chat a step back', async () => {
-    show('/tasks/eng?chat=support&via=thread');
+  it('a page opened from a chat (via=thread) takes the Workspace, the chat a step back; Tico support leaves that chat', async () => {
+    const router = show('/tasks/eng?chat=thread:t1&via=thread');
     expect((await screen.findByRole('heading', { name: 'Board' })).closest('.desk-ws')).toBeTruthy();
-    expect(document.querySelector('.desk-ws')?.textContent).not.toContain('support chat');
+    expect(document.querySelector('.desk-ws [aria-label^="Chat with"]')).toBeNull();
+    await act(() => run('support.open', {}, { via: 'click' }));
+    await screen.findByRole('complementary', { name: 'Tico support' });
+    expect(router.state.location.search).toEqual({ chat: 'thread:t1', via: 'thread' });
   });
 
   it('a teammate’s view is a modal over the stage; Esc goes back to the page before it, past the view’s own tabs', async () => {
@@ -582,6 +934,18 @@ describe('the root', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/team'));
   });
 
+  it('closing a teammate modal opened from a nested Home address preserves its query parameters', async () => {
+    people(MAYA, QA);
+    const router = show('/fleet?focus=human%3Alarissa&status=at_risk');
+    await screen.findByRole('heading', { name: 'Home' });
+    await act(() => router.navigate({ href: '/team/qa' }));
+    await screen.findByRole('dialog', { name: 'Teammate' });
+    await act(() => router.navigate({ href: '/team/qa?tab=settings' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/fleet'));
+    expect(router.state.location.search).toEqual({ focus: 'human:larissa', status: 'at_risk' });
+  });
+
   it('Cmd+J goes to the Assistant from any page', async () => {
     const router = show('/tasks/eng');
     await screen.findByRole('heading', { name: 'Board' });
@@ -590,16 +954,34 @@ describe('the root', () => {
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
   });
 
+  it('your face in the title bar stays blank until everyone is read, so it never opens in another colour', async () => {
+    let answer = () => {};
+    const held = new Promise<void>((done) => (answer = done));
+    vi.stubGlobal('fetch', async () => {
+      await held;
+      return Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 });
+    });
+    try {
+      show('/');
+      const you = await screen.findByRole('button', { name: 'maya@example.com' });
+      expect(you.querySelector('.av')!.textContent).toBe('');
+      act(() => void people(MAYA, QA));
+      expect((await screen.findByRole('button', { name: 'Maya Okafor' })).querySelector('.av')!.textContent).toBe('MO');
+    } finally {
+      answer();
+      vi.unstubAllGlobals();
+    }
+  });
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
      "?" and its fold. Your face opens your rows; the wheel beside the company's name opens its settings. */
-  it('the title bar holds the company and you: your face opens you with the theme and Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
+  it('the title bar holds the company and you: your face opens you with Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
     people(MAYA, QA);
     const router = show('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' });
     // the desk's rail: no company pick, no Settings; Help at its foot
     expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: /^Tico support/ })).toBeTruthy();
+    expect(await within(nav).findByRole('button', { name: /^Tico support/ })).toBeTruthy();
     // the title bar: the company with its wheel over the rail, search, then the trail and you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
     expect(within(title).getByRole('navigation', { name: 'Breadcrumb' }).closest('.shell-title-end')).toBeTruthy();
@@ -609,12 +991,7 @@ describe('the root', () => {
     const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
     fireEvent.click(pick);
     const menu = await screen.findByRole('menu');
-    for (const [name, theme] of [['Light', 'light'], ['Auto', 'system'], ['Dark', 'dark']] as const) {
-      fireEvent.click(within(menu).getByRole('button', { name }));
-      expect(vi.mocked(run)).toHaveBeenCalledWith('settings.setTheme', { theme }, { via: 'click' });
-      // the settings actions load with the first press: each pick lands before the next is pressed
-      await act(() => vi.mocked(run).mock.results.at(-1)?.value as Promise<unknown>);
-    }
+    expect(within(menu).queryByRole('button', { name: 'Light' })).toBeNull();
     // your row: your own settings, in Settings' Account section
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Maya Okafor/ }));
     expect(vi.mocked(run)).toHaveBeenCalledWith('shell.goTo', { to: '/settings/account' }, { via: 'click' });
@@ -713,89 +1090,65 @@ describe('the offline bar', () => {
   });
 });
 
-describe('the Agent bar @4857', () => {
+describe('a narrow window', () => {
   const at = (w: number) =>
     act(() => {
       Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
       window.dispatchEvent(new Event('resize'));
     });
+  const card = () => document.querySelector('.phone')?.getAttribute('data-card');
   beforeEach(() => localStorage.clear());
   afterEach(() => at(1024));
 
-  it("on a phone is the Agent icon, with the page's fold: raising it and putting it down are kept @4857-S3", async () => {
-    at(390);
+  // a page once had its owner's chat beside it, and a browser may still remember it open: it came up over the page
+  it('made from a wide one keeps the page up, and brings no chat over it', async () => {
+    at(1440);
     people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    show('/tasks/eng');
-    const icon = await screen.findByRole('button', { name: 'QA Owner' });
-    expect(icon.getAttribute('aria-current')).toBeNull();
-    fireEvent.click(icon);
-    await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: false } }));
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } }));
-  });
-
-  // an OK on a task in Engineering, its pipeline's agent being QA: Needs you's items as the server gives them
-  const okOnTask = () => {
-    asks.push({ id: 'n5', kind: 'ask', by: 'bot:qa', pipeline: 'eng', href: '/task/t1', task: 't1', wait: 'r1' });
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa', owner: null }]);
-  };
-  const askRead = async () => {
-    await waitFor(() => expect(queryClient.getQueryData<{ asks: unknown[] }>(['flow'])?.asks).toHaveLength(1));
-    await act(async () => {});
-  };
-
-  it('on a phone keeps the board up when an OK from the owner waits on you: the ask stays behind the Agent icon', async () => {
+    owners.finance = { bot: 'bot:qa', own: true };
+    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { finance: false } }));
+    show('/company/finance');
+    expect(await screen.findByRole('heading', { name: 'Finance' })).toBeTruthy();
     at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    okOnTask();
-    show('/tasks/eng');
-    expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
-    const icon = await screen.findByRole('button', { name: 'QA Owner' });
-    await askRead();
-    expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    expect(icon.getAttribute('aria-current')).toBeNull();
-    // raised by hand, the chat shows: the OK is the amber dot in the head
-    fireEvent.click(icon);
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
-  });
-
-  it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    owners.finance = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false, finance: true } }));
-    const router = show('/tasks/eng');
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
-    await waitFor(() => expect(card()).toBe('chat'));
-    act(() => void router.navigate({ to: '/company/finance' as never }));
-    await screen.findByRole('heading', { name: 'Finance' });
     await waitFor(() => expect(card()).toBe('none'));
-    act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never }));
-    await screen.findByRole('heading', { name: 'Board' });
-    await waitFor(() => expect(card()).toBe('chat'));
+    await act(async () => {});
+    expect(card()).toBe('none');
+    expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
+    expect(document.querySelector('.ly-chat')).toBeNull();
   });
 
-  it('on a phone sets the card again on every page change, when both pages keep the same fold @4857-S3', async () => {
+  it('opens a pipeline picked from ≡ on its board, and Back returns to the chat the address names', async () => {
     at(390);
     people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    owners.finance = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false, finance: false } }));
+    queryClient.setQueryData(['pipelines'], [
+      { id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa' },
+      { id: 'growth', name: 'Growth', stages: [], manager: 'bot:qa' },
+    ]);
+    const router = show('/tasks/eng?chat=agent:qa');
+    await waitFor(() => expect(card()).toBe('chat'));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: 'Menu' })).findByRole('link', { name: 'Growth' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/growth'));
+    expect(router.state.location.search).toEqual({ view: 'board' });
+    await waitFor(() => expect(card()).toBe('none'));
+    act(() => router.history.back());
+    await waitFor(() => expect(card()).toBe('chat'));
+    act(() => router.history.forward());
+    await waitFor(() => expect(card()).toBe('none'));
+  });
+
+  it('brings up a shared chat the address names, with the faces of who is in it', async () => {
+    at(390);
+    const dev = { id: 'bot:dev', kind: 'agent', name: 'Developer', slug: 'dev' };
+    const sam = { id: 'human:sam', kind: 'person', name: 'Sam' };
+    people(MAYA, QA, dev, sam);
+    queryClient.setQueryData(['thread:t1'], { members: { members: [MAYA, QA, dev, sam].map(({ id }) => ({ actor: id })) } });
     const router = show('/tasks/eng');
-    const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    await screen.findByRole('heading', { name: 'Board' });
+    expect(card()).toBe('none');
+    await act(() => router.navigate({ to: '.', search: { chat: 'thread:t1' } as never }));
     await waitFor(() => expect(card()).toBe('chat'));
-    // ≡ up over Tico's card: the fold stays as it was
-    fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Menu'));
-    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
-    act(() => void router.navigate({ to: '/company/finance' as never }));
-    await screen.findByRole('heading', { name: 'Finance' });
-    await waitFor(() => expect(card()).toBe('chat'));
+    const faces = within(screen.getByRole('navigation', { name: 'Bar' })).getAllByRole('img');
+    expect(faces.map((face) => face.getAttribute('aria-label'))).toEqual(['QA Owner', 'Developer', 'Sam']);
   });
 });
 
@@ -1096,6 +1449,9 @@ describe('the browser tab’s title', () => {
     expect(document.title).toBe('Strategy - Tico');
     act(() => showPageName('Plan'));
     expect(document.title).toBe('Plan - Tico');
+    // a head whose name is not read yet holds a blank
+    act(() => showPageName('\u00a0'));
+    expect(document.title).toBe('Tico');
   });
 });
 

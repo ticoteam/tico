@@ -252,20 +252,10 @@ SCHEMAS.update(
         ),
         "DocsReopened": obj({"conversation_id": "s"}),
         "LibrarianResearchFiled": obj({"task_id": "s", "bot": "s", "kind": "s", "target": "s"}),
-        "LibrarianMarketSetup": obj(
-            {
-                "can_answer": "b",
-                "answers": obj({"sell": "s", "buyers": "s", "competitors": "s", "watch": "s"}),
-                "step": "i",
-                "skipped": "b",
-                "task": {"type": ["object", "null"]},
-            }
-        ),
         "LibrarianSetup": obj(
             {
                 "available": "b",
                 "docs": obj({"show": "b", "empty": "b", "skipped": "b", "task": {"type": ["object", "null"]}}),
-                "market": ref("LibrarianMarketSetup"),
             }
         ),
     }

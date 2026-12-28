@@ -452,7 +452,7 @@ def cut(
             data = {"repo": repo, "how": how[0], "name": how[1] or tag, "effect": effect["id"]}
             E._event(conn, task_id, by, "release_asked", None, repo, said_as(effect), data)
     ts = H.now()
-    conn.execute("UPDATE tasks SET version=?, updated_at=? WHERE id=?", (int(row.get("version") or 0) + 1, ts, task_id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, task_id))
     E.changed(conn, task_id, by)
     return owed
 

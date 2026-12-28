@@ -14,11 +14,13 @@ the newest green run on main before it whose candidate is an ancestor of C:
   request for changes). Tico ingests pull request reviews (backend/github.py, pull_request_review), and a bot's review
   becomes a note that wakes the pull request's owner. A review GitHub refuses becomes one comment instead.
 - More than three suspects, and every likely break a pytest node id: the alarm leaves the reviews to the bisect job
-  (.github/workflows/main-red.yml, on RunsOn). The bisect runs the failing tests at the red candidate, then at the
+  (.github/workflows/main-red.yml). The bisect runs the failing tests at the red candidate, then at the
   midpoints of the first-parent commits in G..C, each run twice: both fail is bad, both pass is good, a mix is flaky.
   Only the pull request of the first bad commit gets a review, at most three. A mix ends the bisect as flaky: no
   review, and the test is named as flaky: it is fixed at its root cause the same day, or deleted. A probe that cannot
   say, the 15 minute budget running out, or a newer validation run finishing ends the bisect with no review.
+- A run ci.yml's ceiling stopped before any part ran (release_train.ceiling_held) is a hold, not a red run: it leaves
+  the issue and the pull requests alone, and never supersedes an older red run.
 - The review marker names G, so a pull request is told once per break, however often the red run repeats.
 - One open issue, labelled main-red, shows the current state and is edited in place. The next green run on main
   closes it and says which of the failing tests passed again with nothing they use changed.
@@ -166,12 +168,55 @@ def short(sha):
     return (sha or "none")[:9]
 
 
-def newer_finished(run, runs):
-    """Whether a validation run created after this one has finished: its own run decides the issue, not this one."""
+def newer_finished(run, runs, validated):
+    """Whether a validation run created after this one has finished and validated something: its own run decides the
+    issue, not this one. A run the ceiling stopped validated nothing and tells nothing, and one that cannot be read is
+    not known to have validated anything, so neither supersedes this one (`validated`, validated_something)."""
     return any(
-        other["id"] != run["id"] and other.get("status") == "completed" and other["created_at"] > run["created_at"]
+        other["id"] != run["id"]
+        and other.get("status") == "completed"
+        and other["created_at"] > run["created_at"]
+        and validated(other)
         for other in runs
     )
+
+
+def validated_something(api):
+    """Whether a finished validation run is known to have validated something, each run once: a green run, or one whose
+    ceiling job let it go ahead. A run whose ceiling job did not succeed ran no part (a hold or a ceiling error), and a
+    run whose jobs GitHub cannot list is unknown: neither may silence an older red run."""
+    seen = {}
+
+    def validated(run):
+        if run.get("conclusion") in GREEN:
+            return True
+        if run["id"] not in seen:
+            try:
+                jobs = api.pages("actions/runs/%d/jobs?per_page=100" % run["id"], key="jobs")
+            except rt.Fail as exc:
+                print(
+                    "main_red: cannot list run %s's jobs (%s): not a newer result" % (run["id"], exc), file=sys.stderr
+                )
+                jobs = []
+            seen[run["id"]] = any(job.get("name") == "ceiling" and job.get("conclusion") == "success" for job in jobs)
+        return seen[run["id"]]
+
+    return validated
+
+
+def held_by_ceiling(api):
+    """Whether ci.yml's ceiling stopped a finished run before any part ran, read the way the release train reads it
+    (release_train.ceiling_held), each run once."""
+    seen = {}
+
+    def held(run):
+        if run.get("conclusion") != "failure":
+            return False
+        if run["id"] not in seen:
+            seen[run["id"]] = rt.ceiling_held(api, run)
+        return seen[run["id"]]
+
+    return held
 
 
 def test_file(test):
@@ -458,7 +503,7 @@ def upsert(api, body, dry_run):
     if open_issues:
         number = min(issue["number"] for issue in open_issues)
         if not dry_run:
-            api.call("PATCH", "issues/%d" % number, {"body": body})
+            api.edit(number, body)
         return "updated #%d" % number
     if not dry_run:
         api.ensure_label(ISSUE_LABEL, "b60205", "Release validation on main is red (scripts/main_red.py)")
@@ -474,7 +519,7 @@ def bisect_lines(report):
     verdict = found["verdict"]
     if verdict == "pending":
         text = [
-            "Bisecting %d suspect pull requests on RunsOn; the bisect job updates this issue when it finishes."
+            "Bisecting %d suspect pull requests; the bisect job updates this issue when it finishes."
             % len(report["suspects"])
         ]
     elif verdict == "culprit":
@@ -545,10 +590,11 @@ def render(report):
     return "\n".join(lines) + "\n"
 
 
-def red(api, run, runs, git, root, dry_run, bisecting=False):
+def red(api, run, runs, git, root, dry_run, bisecting=False, validated=None):
     """A red run: the suspects, and the reviews. With more than BISECT_OVER suspects and only pytest node ids as likely
     breaks, the reviews wait for the bisect job (bisecting=False records that it is needed, and returns needs_bisect).
     The bisect job (bisecting=True) bisects, and reviews only the pull request of the first bad commit."""
+    validated = validated or validated_something(api)
     sha = candidate(run)
     base = baseline(run, runs, git, sha)
     commits, capped = git.range(base, sha)
@@ -615,7 +661,7 @@ def red(api, run, runs, git, root, dry_run, bisecting=False):
     else:
 
         def superseded():
-            return newer_finished(run, api.validation_runs())
+            return newer_finished(run, api.validation_runs(), validated)
 
         def probe(commit, names):
             return probe_commit(root, git, commit, names)
@@ -683,13 +729,18 @@ def alarm(api, run, root, *, dry_run=False, bisecting=False):
         return {"skipped": "conclusion %s" % run.get("conclusion")}
     if not candidate(run):
         return {"skipped": "the run name names no candidate commit"}
+    if held_by_ceiling(api)(run):
+        # ci.yml's ceiling stopped it before any part ran: the train holds until 00:00 UTC. No test failed, so the
+        # issue and the pull requests are left as they are.
+        return {"skipped": "held: " + rt.CEILING_HOLD}
     runs = api.validation_runs()
-    if newer_finished(run, runs):
+    validated = validated_something(api)
+    if newer_finished(run, runs, validated):
         return {"skipped": "a newer validation run has finished; its own run tells the issue"}
     git = Git(root)
     if run["conclusion"] in GREEN:
         return green(api, run, git, root, dry_run)
-    return red(api, run, runs, git, root, dry_run, bisecting)
+    return red(api, run, runs, git, root, dry_run, bisecting, validated)
 
 
 @contextlib.contextmanager
@@ -748,7 +799,7 @@ def main(argv=None, env=None):
         return 0
     if args.run_id is None:
         parser.error("--run-id is required")
-    api = Api(env["GITHUB_REPOSITORY"], env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or "")
+    api = Api.from_env(env, default_repo=env["GITHUB_REPOSITORY"])
     run = api.get("actions/runs/%d" % args.run_id)
     if run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main" or not candidate(run):
         print(json.dumps({"skipped": "not a candidate run on main"}))

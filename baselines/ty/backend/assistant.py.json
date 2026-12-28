@@ -25,18 +25,6 @@
         "startColumn": 43,
         "endColumn": 80,
         "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 76,
-        "endColumn": 119,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 42,
-        "endColumn": 64,
-        "lineCount": 1
       }
     ]
   }

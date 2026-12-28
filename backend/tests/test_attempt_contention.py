@@ -105,6 +105,7 @@ def test_shared_provenance_rechecks_permissions_and_never_publishes_rolled_back_
     count = len(builds)
     with store.transaction() as c:
         c.execute("UPDATE tasks SET private=1,requester_id='human:ben' WHERE id='task-0'")
+        H.set_task_readers(c, "human:ben", "task-0", remove=["bot:ops"])
     with store.read_transaction() as c:
         assert not task_privacy.attempt_readable(c, 'bot:ops', 'attempt-0')
     assert len(builds) == count  # Only neutral provenance survives; permission never does.

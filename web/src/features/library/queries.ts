@@ -53,7 +53,7 @@ import type {
   WebhookShown,
   WebhookUpdate,
 } from '@/api/schema';
-import { keys, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
+import { keys, QUIET_STALE_MS, queryClient, quietRoot, retryOnce, write } from '@/data';
 import { sessionEpoch } from '@/data/held';
 import type { Mark, Signed } from './signing';
 import type { DocsSearchResults } from '@/api/schema';
@@ -1294,10 +1294,12 @@ export interface Service {
   bots?: string[];
   connections?: { bot: string; status?: string; write?: 'never' | 'approval' | 'allowed'; problem?: string; env?: string }[];
 }
-export const servicesQuery = queryOptions({
-  queryKey: ['tools', 'services'],
-  queryFn: () => api.get<{ integrations?: Service[] }>('/api/v2/tools').then((r) => r.integrations ?? []),
-});
+/** One declared tool, with who has it; null when no agent declares it now. */
+export const serviceQuery = (service: string) =>
+  queryOptions({
+    queryKey: ['tools', 'services', service],
+    queryFn: () => api.get<{ integrations?: Service[] }>(`/api/v2/tools?service=${enc(service)}`).then((r) => r.integrations?.find((x) => x.service === service) ?? null),
+  });
 /** What its page says (`body`, markdown). */
 export const servicePageQuery = (service: string) =>
   queryOptions({ queryKey: ['tools', 'service', service], queryFn: () => api.get<{ body?: string }>(`/api/v2/tools/${enc(service)}`) });
@@ -1763,8 +1765,11 @@ export interface GoogleOAuthApp {
 export interface MyGoogle {
   configured: boolean;
   mailbox: string;
+  /** `none`, `signing_in`, `finishing`, `connected`, `disconnected` or `failed`. */
   status: string;
   message: string | null;
+  /** What to do about the message. */
+  hint?: string | null;
 }
 
 export const googleQuery = queryOptions({ queryKey: ['tools', 'google'], queryFn: () => api.get<GoogleState>('/api/v2/google') });
@@ -2073,6 +2078,7 @@ export const heldFileQuery = (url: string, mime: string, asText: boolean) =>
     },
     staleTime: Infinity,
     gcTime: HELD_GC_MS,
+    retry: retryOnce,
   });
 
 /** Pages share the Files text index and version reads. */
@@ -2092,19 +2098,20 @@ export const libraryPageQuery = (id: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/pages/{fid}', { path: { fid: id } }, { signal }),
   });
 
-/** A page's address under `base`, with whatever filters the list it opened from carries (Pages' or Files'). */
-export function pageHref(search: { file?: string; v?: number; vs?: number; [filter: string]: unknown }, base = '/library/pages') {
+/** A page's address in Files, with whatever filters the list it opened from carries. */
+export function pageHref(search: { file?: string; v?: number; vs?: number; [filter: string]: unknown }) {
   const { file, v, vs, ...filters } = search;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
     if (value) query.set(key, String(value));
   }
-  return `${base}${query.size ? '?' + query.toString() : ''}`;
+  return `/library/files${query.size ? '?' + query.toString() : ''}`;
 }
 
 export function refreshPages(id: string) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['pages', 'list'] }),
+    queryClient.invalidateQueries({ queryKey: ['pages', 'plans'] }),
     queryClient.invalidateQueries({ queryKey: ['pages', 'search'] }),
     queryClient.invalidateQueries({ queryKey: ['pages', 'detail', id] }),
     queryClient.invalidateQueries({ queryKey: ['files'] }),

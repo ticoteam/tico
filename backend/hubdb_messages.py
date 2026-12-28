@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from typing import Any, cast
 
 from . import sources
+from .hubdb_core import hub as _H
 
 SRC: Any = sources  # untyped: read through Any, as strict modules read it
 
@@ -43,17 +44,15 @@ __all__ = [
 ]
 
 
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
-
-
 NOTICE_DAYS = 14  # how long a notice stays in the inbox
 
 
 def check_message_refs(refs: Any, *, make_page: Any = False):
     """Only the task Make page route mints the initiating marker."""
+    if refs and ("assistant_thread" in refs or "watch_answered" in refs or "assistant_reply" in refs):
+        from .store import Problem
+
+        raise Problem("reference", "Assistant callback references are set by the server", 422)
     if refs and "make_page" in refs and not make_page:
         from .store import Problem
 
@@ -69,6 +68,11 @@ def check_message_refs(refs: Any, *, make_page: Any = False):
             raise Problem(
                 "forbidden", "To ask a person, @mention them in a comment: an ask is marked by the server", 403
             )
+    if refs and "comment_ok" in refs:
+        from .store import Problem
+
+        # A bound OK's card under a person's comment (backend/comment_cards.py ok_note) is built by the server alone.
+        raise Problem("forbidden", "An OK's card in a thread is built by the server alone", 403)
     if refs and any(card in refs or refs.get("card") == card for card in ("key_grant", "access_request")):
         from . import key_grants
         from .store import Problem
@@ -91,13 +95,16 @@ def say(
     wait_s: Any = None,
     *,
     make_page: Any = False,
+    turn_post: bool = False,
 ):
     """The one write every message goes through: rules 1, 2, 3, 4, 7 and 8 all live here."""
     H = _H()
     H.check_message_refs(refs, make_page=make_page)
     on_task = H.message_task_id({"refs": refs}, H.conversation(conn, conversation_id) if conversation_id else None)
     with H.refusal_task(on_task):
-        return H._say(conn, actor, to_actor, body, conversation_id, kind, refs, in_reply_to, wait_s)
+        return H._say(
+            conn, actor, to_actor, body, conversation_id, kind, refs, in_reply_to, wait_s, turn_post=turn_post
+        )
 
 
 def _say(
@@ -110,6 +117,8 @@ def _say(
     refs: Any,
     in_reply_to: Any,
     wait_s: Any,
+    *,
+    turn_post: bool = False,
 ):
     H = _H()
     H._writer(conn, actor)
@@ -178,7 +187,18 @@ def _say(
     if waits:
         refs.update(quiet=True, **{cast(Any, bot_to_bot).MARK: cast(Any, bot_to_bot).RULE})
     msg = H._write_message(
-        conn, actor, target, body, conv, kind, refs, in_reply_to, wait_s, check_cap=True, decided=decided
+        conn,
+        actor,
+        target,
+        body,
+        conv,
+        kind,
+        refs,
+        in_reply_to,
+        wait_s,
+        check_cap=True,
+        decided=decided,
+        turn_post=turn_post,
     )
     if waits:
         cast(Any, bot_to_bot).hold(conn, msg, H.task(conn, on_task) if isinstance(on_task, str) and on_task else None)
@@ -375,6 +395,7 @@ def _write_message(
     decided: Any = None,
     outside: Any = None,
     outside_direction: Any = "inbound",
+    turn_post: bool = False,
 ) -> Any:
     H = _H()
     if actor == "bot:librarian":
@@ -410,9 +431,9 @@ def _write_message(
 
     if isinstance(refs, dict) and cast(Any, wake_rule_engine).PARKED_NOTICE in refs:
         refs = {k: v for k, v in cast("dict[str, Any]", refs).items() if k != cast(Any, wake_rule_engine).PARKED_NOTICE}
-    if isinstance(refs, dict) and "by_run" in refs:
-        # Only the run's own token says which run wrote a post (below), and a caller's mark never reaches the rules.
-        refs = {k: v for k, v in cast("dict[str, Any]", refs).items() if k != "by_run"}
+    if isinstance(refs, dict) and ("by_run" in refs or "turn_post" in refs):
+        # Run stamps belong to the server. Strip caller-supplied stamps before they reach the rules.
+        refs = {k: v for k, v in cast("dict[str, Any]", refs).items() if k not in ("by_run", "turn_post")}
     decision = (
         None
         if outside
@@ -433,6 +454,8 @@ def _write_message(
             # A run's own post (a tool call): the chat's status reads it as the run's answer (thread_bot_status), this
             # run's whatever `turn_id` the caller wrote.
             refs = {**(refs or cast("dict[Any, Any]", {})), "by_run": run}
+            if turn_post:
+                refs["turn_post"] = True
     row: dict[str, Any] = {
         "id": H.new_id(),
         "conversation_id": conv["id"],
@@ -546,6 +569,10 @@ def _write_message(
     if held:
         cast(Any, wake_rules).hold(conn, H.message(conn, row["id"]), held, rule_id=cast(Any, decision).rule)
     written = H.message(conn, row["id"])
+    if kind in ("say", "steer") and (H.is_human(actor) or H.is_bot(actor)) and row["body"].strip():
+        from . import task_effects
+
+        task_effects.relay_assistant_reply(conn, written, conv)
     return {**written, "warnings": mention_warnings} if mention_warnings else written
 
 

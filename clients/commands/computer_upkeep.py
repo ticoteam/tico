@@ -57,20 +57,29 @@ def _computer(rows, wanted):
 @tool(
     "tico_computer_restart",
     "Restart a computer's runner on the latest code (the Owner, an admin, or the person whose computer it is): it "
-    "restarts once no turn is running there, so nothing is cut off. Example: tico computer restart 'Shared cloud machine'",
-    {"computer": _s("The computer's label or id (tico computer list)")},
+    "restarts once no turn is running there, and gives running turns a few minutes to finish before they are paused and "
+    "queued to continue. `interrupt` stops them now: their work goes back in the queue, except a run that may already "
+    "have merged, sent or paid something, which is held for review. Use it when a stuck turn holds the computer. "
+    "Example: tico computer restart 'Shared cloud machine'",
+    {
+        "computer": _s("The computer's label or id (tico computer list)"),
+        "interrupt": {"type": "boolean", "description": "Stop the running turns now instead of waiting for them"},
+    },
     required=("computer",),
     writes=True,
 )
 def computer_restart(api, args):
     person = _as_person(api)
     row = _computer(_computers(person), args["computer"])
-    done = person.post(f"computers/{_path(row['id'])}/restart", {}, key=_key(args))
+    body = {"interrupt": True} if args.get("interrupt") else {}
+    done = person.post(f"computers/{_path(row['id'])}/restart", body, key=_key(args))
     return {
         "computer": row.get("label"),
         "id": row["id"],
         **done,
-        "detail": "Its runner restarts on the latest code once no turn is running"
+        "detail": "Its running turns stop and its runner restarts on the latest code"
+        if body
+        else "Its runner restarts on the latest code once no turn is running"
         + (" (a turn is running now)" if done.get("running") else ""),
     }
 
@@ -180,11 +189,57 @@ def _not_cloud():
     }
 
 
+def _plural(n, word):
+    return f"{n} {word if n == 1 else word + 's'}"
+
+
+def pool_line(pool):
+    """The shared cloud compute in one line, as Settings heads it: "Cloud compute · Automatic — healthy · 3 bots
+    working · 2 Bases, 1 overflow running" (overflow only while some runs)."""
+    mode = "Automatic" if pool.get("mode") == "auto" else f"Fixed {pool.get('count')}"
+    health = "healthy" if pool.get("health") == "healthy" else pool.get("problem") or "needs a look"
+    running = _plural(pool.get("count") or 0, "Base")
+    if pool.get("overflow_running"):
+        running += f", {pool['overflow_running']} overflow running"
+    return f"Cloud compute · {mode} — {health} · {_plural(pool.get('working_bots') or 0, 'bot')} working · {running}"
+
+
+PROVIDERS = ("boat", "agent37", "aws")
+
+
+def cluster_shown(cluster):
+    """The compute providers new cloud machines are made on, from GET cloud-machines `cluster`: the line, the default
+    and the enabled ones, and each other one HQ offers but nobody enabled."""
+    rows = cluster.get("providers") or []
+    label = {p["id"]: p.get("label") or p["id"] for p in rows}
+    default = cluster.get("default_provider")
+    on = [p for p in rows if p.get("enabled")]
+    boxes = cluster.get("sandboxes") or {}
+    line = f"Providers · {', '.join(label[p['id']] for p in on)} · default {label.get(default, default)}"
+    if boxes.get("total"):
+        name = label.get(boxes.get("provider"), boxes.get("provider"))
+        line += f" · {name} sandboxes: {boxes.get('awake') or 0} awake, {boxes.get('asleep') or 0} asleep"
+    return {
+        "summary": line,
+        "default_provider": default,
+        "providers": [
+            {k: p.get(k) for k in ("id", "label", "enabled", "available", "runtime", "size", "machines") if k in p}
+            for p in rows
+            if p.get("enabled") or p.get("available")
+        ],
+        "routing": cluster.get("routing") or {},
+        "sandboxes": boxes,
+    }
+
+
 @tool(
     "tico_cloud_show",
-    "The company's cloud machines (Tico Cloud): the shared machine's size, state, Always on, Pause after, Grow "
-    "storage, this month's cost and starts, the computer it is and the bots set to run there; the sizes on offer with "
-    "their price, and the caps. Example: tico cloud show",
+    "The default Pool's Tico machines: a one-line `summary` of the shared cloud compute (Automatic or Fixed N, "
+    "healthy or what needs a look, bots working, Bases and overflow running), the shared machine's size, state, Always "
+    "on, Pause after, Grow storage, this month's cost and starts, the computer it is and the bots set to run there, its "
+    "`pool` (each Base's state, free disk and bots, the overflow running and the last change of the count and why); the "
+    "`cluster` (the compute providers, Boat, Agent37 and AWS: which are enabled, the default new machines are made on, and "
+    "the one-bot sandboxes awake and asleep); the sizes on offer with their price, and the caps. Example: tico cloud show",
     {},
 )
 def cloud_show(api, args):
@@ -201,9 +256,12 @@ def cloud_show(api, args):
                 shared["computer"] = _computer(_computers(person), shared["runner_id"]).get("label")
             except APIError:
                 pass
+    pool, cluster = shared.get("pool"), seen.get("cluster")
     return {
         "offered": True,
+        **({"summary": pool_line(pool)} if pool else {}),
         "shared": shared or None,
+        **({"cluster": cluster_shown(cluster)} if cluster else {}),
         "sizes": [
             {
                 k: s.get(k)
@@ -218,11 +276,17 @@ def cloud_show(api, args):
 
 @tool(
     "tico_cloud_set",
-    "Change the shared cloud machine (the Owner or an admin; it spends the company's credit): its `size` (a running "
+    "Change the default Pool's Tico machines (the Owner or an admin; it spends the company's credit): their `size` (a running "
     "machine restarts at it once its turns finish), `always_on`, `pause_minutes` (5 to 1440 idle minutes before it "
-    "pauses) and `grow_storage`. Left out: unchanged. Large is the size Tico recommends: XLarge costs about as much as "
-    "three Large machines, so for more room give busy bots their own Large machine; setting XLarge works and the answer's "
-    "`note` says why it is not recommended. Example: tico cloud set --size large --pause-minutes 60",
+    "pauses), `grow_storage`, and how many shared Bases the company runs: `bases` auto (the default: Tico adds a Base "
+    "when they are full or busy every day and removes one after a quiet week, never below `min`) or a fixed 0 to 8 (a new "
+    "bot goes on the one with the most room and least load; fewer moves idle bots off the highest and deletes it once "
+    "empty). Left out: unchanged. "
+    "Large is the size Tico recommends: XLarge costs about as much as three Large machines, so for more room add a "
+    "Base or give busy bots their own Large machine; setting XLarge works and the answer's `note` says why it is not "
+    "recommended. Also where new machines are made: `enable_provider` and `disable_provider` (boat, agent37 or aws), and "
+    "`default_provider`, which must be enabled (the same call may enable it). No machine that exists moves. "
+    "Example: tico cloud set --size large --pause-minutes 60",
     {
         "size": _s("small, default, large (recommended at most) or xlarge (tico cloud show lists them)"),
         "always_on": {"type": "boolean", "description": "Keep it running when idle"},
@@ -233,16 +297,64 @@ def cloud_show(api, args):
             "description": "Idle minutes before it pauses, 5-1440",
         },
         "grow_storage": {"type": "boolean", "description": "Move to the next size with more disk when nearly full"},
+        "bases": {
+            "type": ["integer", "string"],
+            "minimum": 0,
+            "maximum": 8,
+            "description": "auto (Tico chooses), or a fixed number of shared Bases, 0-8",
+        },
+        "min": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8,
+            "description": "The fewest shared Bases Tico keeps on auto, 0-8",
+        },
+        "default_provider": {
+            "type": "string",
+            "enum": list(PROVIDERS),
+            "description": "The compute provider new cloud machines are made on",
+        },
+        "enable_provider": {
+            "type": "string",
+            "enum": list(PROVIDERS),
+            "description": "Let new cloud machines be made on this provider",
+        },
+        "disable_provider": {
+            "type": "string",
+            "enum": list(PROVIDERS),
+            "description": "Make no new cloud machine on this provider; the ones it has keep running",
+        },
     },
     writes=True,
 )
 def cloud_set(api, args):
     body = {k: args[k] for k in ("size", "always_on", "pause_minutes", "grow_storage") if args.get(k) is not None}
-    if not body:
+    bases = args.get("bases")
+    if isinstance(bases, str) and bases.strip().lower() == "auto":
+        body["bases_mode"] = "auto"
+    elif bases is not None:
+        try:
+            body["bases"] = int(bases)
+        except ValueError:
+            raise ValueError(f"--bases takes auto or a number from 0 to 8, not {bases!r}") from None
+    if args.get("min") is not None:
+        body["bases_min"] = args["min"]
+    on, off = args.get("enable_provider"), args.get("disable_provider")
+    if on and on == off:
+        raise ValueError(f"--enable-provider and --disable-provider both name {on}")
+    cluster = {
+        **({"default_provider": args["default_provider"]} if args.get("default_provider") else {}),
+        **({"providers": {p: {"enabled": p == on} for p in (on, off) if p}} if on or off else {}),
+    }
+    if not body and not cluster:
         raise ValueError(
-            "Name something to change: --size, --always-on/--no-always-on, --pause-minutes or --grow-storage"
+            "Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage, --bases, "
+            "--min, --default-provider, --enable-provider or --disable-provider"
         )
-    return _as_person(api).post("cloud-machines/shared", body, key=_key(args))
+    person = _as_person(api)
+    # Two routes, so the answer holds both. The providers go first: they can refuse, and then nothing has changed.
+    answer = person.post("cloud-machines/cluster", cluster, key=_key(args, ":cluster")) if cluster else {}
+    return {**answer, **person.post("cloud-machines/shared", body, key=_key(args))} if body else answer
 
 
 @tool(
@@ -374,13 +486,24 @@ UPKEEP = (
         "update to a release, self-hosted; running turns resume after",
         example="tico upgrade start 0.6.0",
     ),
-    Group("cloud", "the company's Tico Cloud machines"),
-    Command("cloud show", "the shared cloud machine, the sizes on offer and the caps", example="tico cloud show"),
+    Group("cloud", "the default Pool's Tico machines"),
+    Command(
+        "cloud show",
+        "the shared cloud compute in a line, its Bases and overflow, the compute providers, the sizes on offer and the "
+        "caps",
+        example="tico cloud show",
+    ),
     Command(
         "cloud set",
-        "change the shared machine's size, Always on, Pause after or Grow storage (the Owner or an admin)",
+        "change the shared machines' size, Always on, Pause after, Grow storage, how many Bases, or the compute "
+        "providers (the Owner or an admin)",
         args=(
             Arg("pause_minutes", metavar="N"),
+            Arg("bases", metavar="auto|N", type=str),
+            Arg("min", metavar="N"),
+            Arg("default_provider", "--default-provider"),
+            Arg("enable_provider", "--enable-provider"),
+            Arg("disable_provider", "--disable-provider"),
             Arg("always_on", action=argparse.BooleanOptionalAction, default=None),
             Arg("grow_storage", action=argparse.BooleanOptionalAction, default=None),
         ),

@@ -652,6 +652,7 @@ def sync(c: Any, who: Any, task: Row, link: Row, *, dry_run: bool, consent_hash:
             )
     H.event(c, owner, "issue_sync.paired", task["id"], {"pair": pair_id, "link": link["id"]})
     _shown(c, str(task["id"]))  # another open view of the task shows the sync on
+    _refresh(c)
     return {"pair": pair_view(c, pair_id)}
 
 
@@ -943,7 +944,8 @@ TOO_LONG = "Too long for {provider} by {over} characters"
 SWEEP_S = 300.0  # every active pair's issue is read at least this often
 SWEEP_PAGE = 100  # pairs read per sweep page
 WAKE_PAGE = 500  # change rows read per wake
-WAKE_S = 2.0  # how often the worker looks at the change log when nothing rings it
+WAKE_S = 2.0  # how often the worker looks at the change log when active pairs exist and nothing rings it
+IDLE_WAKE_S = 60.0  # how often the worker wakes when no active sync pairs exist (ring() wakes immediately)
 RUNG_PAGE = 500  # pairs a webhook call marked, read per turn
 
 
@@ -2150,17 +2152,32 @@ def _bell() -> Any:
     return _state
 
 
+def _has_active_pairs(store: Any) -> bool:
+    with store.read() as c:
+        return c.execute("SELECT 1 FROM issue_sync_pairs WHERE state='active' LIMIT 1").fetchone() is not None
+
+
+def _refresh(c: Any) -> None:
+    if hasattr(c, "after_commit"):
+        c.after_commit.append(ring)
+    else:
+        ring()
+
+
 def _run(store: Any, halt: Any) -> None:
     import logging
 
     found = _bell()
     while not halt.is_set():
         seen = found["bell"].rung
+        wait = WAKE_S
         try:
-            step(store)
+            done = step(store)
+            if not done and not _has_active_pairs(store):
+                wait = IDLE_WAKE_S
         except Exception:  # one failed turn is logged; the next one tries again
             logging.getLogger(__name__).exception("issue sync step failed")
-        found["bell"].wait(seen, WAKE_S)
+        found["bell"].wait(seen, wait)
 
 
 def start(store: Any) -> None:

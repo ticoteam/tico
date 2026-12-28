@@ -77,7 +77,7 @@ def _links_for(c, url):
         p
         for p in H._rows(
             c.execute(
-                "SELECT * FROM task_links WHERE kind='pr' AND lower(repo)=? AND number=?",
+                "SELECT * FROM task_links WHERE kind='pr' AND repo=? COLLATE NOCASE AND number=?",
                 (f"{identity[1]}/{identity[2]}", identity[3]),
             )
         )
@@ -210,7 +210,7 @@ def flush_wakes(c):
             burst = metadata(c, row["key"])
             if burst.get("due", "") > H.now():
                 continue
-            task = H.task(c, row["key"].split(":", 1)[1])
+            task = H.task_untagged(c, row["key"].split(":", 1)[1])
             live = bool(task and task["status"] == "open")
             if live and task:
                 # Through the engine: one keyed wake per part of the burst, a run only on the owner bot's turn.
@@ -353,7 +353,7 @@ def register_worktree_pr(c, pr):
     state = "merged" if pr.get("merged") else "closed" if pr.get("state") == "closed" else "open"
     for row in H._rows(
         c.execute(
-            "SELECT id,task_id,detail FROM task_links WHERE kind='worktree' AND lower(repo)=? AND branch=?",
+            "SELECT id,task_id,detail FROM task_links WHERE kind='worktree' AND repo=? COLLATE NOCASE AND branch=?",
             (repo.lower(), branch),
         )
     ):
@@ -535,8 +535,8 @@ def merged_by_tico(c, repo, number):
     """Tico's own merge call (or its dequeue) found the pull request merged: its base moved (`base_moved`), before the
     merge's webhook says so."""
     found = c.execute(
-        "SELECT json_extract(detail,'$.base_ref') FROM task_links WHERE kind='pr' AND lower(repo)=? AND number=? "
-        "AND json_extract(detail,'$.base_ref') IS NOT NULL LIMIT 1",
+        "SELECT json_extract(detail,'$.base_ref') FROM task_links WHERE kind='pr' AND repo=? COLLATE NOCASE "
+        "AND number=? AND json_extract(detail,'$.base_ref') IS NOT NULL LIMIT 1",
         (str(repo).lower(), int(number)),
     ).fetchone()
     if found:
@@ -831,7 +831,7 @@ def _settle_removal(c, link_id, pr):
     moved = pr.get("merged") or pr.get("state") != "open" or (bool(queue.get("head")) and head != queue["head"])
     if moved:
         return
-    task = H.task(c, link["task_id"])
+    task = H.task_untagged(c, link["task_id"])
     H._task_event(c, task["id"], H.TICO_ACTOR, "merge_queue_failed", None, f"{link['url']}@{head}", reason)
     if _engine_speaks(c, link["task_id"]):
         return
@@ -850,7 +850,7 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
     links = _links_for(c, url)
     merged = []  # the links this event merged for the first time (_merge_wakes)
     for link in links:
-        task = H.task(c, link["task_id"])
+        task = H.task_untagged(c, link["task_id"])
         if not task:
             continue
         state = (
@@ -1022,7 +1022,9 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
             queue_wake(c, task, item)
         if not read_refresh:
             _review_role(c, task, payload, review_role)
-        H.event(c, H.TICO_ACTOR, "github.pull_request", task["id"], {"action": action, "url": url})
+        # A webhook is news; a refresh that read the same pull request again is not (1,250 an hour on a large company).
+        if changed or not read_refresh:
+            H.event(c, H.TICO_ACTOR, "github.pull_request", task["id"], {"action": action, "url": url})
     _merge_wakes(c, merged, url)
     pr_match = PR_LINK.match(url)
     if action == "closed" and pr_match:
@@ -1057,7 +1059,7 @@ def _merge_wakes(c, links, url):
     match = PR_LINK.match(url)
     pr_key = f"{match.group(1)}/{match.group(2)}#{match.group(3)}".lower() if match else url.lower()
     for link in links:
-        row = H.task(c, link["task_id"])
+        row = H.task_untagged(c, link["task_id"])
         if not row or not H.is_bot(row["owner_id"]) or row["status"] != "open" or _engine_speaks(c, row["id"]):
             continue
         key = "github-merge-wake:" + row["id"]
@@ -1205,13 +1207,76 @@ def _counted(checks, suite_runs=None):
     }
 
 
-def _overall(checks, suite_runs=None):
+def _missing_required(checks, required):
+    """The names in `required` (the checks the PR's base branch requires, `_required`) that the head has no check run
+    or commit status of, in any state but skipped: a skipped required check never ran. Tico's own `tico/merge-ok` is
+    the Merge stage's gate, never missing CI (item_sources.github.missing_required)."""
+    from .item_sources.github import MERGE_OK
+
+    return [name for name in required or () if checks.get(name, "skipped") == "skipped" and name != MERGE_OK]
+
+
+def _required(c, link):
+    """The check names a PR link's base branch requires, as the PR's last full read saved them for the base it targets
+    now (item_sources.github `required_for`, read by `AppGitHub.required_checks`). None while they are unread (before
+    the PR's first full read, or after a retarget), so no head reads passing yet: the PR is marked for a full read on
+    the next pass, and that read judges the link again (`recheck_required`). () for a PR Tico keeps no copy of, and
+    when GitHub refused the read: the link is judged by its checks alone, and Checks pass holds the task."""
+    from . import item_metadata as IM
+    from .item_sources import github as GS
+
+    if not link.get("repo") or not link.get("number"):
+        return ()
+    saved = GS.pr(c, str(link["repo"]), int(link["number"]))
+    if not saved:
+        return ()
+    names = GS.required_for(saved)
+    if names is not None:
+        return tuple(names)
+    if GS.required_refused(saved):
+        return ()
+    IM.mark_due(c, GS.SOURCE, GS.PR, GS.pr_key(str(saved.get("repo") or link["repo"]), int(link["number"])))
+    return None
+
+
+def recheck_required(c, repo, number, read):
+    """Judge each open link of a PR again from its stored copy of the head's checks, once a full read (`read`, the PR's
+    saved metadata after it) changed the rules its base branch has (`required_for`): a link that read passing under
+    rules that no longer hold waits, and a link held pending while they were unread passes, with its "Checks
+    finished", only when the read itself found that head passed (its `checks_state`): a stored copy can be older than
+    the read (a missed webhook of a newer, skipped run). A copy that dropped a check is left to its own fresh read
+    (`refresh_pending_checks`)."""
+    for link in H._rows(
+        c.execute(
+            "SELECT id,checks,detail FROM task_links "
+            "WHERE kind='pr' AND state='open' AND lower(repo)=lower(?) AND number=?",
+            (repo, number),
+        )
+    ):
+        detail = H._json(link.get("detail"), {}) or {}
+        checks, head = detail.get("checks"), detail.get("head_sha")
+        if not isinstance(checks, dict) or not checks or not head or detail.get("checks_dropped"):
+            continue
+        read_passed = read.get("head_sha") == head and read.get("checks_state") == "success"
+        state = _overall(checks, detail.get(SUITE_RUNS) or {}, _required(c, {**link, "repo": repo, "number": number}))
+        if state == "passing" and link.get("checks") != "passing" and not read_passed:
+            continue
+        apply_checks(c, link["id"], head, dict(checks))
+
+
+def _overall(checks, suite_runs=None, required=()):
     """A head's checks as one state: failing if any failed, else approval if one waits for someone to approve it, else
     pending if any is still going, else cancelled if one
     was cancelled with no newer run of its workflow after it (`_counted`), else passing. A head whose every check was
     skipped has not been checked (a draft pull request's run skips every job, and nothing on main requires a check), so
-    it reads pending: an all-skipped head never reads green."""
+    it reads pending: an all-skipped head never reads green. So does a head missing a check its base branch requires
+    (`required`), or whose rules are unread (`required` None): PR 6218's PR checks workflow never started, CodeRabbit
+    alone passed, and Tico said "passed"."""
     states = set(_counted(checks, suite_runs).values())
+    if not ({"failing", "approval", "pending", "cancelled"} & states) and (
+        required is None or _missing_required(checks, required)
+    ):
+        return "pending"
     return (
         "failing"
         if "failing" in states
@@ -1553,7 +1618,7 @@ def apply_checks(c, link_id, head, checks, since=None):
     row = c.execute("SELECT * FROM task_links WHERE id=?", (link_id,)).fetchone()
     link = dict(row) if row else None
     detail = H._json(link.get("detail"), {}) or {} if link else {}
-    task = link and H.task(c, link["task_id"])
+    task = link and H.task_untagged(c, link["task_id"])
     if not checks or link is None or not task or link.get("state") != "open" or detail.get("head_sha") != head:
         return None
     if since is not None and link.get("updated_at") != since:
@@ -1564,7 +1629,7 @@ def apply_checks(c, link_id, head, checks, since=None):
         suite_runs = {k: v for k, v in suite_runs.items() if k in checks}
     else:
         suite_runs = detail.get(SUITE_RUNS) or {}
-    state, kept = _overall(checks, suite_runs), _kept(checks)
+    state, kept = _overall(checks, suite_runs, _required(c, link)), _kept(checks)
     dropped, dropped_pending = _dropped(checks, kept), _dropped_pending(checks, kept)
     # The stored copy still held a running check (kept or left out): a read that finds none going finishes the head
     # even when its state stays the same.
@@ -1606,13 +1671,18 @@ def _own_app(c, suite):
     return bool(slug and app and str(app["slug"]).lower() == slug)
 
 
-def pr_signal(c, event, payload):
-    """Checks, commit statuses, reviews and review comments update every attached PR."""
+def _signal_of(payload):
+    """The part of a signal's payload that carries its state, its commit and the pull requests it names."""
+    return payload.get("check_run") or payload.get("check_suite") or payload.get("workflow_run") or payload
+
+
+def _signal_links(c, event, payload):
+    """The PR links a signal is about: the pull requests it names, else the ones whose head it is on."""
     repo = str((payload.get("repository") or {}).get("full_name") or "")
     pr = payload.get("pull_request") or {}
-    signal = payload.get("check_run") or payload.get("check_suite") or payload.get("workflow_run") or payload
+    signal = _signal_of(payload)
     if event == "workflow_run" and (payload.get("action") != "completed" or not payload.get("workflow_run")):
-        return {"tasks": 0}  # only a finished workflow run is news; a started one is a check still going
+        return []  # only a finished workflow run is news; a started one is a check still going
     prs = signal.get("pull_requests") or ([pr] if pr else [])
 
     def base_repo(p):
@@ -1637,13 +1707,42 @@ def pr_signal(c, event, payload):
         still_open = " AND state IN ('open','draft')" if event == "workflow_run" else ""
         links = H._rows(
             c.execute(
-                "SELECT * FROM task_links WHERE kind='pr' AND lower(repo)=? AND json_extract(detail,'$.head_sha')=?"
-                + still_open,
-                (repo.lower(), sha),
+                "SELECT * FROM task_links WHERE kind='pr' AND repo=? COLLATE NOCASE "
+                "AND json_extract(detail,'$.head_sha')=?" + still_open,
+                (repo, sha),
             )
         )
+    return links
+
+
+def _signal_matches(c, event, payload):
+    """Whether a signal is about anything Tico keeps: a PR link (`pr_signal`), or the PR metadata `GS.webhook` saves or
+    marks due. False means neither would write."""
+    from . import item_metadata as IM
+    from .item_sources import github as GS
+
+    if _signal_links(c, event, payload):
+        return True
+    repo = str((payload.get("repository") or {}).get("full_name") or "")
+    if not repo or event not in ("pull_request_review", "check_run", "status"):
+        return False
+    if event == "pull_request_review":
+        number = int((payload.get("pull_request") or {}).get("number") or 0)
+        return bool(number) and IM.linked(c, GS.SOURCE, GS.PR, GS.pr_key(repo, number))
+    run = payload.get("check_run") or {}
+    sha = payload.get("sha") if event == "status" else run.get("head_sha")
+    if GS._open_at_head(c, repo, str(sha or "")):
+        return True
+    named = (int(p.get("number") or 0) for p in run.get("pull_requests") or [])
+    return any((GS.pr(c, repo, number) or {}).get("state") == "open" for number in named if number)
+
+
+def pr_signal(c, event, payload):
+    """Checks, commit statuses, reviews and review comments update every attached PR."""
+    signal = _signal_of(payload)
+    links = _signal_links(c, event, payload)
     for link in links:
-        task = H.task(c, link["task_id"])
+        task = H.task_untagged(c, link["task_id"])
         if not task:
             continue
         detail = H._json(link.get("detail"), {}) or {}
@@ -1697,7 +1796,8 @@ def pr_signal(c, event, payload):
             detail["merge_gate"] = _merge_gate(checks)
             _set_dropped(detail, dropped, pending)
             _set_suite_runs(detail, suite_runs)
-            fields["checks"] = _with_dropped(_overall(checks, suite_runs), dropped)
+            required = _required(c, link)
+            fields["checks"] = _with_dropped(_overall(checks, suite_runs, required), dropped)
             # One check finishing writes nothing (rule `pr_check`). A suite completes once all of its runs have; a
             # single run or commit status may be one of many. A run or status that finishes after a suite already has
             # can be the last one, so it counts too.
@@ -1717,6 +1817,8 @@ def pr_signal(c, event, payload):
                 )
                 and "pending" not in counted.values()
                 and not set(counted.values()) <= {"skipped"}
+                # A head missing a check its base branch requires reads pending (`_overall`): not finished (PR 6218).
+                and fields["checks"] != "pending"
                 # A copy that dropped a check cannot finish the head green: only its own failure finishes it.
                 and (not dropped or "failing" in counted.values())
                 # A check the copy left out may still be going: the next fresh read (apply_checks) finishes the head.
@@ -1930,7 +2032,7 @@ def _worktree_detail(service, repo, branch, change):
     with service.store.transaction() as c:
         for row in H._rows(
             c.execute(
-                "SELECT id,detail FROM task_links WHERE kind='worktree' AND lower(repo)=? AND branch=?",
+                "SELECT id,detail FROM task_links WHERE kind='worktree' AND repo=? COLLATE NOCASE AND branch=?",
                 (repo.lower(), branch),
             )
         ):
@@ -2292,7 +2394,7 @@ def push(c, payload):
         # (reconcile_worktree_prs), so nothing here calls GitHub inside the write and the push's checks run as usual.
         for link in H._rows(
             c.execute(
-                "SELECT id,detail FROM task_links WHERE kind='worktree' AND lower(repo)=? AND branch=?",
+                "SELECT id,detail FROM task_links WHERE kind='worktree' AND repo=? COLLATE NOCASE AND branch=?",
                 (repo.lower(), branch),
             )
         ):
@@ -2631,7 +2733,7 @@ def ship_deployed(c, settings, *, ancestry=None):
             item = f"Shipped: {link['title']} is in the running release {commit[:12]} {link['url']}"
             if fire_once(detail, item):
                 c.execute("UPDATE task_links SET detail=? WHERE id=?", (json.dumps(detail), link["id"]))
-                queue_wake(c, H.task(c, link["task_id"]), item)
+                queue_wake(c, H.task_untagged(c, link["task_id"]), item)
             evidence = {"release": commit, "url": link["url"]}
             if (repo.lower(), link["pr_sha"], commit) in (ancestry or ()):
                 evidence["ancestry"] = {
@@ -2651,7 +2753,7 @@ def _item_metadata(c, github_app, event, payload):
     logged and the 5-minute re-read brings it, and what else the webhook does still happens."""
     from .item_sources import github as GS
 
-    if event not in ("pull_request", "check_run", "status", "release"):
+    if event not in ("pull_request", "pull_request_review", "check_run", "status", "release"):
         return []
     app = github_app.row(c) if github_app is not None else None
     c.execute("SAVEPOINT item_metadata")
@@ -2668,8 +2770,23 @@ def _item_metadata(c, github_app, event, payload):
 router = api_routing.router()
 
 
+# The events pr_signal takes.
+PR_SIGNALS = (
+    "check_run",
+    "check_suite",
+    "status",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "workflow_run",
+)
+
+
+# GitHub sends no webhook over 25 MB: every delivery fits, and nothing past it is held.
+WEBHOOK_BYTES = 25 * 1024 * 1024
+
+
 @router.post(PATH)
-@api_routing.guarded(public_auth="all")
+@api_routing.guarded(public_auth="all", body_limit=api_routing.BodyLimit(WEBHOOK_BYTES))
 async def webhook(request: Request, deps: Injected):
     # The secret read (sealed, maybe KMS) and the write transaction wait on the database: off the event loop.
     return await asyncio.to_thread(
@@ -2678,8 +2795,10 @@ async def webhook(request: Request, deps: Injected):
 
 
 def _handle(headers, body, app: FastAPI, settings, store):
-    app_secret = app.state.github_app.webhook_secret()
-    if not (verify(settings.github_webhook_secret, headers, body) or verify(app_secret, headers, body)):
+    if not (
+        verify(settings.github_webhook_secret, headers, body)
+        or verify(app.state.github_app.webhook_secret(), headers, body)
+    ):
         # unset: nothing to verify against, and the path does not exist for anyone
         raise Problem("forbidden", "Bad signature", 403 if settings.github_webhook_secret else 404)
     try:
@@ -2699,6 +2818,18 @@ def _handle(headers, body, app: FastAPI, settings, store):
         return {"ok": True}
     if event == "merge_group":
         return _merge_group(headers, payload, app, store)
+    # Answered before the write transaction, which these have nothing to put in: events Tico does not take, and a
+    # workflow run not finished yet (pr_signal), most of a busy repo's deliveries.
+    if event not in ("pull_request", "push", "release", *PR_SIGNALS):
+        return Response(status_code=204)
+    if event == "workflow_run" and payload.get("action") != "completed":
+        return {"ok": True, "tasks": 0}
+    # Most checks and statuses are on commits no task links (merge queue branches, main). One that matches nothing is
+    # not recorded as taken either: sent again once its PR is linked, it counts.
+    if event in PR_SIGNALS:
+        with store.read_transaction() as c:
+            if not _signal_matches(c, event, payload):
+                return {"ok": True, "tasks": 0}
     # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
     with store.transaction(notify=True) as c:
         from .item_sources import github as GS
@@ -2711,25 +2842,14 @@ def _handle(headers, body, app: FastAPI, settings, store):
             result = pull_request(
                 c, payload, review_role=settings.github_review_role, release_repo=settings.release_repo
             )
-        elif event in (
-            "check_run",
-            "check_suite",
-            "status",
-            "pull_request_review",
-            "pull_request_review_comment",
-            "workflow_run",
-        ):
+        elif event in PR_SIGNALS:
             result = pr_signal(c, event, payload)
         elif event == "push":
             result = push(c, payload)
             result["shipped"] = ship_deployed(c, settings)
             result["told"] = tell_pushed(c, settings, payload)
-        elif event == "release":
+        else:  # release
             result = release(c, payload, release_repo=settings.release_repo)
-        elif metadata:
-            result = {}
-        else:
-            return Response(status_code=204)
     return {"ok": True, **result, **({"metadata": metadata} if metadata else {})}
 
 
@@ -2748,8 +2868,8 @@ def _merge_group(headers, payload, app: FastAPI, store):
 # ----------------------------------------------------------------------------- the engine's GitHub (item_sources.github.GitHub)
 FACT_READ = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
 mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
-pullRequest(number:$number){id state merged isDraft headRefOid baseRefName baseRefOid mergedAt mergeCommit{oid}
-isInMergeQueue isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus
+pullRequest(number:$number){id state merged isDraft headRefName headRefOid baseRefName baseRefOid mergedAt mergeCommit{oid}
+isInMergeQueue isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus reviewDecision additions deletions body
 timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,
 AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{reason createdAt}
 ... on AutoMergeDisabledEvent{reason reasonCode createdAt}}}}}}"""
@@ -2775,6 +2895,18 @@ FACT_AUTO_OFF = """mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequ
 MERGE_GROUP_READ = """query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){
 mergeQueue(branch:$branch){entries(first:100){nodes{position headCommit{oid} pullRequest{number headRefOid}}}}}}"""
 WRITE_PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+
+
+# The checks a base branch requires, read at most once per REQUIRED_READ_S per (repo, branch): every open PR a task
+# waits on is read every few minutes (item_sources.github.refresh), and most share one base branch.
+REQUIRED_READ_S = 600
+REQUIRED_READ_MAX = 512
+_required_read: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_required_lock = threading.Lock()
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 class GitHubRefused(RuntimeError):
@@ -2836,9 +2968,16 @@ class AppGitHub:
         meta = {
             "state": state,
             "draft": bool(found.get("isDraft")),
+            "head_ref": found.get("headRefName") or None,
             "head_sha": str(found.get("headRefOid") or "").lower() or None,
             "base_ref": found.get("baseRefName") or None,
             "base_sha": str(found.get("baseRefOid") or "").lower() or None,
+            "mergeable": str(found.get("mergeable") or "").lower() or None,
+            "merge_state_status": str(found.get("mergeStateStatus") or "").lower() or None,
+            "review_decision": str(found.get("reviewDecision") or "").lower() or None,
+            "additions": found.get("additions") if isinstance(found.get("additions"), int) else None,
+            "deletions": found.get("deletions") if isinstance(found.get("deletions"), int) else None,
+            "body": str(found.get("body") or "")[:2000] or None,
             "merged_sha": ((found.get("mergeCommit") or {}).get("oid") or None) if merged else None,
             "merged_at": found.get("mergedAt") if merged else None,
             "queue_state": "none",
@@ -2865,7 +3004,63 @@ class AppGitHub:
                     failed = self._queue_failure(repo, number, str(last.get("createdAt") or ""))
                     if failed:
                         meta["failing_check"], meta["failing_check_url"] = failed
+        if meta["base_ref"]:
+            try:
+                meta["required_checks"] = self.required_checks(repo, str(meta["base_ref"]))
+            except Exception:  # noqa: BLE001 - None says the rules are unread; the PR's own read still counts
+                meta["required_checks"] = None
+                logging.getLogger("tico.github").warning(
+                    "Reading the required checks of %s failed", repo, exc_info=True
+                )
         return meta
+
+    def required_checks(self, repo, branch):
+        """The check names `branch` requires before a merge: its active rulesets' required status checks (readable
+        with Metadata: read) and its branch protection's (shown on the branch with Contents: read), sorted. Raises when
+        GitHub refuses either read."""
+        key = (repo.lower(), branch)
+        now = _monotonic()
+        with _required_lock:
+            cached = _required_read.get(key)
+            if cached is not None and cached[0] <= now:
+                _required_read.pop(key, None)
+                cached = None
+        if cached is not None:
+            return list(cached[1])
+        ref = quote(branch, safe="")
+        rules: list = []
+        for page in range(1, 11):  # GitHub pages a branch's rules, 30 by default: a later page can hold the check rule
+            found_rules = self._get(
+                repo, f"/rules/branches/{ref}", {"metadata": "read"}, {"per_page": 100, "page": page}
+            ).json()
+            if not isinstance(found_rules, list):
+                break
+            rules.extend(found_rules)
+            if len(found_rules) < 100:
+                break
+        names = {
+            str(check.get("context"))
+            for rule in rules
+            if isinstance(rule, dict) and rule.get("type") == "required_status_checks"
+            for check in (rule.get("parameters") or {}).get("required_status_checks") or []
+            if check.get("context")
+        }
+        found = self._get(repo, f"/branches/{ref}", {"contents": "read"}).json() or {}
+        protection = (found.get("protection") or {}).get("required_status_checks") or {}
+        if protection.get("enforcement_level", "off") != "off":
+            names.update(str(n) for n in protection.get("contexts") or [] if n)
+            names.update(str(c.get("context")) for c in protection.get("checks") or [] if c.get("context"))
+        out = sorted(names)
+        now = _monotonic()
+        with _required_lock:
+            expired = [k for k, (exp, _) in _required_read.items() if exp <= now]
+            for k in expired:
+                _required_read.pop(k, None)
+            _required_read.pop(key, None)
+            _required_read[key] = (now + REQUIRED_READ_S, out)
+            while len(_required_read) > REQUIRED_READ_MAX:
+                _required_read.pop(next(iter(_required_read)))
+        return list(out)
 
     def _queue_failure(self, repo, number, before):
         """(name, url) of what failed in the PR's newest merge-queue run (GitHub Actions `merge_group`, on its

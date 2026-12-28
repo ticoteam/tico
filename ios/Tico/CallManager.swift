@@ -36,10 +36,11 @@ final class CallManager: NSObject {
     private(set) var title = ""
     /// Whose shared screen is coming in, and its track: the page shows "View shared screen", `showScreen()` opens it.
     private(set) var screenSharer: String?
-    @ObservationIgnored private(set) var screenTrack: VideoTrack?
+    private(set) var screenTrack: VideoTrack?
 
-    @ObservationIgnored private let provider: CXProvider
-    @ObservationIgnored private let controller = CXCallController()
+    @ObservationIgnored private var provider: CXProvider?
+    @ObservationIgnored private var controller: CXCallController?
+    @ObservationIgnored private var audioConfigured = false
     @ObservationIgnored private var tickets = CallTickets()
     @ObservationIgnored private var room: Room?
     /// The ticket `room` was made for.
@@ -56,12 +57,17 @@ final class CallManager: NSObject {
     @ObservationIgnored private var activity: Activity<CallActivityAttributes>?
     /// Moves the Live Activity's stale date on while the call lasts, so only a call the app stopped tending goes stale.
     @ObservationIgnored private var activityKeeper: Task<Void, Never>?
-    /// The call CallKit last gave live audio: a deactivation that comes after it is the call it replaced, ending late.
+    /// The call CallKit last gave live audio.
     @ObservationIgnored private var audioTicket: CallTicket?
+    /// Short window while a replaced CallKit call's late `didDeactivate` is still expected; bounded so a real
+    /// subsequent system interruption (Siri, alarm, phone call) is never ignored.
+    @ObservationIgnored private var replacedDeactivationDeadline: ContinuousClock.Instant?
     /// The system route picker on screen, kept until it says it closed.
     @ObservationIgnored private var routePicker: AVRoutePickerView?
     @ObservationIgnored private var levelTimer: Timer?
     @ObservationIgnored private var watchingLevels = false
+    @ObservationIgnored private var lastLevelsZero = false
+    @ObservationIgnored private var needsStatePush = false
     @ObservationIgnored private var throttle = LevelThrottle()
     @ObservationIgnored private var people = CallPeople(others: [], voice: nil, mutedIds: [])
     @ObservationIgnored private var speaking: [String] = []
@@ -74,19 +80,9 @@ final class CallManager: NSObject {
     private static let log = Logger(subsystem: "team.tico.ios", category: "calls")
 
     override init() {
-        let config = CXProviderConfiguration()
-        config.supportsVideo = false
-        config.maximumCallGroups = 1
-        config.maximumCallsPerCallGroup = 1
-        config.supportedHandleTypes = [.generic]
-        // A Recents entry would call back into a call that no longer exists.
-        config.includesCallsInRecents = false
-        provider = CXProvider(configuration: config)
         super.init()
-        provider.setDelegate(self, queue: nil)
-        // CallKit, not the SDK, decides when audio runs.
-        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
-        try? AudioManager.shared.setEngineAvailability(.none)
+        // Defer CallKit + LiveKit AudioManager initialization until the first call join so cold launch
+        // does not spin up WebRTC / VideoToolbox / BoringSSL threads on the main thread.
         CallIntentRelay.toggleMute = { [weak self] in
             guard let self else { return }
             try? await self.setMuted(!self.machine.muted)
@@ -95,6 +91,33 @@ final class CallManager: NSObject {
             await self?.leave()
         }
     }
+
+    private func prepareCallStack() {
+        if provider == nil {
+            let config = CXProviderConfiguration()
+            config.supportsVideo = false
+            config.maximumCallGroups = 1
+            config.maximumCallsPerCallGroup = 1
+            config.supportedHandleTypes = [.generic]
+            // A Recents entry would call back into a call that no longer exists.
+            config.includesCallsInRecents = false
+            let p = CXProvider(configuration: config)
+            p.setDelegate(self, queue: nil)
+            provider = p
+        }
+        if controller == nil {
+            controller = CXCallController()
+        }
+        if !audioConfigured {
+            // CallKit, not the SDK, decides when audio runs.
+            AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+            try? AudioManager.shared.setEngineAvailability(.none)
+            audioConfigured = true
+        }
+    }
+
+    /// Includes a join waiting on permission and the native call winding down.
+    var microphoneBusy: Bool { tickets.current != nil || machine.isLive }
 
     var ownerCompanyId: String? { machine.isLive ? machine.companyId : nil }
 
@@ -110,7 +133,11 @@ final class CallManager: NSObject {
 
     // MARK: From the page
 
-    func join(companyId: String, _ args: CallJoin) async throws {
+    func join(from session: CompanySession, _ args: CallJoin) async throws {
+        // A warm page may finish fetching a meeting token after the person switched companies.
+        guard session.activePage else { throw CallRefused.cancelled }
+        let companyId = session.companyId
+        prepareCallStack()
         if let same = tickets.current, same.companyId == companyId, same.callId == args.callId, same.attempt == args.attempt, same.me == args.me {
             // The same join asked twice: the call it started is the answer, or it is still on its way.
             if held == same, machine.ticket == same, machine.phase == .active || machine.phase == .reconnecting { return }
@@ -123,6 +150,10 @@ final class CallManager: NSObject {
             if let earlier = machine.ticket { await end(.replaced, for: earlier) }
             await releasing?.value
             try check(ticket)
+            guard session.activePage else { throw CallRefused.cancelled }
+            await session.yieldMicrophone()
+            try check(ticket)
+            guard session.activePage else { throw CallRefused.cancelled }
             try await microphone(for: ticket)
             guard machine.handle(.join(ticket, muted: args.muted)) else { throw CallRefused.busy }
             title = args.title
@@ -145,7 +176,7 @@ final class CallManager: NSObject {
     func leave(companyId: String? = nil) async {
         tickets.cancel(companyId: companyId)
         guard let ticket = machine.ticket, machine.phase != .ending, companyId == nil || ticket.companyId == companyId else { return }
-        if usesCallKit {
+        if usesCallKit, let controller {
             do {
                 try await controller.request(CXTransaction(action: CXEndCallAction(call: ticket.uuid)))
                 return
@@ -156,7 +187,7 @@ final class CallManager: NSObject {
 
     func setMuted(_ on: Bool) async throws {
         guard let ticket = machine.ticket, machine.phase != .ending else { return }
-        if usesCallKit {
+        if usesCallKit, let controller {
             try await controller.request(CXTransaction(action: CXSetMutedCallAction(call: ticket.uuid, muted: on)))
         } else {
             _ = await applyMute(on, for: ticket)
@@ -184,12 +215,42 @@ final class CallManager: NSObject {
 
     func watchLevels(_ on: Bool) {
         watchingLevels = on
+        if on { lastLevelsZero = false }
+        syncLevelTimer()
+    }
+
+    /// Pauses background WebView polling while the app is not active (saving 10 Hz wakeups on Lock Screen calls).
+    func appBackgrounded() {
         levelTimer?.invalidate()
         levelTimer = nil
-        guard on else { return }
-        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+    }
+
+    /// Flushes any deferred call-state updates and resumes level metering when the call's page returns to screen.
+    func appVisibilityChanged() {
+        if needsStatePush, let ticket = machine.ticket, isPageVisible(for: ticket.companyId) {
+            pushState(ticket)
+        }
+        syncLevelTimer()
+    }
+
+    private func isPageVisible(for companyId: String) -> Bool {
+        UIApplication.shared.applicationState == .active
+            && AppModel.shared.pool.activeId == companyId
+            && AppModel.shared.pool.session(companyId)?.bridgeReady == true
+    }
+
+    private func syncLevelTimer() {
+        guard watchingLevels, let ticket = machine.ticket, machine.phase != .ending, isPageVisible(for: ticket.companyId) else {
+            levelTimer?.invalidate()
+            levelTimer = nil
+            return
+        }
+        guard levelTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sendLevels() }
         }
+        timer.tolerance = 0.03
+        levelTimer = timer
     }
 
     /// The call for a page that loaded again (a reload, web content iOS ended): it adopts the call, with no second
@@ -197,17 +258,20 @@ final class CallManager: NSObject {
     func current(for companyId: String) -> Any {
         guard let ticket = machine.ticket, ticket.companyId == companyId, machine.phase != .ending else { return NSNull() }
         held = ticket
+        needsStatePush = false
         return CallPatch.current(ticket, state: statePatch())
     }
 
     func pageAttached(_ companyId: String) {
         guard machine.companyId == companyId else { return }
         machine.handle(.pageAttached(true))
+        appVisibilityChanged()
     }
 
     func pageDetached(_ companyId: String) {
         guard machine.companyId == companyId else { return }
         machine.handle(.pageAttached(false))
+        syncLevelTimer()
     }
 
     /// The page's person is signing out, or the company is being removed: its call ends, and a join on its way stops.
@@ -259,18 +323,20 @@ final class CallManager: NSObject {
         let start = CXStartCallAction(call: ticket.uuid, handle: CXHandle(type: .generic, value: "Tico call"))
         start.isVideo = false
         var started = false
-        do {
-            try await controller.request(CXTransaction(action: start))
-            started = true
-        } catch {
-            #if !targetEnvironment(simulator)
-            try checkLive(ticket)
-            throw CallRefused(.callKitRefused)
-            #endif
+        if let controller {
+            do {
+                try await controller.request(CXTransaction(action: start))
+                started = true
+            } catch {
+                #if !targetEnvironment(simulator)
+                try checkLive(ticket)
+                throw CallRefused(.callKitRefused)
+                #endif
+            }
         }
         guard (try? checkLive(ticket)) != nil else {
             // Cancelled while CallKit was starting it: CallKit's call goes too.
-            if started { provider.reportCall(with: ticket.uuid, endedAt: Date(), reason: .failed) }
+            if started { provider?.reportCall(with: ticket.uuid, endedAt: Date(), reason: .failed) }
             throw CallRefused.cancelled
         }
         usesCallKit = started
@@ -295,7 +361,7 @@ final class CallManager: NSObject {
         update.supportsGrouping = false
         update.supportsUngrouping = false
         update.supportsDTMF = false
-        provider.reportCall(with: ticket.uuid, updated: update)
+        provider?.reportCall(with: ticket.uuid, updated: update)
     }
 
     private func connect(_ args: CallJoin, _ ticket: CallTicket) async throws {
@@ -330,7 +396,7 @@ final class CallManager: NSObject {
             throw CallRefused(.identityMismatch)
         }
         if usesCallKit {
-            provider.reportOutgoingCall(with: ticket.uuid, connectedAt: Date())
+            provider?.reportOutgoingCall(with: ticket.uuid, connectedAt: Date())
             reportDetails(ticket)
         }
         refreshParticipants(room)
@@ -343,6 +409,7 @@ final class CallManager: NSObject {
         try checkLive(ticket)
         startActivity()
         pushState(ticket)
+        syncLevelTimer()
     }
 
     // MARK: Mute
@@ -405,7 +472,8 @@ final class CallManager: NSObject {
     private func release(_ ticket: CallTicket, _ reason: CallEndReason, fromEndAction: Bool = false) {
         if held == ticket { push(CallPatch.ended(reason, for: ticket), to: ticket.companyId) }
         if usesCallKit, !fromEndAction {
-            provider.reportCall(with: ticket.uuid, endedAt: Date(), reason: reason == .left || reason == .replaced || reason.byServer ? .remoteEnded : .failed)
+            if reason == .replaced { replacedDeactivationDeadline = ContinuousClock.now + .seconds(2) }
+            provider?.reportCall(with: ticket.uuid, endedAt: Date(), reason: reason == .left || reason == .replaced || reason.byServer ? .remoteEnded : .failed)
         }
         tickets.cancel(ticket)
         releasing = Task { @MainActor [weak self] in await self?.finish(ticket) }
@@ -425,12 +493,18 @@ final class CallManager: NSObject {
             await activity.end(nil, dismissalPolicy: .immediate)
             self.activity = nil
         }
-        if !usesCallKit, machine.audioActive {
-            try? AudioManager.shared.setEngineAvailability(.none)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            machine.handle(.audioDeactivated)
+        if audioConfigured {
+            if !usesCallKit, machine.audioActive {
+                try? AudioManager.shared.setEngineAvailability(.none)
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                machine.handle(.audioDeactivated)
+            }
+            AudioManager.shared.isMicrophoneMuted = false
         }
-        AudioManager.shared.isMicrophoneMuted = false
+        needsStatePush = false
+        lastLevelsZero = false
+        if audioTicket == ticket { audioTicket = nil }
+        if machine.endReason != .replaced || tickets.current == nil { replacedDeactivationDeadline = nil }
         screenTrack = nil
         screenSharer = nil
         if AppModel.shared.sheet == .screenShare { AppModel.shared.sheet = nil }
@@ -458,6 +532,8 @@ final class CallManager: NSObject {
         caption = nil
         screenTrack = nil
         screenSharer = nil
+        lastLevelsZero = false
+        needsStatePush = false
     }
 
     // MARK: To the page
@@ -466,9 +542,15 @@ final class CallManager: NSObject {
         CallPatch.state(machine, people: people, speaking: speaking, caption: caption, screen: screenSharer)
     }
 
-    /// The state of `ticket`'s call, while it is the machine's.
+    /// The state of `ticket`'s call, while it is the machine's. Deferred while the page is backgrounded or hidden
+    /// so speaker/caption updates never wake an off-screen WebContent process on Lock Screen audio calls.
     private func pushState(_ ticket: CallTicket) {
         guard machine.ticket == ticket else { return }
+        guard isPageVisible(for: ticket.companyId) else {
+            needsStatePush = true
+            return
+        }
+        needsStatePush = false
         push(statePatch(), to: ticket.companyId)
     }
 
@@ -479,12 +561,27 @@ final class CallManager: NSObject {
 
     private func sendLevels() {
         guard let room, let ticket = ticket(of: room) else { return }
-        let foreground = UIApplication.shared.applicationState == .active && AppModel.shared.pool.activeId == ticket.companyId
+        let foreground = isPageVisible(for: ticket.companyId)
         guard throttle.allow(at: Date().timeIntervalSince1970, watching: watchingLevels, foreground: foreground) else { return }
         var levels: [String: Double] = [:]
-        if let id = room.localParticipant.identity?.stringValue { levels[id] = Double(room.localParticipant.audioLevel) }
+        var anyNonZero = false
+        if let id = room.localParticipant.identity?.stringValue {
+            let level = Double(room.localParticipant.audioLevel)
+            levels[id] = level
+            if level > 0 { anyNonZero = true }
+        }
         for p in room.remoteParticipants.values {
-            if let id = p.identity?.stringValue { levels[id] = Double(p.audioLevel) }
+            if let id = p.identity?.stringValue {
+                let level = Double(p.audioLevel)
+                levels[id] = level
+                if level > 0 { anyNonZero = true }
+            }
+        }
+        if !anyNonZero {
+            if lastLevelsZero { return }
+            lastLevelsZero = true
+        } else {
+            lastLevelsZero = false
         }
         push(CallPatch.levels(levels, for: ticket), to: ticket.companyId)
     }
@@ -566,9 +663,15 @@ extension CallManager: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
-            // Without holding, CallKit takes a live call's audio only by ending it. A call still live that already has
-            // its own audio is hearing the call it replaced deactivate late: turning the engine off would silence it.
-            if let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending { return }
+            // Only skip deactivation when a replaced CallKit call's late deactivation arrives briefly after the new call
+            // already received audio. Real system interruptions (Siri, alarms, phone calls) must deactivate the engine.
+            if let deadline = self.replacedDeactivationDeadline, ContinuousClock.now <= deadline,
+               let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending
+            {
+                self.replacedDeactivationDeadline = nil
+                return
+            }
+            self.replacedDeactivationDeadline = nil
             self.audioTicket = nil
             try? AudioManager.shared.setEngineAvailability(.none)
             self.machine.handle(.audioDeactivated)
@@ -635,6 +738,14 @@ extension CallManager: RoomDelegate {
         Task { @MainActor in self.refreshParticipants(room) }
     }
 
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didPublishTrack publication: RemoteTrackPublication) {
+        Task { @MainActor in self.refreshParticipants(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnpublishTrack publication: RemoteTrackPublication) {
+        Task { @MainActor in self.refreshParticipants(room) }
+    }
+
     nonisolated func room(_ room: Room, participant: Participant, trackPublication: TrackPublication,
                           didReceiveTranscriptionSegments segments: [TranscriptionSegment])
     {
@@ -660,8 +771,14 @@ extension CallManager: RoomDelegate {
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {
         guard publication.source == .screenShareVideo else { return }
+        let unsubscribed = publication.track as? VideoTrack
+        let who = participant.identity?.stringValue
         Task { @MainActor in
             guard let ticket = self.ticket(of: room) else { return }
+            if let current = self.screenTrack {
+                if let unsubscribed, unsubscribed !== current { return }
+                if unsubscribed == nil, let who, let sharer = self.screenSharer, who != sharer { return }
+            }
             self.screenTrack = nil
             self.screenSharer = nil
             if AppModel.shared.sheet == .screenShare { AppModel.shared.sheet = nil }

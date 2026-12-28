@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { ContactsPage, shown } from './ContactsPage';
+import { loadContacts } from './routing';
 import { attributesQuery, cardQuery, contactsQuery, countsQuery, saveFact, typesQuery, type Card } from './queries';
 import { contactsSearch } from './search';
 
@@ -130,6 +131,22 @@ describe('a fact', () => {
 });
 
 describe('the list', () => {
+  it('opens with its tabs’ counts, so no tab moves along as they land', async () => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+    let count = () => {};
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (String(url).endsWith('/entities/counts')) await new Promise<void>((go) => (count = go));
+      return json({ types: [], counts: [], rows: [], next: null });
+    });
+    let open = false;
+    const loaded = loadContacts(queryClient, {}).then(() => (open = true));
+    await waitFor(() => expect(queryClient.getQueryData(contactsQuery('person', '').queryKey)).toBeTruthy());
+    expect(open).toBe(false);
+    count();
+    await loaded;
+    expect(queryClient.getQueryState(countsQuery.queryKey)?.status).toBe('success');
+  });
+
   it('says so when there are none', async () => {
     serve();
     queryClient.setQueryData(typesQuery.queryKey, []);

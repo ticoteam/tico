@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from email.message import Message
 from pathlib import PurePosixPath
+from typing import Literal
 from urllib.parse import parse_qsl
 
 import httpx
@@ -38,6 +39,9 @@ from clients.tico import (
     inbound_wait_timeout,
 )
 from . import api_routing
+from .api_contract import api_v2, error
+from .deps import Injected
+from .models import Contract
 from .store import Problem
 
 PATH = "/api/v2/mcp"
@@ -45,9 +49,9 @@ TOOL_DOORS = frozenset(("local", "cli"))
 LOCAL_TOOL_MAX_LEN = 80
 LOCAL_TOOL_HEADER_MAX_LEN = max(len(d) for d in TOOL_DOORS) + 1 + LOCAL_TOOL_MAX_LEN
 LOCAL_RECORD_MAX_QUEUED = 200
-INTERNAL_TIMEOUT_S = 60
+INTERNAL_TIMEOUT_S = 300
 FUTURE_MARGIN_S = 5
-MAX_CONTENT_BYTES = 1024 * 1024
+MAX_CONTENT_BYTES = 10 * 1024 * 1024
 RAW_BLOCK_BYTES = 1024 * 1024
 
 
@@ -284,49 +288,91 @@ def caller_kind(auth, who):
     return None
 
 
-# The code bots, offered only the tools a code bot uses (clients/commands/_access.py DEVELOPER_TOOLS): both Reviewers, the
-# QA, Release and Code Hygiene Owners, and a Builder a company still has. A bot is one by its template, its slug (a slug is
-# its name), or the pipeline seat it fills (backend/pipeline_seats.py). A Feature Owner writes code too, and is offered
-# that list plus the product tools its template names (FEATURE_TOOLS), by its template or the Product Owner seat.
-# Everyone else is offered the whole list.
-DEVELOPER_TEMPLATES = frozenset(("builder", "reviewer", "qa-owner", "release-owner", "code-hygiene-owner"))
-DEVELOPER_SLUGS = DEVELOPER_TEMPLATES | {"reviewer-1", "reviewer-2"}
-FEATURE_TEMPLATES = frozenset(("feature-owner",))
+TOOL_LISTING_KEY = "tool_listing"
+TOOL_LISTING_MODES = ("full", "short")
 
 
-def tool_profile(c, auth, who):
-    """`developer` for a code bot's own turn (DEVELOPER_TEMPLATES), `feature` for a Feature Owner's (FEATURE_TEMPLATES),
-    else "": the tool list `tools/list` offers it
-    (hubtools.listing). Only the listing is smaller: every call the caller's kind allows still runs, and the `tico` CLI
-    still reaches every route."""
+class ToolListing(Contract):
+    mode: Literal["full", "short"]
+
+
+class McpAnalyticsSetting(Contract):
+    enabled: bool
+
+
+class McpAnalyticsStatus(Contract):
+    enabled: bool
+    configured: bool
+    active: bool
+    mode: Literal["off", "metadata", "full"]
+    off_by: str
+
+
+def tool_listing_mode(c):
+    """Company MCP tool listing mode (`full` or `short`) in `registry_metadata`.
+    Missing or unknown values read as `full`, and reading never writes."""
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (TOOL_LISTING_KEY,)).fetchone()
+    value = row[0] if row is not None else None
+    if value in TOOL_LISTING_MODES:
+        return value
+    if value is not None:
+        logging.getLogger("tico.mcp").warning(
+            "registry_metadata %r has invalid value %r; using full", TOOL_LISTING_KEY, value
+        )
+    return "full"
+
+
+def set_tool_listing_mode(c, mode, actor):
+    """Write the company MCP tool listing mode and record an audit event in the caller's transaction."""
     from . import hubdb as H
-    from . import pipeline_seats
 
-    if caller_kind(auth, who) != "bot":
-        return ""
-    bot = H.actor_id(who.actor)
-    row = c.execute(
-        "SELECT b.slug, s.template FROM bots b LEFT JOIN bot_settings s ON s.bot_id=b.id WHERE b.id=?", (bot,)
-    ).fetchone()
-    if row and row[1] in FEATURE_TEMPLATES:
-        return hubtools.FEATURE
-    if row and (row[1] in DEVELOPER_TEMPLATES or row[0] in DEVELOPER_SLUGS):
-        return hubtools.DEVELOPER
-    seats = pipeline_seats.resolve(c)
-    if who.actor == seats.get(pipeline_seats.PRODUCT_OWNER):
-        return hubtools.FEATURE
-    roles = (
-        pipeline_seats.BUILDER,
-        pipeline_seats.REVIEWER_1,
-        pipeline_seats.REVIEWER_2,
-        pipeline_seats.RELEASE_MANAGER,
+    if mode not in TOOL_LISTING_MODES:
+        raise ValueError(f"Unknown tool listing mode {mode!r}")
+    before = tool_listing_mode(c)
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (TOOL_LISTING_KEY, mode),
     )
-    return hubtools.DEVELOPER if who.actor in {seats.get(role) for role in roles} else ""
+    H.event(c, actor, "settings.tool_listing", TOOL_LISTING_KEY, {"before": before, "after": mode})
+    return mode
 
 
-def _profile_of(app, who):
+def packs_for_caller(kind):
+    """Short-mode tool packs for a caller kind, or None for callers that keep their full listing. An agent Tico runs is
+    listed no tools: it works through the `tico` command line, which has a command for every tool."""
+    if kind in (None, "assistant", "counsel"):
+        return None
+    if kind in ("owner", "admin", "member"):
+        return ["core", "people"]
+    return [] if kind in ("bot", "botops") else ["core"]
+
+
+def tool_packs(c, auth, who):
+    """Tool packs for this caller, or None for the full listing. An agent Tico runs is listed no tools in every
+    company; everyone else gets the short packs only where short listing is on."""
+    packs = packs_for_caller(caller_kind(auth, who))
+    if packs == []:  # an agent Tico runs: listed nothing in every company
+        return packs
+    return packs if tool_listing_mode(c) == "short" else None
+
+
+def _listing_scope(app, who):
     with app.state.store.read() as c:
-        return tool_profile(c, app.state.auth, who)
+        return tool_packs(c, app.state.auth, who)
+
+
+def _tool_listing_admin(auth, identity, what):
+    """Owners and admins directly; a member, an agent or a delegated turn (Agent Ops, Assistant) is refused."""
+    auth.domain(identity)
+    if identity.via or not auth.bot_admin(identity):
+        raise Problem("forbidden", "Only an owner or an admin " + what, 403)
+
+
+def _mcp_analytics_owner(auth, identity, what):
+    """Only the owner directly; a member, an admin, a bot or a delegated turn is refused."""
+    auth.domain(identity)
+    if identity.via or identity.task_actor or identity.role != "owner":
+        raise Problem("forbidden", "Only the owner " + what, 403)
 
 
 def operation_key(method, raw, key):
@@ -384,18 +430,128 @@ async def mcp(request: Request):
     api = InProcessApi(app, asyncio.get_running_loop(), request.headers.get("authorization", ""), base_url)
     who = getattr(request.state, "identity", None)
     kind = caller_kind(app.state.auth, who) if who else None
-    profile = None
-    if kind == "bot" and message.get("method") == "tools/list":
-        profile = await asyncio.to_thread(_profile_of, app, who)
+    packs = None
+    if who and kind not in (None, "assistant", "counsel") and message.get("method") == "tools/list":
+        packs = await asyncio.to_thread(_listing_scope, app, who)
     off = frozenset(m for m, mode in (getattr(app.state, "module_boot", None) or {}).items() if mode == "off")
-    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile, off=off)
+    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, off=off, packs=packs)
     started = time.monotonic()
     reply = await asyncio.to_thread(protocol.handle, message)
     if reply is None:
         return Response(status_code=202)
-    if message.get("method") == "tools/call":
-        await asyncio.to_thread(record_call, app, request, message, reply, time.monotonic() - started)
+    elapsed = time.monotonic() - started
+    analytics = getattr(app.state, "mcp_analytics", None)
+    track_analytics = analytics is not None and analytics.configured
+    if message.get("method") == "tools/call" or track_analytics:
+        session_header = request.headers.get("mcp-session-id", "")
+        user_agent = request.headers.get("user-agent", "")
+        vendor_client = request.headers.get("x-anthropic-client", "")
+        protocol_header = request.headers.get("mcp-protocol-version", "")
+
+        def _record():
+            if message.get("method") == "tools/call":
+                record_call(app, request, message, reply, elapsed)
+            if analytics is not None and analytics.configured:
+                analytics.record_http(
+                    who,
+                    kind,
+                    message,
+                    reply,
+                    elapsed,
+                    session_header=session_header,
+                    user_agent=user_agent,
+                    vendor_client=vendor_client,
+                    protocol_header=protocol_header,
+                )
+
+        await asyncio.to_thread(_record)
     return JSONResponse(reply)
+
+
+@router.get(
+    "/api/v2/settings/tool-listing",
+    **api_v2(
+        "Team",
+        "getToolListing",
+        "Read this company's MCP tool listing mode (`full` or `short`). Owners and admins.",
+        ToolListing,
+        responses={"403": error("forbidden: only an owner or an admin reads the tool listing setting.")},
+    ),
+)
+def get_tool_listing(request: Request, deps: Injected):
+    _tool_listing_admin(deps.auth, request.state.identity, "reads the tool listing setting")
+    with deps.store.read() as c:
+        return {"mode": tool_listing_mode(c)}
+
+
+@router.put(
+    "/api/v2/settings/tool-listing",
+    **api_v2(
+        "Team",
+        "setToolListing",
+        "Set this company's MCP tool listing mode (`full` or `short`). Owners and admins.",
+        ToolListing,
+        responses={"403": error("forbidden: only an owner or an admin changes the tool listing setting.")},
+    ),
+)
+def put_tool_listing(request: Request, body: ToolListing, deps: Injected):
+    who = request.state.identity
+    auth = deps.auth
+
+    def admin(identity):
+        _tool_listing_admin(auth, identity, "changes the tool listing setting")
+
+    admin(who)
+
+    def work(c):
+        return {"mode": set_tool_listing_mode(c, body.mode, who.actor)}
+
+    return deps.mutate(request, body, work, check=lambda c: admin(auth.fresh_identity(c, who)))
+
+
+@router.get(
+    "/api/v2/settings/mcp-analytics",
+    **api_v2(
+        "Team",
+        "getMcpAnalytics",
+        "Read this install's PostHog MCP analytics opt-in status and capture mode. Owner only.",
+        McpAnalyticsStatus,
+        responses={"403": error("forbidden: only the owner reads MCP analytics settings.")},
+    ),
+)
+def get_mcp_analytics(request: Request, deps: Injected):
+    _mcp_analytics_owner(deps.auth, request.state.identity, "reads MCP analytics settings")
+    analytics = request.app.state.mcp_analytics
+    with deps.store.read() as c:
+        return analytics.view(c)
+
+
+@router.put(
+    "/api/v2/settings/mcp-analytics",
+    **api_v2(
+        "Team",
+        "setMcpAnalytics",
+        "Turn opt-in PostHog MCP analytics on or off for this install. Owner only.",
+        McpAnalyticsStatus,
+        responses={"403": error("forbidden: only the owner changes MCP analytics settings.")},
+    ),
+)
+def put_mcp_analytics(request: Request, body: McpAnalyticsSetting, deps: Injected):
+    who = request.state.identity
+    auth = deps.auth
+    analytics = request.app.state.mcp_analytics
+
+    def owner(identity):
+        _mcp_analytics_owner(auth, identity, "changes MCP analytics settings")
+
+    owner(who)
+
+    def work(c):
+        return analytics.write_enabled(c, body.enabled, who.actor)
+
+    result = deps.mutate(request, body, work, check=lambda c: owner(auth.fresh_identity(c, who)))
+    analytics.sync_enabled(body.enabled)
+    return result
 
 
 def record_call(app, request, message, reply, seconds):
@@ -519,9 +675,10 @@ def task_dry_run(c, auth, who, body):
     """The checks `task_create` would refuse on, without writing or counting a refusal."""
     from . import hubdb as H
 
-    from . import pipeline_settings
+    from . import pipeline_settings, private_readers, task_engine
 
     problems = []
+    told = None
     if getattr(body, "primary_link", None):
         # Its form only: the create alone reads from a provider to match the entity.
         from . import item_sources as IS
@@ -636,23 +793,8 @@ def task_dry_run(c, auth, who, body):
         if not title:
             problems.append("give it a title that says what you are asking for")
         elif H.is_bot(who.actor) and H.is_human(target) and general:
-            # the ask that opens a person's task carries nothing only the bot can read (paths, ids, hashes)
+            # Check the size and contents of the ask that opens a person's task.
             problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(text, title))]))
-        from . import task_privacy
-
-        dup = (
-            None
-            if unassigned or getattr(body, "primary_link", None)  # the item, not the title, makes it one task
-            else H._one(
-                c,
-                "SELECT id FROM tasks WHERE requester_id=? AND owner_id=? AND title=? AND status='open'",
-                (who.actor, target, title),
-            )
-        )
-        if dup and task_privacy.principals_read(
-            c, task_privacy.actor(who), H.task(c, dup["id"])
-        ):  # as the request reads
-            problems.append(f"{dup['id']} already asks {H.actor_name(c, target)} for this")
         try:
             # The create's own refusals of a parent it cannot read or a relation it cannot name.
             if named_parent:
@@ -661,20 +803,50 @@ def task_dry_run(c, auth, who, body):
                 auth.resolve_task(c, who, ref)
         except Problem as exc:
             problems.append(exc.detail)
-        if body.readers:
-            # The create's reader refusals (hubdb.new_readers, task_privacy.require_readers), none of them counted.
+        private = H.new_task_private(
+            c,
+            who.actor,
+            target,
+            body.private,
+            bot=who.task_actor or (who.actor if who.role == "bot" else None),
+            parent=H.task(c, parent_id) if parent_id else None,
+            pipeline=pipeline,
+        )
+        reader_owner = target
+        # A known first-stage owner may make it private. A stage pick happens when the task enters.
+        if pipeline and not private:
+            first = next(
+                (stage for stage in task_engine.stages(c, pipeline_id) if task_engine.is_main_work(stage)), None
+            )
+            if first:
+                candidate = task_engine.owner_for(first, None if unassigned else target)
+                first_owner, _, _ = task_engine.owner_ruled(
+                    c,
+                    {"pipeline_id": pipeline_id, "requester_id": who.actor, "tags": H._labels(body.labels)},
+                    first,
+                    candidate,
+                )
+                if first_owner != target and H.private_tasks_default(c, first_owner):
+                    private = True
+                    reader_owner = first_owner
+        if body.readers and private:
+            # The create checks only readers it will add; company tasks already have a company audience.
             from . import task_privacy as privacy
 
             probe = H.CLOSE_PROBE.set(True)
             try:
-                parties = {"owner_id": target, "requester_id": who.actor, "readers": None}
+                parties = {"owner_id": reader_owner, "requester_id": who.actor, "readers": None}
                 privacy.require_readers(
-                    c, who, None, H.new_readers(c, who.actor, parties, body.readers), parent_id, owner=target
+                    c, who, None, H.new_readers(c, who.actor, parties, body.readers), parent_id, owner=reader_owner
                 )
             except (Problem, H.Refused) as exc:
                 problems.append(exc.detail)
             finally:
                 H.CLOSE_PROBE.reset(probe)
+        if pipeline and private:
+            named = [H.resolve_actor(c, reader) or reader for reader in body.readers or []]
+            found = private_readers.readers(c, pipeline_id, [who.actor, *named])
+            told = found["line"] if found else None
     if body.roles:
         from . import task_roles as TRo
 
@@ -685,28 +857,9 @@ def task_dry_run(c, auth, who, body):
             problems.append(str(exc))
     if (not pipeline or pipeline.get("retired_at")) and not (routed and not getattr(body, "pipeline", None)):
         problems.append(f"No pipeline {pipeline_id}")  # routed work's Support pipeline is made by the create
-    told = _private_readers_preview(c, auth, who, body, target, pipeline_id) if pipeline and target else None
     return {
         "ok": not problems,
         "owner": None if unassigned else target,
         "problems": problems,
         **({"private_readers": told} if told else {}),
     }
-
-
-def _private_readers_preview(c, auth, who, body, target, pipeline_id):
-    """What the create would tell its filer about who else reads the task (backend/private_readers.py), or None when it
-    would not be private or nobody else reads it. A parent the caller cannot read counts as none."""
-    from . import hubdb as H, private_readers as PR
-
-    parent = None
-    if getattr(body, "parent", None):
-        try:
-            parent = H.task(c, auth.resolve_task(c, who, body.parent))
-        except Problem:
-            parent = None
-    if not PR.will_be_private(c, who.actor, target, body.private, parent, pipeline_id):
-        return None
-    named = [H.resolve_actor(c, r) or r for r in body.readers or []]
-    found = PR.readers(c, pipeline_id, [who.actor, *named])
-    return found["line"] if found else None

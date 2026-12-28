@@ -8,8 +8,67 @@ from typing import Literal, NotRequired, TypedDict
 from ._base import answer
 
 Lane = Literal["tasks", "threads", "mail"]
-Section = Literal["main", "hidden", "snoozed"]
+Section = Literal["main", "hidden", "snoozed", "passed"]
 MailStatus = Literal["ok", "unconfigured", "refused", "unavailable"]
+
+
+@answer
+class InboxSideChat(TypedDict):
+    thread_id: str
+    unread: int
+    last_line: str
+    last_sender: NotRequired[str]
+    members: list[str]
+    passed: bool
+    handed_back_by: NotRequired[str]
+    task_ids: NotRequired[list[str]]
+
+
+@answer
+class InboxPassedFrom(TypedDict):
+    owner: str
+    owner_name: str
+    waiting: bool
+
+
+@answer
+class InboxRewrite(TypedDict):
+    ask: str
+    context: NotRequired[str]
+
+
+@answer
+class InboxRewriteConfig(TypedDict):
+    enabled: bool
+    """False is off; true summarizes every eligible main-list item"""
+    model: str
+    pool: str
+
+
+InboxRewriteOutcome = Literal["kept", "abstain", "rejected", "no_result"]
+
+
+@answer
+class InboxRewriteStatus(TypedDict):
+    """Recent personal-plan Inbox rewrite completion counts for the viewer's current model and config."""
+
+    window_seconds: int
+    last: InboxRewriteOutcome
+    kept: int
+    abstain: int
+    rejected: int
+    no_result: int
+    """Completions where the runner returned no usable output."""
+
+
+@answer
+class InboxRewriteChoice(TypedDict):
+    id: str
+    name: str
+    pools: NotRequired[list[str]]
+    """On `rewrite_models`: compatible pool ids (`rewrite_pools[*].id`) that can route this model."""
+    runtime: NotRequired[str]
+    """On `rewrite_models` for personal subscription pools: subscription runtime (`claude`, `codex`, `antigravity`)."""
 
 
 @answer
@@ -34,6 +93,8 @@ class InboxItem(TypedDict):
     requirement_id: NotRequired[str]
     task_number: NotRequired[int]
     pipeline_id: NotRequired[str]
+    stage_name: NotRequired[str]
+    pipeline_name: NotRequired[str]
     due_at: NotRequired[str]
     snoozable: NotRequired[bool]
     snoozed_until: NotRequired[str]
@@ -46,6 +107,15 @@ class InboxItem(TypedDict):
     """Threads: an open @ of the person, which only Done or a reply clears"""
     new_count: NotRequired[int]
     direct: NotRequired[bool]
+    focus_message_id: NotRequired[str]
+    """Threads: the root's newest open @ of the person, where opening the card lands; a mentions-mode channel's card
+    takes its line, sender, time and version from that message"""
+    reply_thread_id: NotRequired[str]
+    """Threads: the sub-thread that @ is in, when it is not the root (a Slack thread reply): the card's replies post
+    there"""
+    matching_thread_ref: NotRequired[str]
+    """Threads, Main: the item_ref of an earlier card on this page where the same person sent the same full request
+    (at least 100 characters) in another thread; the web app groups the two"""
     mailbox: NotRequired[str]
     mailbox_id: NotRequired[str]
     mail_thread_id: NotRequired[str]
@@ -57,6 +127,16 @@ class InboxItem(TypedDict):
     sender: NotRequired[str]
     """Tasks: who asked; threads: who wrote the newest message the person may read (each an actor id, absent when the
     person may not be told who); mail: the From header"""
+    side: NotRequired[InboxSideChat]
+    """Linked internal Team side chat for this item, folded onto the card instead of duplicating in Threads"""
+    passed_from: NotRequired[InboxPassedFrom]
+    """On a delegate's Threads card: who passed this item and whether they are waiting in With others"""
+    hidden_by: NotRequired[str]
+    """On a Hidden item: factual cue for why the person's Hide rules matched this item, or a fixed rule's
+    ("You wrote last", "No new mail in 30 days")"""
+    rewrite: NotRequired[InboxRewrite]
+    """Optional grounded one-shot summary of an eligible free-text item, when opted in (`ask` is a plain statement when
+    nothing is asked of you)"""
 
 
 @answer
@@ -71,8 +151,9 @@ class InboxCount(TypedDict):
     main: int
     hidden: int
     snoozed: int
+    passed: int
     capped: bool
-    """More than 99 in the main list, or a lane read only in part: show 99+"""
+    """More than 99 in the main list, or the threads walk stopped at 99 people raised: show 99+"""
     lanes: InboxLaneCounts
     mail_status: MailStatus
 
@@ -82,6 +163,7 @@ class InboxCounts(TypedDict):
     main: int
     hidden: int
     snoozed: int
+    passed: int
     capped: bool
     lanes: InboxLaneCounts
 
@@ -104,6 +186,9 @@ class Inbox(TypedDict):
     its monthly cap, so nothing is hidden; `default`: no rules, no model asked"""
     scoring: bool
     """Answers about some items are still being asked for: the Inbox reads again when they land"""
+    quick: bool
+    """A quick read (`quick=true`): the Tasks lane and the mail read lately with the answers already kept, no Threads lane
+    and no next page, drawn while the full read runs. Its `counts` count only what it read"""
     rules: str
     previous_rules: str | None
     can_revert: bool
@@ -124,3 +209,62 @@ class InboxRules(TypedDict):
     rules: str
     previous_rules: str | None
     can_revert: bool
+    hiding: bool  # whether the rules can hide new items now
+    hiding_off: (
+        str | None
+    )  # when not: no_rules, off, cap (the month's spend), limit (the person's hour or day), unavailable
+    hiding_resumes_at: str | None  # with `limit`: when the person's window has room again
+    rewrite: InboxRewriteConfig
+    rewrite_models: list[InboxRewriteChoice]
+    rewrite_pools: list[InboxRewriteChoice]
+    rewrite_unset: NotRequired[bool]
+    """True only while you have never saved a `rewrite` setting (`rewrite` is then the default); omitted once you have,
+    off included"""
+    rewrite_status: NotRequired[InboxRewriteStatus]
+    """On GET /api/v2/inbox/rules only: recent personal-plan rewrite completion counts for your current model/config;
+    omitted on PUT or when inactive or empty."""
+
+
+class InboxRulesSaved(InboxRules):
+    changed: bool  # false when the text was already saved: `previous_rules` is still the last real change's
+
+
+InboxSourceMode = Literal["all", "mentions", "off"]
+InboxSourceStatus = Literal["ok", "reconnect", "unwatched"]
+
+
+@answer
+class InboxSource(TypedDict):
+    id: str
+    """Stable source id (`<provider>:<native_id>`, e.g. `email:<mailbox_id>` or `slack:<thread_id>`)"""
+    provider: str
+    """Connector slug (`email`, `slack`, or any future channel provider)"""
+    provider_label: str
+    """Human-readable group heading for the UI"""
+    name: str
+    detail: str
+    mode: InboxSourceMode
+    modes: list[InboxSourceMode]
+    """Modes this source accepts (for example `["all", "off"]` or `["mentions", "all", "off"]`)"""
+    status: InboxSourceStatus
+
+
+@answer
+class InboxSources(TypedDict):
+    sources: list[InboxSource]
+
+
+@answer
+class InboxPassResult(TypedDict):
+    item_ref: str
+    thread_id: str
+    passed: bool
+    members: list[str]
+    task_ids: list[str]
+
+
+@answer
+class InboxReturnResult(TypedDict):
+    thread_id: str
+    returned: bool
+    owner: str

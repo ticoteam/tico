@@ -224,7 +224,7 @@ def test_plain_upload_does_not_overwrite_linked_document(api):
 
 
 def test_page_list_uses_fixed_number_of_queries(api):
-    from backend.tests.helpers.cards import page as seed_page
+    from backend.tests.helpers.pins import page as seed_page
 
     t = task(api)
     ids = [seed_page(api, 'ops', title='Page ' + str(i), task=t['id']) for i in range(50)]
@@ -403,7 +403,7 @@ def test_relationship_filters_cannot_find_hidden_targets(api):
 
 
 def test_task_files_and_context_follow_links_and_a_legacy_pin_goes_with_its_link(api):
-    """A task is no place to pin to any more (backend/cards.py): a page pinned there before still lists on the task,
+    """A task is no place to pin to any more (backend/pins.py): a page pinned there before still lists on the task,
     and unlinking it there takes the old pin with the link."""
     from backend import live_blocks
 

@@ -9,6 +9,7 @@ what runs on it in test_cloud_machines_shared.py. HQ is a fake client and the cl
 
 import json
 import re
+import threading
 import time
 from types import SimpleNamespace
 
@@ -17,9 +18,10 @@ import pytest
 
 from backend import cloud_access, cloud_machines as CM, placement
 from backend.cloud_machine_health import file_card as file_health_card
+from backend.cloud_machines_manager import HqCalls
 from backend.store import H, Problem
 from backend.tests.app_snapshots import restore_new
-from backend.tests.helpers.api import get, headers, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.cloud_access import signals
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.model_subscriptions import add, on
@@ -30,6 +32,7 @@ from backend.tests.helpers.cloud_machines import (
     cloud,
     cloud_store,
     employee,
+    enroll_made,
     enrolled,
     events,
     facts,
@@ -47,13 +50,10 @@ from backend.tests.helpers.cloud_machines import (
 
 
 def test_a_comanager_can_choose_a_first_cloud_placement_with_the_owners_default_pool(cloud):
-    from backend import agent_subscriptions
-
     setup(cloud.api)
-    add(cloud.api)
+    add(cloud.api)  # the owner's first plan starts Ops on the owner's pool (backend/first_payer.py)
     with cloud.api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET bot_owners=? WHERE bot='ops'", (json.dumps(["cara"]),))
-        agent_subscriptions.seed_owner_pool(c, "ops", "ana", "human:ana", H.now())
         before = CM.row(c, "ops") or {}
     target = "own" if before.get("placement") != "own" else "shared"
     post(cloud.api, "bots/ops/cloud-machine", {"mode": "cloud", "placement": target}, "cara-test")
@@ -91,11 +91,11 @@ def test_an_offline_own_machine_restarts_only_after_fifteen_minutes_of_runnable_
         )[0]
         != "stop"
     )
-    assert not CM.offline_restart_ready({**current, "state": "stopping"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "state": "stopped"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "placement": "shared"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "size": "large", "machine_size": "small"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "stop_until": 1901}, waiting, 1900)
+    assert not CM.restart_ready({**current, "state": "stopping"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "state": "stopped"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "placement": "shared"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "size": "large", "machine_size": "small"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "stop_until": 1901}, waiting, 1900)
 
 
 def test_an_offline_restart_never_loops():
@@ -103,11 +103,19 @@ def test_an_offline_restart_never_loops():
     gap = CM.OFFLINE_RESTART_GAP
     # Restarted at 1000 and never heard from since: no second restart, however long the work waits.
     never_back = facts(want="job:a", want_at=0, last_seen=900, restarted_at=1000)
-    assert not CM.offline_restart_ready(current, never_back, 1000 + 10 * gap)
-    # Back at 1100, silent again: not again within the gap, once after it.
-    flapping = facts(want="job:a", want_at=0, last_seen=1100, restarted_at=1000)
-    assert not CM.offline_restart_ready(current, flapping, 1000 + gap - 1)
-    assert CM.offline_restart_ready(current, flapping, 1000 + gap)
+    assert not CM.restart_ready(current, never_back, 1000 + 10 * gap)
+    # Back at 1100, silent again without a turn started there: another restart would bring back no more.
+    never_ran = facts(want="job:a", want_at=0, last_seen=1100, restarted_at=1000)
+    assert not CM.restart_ready(current, never_ran, 1000 + 10 * gap)
+    assert CM.decide(current, never_ran, 1000 + 10 * gap, 20 * gap) == ("heartbeat", None)
+    assert CM.decide({**current, "heartbeat_at": 1000 + 10 * gap}, never_ran, 1000 + 10 * gap, 20 * gap) == (
+        None,
+        CM.WEDGED,
+    )
+    # A turn started there since: not again within the gap, once after it.
+    flapping = facts(want="job:a", want_at=0, last_seen=1100, restarted_at=1000, ran_since=True)
+    assert not CM.restart_ready(current, flapping, 1000 + gap - 1)
+    assert CM.restart_ready(current, flapping, 1000 + gap)
     assert CM.decide(machine_row(), facts(active=False, want="job:a"), 1000, 300) == (None, None)
     # A drain lets the turn out finish on it first.
     assert CM.decide(machine_row(state="running"), facts(active=False, turns=True), 1000, 300) == ("heartbeat", None)
@@ -241,7 +249,14 @@ def test_off_cloud_nothing_changes(api):  # noqa: F811
         assert CM.row(c, "ops") is None
     manager.tick()
     assert fake.calls == []
-    assert get(api, "cloud-machines") == {"offered": False, "sizes": [], "caps": {}, "shared": None}
+    assert get(api, "cloud-machines") == {
+        "offered": False,
+        "sizes": [],
+        "caps": {},
+        "shared": None,
+        "cluster": None,
+        "hybrid": {"mode": "standalone", "reason": "", "billing_url": None, "linked": False},
+    }
     assert employee(api)["cloud_machine"] is None
     post(api, "bots/ops/cloud-machine", {"size": "large"}, expected=409)
 
@@ -259,7 +274,7 @@ def test_first_work_creates_the_machine_and_its_runner_is_that_bots_only(cloud):
     with cloud.store.read() as c:
         computer = dict(c.execute("SELECT * FROM runners_with_state WHERE id=?", (enrolled["runner_id"],)).fetchone())
         placed = c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()["runner_id"]
-        others = placement.candidates(c, cloud.api.app.state.auth, "cpo")
+        others = placement.candidates(c, "cpo")
     assert computer["label"] == "ops (cloud)" and not computer["accepts_member_bots"]
     assert placed == enrolled["runner_id"] and cloud.row()["runner_id"] == enrolled["runner_id"]
     assert enrolled["runner_id"] not in {r["id"] for r in others}
@@ -311,6 +326,126 @@ def test_heartbeat_then_idle_stop_at_break_even_then_wake_with_a_resize(cloud):
     cloud.hq.calls.clear()
     cloud.tick(10)
     assert cloud.hq.actions() == []  # running now: no second start
+
+
+class SlowHQ:
+    """Holds HQ's answer to each call named in `held` (("list",), ("heartbeat", "m1")), once, until `release`."""
+
+    def __init__(self, cloud, monkeypatch, *held):
+        self.held, self.asked, self.open = set(held), [], threading.Event()
+        self.cloud = cloud
+        for action in ("list", "heartbeat", "stop"):
+            monkeypatch.setattr(cloud.hq, action, self.slow(action, getattr(cloud.hq, action)))
+        # A look goes on without an answer this late: a real HQ_PATIENCE, only shorter.
+        monkeypatch.setattr(CM, "HQ_PATIENCE", 0.2)
+
+    def slow(self, action, answer):
+        def ask(*args):
+            found = answer(*args)
+            if (action, *args) in self.held:
+                self.held.remove((action, *args))
+                self.asked.append((action, *args))
+                assert self.open.wait(30)
+            return found
+
+        return ask
+
+    def release(self):
+        self.open.set()
+        assert self.cloud.manager.calls.settle(30)
+
+
+def two_machines(cloud):
+    """ops and finance each on an own machine that runs, with nothing to wait for but its next renewal."""
+    for bot in ("ops", "finance"):
+        enrolled(cloud, bot)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE cloud_machines SET state='running',pause_minutes=1440 WHERE bot IN ('ops','finance')")
+    for machine in cloud.hq.machines.values():
+        machine["state"] = "running"
+    cloud.tick(CM.SYNC)
+    cloud.hq.calls.clear()
+    return cloud.row("ops")["machine_id"], cloud.row("finance")["machine_id"]
+
+
+def test_slow_hq_sync_or_step_does_not_block_sibling_heartbeat(cloud, monkeypatch):
+    slow, sibling = two_machines(cloud)
+    hq = SlowHQ(cloud, monkeypatch, ("list",), ("heartbeat", slow))
+    renewed = []
+    for _ in range(3):  # HQ holds its list and one machine's renewal across three renewals of the other
+        cloud.tick(CM.HEARTBEAT)
+        out = cloud.manager.calls
+        assert out.busy({"list"}) and out.busy({slow})  # HQ has answered neither, and the look is over
+        cloud.at[0] += 15  # an HQ call's whole WAIT goes by
+        with cloud.store.transaction():
+            pass  # both calls are still out, and neither holds the write lock
+        renewed.append(cloud.row("finance")["heartbeat_at"])
+        assert renewed[-1] == cloud.at[0] - 15  # on the clock as HQ was asked, whatever the list took
+    assert len(set(renewed)) == 3
+    assert sorted(hq.asked) == [("heartbeat", slow), ("list",)]
+    calls = [call for call in cloud.hq.calls if call[0] in ("list", "heartbeat")]
+    assert calls.count(("list",)) == calls.count(("heartbeat", slow)) == 1  # never a second call for either
+    assert calls.count(("heartbeat", sibling)) == 3
+    hq.release()
+    cloud.tick(CM.HEARTBEAT)
+    assert cloud.row("ops")["heartbeat_at"] == cloud.at[0] and cloud.manager.synced == cloud.at[0]
+
+
+def test_a_list_hq_read_before_a_stop_does_not_undo_it(cloud, monkeypatch):
+    """The list says the machine runs; it was stopped while the list was on its way."""
+    stopped, _ = two_machines(cloud)
+    hq = SlowHQ(cloud, monkeypatch, ("list",))
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE jobs SET state='canceled'")
+        CM.save(c, "ops", pause_minutes=5)
+    cloud.tick(CM.SYNC + 600)
+    assert hq.asked == [("list",)] and ("stop", stopped) in cloud.hq.calls
+    assert cloud.row("ops")["state"] == "stopped"
+    hq.release()
+    assert cloud.row("ops")["state"] == "stopped"
+    cloud.tick(CM.SYNC)  # the next list is newer than the stop, and is taken
+    assert cloud.row("ops")["state"] == "stopped" and cloud.row("finance")["state"] == "running"
+
+
+def test_slow_calls_leave_places_for_renewals_and_stops_and_no_machine_has_two():
+    calls, go = HqCalls(), threading.Event()
+    for n in range(CM.HQ_SLOW_CALLS):
+        assert calls.start({f"made{n}"}, lambda: go.wait(30))
+    assert calls.start({"one more"}, go.wait) is None  # creates, starts, deletions and the list wait here
+    for n in range(CM.HQ_CALLS - CM.HQ_SLOW_CALLS):
+        assert calls.start({f"on{n}", f"m{n}"}, lambda: go.wait(30), keeps=True)
+    assert calls.start({"on"}, go.wait, keeps=True) is None and calls.busy({"m0"}) and not calls.busy({"on"})
+    go.set()
+    assert calls.settle(30) and calls.start({"on0"}, lambda: go.wait(30), keeps=True)
+    assert calls.settle(30)
+
+
+def test_a_call_whose_thread_cannot_start_keeps_no_place(monkeypatch):
+    calls = HqCalls()
+
+    def refuse(thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            calls.start({"list"}, lambda: None)
+    assert not calls.busy({"list"}) and calls.start({"list"}, lambda: None)
+    assert calls.settle(30)
+
+
+def test_an_hq_answer_after_the_store_closed_writes_nothing_and_ends_quietly(cloud, monkeypatch, caplog):
+    slow, _ = two_machines(cloud)
+    cloud.hq.machines[slow]["cost_month_usd"] = 41.0
+    hq = SlowHQ(cloud, monkeypatch, ("list",), ("heartbeat", slow))
+    cloud.tick(CM.SYNC)
+    assert sorted(hq.asked) == [("heartbeat", slow), ("list",)]
+    before = cloud.row("ops")
+    cloud.store.close()
+    caplog.clear()
+    hq.release()
+    assert cloud.row("ops") == before and before["cost_month_usd"] != 41.0  # read by a later run of the store
+    assert [r.getMessage() for r in caplog.records if r.name == CM.log.name] == []
 
 
 def test_a_custom_pause_is_the_idle_time_the_machine_stops_after(cloud):
@@ -822,6 +957,27 @@ def test_a_resume_right_after_a_stop_retries_soon_without_counting_a_failure(clo
     assert cloud.tick(5) == ["start", "start"] and cloud.row()["state"] == "starting"
 
 
+@pytest.mark.parametrize("enroll", [False, True])
+def test_setup_held_work_does_not_wake_a_dedicated_machine(cloud, enroll):
+    if enroll:
+        enrolled(cloud)
+        stopped_when_idle(cloud)
+    else:
+        adopt(cloud)
+    work(cloud)
+    with cloud.store.transaction() as c:
+        # Simulate work queued before the bot was moved back to onboarding.
+        c.execute("UPDATE bot_config SET onboarding_state='needs_setup' WHERE bot='ops'")
+        c.execute(
+            "UPDATE messages SET sender_id='keeper' WHERE id IN (SELECT message_id FROM jobs WHERE state='queued')"
+        )
+    for _ in range(3):
+        assert not cloud.tick(600)
+    # A person's chat is allowed during onboarding and can still start the machine.
+    work(cloud, text="Can you tell me what setup you need?")
+    assert cloud.tick()[-1] == ("start" if enroll else "create")
+
+
 def silent_with_waiting_work(cloud):
     """An enrolled own machine still running at HQ, silent for 30 minutes, with a fresh runnable job.
 
@@ -883,6 +1039,34 @@ def machine_cards(cloud):
         ]
 
 
+def test_a_replacement_machine_has_a_restart_of_its_own(cloud, monkeypatch):
+    with_agent_ops(cloud)
+    monkeypatch.setattr(H, "now", lambda: CM.stamp(cloud.at[0]))
+    computer = silent_with_waiting_work(cloud)
+    with cloud.store.transaction() as c:
+        CM.save(c, "ops", pause_minutes=1440)  # neither machine pauses for being idle
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    cloud.tick(1)
+    cloud.at[0] += 1
+    reported(cloud, computer)
+    cloud.hq.machines["m1"]["state"] = "running"
+    for _ in range(3):  # silent again with no turn started: m1's one restart is spent
+        cloud.tick(CM.OFFLINE_RESTART_DELAY)
+        cloud.tick()  # the look before renewed it, and this one has nothing to send
+    assert cloud.row()["problem"] == CM.WEDGED and cloud.hq.actions().count("stop") == 1
+    (card,) = machine_cards(cloud)
+    assert "stopped checking in again" in card["body"] and "memory or load" not in card["body"]
+
+    replaced = cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers())
+    assert replaced.status_code == 200, replaced.text
+    reported(cloud, enroll_made(cloud, "ops"))
+    cloud.hq.machines["m2"]["state"] = "running"
+    cloud.hq.calls.clear()
+    for _ in range(3):  # m2 goes silent too, with the work still waiting
+        cloud.tick(CM.OFFLINE_RESTART_DELAY)
+    assert cloud.row()["machine_id"] == "m2" and ("stop", "m2") in cloud.hq.calls
+
+
 @pytest.mark.parametrize(("code", "status"), [("starts_full", 429), ("cpu_cap", 409)])
 def test_a_refused_offline_restart_files_one_agent_ops_task_and_keeps_the_existing_retry(cloud, code, status):
     with_agent_ops(cloud)
@@ -931,6 +1115,23 @@ def restarted(cloud):
     assert cloud.tick(1) == ["stop", "start"]
     assert cloud.row()["problem"] == CM.OFFLINE_RESTARTING
     return computer
+
+
+@pytest.mark.parametrize(("code", "status"), [("unreachable", 0), ("busy", 409)])
+def test_a_restart_whose_stop_did_not_happen_is_not_one(cloud, code, status):
+    """HQ refuses the stop, or never answers and still runs the machine: it stops saying Restarting and is tried again,
+    with none of its once-until-a-turn-starts spent."""
+    silent_with_waiting_work(cloud)
+    cloud.hq.fail["stop"] = [CM.Refused(code, status)]
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    unanswered = code == "unreachable"
+    assert cloud.row()["problem"] == (CM.OFFLINE_RESTARTING if unanswered else "")
+    with cloud.store.read() as c:
+        assert bool(CM.held(c, cloud.row()["runner_id"])) == unanswered  # it may be stopping: no claim meanwhile
+    cloud.hq.calls.clear()
+    assert cloud.tick(CM.STOP_HOLD + CM.BACKOFF) == ["stop"]
+    assert cloud.row()["problem"] == CM.OFFLINE_RESTARTING and cloud.row()["state"] == "stopped"
+    assert cloud.tick(1) == ["stop", "start"]
 
 
 def person_reach(cloud):
@@ -983,7 +1184,12 @@ def test_a_failed_restart_that_checks_in_later_can_be_restarted_again_after_the_
     assert len(machine_cards(cloud)) == 1
     reported(cloud, computer)  # back after all: the next silence is a fresh one
     assert cloud.row()["problem"] == ""
-    with cloud.store.transaction() as c:
+    with cloud.store.transaction() as c:  # and a turn has started there since the restart
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('ran','ops',?,'completed',?,?,?)",
+            (computer["runner_id"], *[stamp(cloud)] * 3),
+        )
         c.execute(
             "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
             (H.shift(H.now(), minutes=5), computer["runner_id"]),
@@ -1162,6 +1368,9 @@ def test_the_client_speaks_the_contract(monkeypatch):
         {"key": "ops", "size": "small", "enroll_token": "code", "hub_url": "https://hub.acme.example"},
     )
     assert seen[-1][3] == "Bearer tgw-synthetic-fixture-key-0042"
+    assert "providers" not in listed  # an older HQ: nothing here offers another provider
+    hq.create("ops", "small", "code", "https://hub.acme.example", provider="agent37", runtime="gvisor")
+    assert (seen[-1][2]["provider"], seen[-1][2]["runtime"]) == ("agent37", "gvisor")
     with pytest.raises(CM.Refused) as refused:
         hq.start("m1")
     assert (refused.value.status, refused.value.code) == (402, "frozen") and seen[-1][2] == {}
@@ -1596,6 +1805,212 @@ def test_claim_status_finds_a_pending_deletion_by_index_lookups_only(tmp_path, a
         c.close()
 
 
+def test_facts_queries_pin_runner_indexes_even_after_analyze(tmp_path, api_database):
+    """ANALYZE on many attempts per runner must not flip facts() onto attempts_bot_* indexes."""
+    if api_database is not None:
+        restore_new(api_database, tmp_path / "hub.sqlite")
+    c = H.connect(tmp_path / "hub.sqlite")
+    try:
+        now = H.now()
+        c.execute("INSERT OR IGNORE INTO humans(id,name,email) VALUES('ana','Ana','ana@acme.example')")
+        for rid in ("runner-1", "runner-2"):
+            c.execute(
+                "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES(?,?,'ana',?,?)",
+                (rid, rid, "hash-" + rid, now),
+            )
+        # Seed skewed multi-bot, multi-runner rows so ANALYZE has realistic cardinality stats.
+        rows = []
+        for i in range(60):
+            rid = "runner-1" if i % 2 == 0 else "runner-2"
+            bot = f"bot-{i % 4}"
+            finished = H.shift(now, seconds=-i * 10) if i >= 4 else None
+            state = "running" if finished is None else "completed"
+            rows.append(
+                (
+                    f"att-{i}",
+                    bot,
+                    rid,
+                    state,
+                    H.shift(now, seconds=-i * 10 - 5),
+                    H.shift(now, seconds=-i * 10 - 2),
+                    finished,
+                )
+            )
+        c.executemany(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) VALUES(?,?,?,?,?,?,?)",
+            rows,
+        )
+        c.execute(
+            "INSERT INTO watcher_runs(bot,name,runner_id,started_at,finished_at,exit_code,every) "
+            "VALUES('bot-0','w1','runner-1',?,?,0,60)",
+            (now, now),
+        )
+        c.commit()
+        bots_json = json.dumps(["bot-0", "bot-1", "bot-2"])
+
+        def check_plans():
+            turns_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_TURNS_SQL, ("runner-1", bots_json))
+            )
+            fin_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_LATEST_FINISHED_SQL, ("runner-1", bots_json))
+            )
+            open_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_LATEST_OPEN_SQL, ("runner-1", bots_json))
+            )
+            watcher_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_WATCHER_SQL, ("runner-1", bots_json))
+            )
+            assert "attempts_runner_state" in turns_plan and "attempts_bot" not in turns_plan, turns_plan
+            assert "attempts_runner_finished" in fin_plan and "attempts_bot" not in fin_plan, fin_plan
+            assert "attempts_runner_finished" in open_plan and "attempts_bot" not in open_plan, open_plan
+            assert "SCAN watcher_runs" not in watcher_plan, watcher_plan
+
+        check_plans()
+        c.execute("ANALYZE")
+        c.commit()
+        check_plans()
+    finally:
+        c.close()
+
+
+def test_facts_activity_and_turns_parity_across_multiple_bots_and_runners(cloud):
+    """Per-machine batched facts() matches per-bot semantics for finished, unfinished, watcher, and other-runner rows."""
+    store = cloud.api.app.state.store
+    settings = store.settings
+    rid = shared_enrolled(cloud, "ops")
+    now = H.now()
+    t_old = H.shift(now, seconds=-500)
+    t_finished = H.shift(now, seconds=-200)
+    t_open_started = H.shift(now, seconds=-100)
+    t_open_created = H.shift(now, seconds=-300)
+    t_watcher = H.shift(now, seconds=-50)
+    t_other_runner = H.shift(now, seconds=-10)
+
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('runner-other','Other','ana','h-other',?)",
+            (now,),
+        )
+        for slug in ("bot-a", "bot-b", "bot-c"):
+            c.execute(
+                "INSERT OR IGNORE INTO bots(id,slug,display_name,state,created_at) VALUES(?,?,?,'active',?)",
+                (slug, slug, slug, now),
+            )
+            c.execute("INSERT OR IGNORE INTO bot_config(bot,owner_id) VALUES(?,'ana')", (slug,))
+            c.execute(
+                "INSERT OR REPLACE INTO cloud_machines(bot,mode,placement,state) VALUES(?,'cloud','shared','none')",
+                (slug,),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'human:ana')",
+                (slug, rid, now),
+            )
+
+        # Other runner has a newer running turn and newer finished attempt: must be ignored for `rid`.
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-other','bot-a','runner-other','running',?,?,NULL)",
+            (t_other_runner, t_other_runner),
+        )
+        # Finished attempt on rid for bot-a.
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-fin','bot-a',?,'completed',?,?,?)",
+            (rid, t_old, t_old, t_finished),
+        )
+        current = CM.row(c, CM.SHARED)
+
+    with store.read_transaction() as c:
+        seen = []
+        c.set_trace_callback(seen.append)
+        try:
+            f1 = CM.facts(c, settings, current, time.time())
+        finally:
+            c.set_trace_callback(None)
+    assert f1["turns"] is False
+    assert f1["activity"] == pytest.approx(CM.epoch(t_finished))
+    # Bounded per-machine queries regardless of bot count (3+ bots -> 1 query each on attempts/watcher_runs).
+    assert len([q for q in seen if "FROM attempts" in q]) == 3, seen
+    assert len([q for q in seen if "SELECT max(finished_at) FROM watcher_runs" in q]) == 1, seen
+
+    # Add an unfinished attempt (finished_at IS NULL) with started_at newer than t_finished, and a leased turn.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-open','bot-b',?,'leased',?,?,NULL)",
+            (rid, t_open_created, t_open_started),
+        )
+    with store.read_transaction() as c:
+        f2 = CM.facts(c, settings, current, time.time())
+    assert f2["turns"] is True
+    assert f2["activity"] == pytest.approx(CM.epoch(t_open_started))
+
+    # Add an even newer watcher_runs row on rid for bot-c.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO watcher_runs(bot,name,runner_id,started_at,finished_at,exit_code,every) "
+            "VALUES('bot-c','w1',?,?,?,0,60)",
+            (rid, t_watcher, t_watcher),
+        )
+    with store.read_transaction() as c:
+        f3 = CM.facts(c, settings, current, time.time())
+    assert f3["turns"] is True
+    assert f3["activity"] == pytest.approx(CM.epoch(t_watcher))
+
+    # Unfinished attempt with started_at IS NULL falls back to created_at.
+    t_created_newest = H.shift(now, seconds=-5)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-created-only','bot-c',?,'failed',?,NULL,NULL)",
+            (rid, t_created_newest),
+        )
+    with store.read_transaction() as c:
+        f4 = CM.facts(c, settings, current, time.time())
+    assert f4["activity"] == pytest.approx(CM.epoch(t_created_newest))
+
+
+def test_manager_tick_uses_read_transactions_for_multi_read_blocks(cloud):
+    """Manager.step/grow reuse snapshot read_cache instead of repeating ROW_SQL/sizes/cloud-access queries."""
+    store = cloud.api.app.state.store
+    shared_enrolled(cloud, "ops")
+    # Prime sync so tick runs the regular offered + step + grow path.
+    cloud.manager.tick()
+
+    queries = []
+    real_read_tx = store.read_transaction
+    read_tx_entered = []
+
+    class _TracedTx:
+        def __init__(self):
+            self._cm = real_read_tx()
+
+        def __enter__(self):
+            c = self._cm.__enter__()
+            read_tx_entered.append(1)
+            c.set_trace_callback(queries.append)
+            self._c = c
+            return c
+
+        def __exit__(self, *exc):
+            self._c.set_trace_callback(None)
+            return self._cm.__exit__(*exc)
+
+    cloud.manager.store.read_transaction = _TracedTx
+    try:
+        cloud.manager.tick()
+    finally:
+        cloud.manager.store.read_transaction = real_read_tx
+
+    # _tick offered/wanted + step(unplaced, facts) + grow + scale_burst all ran inside read_transaction().
+    assert len(read_tx_entered) >= 3
+    # Inside grow(), sizes + listed_caps + others_cpu share a single cloud-machine-sizes metadata lookup.
+    sizes_reads = [q for q in queries if "registry_metadata" in q and CM.SIZES_KEY in q]
+    # At most one sizes read per read_transaction (offered + grow), never 3 inside grow() alone.
+    assert len(sizes_reads) <= len(read_tx_entered), sizes_reads
+
+
 def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
     # A views-only change selects this file, not test_cloud_machines.py: the overdue-deletion summary runs here too.
     old = [
@@ -1617,3 +2032,63 @@ def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
     assert found is not None and found["status"] == "warn"
     assert re.findall(r"\bm-\d\b", found["summary"]) == ["m-1", "m-2"]
     assert found["summary"].startswith("2 ")
+
+
+def test_only_shared_and_numbered_bases_from_2_are_shared_keys():
+    assert CM.shared_key(CM.SHARED) and CM.shared_key("_shared:2") and CM.shared_key("_shared:12")
+    for key in ("_shared:1", "_shared:0", "_shared:02", "_shared:", "_shared:x", "_shared:２", "_burst:1", "ops"):
+        assert not CM.shared_key(key), key
+    assert (
+        CM.base_keys(0) == []
+        and CM.base_keys(1) == [CM.SHARED]
+        and CM.base_keys(3) == [CM.SHARED, "_shared:2", "_shared:3"]
+    )
+    assert all(CM.shared_key(key) for key in CM.base_keys(4))
+    assert CM.base_label(CM.SHARED) == "Shared cloud machine"
+    assert CM.base_label("_shared:2") == "Shared cloud machine 2"
+
+
+def test_a_bot_homed_on_base_2_is_hosted_waits_and_shows_there_and_base_1_takes_it_back(api):  # noqa: F811
+    # A bot put on a numbered Base's computer is homed on that Base (`base`), never on Base 1 or another bot's machine;
+    # put back on Base 1's it is a NULL base again, which is every bot's home before numbered Bases.
+    store = api.app.state.store
+    base1, base2, own = (runner(api, label=label) for label in ("Base 1", "Base 2", "Own"))
+    with store.transaction() as c:
+        CM.ensure_shared(c)
+        CM.ensure_shared(c, "_shared:2")
+        with pytest.raises(ValueError):
+            CM.ensure_shared(c, "_burst:1")
+        CM.save(c, CM.SHARED, runner_id=base1["runner_id"], state="running")
+        CM.save(c, "_shared:2", runner_id=base2["runner_id"], state="starting")
+        # An overflow computer's row keeps the column default placement 'shared': it is no Base's member.
+        c.execute("INSERT INTO cloud_machines(bot,size) VALUES('_burst:1','large')")
+        c.execute(
+            "INSERT INTO cloud_machines(bot,mode,placement,runner_id,state) VALUES('cpo','cloud','own',?,'running')",
+            (own["runner_id"],),
+        )
+        CM.check_host(c, "ops", base2["runner_id"])
+        with pytest.raises(Problem):
+            CM.check_host(c, "ops", own["runner_id"])
+
+    assign(api, base2, "ops")
+    with store.read() as c:
+        assert (CM.row(c, "ops")["placement"], CM.row(c, "ops")["base"]) == ("shared", "_shared:2")
+        assert CM.home(c, "ops")["bot"] == "_shared:2"
+        assert CM.members(c, "_shared:2") == CM.hosted(c, "_shared:2") == ["ops"] == CM.members(c)
+        assert CM.hosted(c, CM.SHARED) == CM.members(c, CM.SHARED) == []
+        assert "_burst:1" not in CM.homes(c)
+        assert CM.states(c, ["ops"]) == {"ops": "waking"}  # Base 2 is starting; Base 1 is up
+        assert CM.label_for(c, "_shared:2") == "Shared cloud machine 2"
+    assert CM.opens("_shared:2") and CM.opens(CM.SHARED) and not CM.opens("_burst:1") and not CM.opens("ops")
+    computers = {m["id"]: m for m in get(api, "operations")["computers"]}
+    assert {k: computers[base2["runner_id"]]["cloud_machine"][k] for k in ("shared", "bot")} == {
+        "shared": True,
+        "bot": None,
+    }
+
+    assign(api, base1, "ops", generation=1)
+    with store.read() as c:
+        assert (CM.row(c, "ops")["placement"], CM.row(c, "ops")["base"]) == ("shared", None)
+        assert CM.home(c, "ops")["bot"] == CM.SHARED
+        assert CM.hosted(c, CM.SHARED) == ["ops"] and CM.hosted(c, "_shared:2") == []
+        assert CM.states(c, ["ops"]) == {}

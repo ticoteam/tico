@@ -457,6 +457,6 @@ def no_owner_refusal(conn: "sqlite3.Connection", pipeline_id: str | None) -> str
     if first_picks(conn, pipeline_id):
         return ""
     return (
-        "Say who does it (owner): only a pipeline whose first stage picks from several bots takes a task with no "
-        "owner, and the first stage of " + str(pipeline_id or "general") + " does not"
+        "Pick who does it (owner): only a pipeline whose first stage chooses among several agents takes a task with "
+        "no owner, and the first stage of " + str(pipeline_id or "general") + " does not"
     )

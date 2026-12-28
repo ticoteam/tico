@@ -20,6 +20,9 @@ cd "$(dirname "$0")/.." || exit 2
 if [ -x .venv/bin/python3 ]; then PATH="$PWD/.venv/bin:$PATH"; fi
 PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
 export PATH
+# About ten checks run at once: outside CI they yield to the other work on this computer. A caller already at 10 or
+# more is left alone: Linux's renice sets the value rather than adding to it, so it could raise the priority.
+if [ -z "${CI:-}" ] && [ "$(ps -o ni= -p $$)" -lt 10 ]; then renice -n 10 -p $$ >/dev/null 2>&1 || true; fi
 
 ALL=0
 case ${1:-} in
@@ -142,7 +145,7 @@ fi
 # reads relay-rs/src/ and live-timer-reassigned-uncleared web/src/live/. lint.sh runs landmines.py only when the lint
 # job above runs, so a change to those files alone is checked here.
 if ! touched "$lint_inputs" \
-  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts|relay-rs/src)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
+  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts|relay-rs/src|runner-rs/src)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
   job "landmines (SQL, docs and build files)" python3 scripts/landmines.py --check --base "$ratchet"
 else
   skip "landmines (SQL, docs and build files)" "the lint job runs it, or no file its bans read changed"
@@ -175,7 +178,7 @@ else
   skip "tests collect (pytest --collect-only)" "no Python file or pytest config changed"
 fi
 
-# 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
+# 1c. The TLA+ models under formal/ (docs/dev/formal-verification.md): each fixed model passes, each model of main before
 # its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts, of
 # the backend's execution and call code and of the runner (runner-rs fv_trace tests, when cargo is here) conform to
 # their models. Offline: it uses an everystate already installed and never downloads one.
@@ -255,6 +258,13 @@ if touched '^backend/status_values\.py$|^docs/status-and-state\.md$|^scripts/bui
   job "status value lists (docs/status-and-state.md)" python3 scripts/build_status_docs.py --check
 else
   skip "status value lists (docs/status-and-state.md)" "no status list or its page changed"
+fi
+
+# 6b''. Documentation links, anchors, docs/README.md index completeness, and retired UI/CLI wording.
+if touched '^docs/|^README\.md$|^scripts/check_docs\.py$|^backend/markdown_outline\.py$'; then
+  job "docs drift (links, index, wording)" python3 scripts/check_docs.py
+else
+  skip "docs drift (links, index, wording)" "no docs or docs checker changed"
 fi
 
 # 6c. The TypeScript Node runs (scripts/ and bench/ .cts, .mts and .d.ts files) type-checks strictly, with no baseline

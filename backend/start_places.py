@@ -12,8 +12,9 @@ START_SECONDS = 180
 
 def restore_waits(c):
     """An upgrade gives every leased attempt without one a start place, waiting on nothing."""
+    # It runs before the app answers, from a cold disk: both states, so it reads attempts_live_lease and not every run.
     for row in c.execute(
-        "SELECT a.id FROM attempts a WHERE a.state='leased' "
+        "SELECT a.id FROM attempts a WHERE a.state IN ('leased','running') AND a.state='leased' "
         "AND NOT EXISTS(SELECT 1 FROM start_places p WHERE p.attempt_id=a.id)"
     ).fetchall():
         c.execute(
@@ -47,6 +48,8 @@ def ready_waiting(c, runner_id):
 
 MEMORY_HOLD = 'computer busy: memory'
 NOT_REPORTING = 'computer not reporting'
+# "Turns at once" is 0. Its start waits like one on a busy computer, in claim order, once it is raised again.
+PAUSED = 'computer busy: paused'
 # Queued work its release policy holds (jobs.held): a notice wait, a digest, a routine run before its Due.
 HELD_WAIT = 'a scheduled release'
 
@@ -71,6 +74,8 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
       has never sampled is not held: older runners never sent samples.
     - Memory at 85% or more: "computer busy: memory N%". It is admitted again below 80%; between the two it keeps
       the state its newest sample set (performance.ingest), so the queue does not flap.
+    - Linux memory pressure (PSI `some avg10`) at 10% or more: "computer busy: memory pressure". Admitted again
+      below 5%; recorded as `runner_states.memory_hold = 2` by performance.ingest.
     A person's own message skips CPU overload and stale reports; only Linux memory holds it. macOS Memory Used
     includes reclaimable memory, so people on Macs and computers with an unknown platform pass. `row` is the computer's runner
     row from hold_rows when the caller has it: the same columns, read once for all its computers."""
@@ -104,13 +109,34 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
         return 'computer busy', 'computer busy'
     if harness_allocated:
         return None
-    mem = latest['mem_pct']
-    if mem is None:
-        return None
     held = runner()
-    if memory_holds(mem, held and held['memory_hold']):
+    hold_state = (held and held['memory_hold']) or 0
+    mem = latest['mem_pct']
+    if mem is not None and memory_holds(mem, bool(hold_state & 1)):
         return MEMORY_HOLD, f'{MEMORY_HOLD} {round(mem)}%'
+    if hold_state & 2:
+        return MEMORY_HOLD, f'{MEMORY_HOLD} pressure'
     return None
+
+
+def disk_busy(row):
+    """Whether this computer's work mostly waits for its disk (`memory_hold` bit 4, set by performance.ingest). It holds
+    no start, since waiting would not be faster; new agents and jobs go elsewhere while another computer has room."""
+    return row["performance"] == "on" and bool((row["memory_hold"] or 0) & 4)
+
+
+def full_disks(c, runner_ids):
+    """{runner_id: disk reading} for the computers among these that take no new turn because their disk is almost full
+    (cloud_machines.disk_held).
+    The claim says so to the computer, not of a bot's job: whatever tells a person why work waits asks here."""
+    from .cloud_machines import disk_held
+
+    return disk_held(c, runner_ids)
+
+
+def disk_full(c, runner_id):
+    """`full_disks` for one computer, or none."""
+    return bool(runner_id) and bool(full_disks(c, (runner_id,)))
 
 
 def memory_holds(mem, was_held):
@@ -206,7 +232,7 @@ def held_totals(c):
     return {r[0]: r[1] for r in c.execute(HELD_TOTALS_SQL, (now, now))}
 
 
-# A computer's "Turns at once" (runners.turns_at_once, NULL: automatic, its own capacity).
+# A computer's "Turns at once" (runners.turns_at_once, NULL: automatic, its own capacity; 0: paused).
 BOT_KEY = "turns_at_once"
 MAX_TURNS = 256
 # The wait a parked turn shows when the bot is at its own limit: the same words Health and the task use for it.
@@ -218,6 +244,19 @@ def turn_limit(runner):
     reported = runner["capacity"] or 1
     setting = runner["turns_at_once"]
     return reported if setting is None else setting
+
+
+def paused(runner):
+    """Whether the owner paused this computer for agents (`Turns at once` 0): it starts no turn, a person's included."""
+    return turn_limit(runner) < 1
+
+
+def routine_limit(runner):
+    """The most places work no person asked for may hold here: one under `turn_limit`, kept free for a person's own
+    message (`from_person`), when the computer runs two or more turns at once. A computer of one keeps its one place
+    for either, and a paused one has none. `turn_limit` stays the hard limit for both."""
+    limit = turn_limit(runner)
+    return limit - 1 if limit >= 2 else max(limit, 0)
 
 
 # One build at once per this many bytes of a computer's reported disk. A turn on a task with a worktree on the computer
@@ -233,6 +272,24 @@ BUILD_WAIT = "builds at once"
 # The wait a parked turn shows when its bound plan already holds its max_live_turns elsewhere. Neutral and bounded:
 # shown on shared computers without naming the plan or its owner.
 PLAN_WAIT = "a plan turn limit"
+
+
+# The memory one more turn is taken to need where turns and Pool jobs share a computer's limit.
+TURN_MEMORY = 1024**3
+
+
+def crowded(c, runner):
+    """Whether one more turn beside the Pool jobs on this computer could need more memory than the one limit it holds
+    turns and jobs to (runner-rs/src/turn_limits.rs `tico-work.slice`). The jobs' memory is already promised to them. A
+    computer without that limit, or without jobs, is held by its measured memory alone; one turn always runs."""
+    limit = (readiness_document(runner["readiness"]).get("compute") or {}).get("work_bytes")
+    turns = sum(held(c, runner["id"]).values()) if limit else 0
+    if not turns:
+        return False
+    jobs = c.execute(
+        "SELECT coalesce(sum(memory_gb),0) FROM compute_jobs WHERE state='running' AND runner_id=?", (runner["id"],)
+    ).fetchone()[0]
+    return bool(jobs) and jobs * 1024**3 + (turns + 1) * TURN_MEMORY > limit
 
 
 def build_limit(runner):
@@ -279,6 +336,20 @@ def live_limit(runner):
     return LIVE_CAP_FACTOR * turn_limit(runner)
 
 
+def routine_live_limit(runner):
+    """The most claimed turns here that may be work no person asked for: one under `live_limit`, so parked routine
+    turns never use up the leases a person's message needs to be claimed at all."""
+    return max(live_limit(runner) - 1, 0)
+
+
+def routine_full(c, runner):
+    """Whether this computer has no room for work no person asked for, though a person's message may still fit."""
+    rid = runner["id"]
+    return sum(held(c, rid).values()) >= routine_limit(runner) or sum(live(c, rid).values()) >= routine_live_limit(
+        runner
+    )
+
+
 def claim_limit(runner, body=None):
     """The most claimed turns a claim may leave on this computer. A claim that negotiates start places gets `live_limit`:
     a turn past its turn limit is leased and parked, holding no place. Any other claim keeps `turn_limit`, since an older
@@ -292,11 +363,65 @@ def bot_limit(config):
     return value if type(value) is int and 1 <= value <= MAX_TURNS else None
 
 
-def at_turn_limit(c, bot):
-    """Whether the bot already holds as many turns as its "Turns at once" allows, on every computer together."""
+# A bot's person lane: one turn that answers a person (from_person) may start past its "Turns at once" while none of
+# its live turns answers one, so a person's chat never waits behind the bot's background work (notices, sweeps, task
+# turns). Bounded: the bot then holds at most its limit plus PERSON_LANE, and its other work still waits at the limit.
+PERSON_LANE = 1
+
+# The bot's live turns that answer a person, as bot_held counts turns; PERSON_TURNS_SQL counts them to 2 at most.
+PERSON_TURNS_FROM = (
+    "FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
+    "WHERE a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) "
+    "AND " + H.in_person_name_sql()
+)
+PERSON_TURNS_SQL = f"SELECT count(*) FROM (SELECT 1 {PERSON_TURNS_FROM} AND a.bot_id=? AND a.id IS NOT ? LIMIT 2)"
+
+
+def person_turns(c, bot, exclude=None):
+    """How many of the turns the bot holds (`exclude` left out) answer a person, counted to 2: its person lane is open
+    at 0, in use at 1, and 2 or more is past what the lane allows at the limit."""
+    return c.execute(PERSON_TURNS_SQL, (H.now(), bot, exclude)).fetchone()[0]
+
+
+def person_counts(c, bots):
+    """{bot: person_turns} for every bot in `bots`, in set queries; a bot holding no turn reads 0 with no statement."""
+    from .hubdb import chunks
+
+    now = H.now()
+    counts = {}
+    for part in chunks(bots):
+        for bot, count in c.execute(
+            f"SELECT a.bot_id,min(count(*),2) {PERSON_TURNS_FROM} AND a.bot_id IN ({','.join('?' * len(part))}) "
+            "GROUP BY a.bot_id",
+            (now, *part),
+        ):
+            counts[bot] = count
+    return {bot: counts.get(bot, 0) for bot in bots}
+
+
+def bot_full(c, bot, limit, held, *, person=False, exclude=None, persons=None):
+    """Whether the bot, holding `held` turns (`exclude` not among them), may start no further turn under its limit: the
+    one rule the claim (claim_refusal), the start place (reserve) and the queued label share. A person's turn may still
+    take the person lane while none of the bot's other turns answers a person (`persons`: person_turns, when read)."""
+    if limit is None or held < limit:
+        return False
+    if not person or held >= limit + PERSON_LANE:
+        return True
+    return (person_turns(c, bot, exclude) if persons is None else persons) > 0
+
+
+def allowed_turns(limit, persons):
+    """The most turns a bot whose live turns include `persons` that answer a person (person_turns) may hold: its limit,
+    plus the person lane when exactly one does. The lane admits one, so two or more past the limit is a breach."""
+    return limit + (PERSON_LANE if persons == 1 else 0)
+
+
+def at_turn_limit(c, bot, person=False):
+    """Whether the bot's next turn waits for its "Turns at once", on every computer together; `person`: a turn that
+    answers a person, which may take the person lane."""
     row = BS.one(c, bot)
     limit = bot_limit(H._json(row[0], {}) if row else {})
-    return limit is not None and bot_held(c, bot) >= limit
+    return limit is not None and bot_full(c, bot, limit, bot_held(c, bot), person=person)
 
 
 def held_counts(c, bots):
@@ -325,14 +450,15 @@ BOT_HELD_TOTALS_SQL = (
 
 
 def over_limits(c):
-    """[(bot, turns it holds, its limit)] for each bot holding more turns than its "Turns at once", most over first.
-    The claim and the start place both refuse at the limit, so a bot is over it only when its limit was lowered while
-    its turns ran (they end and nothing new starts) or a start got past the check: Health's "Turn limit" warning."""
+    """[(bot, turns it holds, its limit)] for each bot holding more turns than its "Turns at once" allows (allowed_turns:
+    a person's turn in the person lane is not over it), most over first. The claim and the start place both refuse at
+    the limit, so a bot is over it only when its limit was lowered while its turns ran (they end and nothing new
+    starts) or a start got past the check: Health's "Turn limit" warning."""
     out = []
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
         row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
-        if limit is not None and count > limit:
+        if limit is not None and count > limit and count > allowed_turns(limit, person_turns(c, bot)):
             out.append((bot, count, limit))
     return sorted(out, key=lambda x: (x[2] - x[1], x[0]))
 
@@ -359,18 +485,22 @@ def claim(c, aid):
 def admit(c, aid, runner, settings=None):
     """A claimed turn's start place, decided when its lease is written under the claim's write lock. The row is managed
     from the start, with no start yet, so the new lease does not count as held while it is decided. While the computer
-    holds fewer places than its turn limit, `reserve` grants this turn one. A turn claimed past that limit holds no place
-    and is not yet waiting: it is leased (it counts toward `live_limit`), and its start is refused "computer busy" until a
-    place frees, when the runner asks for it (`reserve`, from start-place or started)."""
+    holds fewer places than this turn's limit (`routine_limit`, or `turn_limit` for a person's message), `reserve` grants
+    it one. A routine turn claimed past that limit holds no place and is not yet waiting: it is leased (it counts toward
+    `live_limit`), and its start is refused "computer busy" until a place frees, when the runner asks for it (`reserve`,
+    from start-place or started). A person's turn past it waits from now, so the first place to free is theirs."""
     c.execute("INSERT INTO start_places(attempt_id,managed) VALUES(?,1)", (aid,))
     attempt = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
-    if sum(held(c, attempt['runner_id']).values()) >= turn_limit(runner):
+    if sum(held(c, attempt['runner_id']).values()) >= routine_limit(runner) and not from_person(c, attempt['job_id']):
         return {"reserved": False}
     return reserve(c, attempt, settings)
 
 
-def waiting(c, aid, reason):
-    """Only a pre-start wait releases a place; a model already executing keeps its place."""
+def waiting(c, aid, reason, *, place=None):
+    """Only a pre-start wait releases a place; a model already executing keeps its place. A waiting turn asks again
+    every few seconds, so a wait already on record writes nothing; `place` is its row when the caller has read it."""
+    if place and place['start_until'] is None and place['wait_reason'] == reason and place['waiting_since']:
+        return
     if not c.execute(
         "SELECT 1 FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
         "WHERE a.id=? AND a.state='leased' AND (p.start_until IS NULL OR p.start_until>?)",
@@ -381,7 +511,9 @@ def waiting(c, aid, reason):
         "INSERT INTO start_places(attempt_id,wait_reason,waiting_since) VALUES(?,?,?) "
         "ON CONFLICT(attempt_id) DO UPDATE SET start_until=NULL,wait_reason=excluded.wait_reason,"
         "waiting_since=CASE WHEN start_places.wait_reason=excluded.wait_reason THEN "
-        "coalesce(start_places.waiting_since,excluded.waiting_since) ELSE excluded.waiting_since END",
+        "coalesce(start_places.waiting_since,excluded.waiting_since) ELSE excluded.waiting_since END "
+        "WHERE start_places.start_until IS NOT NULL OR start_places.wait_reason<>excluded.wait_reason "
+        "OR start_places.waiting_since IS NULL",
         (aid, reason, H.now()),
     )
 
@@ -463,49 +595,68 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     place = c.execute("SELECT * FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone()
     person = from_person(c, attempt['job_id'])
-    hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
     from . import org_turns
+
+    if paused(runner) and not (harness_allocated and place and (place['start_until'] or '') > H.now()):
+        # Before an earlier grant is honored: one given just before the pause must not start a turn after it.
+        if stopped(c, aid, settings):
+            waiting(c, aid, org_turns.REASON, place=place)
+            return {'reserved': False, 'waiting': org_turns.REASON}
+        waiting(c, aid, PAUSED, place=place)
+        return {"reserved": False, "waiting": PAUSED}
+    hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
 
     if hold:
         if stopped(c, aid, settings):
-            waiting(c, aid, org_turns.REASON)
+            waiting(c, aid, org_turns.REASON, place=place)
             return {'reserved': False, 'waiting': org_turns.REASON}
-        waiting(c, aid, hold[0])
+        waiting(c, aid, hold[0], place=place)
         return {"reserved": False, "waiting": hold[1]}
     if place and place['start_until']:
         return {"reserved": place['start_until'] > H.now(), "start_until": place['start_until']}
     if stopped(c, aid, settings):
-        waiting(c, aid, org_turns.REASON)
+        waiting(c, aid, org_turns.REASON, place=place)
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
-    # the bot's turns (bot_held counts it), so the grant checks the others.
+    # the bot's turns (bot_held counts it), so the grant checks the others; a person's turn may take the person lane.
     bot_config = BS.one(c, attempt['bot_id'])
     bot_cap = bot_limit(H._json(bot_config[0], {}) if bot_config else {})
-    if bot_cap is not None and bot_held(c, attempt['bot_id'], exclude=aid) >= bot_cap:
-        waiting(c, aid, BOT_WAIT)
+    if bot_cap is not None and bot_full(
+        c, attempt['bot_id'], bot_cap, bot_held(c, attempt['bot_id'], exclude=aid), person=person, exclude=aid
+    ):
+        waiting(c, aid, BOT_WAIT, place=place)
         return {'reserved': False, 'waiting': BOT_WAIT}
     # A build turn waits for a build slot on its computer; a turn with no repo work is not counted and is not held here.
     if is_build(c, aid) and builds_held(c, rid, exclude=aid) >= build_limit(runner):
-        waiting(c, aid, BUILD_WAIT)
+        waiting(c, aid, BUILD_WAIT, place=place)
         return {'reserved': False, 'waiting': BUILD_WAIT}
     # A parked turn bound to an owned plan checks max_live_turns before taking a start place, so waking parked turns
     # cannot burst past the plan's limit while parked turns themselves do not hold slots.
     from . import agent_subscriptions
 
     if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
-        waiting(c, aid, PLAN_WAIT)
+        waiting(c, aid, PLAN_WAIT, place=place)
         return {'reserved': False, 'waiting': PLAN_WAIT}
-    capacity = turn_limit(runner)
-    # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet.
-    ahead = c.execute(
-        "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
-        "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
-        "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND (a.created_at,a.id)<(?,?) LIMIT 1",
-        (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
-    ).fetchone()
-    if sum(held(c, rid).values()) >= capacity or (ahead and not person):
-        waiting(c, aid, 'computer busy')
+    if not harness_allocated and crowded(c, runner):
+        waiting(c, aid, MEMORY_HOLD, place=place)
+        return {'reserved': False, 'waiting': MEMORY_HOLD}
+    capacity = turn_limit(runner) if person else routine_limit(runner)
+    # Waiters ready to run take their turns by original claim order, a person's before any routine one. Login/lane
+    # waiters are not ready yet. The order decides nothing on a full computer or for a person's turn, so it is read
+    # only when it can.
+    if sum(held(c, rid).values()) >= capacity or (
+        not person
+        and c.execute(
+            "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
+            "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
+            "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND ((a.created_at,a.id)<(?,?) OR EXISTS("
+            f"SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=a.job_id AND {H.in_person_name_sql()}"
+            ")) LIMIT 1",
+            (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
+        ).fetchone()
+    ):
+        waiting(c, aid, 'computer busy', place=place)
         return {"reserved": False, "waiting": "computer busy"}
     until = H.shift(H.now(), seconds=START_SECONDS)
     c.execute(
@@ -522,8 +673,8 @@ def summary(c, runner_id, settings, default=None, *, classify=True):
     pools/groups/spend while classifying queued bots.
 
     `classify=False` skips only claim_refusal for each queued bot (quota, readiness, sign-in, spend): Health below
-    its warning level, where its stuck and queue checks already name why a bot is not starting. Paused bots and a
-    busy computer still read as waits."""
+    its warning level, where its stuck and queue checks already name why a bot is not starting. Paused bots, a busy
+    computer and the turns of a late bot with a recorded refusal still read as waits."""
     from .read_cache import value
 
     return value(
@@ -542,6 +693,14 @@ def summaries(c, runner_ids, settings, default=None, *, classify=True):
     return value(c, ("start_summaries", ids, bool(classify)), lambda: _summaries(c, ids, settings, default, classify))
 
 
+# A bot's unheld queued work by who it answers: (a person's messages, when the oldest other job was queued, when the
+# oldest of a person's was), for the Turns line of a bot whose person lane is open.
+PERSONS_QUEUED_SQL = (
+    f"SELECT coalesce(sum({H.in_person_name_sql()}),0),min(CASE WHEN {H.in_person_name_sql()} THEN NULL ELSE "
+    f"j.created_at END),min(CASE WHEN {H.in_person_name_sql()} THEN j.created_at END) FROM jobs j "
+    "JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? AND j.state='queued' AND j.held=0"
+)
+
 # The runner's own words for a leased turn's wait (models.py's closed list), as the Turns line says them. Installed
 # runners send "pre-start requirements" while a turn's preparation (a fetch, its worktree, a lock) runs past its grace:
 # said here as what it is, never as the whole cause (#3967 AC-8). The others already name their cause.
@@ -550,6 +709,26 @@ RUNNER_WAITS = {'pre-start requirements': 'its checkout to be prepared'}
 # A queued job this old is asked why it waits even below the turns warning level (`classify=False`): Health puts a
 # wait this old under Needs a look (health.turns_late), so it must have its real cause, never plain "queued" (#3967).
 LATE_MINUTES = 15
+
+
+def _queue_samples(c, runner_ids):
+    """{(computer, bot): queued job ids}: up to PRIME_QUEUED jobs a computer, of its bots with a chosen payer. Each bot
+    gets a chance to explain its queue before a single backlog uses the whole sample."""
+    from .execution import PRIME_QUEUED
+
+    out = {}
+    for row in c.execute(
+        "SELECT runner_id,bot_id,id FROM (SELECT *,row_number() OVER ("
+        "PARTITION BY runner_id ORDER BY turn,created_at,id) place FROM ("
+        "SELECT a.runner_id,j.bot_id,j.id,j.created_at,row_number() OVER ("
+        "PARTITION BY a.runner_id,j.bot_id ORDER BY j.created_at,j.id) turn "
+        "FROM assignments a JOIN jobs j ON j.bot_id=a.bot JOIN bots b ON b.id=a.bot AND b.state='active' "
+        f"WHERE a.runner_id IN ({','.join('?' * len(runner_ids))}) AND j.state='queued' AND j.held=0 "
+        "AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id))) WHERE place<=? ORDER BY place",
+        (*sorted(runner_ids), PRIME_QUEUED),
+    ):
+        out.setdefault((row['runner_id'], row['bot_id']), []).append(row['id'])
+    return out
 
 
 def _summaries(c, runner_ids, settings, default=None, classify=True):
@@ -580,8 +759,9 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     marks = ",".join("?" * len(runner_ids))
     for row in c.execute(
         "SELECT a.runner_id,a.state,a.created_at,a.lease_until,p.start_until,p.wait_reason,"
-        "p.waiting_since,p.managed FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
-        f"WHERE a.runner_id IN ({marks}) AND a.state IN ('leased','running')",
+        "p.waiting_since,p.managed FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id "
+        "LEFT JOIN start_places p ON p.attempt_id=a.id "
+        f"WHERE a.runner_id IN ({marks}) AND a.state IN ('leased','running') AND j.state=a.state",
         runner_ids,
     ):
         rid = row['runner_id']
@@ -595,18 +775,16 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         else:
             out[rid]['queued'] += 1
     from . import read_cache
-    from . import wait_reasons
-    from .execution import PRIME_QUEUED, claim_refusal, continuation_run, queued_reasons
+    from . import roster_clock, runner_versions, wait_reasons
+    from .execution import claim_refusal, continuation_run, people_only, prime_samples, queued_reasons
 
     runners = {
         row['id']: row for row in c.execute(f"SELECT * FROM runners_with_state WHERE id IN ({marks})", runner_ids)
     }
     statuses = performance.load_statuses(c, runner_ids)
     asleep = resting(c)
-    holds = {}  # a computer's hold, asked once and only for a computer with queued work
-    samples = {}
-    oldest_reason = {}
-    overflow = {}
+    holds = {}  # a computer's hold and its code, asked once and only for a computer with queued work
+    full = None  # the computers whose disk is almost full, read once and only when work waits with no other reason
     labels = {}  # a computer's label, read once
 
     def asleep_words(bot):
@@ -646,16 +824,47 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         bots = [row['bot_id'] for row in queued if row['oldest'] < late]
         return {bot: seen for bot, seen in states(c, bots).items() if seen.get('observed_at', '') >= fresh}
 
+    # Each bot's declaration comes from the roster's shared map; a connection that cannot share it builds them here.
+    configs = roster_clock.configs(c)
+    declared, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
     queued_rows = c.execute(
-        f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{BS.CONFIG} AS config,"
+        f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{declared} AS config,"
         "b.state bot_state,EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) has_payer "
         "FROM jobs j JOIN assignments a ON a.bot=j.bot_id JOIN bots b ON b.id=j.bot_id "
-        f"JOIN bot_config bc ON bc.bot=j.bot_id {BS.JOIN} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
+        f"JOIN bot_config bc ON bc.bot=j.bot_id {join} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
         "GROUP BY a.runner_id,j.bot_id,j.held",
         runner_ids,
     ).fetchall()
+    if configs is not None:
+        queued_rows = [{**dict(r), "config": configs[r["bot_id"]]} for r in queued_rows if r["bot_id"] in configs]
+    payers = [
+        row
+        for row in queued_rows
+        if row['has_payer']
+        and not row['held']
+        and row['bot_state'] == 'active'
+        and row['runner_id'] in runners
+        and row['runner_id'] not in asleep
+    ]
+    if not classify:
+        # The recorded refusal is about a bot's oldest held job only: a late bot that has one is asked job by job, so
+        # one turn's plan never counts for the turns behind it.
+        if payers := [row for row in payers if row['oldest'] < late]:
+            recorded = recent_refusals(queued_rows)
+            payers = [row for row in payers if recorded.get(row['bot_id'], {}).get('runner_id') == row['runner_id']]
+    asked = {(row['runner_id'], row['bot_id']) for row in payers}
+    samples = _queue_samples(c, {rid for rid, _ in asked}) if asked else {}
+    loads = None
+    try:
+        # Every computer's sampled jobs, read together before each is asked for its own reason.
+        loads = prime_samples(c, settings, runners, {bot: samples.get((rid, bot), []) for rid, bot in asked})
+    except Exception as exc:
+        if storage_error(exc):
+            raise
+        report('computer queue check', None, exc, logger='tico.health')  # each bot below reads its own instead
     for row in queued_rows:
         rid = row['runner_id']
+        oldest = row['oldest']
         runner = runners.get(rid)
         ready = read_cache.readiness(c, rid, runner['readiness']) if runner else {}
         why = 'bot paused' if row['bot_state'] != 'active' else ''
@@ -666,28 +875,23 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             # it before its release, so it is not queued work the computer leaves waiting.
             add(rid, HELD_WAIT, row['n'], row['oldest'])
             continue
-        if not why and (rid in asleep or (runner and classify and row['has_payer'])):
+        if not why and rid not in asleep and runner_versions.holding_since(c, rid):
+            add(rid, phrase("updating"), row['n'], row['oldest'], "updating")
+            continue
+        if not why and rid not in asleep and runner and paused(runner):
+            add(rid, PAUSED, row['n'], row['oldest'])
+            continue
+        if not why and (rid in asleep or (rid, row['bot_id']) in asked):
             # Paid by follows the job's tool. A sleeping computer's reported readiness may also be stale.
             counted = 0
             sleeping = rid in asleep
             sample = None
             if not sleeping:
-                if rid not in samples:
-                    samples[rid] = {}
-                    for job in c.execute(
-                        "SELECT j.bot_id,j.id FROM assignments a JOIN jobs j ON j.bot_id=a.bot "
-                        "JOIN bots b ON b.id=a.bot AND b.state='active' "
-                        "WHERE a.runner_id=? AND j.state='queued' AND j.held=0 "
-                        "AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) "
-                        "ORDER BY j.created_at,j.id LIMIT ?",
-                        (rid, PRIME_QUEUED),
-                    ):
-                        samples[rid].setdefault(job['bot_id'], []).append(job['id'])
-                sample = samples[rid].get(row['bot_id'], [])
-                extra = row['n'] - len(sample)
-                if extra:
-                    overflow[rid] = overflow.get(rid, 0) + extra
-            if classify:
+                sample = samples.get((rid, row['bot_id']), [])
+                # A job can use its own plan or be snoozed independently of its neighbours.
+                # Unsampled work stays queued. Only a confirmed refusal counts as a wait.
+                out[rid]['queued'] += row['n'] - len(sample)
+            if classify or not sleeping:
                 try:
                     if sample is None or sample:
                         worktree_waits = {}
@@ -700,6 +904,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                             ignore_refusals=STALE if sleeping else (),
                             sample=sample,
                             worktree_waits=worktree_waits,
+                            loads=loads if (rid, row['bot_id']) in asked else None,
                         ):
                             if refused or sleeping:
                                 job_id = job['id'] if 'id' in job.keys() else None
@@ -708,9 +913,6 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                                 home = home_of(refused, job_id, homes) if refused else ''
                                 add(rid, reason, 1, job['created_at'], refused or '', home)
                                 counted += 1
-                                found = (job['created_at'], job['id'], reason, refused or '')
-                                if not sleeping and (rid not in oldest_reason or found < oldest_reason[rid]):
-                                    oldest_reason[rid] = found
                 except Exception as exc:
                     if storage_error(exc):
                         raise
@@ -724,13 +926,21 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             count = len(sample) - counted
         else:
             count = row['n']
+            lane = False
             if not why and runner and classify:
-                refused, _ = claim_refusal(
+                refused, config = claim_refusal(
                     c, settings, runner, row['bot_id'], row['config'], False, ready, default=default
                 )
+                if people_only(refused, config):
+                    # Its person lane is open: a person's message is claimed past the limit, the rest waits at it.
+                    lane = True
+                    persons, others_since, oldest = c.execute(PERSONS_QUEUED_SQL, (row['bot_id'],)).fetchone()
+                    if count > persons:
+                        add(rid, phrase(refused), count - persons, others_since, refused)
+                    count, refused = persons, None
                 why = phrase(refused) if refused else ''
                 code = refused or ''
-            if not why and runner and row['oldest'] < late:
+            if count and not why and runner and oldest and oldest < late:
                 # The claim's bot-level check above names no job's hold, and below warning it is not asked at all
                 # (it costs a claim's reads a bot on each Health poll). Work this old still has its real cause: the
                 # refusal the scheduler last recorded for the bot (queue_refusals), read once for every bot here.
@@ -739,7 +949,12 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                 if recorded is None:
                     recorded = recent_refusals(queued_rows)
                 seen = recorded.get(row['bot_id'])
-                if seen and seen.get('runner_id') == rid and seen.get('reason'):
+                if (
+                    seen
+                    and seen.get('runner_id') == rid
+                    and seen.get('reason')
+                    and not (lane and seen['reason'] == 'bot_limit')
+                ):
                     code = seen['reason']
                     homes = None
                     if code in wait_reasons.HOME_CODES and seen.get('job'):
@@ -766,18 +981,16 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             continue
         if not why:
             if rid not in holds:
-                holds[rid] = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
-            why = holds[rid][0] if holds[rid] else ''
+                hold = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
+                holds[rid] = (hold[0] if hold else '', '')
+                if not hold:
+                    if full is None:
+                        full = full_disks(c, runner_ids)
+                    if rid in full:
+                        holds[rid] = (phrase('disk_full'), 'disk_full')
+            why, code = holds[rid]
         if why:
-            add(rid, why, count, row['oldest'], code, home)
-        else:
-            out[rid]['queued'] += count
-    for rid, count in overflow.items():
-        if rid in oldest_reason:
-            since, _, why, code = oldest_reason[rid]
-            add(rid, why, count, since, code)
-        elif holds.get(rid):
-            add(rid, holds[rid][0], count, groups[rid][holds[rid][0]]['oldest'])
+            add(rid, why, count, oldest, code, home)
         else:
             out[rid]['queued'] += count
     for rid in out:

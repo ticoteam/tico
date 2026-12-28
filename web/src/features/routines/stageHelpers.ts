@@ -28,7 +28,7 @@ const KINDS: Record<string, string> = {
   check: 'Decision model check',
 };
 
-/** Never pushed past: a person cannot wave these through (backend/item_sources/github.py, can_push_past="never"). */
+/** Only a direct Owner or Admin may push past these (backend/item_sources/github.py, can_push_past="never"). */
 const HARD = new Set(['pr_merged', 'in_release']);
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -46,7 +46,7 @@ export function leaveWords(q: StageReq): string {
   return KINDS[kind] || kind;
 }
 
-/** Whether nobody moves a task past it: the record says so, or its condition is one that never may. */
+/** Whether a push past requires a direct Owner or Admin. */
 export const lockedReq = (q: StageReq) => q.can_push_past === false || HARD.has(conditionOf(q));
 
 /**
@@ -79,3 +79,19 @@ export function skipBlocked(
 /** The stage's one live Skip this stage when rule, if it has one. */
 export const skipRuleOn = (rules: readonly StageRule[], pipeline: string, stage: string) =>
   rules.find((r) => r.then === 'skip' && r.pipeline_id === pipeline && r.stages.includes(stage) && r.status === 'active');
+
+/** Whether a live rule acts on a pipeline's stage, as the server's `listed` reads it: the company's (no pipeline), the
+    whole pipeline's (no stages) or one naming the stage. A rule on one task acts only there, so it is no stage's. */
+export const actsOnStage = (r: StageRule, pipeline: string, stage: string) =>
+  r.status === 'active' && !r.target_id && (!r.pipeline_id || (r.pipeline_id === pipeline && (!r.stages.length || r.stages.includes(stage))));
+
+/** The live rules that act on a stage. */
+export const rulesOnStage = (rules: readonly StageRule[], pipeline: string, stage: string) => rules.filter((r) => actsOnStage(r, pipeline, stage));
+
+/** When a stage rule acts: as a task enters (or its owner changes, or Skip this stage when), or while it is here (a
+    timer, or an agent's snooze). */
+export const stageRuleGroup = (r: Pick<StageRule, 'event' | 'then'>): 'entering' | 'here' => {
+  if (r.then === 'skip') return 'entering';
+  const first = r.event.split(',')[0] ?? '';
+  return first === 'enters' || first === 'owner_changes' ? 'entering' : 'here';
+};

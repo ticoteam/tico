@@ -284,6 +284,14 @@ def test_each_page_is_a_title_one_line_contents_and_short_sections(tmp_path):
     assert any("a paragraph of 60 words" in p for p in tool.problems_in(blob, "screen-spec"))
     picks = spec.replace("<h2>Scope</h2>", '<h2>Scope</h2><form><input type="radio" name="d1">As written</form>', 1)
     assert any("a form or a button" in p for p in tool.problems_in(picks, "screen-spec"))
+    bare_radio = spec.replace("<h2>Scope</h2>", '<h2>Scope</h2><input type="radio" name="d1">', 1)
+    assert any("a form or a button" in p for p in tool.problems_in(bare_radio, "screen-spec"))
+    ui_tab = spec.replace("<h2>Scope</h2>", '<h2>Scope</h2><input type="radio" class="ui-tab" name="s" id="s1">', 1)
+    assert tool.problems_in(ui_tab, "screen-spec") == []
+    tab_in_form = spec.replace(
+        "<h2>Scope</h2>", '<h2>Scope</h2><form><input type="radio" class="ui-tab" name="s"></form>', 1
+    )
+    assert any("a form or a button" in p for p in tool.problems_in(tab_in_form, "screen-spec"))
     long_bullet = spec.replace("<h2>Scope</h2>", "<h2>Scope</h2><ul><li>" + " ".join(["word"] * 40) + "</li></ul>", 1)
     assert tool.problems_in(long_bullet, "screen-spec") == []
     assert any("a bullet of 40 words" in w for w in tool.warnings_in(long_bullet, "screen-spec"))
@@ -346,9 +354,9 @@ def test_the_qa_page_check_names_each_part_a_person_reads_first(tmp_path):
     no_data = good.replace("Stored data:", "Also:")
     assert any("whether stored data changes" in p for p in tool.problems_in(no_data, "qa"))
     log = "<pre>" + "\n".join(f"job {n}: pass" for n in range(15)) + "</pre>"
-    raw = good.replace('<section id="findings">', log + '<section id="findings">', 1)
+    raw = good.replace('<section id="proof">', log + '<section id="proof">', 1)
     assert any("15 lines: fold" in p for p in tool.problems_in(raw, "qa"))
     folded = good.replace(
-        '<section id="findings">', f"<details><summary>CI</summary>{log}</details>" + '<section id="findings">', 1
+        '<section id="proof">', f"<details><summary>CI</summary>{log}</details>" + '<section id="proof">', 1
     )
     assert tool.problems_in(folded, "qa") == []

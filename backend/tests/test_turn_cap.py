@@ -1,6 +1,7 @@
-"""A computer's claims stop at twice its turn limit (start_places.live_limit): the server refuses a claim past that
-bound, and each ended lease frees one place for the next claim. A parked turn (a login or other pre-start wait) counts
-toward the bound but takes no start place, so it does not stop other work from starting."""
+"""Routine work is claimed while a routine place is free (start_places.routine_limit) and stops one short of twice the
+turn limit (routine_live_limit): the last place and the last lease wait for a person's message. Each ended lease frees
+one for the next claim. A parked turn (a login or other pre-start wait) counts toward the claims but takes no start
+place, so it does not stop other work from starting."""
 
 from backend import start_places
 from backend.store import H
@@ -29,61 +30,57 @@ def free_here(api, machine):
         return free_turn(c, 'ops', {'machine': {'runner_id': machine['runner_id'], 'label': 'Test Mac'}})
 
 
-def claims_stop_at_twice_the_capacity_and_each_ended_lease_frees_one_more(api, machine):
-    capacity = 3
-    held = [claim(api, machine) for _ in range(2 * capacity)]
-    assert all(held)
+def claim_parked(api, machine):
+    attempt = claim(api, machine)
+    assert attempt is not None
+    park(api, machine, attempt)
+    return attempt
+
+
+def claims_stop_one_short_of_twice_the_capacity_and_each_ended_lease_frees_one_more(api, machine):
+    held = [claim_parked(api, machine) for _ in range(5)]
     assert claim(api, machine) is None
-    assert live_turns(api, machine) == 2 * capacity
+    assert live_turns(api, machine) == 5
     for _ in range(4):
         end_lease(api, held.pop(0))
-        held.append(claim(api, machine))
-        assert held[-1] is not None
+        held.append(claim_parked(api, machine))
         assert claim(api, machine) is None
-        assert live_turns(api, machine) == 2 * capacity
+        assert live_turns(api, machine) == 5
 
 
-def a_parked_turn_does_not_block_a_claim_below_twice_the_capacity(api, machine):
-    first, second = claim(api, machine), claim(api, machine)
-    assert first and second
+def a_parked_turn_does_not_block_a_claim_but_a_routine_turn_in_a_place_does(api, machine):
+    first = claim(api, machine)
+    assert first is not None
+    assert claim(api, machine) is None  # the second place is a person's
     park(api, machine, first)
-    # The parked turn counts toward the bound of 4 but takes no start place, so claims below 4 still go through.
-    assert claim(api, machine) is not None
+    # The parked turn counts toward the claims but takes no start place, so the next claim goes through.
     assert claim(api, machine) is not None
     assert claim(api, machine) is None
-    assert live_turns(api, machine) == 4
+    assert live_turns(api, machine) == 2
 
 
-def a_claim_at_twice_the_capacity_is_refused_while_its_turns_are_parked(api, machine):
-    held = [claim(api, machine) for _ in range(4)]
-    assert all(held)
-    park(api, machine, held[0])
-    park(api, machine, held[1])
+def a_claim_one_short_of_twice_the_capacity_is_refused_while_its_turns_are_parked(api, machine):
+    held = [claim_parked(api, machine) for _ in range(3)]
     assert claim(api, machine) is None
-    assert live_turns(api, machine) == 4
-    end_lease(api, held[0])  # a parked turn ends: its claim frees one place
+    assert live_turns(api, machine) == 3
+    end_lease(api, held[0])  # a parked turn ends: its claim frees one
     assert claim(api, machine) is not None
     assert claim(api, machine) is None
 
 
-def turns_at_once_below_capacity_caps_the_leases_at_twice_that_limit(api, machine):
+def turns_at_once_below_capacity_caps_the_leases_by_that_limit(api, machine):
     assert set_computer(api, machine, 2)["turn_limit"] == 2
-    assert all(claim(api, machine) for _ in range(4))
-    assert claim(api, machine) is None
-    assert live_turns(api, machine) == 4
+    a_claim_one_short_of_twice_the_capacity_is_refused_while_its_turns_are_parked(api, machine)
 
 
 def free_turn_says_no_place_when_its_starts_or_its_claims_are_full(api, machine):
-    first, second = claim(api, machine), claim(api, machine)
-    assert free_here(api, machine) == 'Test Mac'  # both start places are taken
+    first = claim(api, machine)
+    assert free_here(api, machine) == 'Test Mac'  # the one routine place is taken
     park(api, machine, first)
-    park(api, machine, second)
-    assert free_here(api, machine) == ''  # parked turns take no start place: a turn can start now
-    third, fourth = claim(api, machine), claim(api, machine)
-    assert third and fourth
-    park(api, machine, third)
-    park(api, machine, fourth)
-    assert free_here(api, machine) == 'Test Mac'  # four claims are held: nothing more can be claimed
+    assert free_here(api, machine) == ''  # a parked turn takes no start place: a turn can start now
+    claim_parked(api, machine)
+    claim_parked(api, machine)
+    assert free_here(api, machine) == 'Test Mac'  # three claims are held: no more routine work can be claimed
     assert claim(api, machine) is None
 
 
@@ -94,16 +91,17 @@ def running_turns(api, machine):
         ).fetchone()[0]
 
 
-def a_claim_leased_after_the_limit_drops_starts_nothing_until_a_place_frees(api, machine):
-    """ "Turns at once" lowered from 4 to 1 before the runner hears of it. The next claim is leased (two turns are under
-    twice the new limit) but reserves no place while the first turn runs: its start is refused and one turn runs. Once the
-    first turn ends, the same claim takes the place and starts."""
+def a_claim_leased_before_the_limit_drops_starts_nothing_until_a_place_frees(api, machine):
+    """ "Turns at once" lowered from 3 to 1 before the runner hears of it. A turn parked before that reserves no place
+    while the first turn runs: its start is refused and one turn runs. Once the first turn ends, the same claim takes the
+    place and starts."""
+    assert set_computer(api, machine, 3)["turn_limit"] == 3
+    second = claim_parked(api, machine)
     first = claim(api, machine)
     assert post(api, f"attempts/{first['id']}/start-place", {}, machine["token"])["reserved"] is True
     post(api, f"attempts/{first['id']}/started", {"thread_id": "first-run"}, machine["token"])
     assert set_computer(api, machine, 1)["turn_limit"] == 1
-    second = claim(api, machine)
-    assert second is not None
+    assert claim(api, machine) is None
     post(api, f"attempts/{second['id']}/started", {"thread_id": "second-run"}, machine["token"], expected=409)
     assert running_turns(api, machine) == 1
     post(
@@ -121,13 +119,13 @@ def free_every_place(api, machine):
         )
 
 
-def test_claims_stop_at_twice_the_capacity_and_a_parked_turn_takes_no_start_place(api):
+def test_routine_claims_stop_one_short_of_twice_the_capacity_and_a_parked_turn_takes_no_start_place(api):
     machine = task_bot(api, lanes=True, capacity=2)
     for i in range(40):
         new_task(api, f"job {i}")
     for story in (
-        a_parked_turn_does_not_block_a_claim_below_twice_the_capacity,
-        a_claim_at_twice_the_capacity_is_refused_while_its_turns_are_parked,
+        a_parked_turn_does_not_block_a_claim_but_a_routine_turn_in_a_place_does,
+        a_claim_one_short_of_twice_the_capacity_is_refused_while_its_turns_are_parked,
         free_turn_says_no_place_when_its_starts_or_its_claims_are_full,
     ):
         story(api, machine)
@@ -135,12 +133,12 @@ def test_claims_stop_at_twice_the_capacity_and_a_parked_turn_takes_no_start_plac
         assert live_turns(api, machine) == 0
 
 
-def test_the_bound_is_twice_the_turn_limit_and_a_lowered_limit_starts_nothing_until_a_place_frees(api):
+def test_the_claim_bound_follows_the_turn_limit_and_a_lowered_limit_starts_nothing_until_a_place_frees(api):
     machine = task_bot(api, lanes=True, capacity=3)
     for i in range(40):
         new_task(api, f"job {i}")
-    claims_stop_at_twice_the_capacity_and_each_ended_lease_frees_one_more(api, machine)
+    claims_stop_one_short_of_twice_the_capacity_and_each_ended_lease_frees_one_more(api, machine)
     free_every_place(api, machine)
-    turns_at_once_below_capacity_caps_the_leases_at_twice_that_limit(api, machine)
+    turns_at_once_below_capacity_caps_the_leases_by_that_limit(api, machine)
     free_every_place(api, machine)
-    a_claim_leased_after_the_limit_drops_starts_nothing_until_a_place_frees(api, machine)
+    a_claim_leased_before_the_limit_drops_starts_nothing_until_a_place_frees(api, machine)

@@ -2,6 +2,7 @@
 // and updates. The pages come from each company's server; nothing of web/ is bundled (platforms.md 4.1).
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { app } from 'electron';
 import { checkAddress } from './address';
@@ -48,6 +49,31 @@ function loadCompanies(dataDir: string): C.CompaniesFile {
   return C.emptyFile();
 }
 
+const SHIPIT_LOG_LIMIT = 2 * 1024 * 1024;
+const SHIPIT_LOG_KEEP = 64 * 1024;
+
+/** Squirrel.Mac's ShipIt_stderr.log never rotates and can bloat to tens of MB after an aborted install loop. */
+async function trimShipItLog(): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  const file = path.join(os.homedir(), 'Library', 'Caches', 'team.tico.desktop.ShipIt', 'ShipIt_stderr.log');
+  try {
+    const stat = await fs.promises.stat(file);
+    if (stat.size <= SHIPIT_LOG_LIMIT) return;
+    const handle = await fs.promises.open(file, 'r+');
+    try {
+      const buf = Buffer.allocUnsafe(SHIPIT_LOG_KEEP);
+      const { bytesRead } = await handle.read(buf, 0, SHIPIT_LOG_KEEP, stat.size - SHIPIT_LOG_KEEP);
+      await handle.truncate(0);
+      await handle.write(buf, 0, bytesRead, 0);
+    } finally {
+      await handle.close();
+    }
+    log('info', `trimmed ShipIt_stderr.log from ${Math.round(stat.size / (1024 * 1024))} MB`);
+  } catch {
+    // Missing cache file or Squirrel currently writing; ignore.
+  }
+}
+
 function start(): void {
   const dataDir = app.getPath('userData');
   openLog(path.join(dataDir, 'logs'));
@@ -70,7 +96,13 @@ function start(): void {
   const updater = new Updater(
     feed && !process.env.TICO_NO_UPDATES,
     () => shell?.callLive ?? false,
-    () => log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
+    () => {
+      log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`);
+      if (shell) {
+        buildMenus(shell, updater);
+        shell.broadcastUpdate(updater.state);
+      }
+    },
     () => shell?.setQuitting(),
     {
       installedVersion: version,
@@ -95,6 +127,7 @@ function start(): void {
   buildMenus(shell, updater);
   registerIpc(shell, updater, version);
   updater.start();
+  void trimShipItLog();
   for (const link of pending.splice(0)) shell.openDeepLink(link);
 }
 

@@ -6,7 +6,7 @@ switch turn that off. A person who manages the report sees and undoes such a cha
 import uuid
 from contextlib import contextmanager
 
-from backend import automations
+from backend import automations, bot_settings
 from backend import hubdb as H
 from backend import report_managers
 from backend.auth import Identity
@@ -616,6 +616,28 @@ def test_agent_ops_archives_a_report_and_the_change_is_recorded_and_restorable(a
         token="cara-test",
     )
     assert get(api, "bots/counsel")["state"] == "archived"
+
+
+def test_a_report_comes_back_only_where_a_person_manages_its_manager(api, agent_ops):
+    lead = bot(api, "lead", reports_to="human:cara", operator="cara")
+    bot(api, "counsel", reports_to="lead", operator="cara")
+    attempt = ask_agent_ops(api, agent_ops, lead)
+    archived = act(api, attempt, "POST", "bots/counsel/archive", {"expected_revision": revision(api, "counsel")})
+    assert archived.status_code == 200, archived.text
+    with api.app.state.store.transaction() as c:
+        lead_id = H.resolve_bot(c, "lead")["id"]
+        c.execute("UPDATE bot_config SET reports_to=NULL WHERE bot=?", (lead_id,))
+        bot_settings.remove(c, lead_id, "reports_to")
+    refused = act(api, attempt, "POST", "bots/counsel/restore", {})
+    assert refused.status_code == 403 and "No person manages this manager agent" in refused.text, refused.text
+    assert get(api, "bots/counsel")["state"] == "archived"
+
+
+def test_a_member_adds_an_agent_only_under_one_they_manage(api):
+    bot(api, "lead", reports_to="human:ben", operator="ben")
+    new = {"slug": "junior", "display_name": "Junior", "reports_to": "lead"}
+    refused = post(api, "bots", new, token="cara-test", expected=403)
+    assert "only under an agent you manage" in str(refused), refused
 
 
 def test_a_manager_bot_files_an_instruction_change_as_a_task_for_its_report_and_not_for_a_stranger(api):

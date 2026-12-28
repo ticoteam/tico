@@ -15,6 +15,14 @@ RUNS = """(SELECT f.run_id AS id,f.bot_id AS bot,f.started_at,f.metered_at AS fi
  WHERE (t.job_id IS NULL OR t.trigger IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM usage_facts f WHERE f.run_id=t.id AND f.source='estimate'))"""
 
+# RUNS for a sum of costs by bot: the same rows, only the columns such a sum reads. SQLite reads every column a UNION ALL
+# names, used or not; these four are all in an index of each table (migration *_perf_w11_cost_and_check_indexes).
+RUN_COSTS = """(SELECT f.bot_id AS bot,f.started_at,f.cost_nano/1e9 AS est_cost_usd,f.billing
+ FROM usage_facts f WHERE f.source='estimate'
+ UNION ALL SELECT t.bot_id,t.created_at,t.est_cost_usd,t.billing FROM attempts t
+ WHERE (t.job_id IS NULL OR t.trigger IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM usage_facts f WHERE f.run_id=t.id AND f.source='estimate'))"""
+
 # Providers that name a seller, not the model's maker: OpenRouter picks the model itself.
 RESELLERS = {"openrouter"}
 

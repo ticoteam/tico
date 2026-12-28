@@ -7,9 +7,11 @@ import { queryClient } from '@/data';
 import { Dock } from '@/kit/Dock';
 import { useCards } from '@/kit/Popover';
 import { forgetPlaces } from '@/lib';
+import { closeKeyboard } from '@/lib/keyboard';
 import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
+import { fakeBack } from '@/test/fakeBack';
 import { setThreadSheet } from '@/tico/threads/state';
 import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
@@ -44,10 +46,17 @@ function onPhone(node: () => ReactNode, at: string) {
 }
 
 const cards = (more: Partial<PhoneCardsProps> = {}) => (
-  <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} labels={{ chat: 'Finance Owner' }} {...more} />
+  <PhoneCards
+    page={
+      <>
+        <h1>Finance</h1>
+        <RaiseChat />
+      </>
+    } tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} {...more} />
 );
-/** The page's own chat (its owner's): the key the frame gives only to it, which puts it at the top of ≡. */
+/** An agent's own page: the key the frame gives only to that page's chat, which waits tucked. */
 const OWNER = '/company/finance';
+const SPLIT = { name: 'Legal Owner', settings: false, onDetails: () => {}, onSettings: () => {} };
 const bar = () => screen.getByRole('navigation', { name: 'Bar' });
 const icons = () => within(bar()).getAllByRole('button').map((b) => b.getAttribute('aria-label'));
 const icon = (name: string) => within(bar()).getByRole('button', { name });
@@ -55,11 +64,16 @@ const current = () => within(bar()).getAllByRole('button').filter((b) => b.getAt
 const up = () => document.querySelector('.phone')?.getAttribute('data-card');
 const phone = () => document.querySelector('.phone') as HTMLElement;
 const menuCard = () => screen.getByRole('dialog', { name: 'Menu' });
-/** The page owner's chat, from its row at the top of ≡. */
-const openOwner = (name = 'Finance Owner') => {
-  fireEvent.click(icon('Menu'));
-  fireEvent.click(within(menuCard()).getByRole('button', { name }));
-};
+/** A control on the page that raises its chat. */
+function RaiseChat() {
+  const phone = usePhoneCards();
+  return (
+    <button type="button" onClick={() => phone?.raise('chat')}>
+      Open chat
+    </button>
+  );
+}
+const openOwner = () => fireEvent.click(screen.getByRole('button', { name: 'Open chat' }));
 const BAR = ['Tico', 'Message Tico', 'Menu'];
 
 describe('the phone’s bar', () => {
@@ -101,16 +115,33 @@ describe('the phone’s bar', () => {
     expect(phone().hasAttribute('data-under')).toBe(false);
   });
 
+  it('on a teammate’s split view, ≡ opens the menu and ≡ again puts it back down', () => {
+    render(cards({ split: SPLIT }));
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('menu');
+    fireEvent.click(icon('Menu'));
+    expect(up()).not.toBe('menu');
+  });
+
+  it('an address naming Tico support leaves the page’s own chat tucked (its popover floats over the cards)', () => {
+    window.history.replaceState(null, '', '/company?chat=support');
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
+    expect(up()).toBe('none');
+  });
+
   it('≡ over a card has a Page row: the page comes back as it was, with no navigation; over the page, none', () => {
     window.history.replaceState(null, '', '/tasks/eng?view=list');
     const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     fireEvent.click(icon('Menu'));
-    expect(within(menuCard()).queryByRole('button', { name: 'Page' })).toBeNull();
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
-    expect(up()).toBe('chat');
+    expect(within(menuCard()).queryByRole('button', { name: 'Back to page' })).toBeNull();
+    // the page's own chat has no row of its own among ≡'s top rows
+    expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
     fireEvent.click(icon('Menu'));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    fireEvent.click(icon('Message Tico'));
+    expect(up()).toBe('tico');
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Back to page' }));
     expect(up()).toBe('none');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
@@ -134,7 +165,7 @@ describe('the phone’s bar', () => {
       </button>
     );
   }
-  /** Tico's card with two faces; the page owner's chat behind its row in ≡, or the chat the address names. */
+  /** Tico's card with two faces; the page's own chat, tucked, or the chat the address names. */
   function faceShell(close?: () => void) {
     window.history.replaceState(null, '', '/tasks/eng');
     function Shell() {
@@ -146,7 +177,7 @@ describe('the phone’s bar', () => {
         </>
       );
       return chat
-        ? cards({ tico, chat: <p>{chat}</p>, labels: { chat }, ...(close && { onCloseChat: close }) })
+        ? cards({ tico, chat: <p>{chat}</p>, ...(close && { onCloseChat: close }) })
         : cards({ tico, chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
     }
     const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
@@ -154,20 +185,22 @@ describe('the phone’s bar', () => {
     return router;
   }
   const isSheetOverTico = (name: string) => {
-    expect(screen.getByRole('dialog', { name }).classList.contains('is-sheet')).toBe(true);
+    const sheet = screen.getByRole('dialog', { name: 'Agent' });
+    expect(within(sheet).getByText(name)).toBeTruthy();
+    expect(sheet.classList.contains('is-sheet')).toBe(true);
     expect(phone().getAttribute('data-under')).toBe('tico');
   };
 
-  it('a face’s chat lies on Tico as a sheet, though the page owner’s chat or another named one was there', async () => {
+  it('a face’s chat lies on Tico as a sheet, though the page’s own chat or another named one was there', async () => {
     faceShell(() => undefined);
     await screen.findByRole('navigation', { name: 'Bar' });
-    // over the page owner's chat
+    // over the page's own chat
     fireEvent.click(icon('Message Tico'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
     isSheetOverTico('agent:builder');
     // over another chat the address named: Tico in front, then another face
     fireEvent.click(icon('Menu'));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Page' }));
+    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Back to page' }));
     fireEvent.click(icon('Message Tico'));
     expect(up()).toBe('tico');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:qa' })));
@@ -181,7 +214,7 @@ describe('the phone’s bar', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
     isSheetOverTico('agent:builder');
     // put away with no close of its own: back to Tico, the address still naming the chat
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'agent:builder' }), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Agent' }), { key: 'Escape' });
     expect(up()).toBe('tico');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
     isSheetOverTico('agent:builder');
@@ -191,13 +224,15 @@ describe('the phone’s bar', () => {
     window.history.replaceState(null, '', '/tasks/eng');
     function Shell() {
       const chat = useLocation({ select: (l) => (l.search as Record<string, unknown>).chat as string | undefined });
-      return chat ? cards({ chat: <p>{chat}</p>, labels: { chat } }) : cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
+      return chat ? cards({ chat: <p>{chat}</p> }) : cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true });
     }
     const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
     render(<RouterProvider router={router} />);
     await screen.findByRole('navigation', { name: 'Bar' });
     await act(() => router.navigate({ to: '/tasks/eng' as never, search: { chat: 'agent:builder' } as never }));
-    expect(screen.getByRole('dialog', { name: 'agent:builder' }).classList.contains('is-sheet')).toBe(false);
+    const card = screen.getByRole('dialog', { name: 'Agent' });
+    expect(within(card).getByText('agent:builder')).toBeTruthy();
+    expect(card.classList.contains('is-sheet')).toBe(false);
   });
 
   it('a card put down without the focus in it forgets what raised it: a later card goes back to the bar, not to that', () => {
@@ -228,19 +263,19 @@ describe('the phone’s bar', () => {
   });
 
   it('a chat opened on its own on an unowned page (support from Help) comes up, with no row in ≡', () => {
-    render(cards({ chat: <p>Tico support</p>, labels: { chat: 'Tico support' } }));
-    expect(screen.getByRole('dialog', { name: 'Tico support' })).toBeTruthy();
+    render(cards({ chat: <p>Tico support</p> }));
+    expect(within(screen.getByRole('dialog', { name: 'Agent' })).getByText('Tico support')).toBeTruthy();
     expect(icons()).toEqual(BAR);
     fireEvent.click(icon('Menu'));
-    expect(within(menuCard()).queryByRole('button', { name: 'Tico support' })).toBeNull();
+    expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
   });
 
   it('a chat opened over Tico’s card (a face under its title) lies on it as a sheet; × and the scrim close it', () => {
     const close = vi.fn();
     const { rerender } = render(cards());
     fireEvent.click(icon('Message Tico'));
-    rerender(cards({ chat: <p>Builder's chat</p>, labels: { chat: 'Birch Builder' }, onCloseChat: close }));
-    const sheet = screen.getByRole('dialog', { name: 'Birch Builder' });
+    rerender(cards({ chat: <p>Builder's chat</p>, onCloseChat: close }));
+    const sheet = screen.getByRole('dialog', { name: 'Agent' });
     expect(sheet.classList.contains('is-sheet')).toBe(true);
     expect(phone().getAttribute('data-under')).toBe('tico');
     fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
@@ -258,7 +293,7 @@ describe('the phone’s bar', () => {
     const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     for (const name of ['Message Tico', 'Menu', 'Menu', 'Tico', 'Tico', 'Menu']) fireEvent.click(icon(name));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Finance Owner' }));
+    openOwner();
     expect(window.history.length).toBe(before);
     expect(window.history.state).toBeNull();
   });
@@ -269,6 +304,7 @@ describe('the phone’s bar', () => {
         page: (
           <>
             <h1>Fix the export</h1>
+            <RaiseChat />
             <Dock>
               <button type="button">Approve</button>
             </Dock>
@@ -277,10 +313,9 @@ describe('the phone’s bar', () => {
         chat: <p>Owner's chat</p>,
         chatKey: OWNER,
         tucked: true,
-        labels: {},
       }),
     );
-    openOwner('Agent');
+    openOwner();
     expect(screen.getByRole('dialog', { name: 'Agent' })).toBeTruthy();
     const approve = screen.getByRole('button', { name: 'Approve' });
     expect(approve.closest('.phone > .ph-dock')).toBeTruthy();
@@ -361,6 +396,25 @@ describe('the phone’s bar', () => {
     expect(document.querySelector('.phone')?.hasAttribute('data-typing')).toBe(false);
   });
 
+  it('Escape from ≡ gives the focus to the button that raised it, though the menu lost it as it went inert', () => {
+    function Pages() {
+      const phone = usePhoneCards();
+      const down = phone?.card !== 'menu';
+      useLayoutEffect(() => {
+        if (down) (document.activeElement as HTMLElement | null)?.blur();
+      }, [down]);
+      return <button type="button">Tasks</button>;
+    }
+    render(cards({ menu: <Pages /> }));
+    act(() => icon('Menu').focus());
+    fireEvent.click(icon('Menu'));
+    const row = screen.getByRole('button', { name: 'Tasks' });
+    act(() => row.focus());
+    fireEvent.keyDown(row, { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Menu'));
+  });
+
   it('Escape puts a card away and the focus goes back to the bar', () => {
     render(cards());
     fireEvent.click(icon('Menu'));
@@ -376,13 +430,13 @@ describe('the phone’s chat card', () => {
   it('a chat that opens comes up; one that ends goes, the bar as it was', () => {
     const { rerender } = render(cards());
     rerender(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER }));
-    expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Agent' })).toBeTruthy();
     rerender(cards());
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(icons()).toEqual(BAR);
   });
 
-  it('is set again when its key (the page owner’s address) changes; a raise holds until then', () => {
+  it('is set again when its key (the agent’s page address) changes; a raise holds until then', () => {
     const at = (key: string) => cards({ chat: <p>Owner's chat</p>, tucked: true, chatKey: key });
     const { rerender } = render(at('/company'));
     expect(up()).toBe('none');
@@ -413,7 +467,7 @@ describe('the phone’s chat card', () => {
     render(cards({ chat }));
     for (const name of ['Approve', 'Over', 'Board']) {
       fireEvent.click(screen.getByRole('link', { name }));
-      expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: 'Agent' })).toBeTruthy();
     }
     fireEvent.click(screen.getByRole('link', { name: 'Ana' }));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -436,7 +490,7 @@ describe('the phone’s chat card', () => {
         ),
       }),
     );
-    const card = screen.getByRole('dialog', { name: 'Finance Owner' });
+    const card = screen.getByRole('dialog', { name: 'Agent' });
     // phone.css draws this sheet again in the card at the card's height (`.ly-chat>.pane`), so .chat-body scrolls
     // inside it; jsdom has no layout, so the structure that rule needs is what is checked here
     expect(card.querySelector(':scope > .pane.side > .chat-body')).toBeTruthy();
@@ -454,7 +508,6 @@ describe('the phone’s chat card', () => {
           </button>
         ),
         chat: chat ? <p>Builder's chat</p> : undefined,
-        labels: { chat: 'Birch Builder' },
       });
     }
     const router = createRouter({ routeTree: createRootRoute({ component: Shell }) });
@@ -463,7 +516,7 @@ describe('the phone’s chat card', () => {
     await act(() => new Promise((r) => setTimeout(r, 20)));
     expect(router.state.location.search).toEqual({ chat: 'agent:builder' });
     expect(location.search).toBe('?chat=agent%3Abuilder');
-    expect(screen.getByRole('dialog', { name: 'Birch Builder' })).toBeTruthy();
+    expect(within(screen.getByRole('dialog', { name: 'Agent' })).getByText("Builder's chat")).toBeTruthy();
   });
 
   it('a card out of view takes no focus: it is inert until it comes up', () => {
@@ -510,6 +563,46 @@ describe('phone: the bar while typing', () => {
       act(() => box.focus());
       expect(typing()).toBe('page');
       act(() => box.blur());
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(typing()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a button pressed while typing stays where it is until the press is over', () => {
+    vi.useFakeTimers();
+    try {
+      render(cards({ page: <><input aria-label="Name" /><button type="button">Save</button></> }));
+      act(() => screen.getByRole('textbox', { name: 'Name' }).focus());
+      expect(typing()).toBe('page');
+      const save = screen.getByRole('button', { name: 'Save' });
+      fireEvent.pointerDown(save);
+      act(() => save.focus());
+      act(() => {
+        vi.advanceTimersByTime(1000); // a slow press
+      });
+      expect(typing()).toBe('page');
+      fireEvent.pointerUp(save);
+      expect(typing()).toBe('page'); // the click comes right after
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(typing()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the iPhone app closing the keyboard with a drag brings the bar back, though the page is not told of the blur', () => {
+    vi.useFakeTimers();
+    try {
+      render(cards({ page: <div className="chat-page"><textarea aria-label="Message the page" /></div> }));
+      act(() => screen.getByRole('textbox', { name: 'Message the page' }).focus());
+      expect(typing()).toBe('page');
+      act(() => closeKeyboard());
       act(() => {
         vi.advanceTimersByTime(100);
       });
@@ -649,7 +742,7 @@ describe('phone: the frame', () => {
   });
 
   it('a page with a second chat in its address still opens on the chat (A1)', async () => {
-    onPhone(PhoneShell, '/roadmap?chat=agent:builder');
+    onPhone(PhoneShell, '/tags?chat=agent:builder');
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
@@ -663,7 +756,7 @@ describe('phone: the frame', () => {
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
   });
 
-  it('an agent’s own page opens on the page, its chat at the top of ≡', async () => {
+  it('an agent’s own page opens on the page, with no row for its chat among ≡’s top rows', async () => {
     onPhone(
       () => (
         <Frame
@@ -685,7 +778,7 @@ describe('phone: the frame', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(icons()).toEqual(BAR);
     fireEvent.click(icon('Menu'));
-    expect(within(menuCard()).getByRole('button', { name: 'Agent' })).toBeTruthy();
+    expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
   });
 
   it('an agent’s page opens on its chat', async () => {
@@ -752,8 +845,8 @@ describe('phone: the frame', () => {
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
-  it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
-    width(820);
+  it('keeps useCards() and html[data-layout] the same', () => {
+    width(390);
     delete document.documentElement.dataset.layout;
     const seen: boolean[] = [];
     const Page = () => {
@@ -766,11 +859,41 @@ describe('phone: the frame', () => {
         tico={<p>Tico</p>}
         menu={<p>Menu</p>}
         page={<Page />}
-        chat={<p>Owner chat</p>}
-        bar={{ page: 'tasks', address: '/tasks/eng', name: 'QA Owner', face: <i />, fold: false, ask: false, onFold: () => {} }}
+        chat={<p>A chat</p>}
       />,
     );
     expect(document.documentElement.dataset.layout).toBe('cards');
     expect(seen.at(-1)).toBe(true);
+  });
+
+  it('focuses Tico composer textarea when it lazy-mounts on first tap of Message Tico', async () => {
+    function LazyTico() {
+      const p = usePhoneCards();
+      return p?.card === 'tico' ? (
+        <div className="composer">
+          <textarea aria-label="Message Tico" />
+        </div>
+      ) : null;
+    }
+    render(cards({ tico: <LazyTico /> }));
+    expect(document.querySelector('.ly-tico textarea')).toBeNull();
+    fireEvent.click(icon('Message Tico'));
+    const box = await screen.findByRole('textbox', { name: 'Message Tico' });
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('puts away what the bar raised on Back, one at a time, and leaves a chat to the address', async () => {
+    const back = fakeBack();
+    onPhone(() => cards(), '/company/finance');
+    fireEvent.click(await screen.findByRole('button', { name: 'Message Tico' }));
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('menu');
+    expect(back()).toBe(true);
+    expect(up()).toBe('tico');
+    expect(back()).toBe(true);
+    expect(up()).toBe('none');
+    expect(back()).toBe(false);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

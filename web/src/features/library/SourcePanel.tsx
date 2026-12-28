@@ -50,14 +50,12 @@ export function SourcePanel({ id, onClose }: { id: string; onClose?: () => void 
       {hide && <ReadFault what="This source" reads={[src]} />}
       {docs?.length === 0 && !src.hasNextPage && <Empty title="No documents yet" />}
       {docs?.map((d) => (
-        <Link key={d.id} className="row lrow frow" to="/library/$doc" params={{ doc: `ext:${d.id}` }} search={d.commit ? { revision: d.commit } : {}} title={d.title}>
+        <Link key={d.id} className="row lrow" to="/library/$doc" params={{ doc: `ext:${d.id}` }} search={d.commit ? { revision: d.commit } : {}} title={d.title}>
           <span className="lead">
             <Icon name="file" />
           </span>
           <span className="row-title">{d.title}</span>
           <span className="row-ctx">{d.path}</span>
-          <span />
-          <span />
         </Link>
       ))}
       {!hide && src.hasNextPage && !src.isFetchingNextPage && (

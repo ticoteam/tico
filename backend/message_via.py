@@ -5,8 +5,7 @@ writes exactly what they sent. Delegated: any other `via` ("assistant", "botops"
 wrote it in their name, so it never carries their request, or a bot could instruct itself. `refs.assistant` is not a
 `via`: every message a person sends in their own Assistant chat carries it.
 
-This is about words, not approvals: an OK that lets something go stays the person's own click (hubdb.delegated and
-task_asks.refuses_ok_by still count a token as not by their hand)."""
+This describes message authorship. The company rule for giving an explicit OK is checked separately by task_asks."""
 
 OWN_VIA = (None, "", "token")
 

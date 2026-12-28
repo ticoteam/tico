@@ -16,7 +16,8 @@ import { useCards } from '@/kit/Popover/sheet';
 import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
 import { PageBody, Section } from '@/pagekinds';
-import { meQuery, useActorIdentity } from '@/data';
+import { useActorIdentity, useMyId } from '@/data';
+import { OPEN_THREAD_KEY, writePref } from '@/prefs';
 import { LinkSync, SyncBanners } from '@/features/sync/exports';
 import { whoHref } from '@/features/team/routing';
 import { ActorItems, OwnerMenu, tagsOf } from './Head';
@@ -229,7 +230,7 @@ function Person({ id }: { id: string | null | undefined }) {
     name, so it is left out for them. */
 function Roles({ t }: { t: TaskData }) {
   const nameOf = useNames();
-  const me = useQuery(meQuery).data?.id;
+  const me = useMyId();
   const people = Object.entries(t.roles ?? {})
     .flatMap(([role, ids]) => ids.map((id) => ({ role, id })))
     .filter(({ role, id }) => role !== 'human' || (id !== t.owner_id && id !== t.requester_id));
@@ -270,6 +271,7 @@ function DueEdit({ t, onDone }: { t: TaskData; onDone: () => void }) {
         label="Due"
         labelHidden
         withTime={false}
+        autoFocus
         disabled={busy}
         value={t.due_at ? new Date(t.due_at) : null}
         onValueChange={(d) => void save(day(d))}
@@ -371,7 +373,7 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
   const [finOpen, setFinOpen] = useState(false);
   // the tags written before the title, as labels; its own tags are edited under Facts
   const labels = titleTags(t.title);
-  const me = useQuery(meQuery).data?.id;
+  const me = useMyId();
   const web = (t.links ?? []).filter((l) => l.kind !== 'pr' && l.kind !== 'session');
   const details = tabAddress(t, DETAILS);
   const end = () => onAdding(null);
@@ -430,6 +432,26 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
               <Person id={t.requester_id} />
             )}
           </Kv>
+          {/* the person in charge: the owner is often the stage's agent (QA Owner), the assignee the human it serves */}
+          {t.assignee_id && t.assignee_id !== t.owner_id && (
+            <Kv k="Assignee" target={`task-assignee:${t.id}`}>
+              {t.assignee_id === me ? (
+                <span className="dt-person">
+                  <Face id={me} decorative />
+                  You
+                </span>
+              ) : (
+                <Person id={t.assignee_id} />
+              )}
+            </Kv>
+          )}
+          {t.origin_thread && (
+            <Kv k="From" target={`task-origin:${t.id}`}>
+              <button type="button" className="dt-act" onClick={() => writePref(OPEN_THREAD_KEY, t.origin_thread!.id)}>
+                {t.origin_thread.title || 'Your Assistant chat'}
+              </button>
+            </Kv>
+          )}
           {stage && (
             <Kv k="Stage">
               <StageButton t={t} target={!cards} />

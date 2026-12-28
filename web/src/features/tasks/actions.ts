@@ -33,8 +33,8 @@ const actor = z.string().check(z.minLength(1), z.maxLength(120), z.describe('an 
 const once = z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.describe('a request key: sent again with the same task, it is filed once')));
 const where = (p: string) => `/tasks/${encodeURIComponent(p)}`;
 
-/** A pipeline's page (`/tasks/<pipeline>`) or the Roadmap is on screen, not a task or another page. */
-const onPipeline = (pathname: string) => /\/tasks\/[^/]+\/?$/.test(pathname) || /\/roadmap\/?$/.test(pathname);
+/** A pipeline's page (`/tasks/<pipeline>`) is on screen, not a task or another page. */
+const onPipeline = (pathname: string) => /\/tasks\/[^/]+\/?$/.test(pathname);
 /** A task is open over the page (its `?task=`): the list tools act on the list beside it, never the page under it. */
 const taskOpen = (router: AnyRouter) => !!openOf(router.state.location.search as Record<string, unknown>);
 /** The pipeline whose list shows beside the open task (lib listShown: a pipeline's, not Needs you's, a teammate's or
@@ -171,8 +171,12 @@ export const move = defineAction({
   title: 'Move a task to a stage',
   kind: 'change',
   input: z.strictObject({ task, to: z.string().check(z.minLength(1), z.maxLength(100), z.describe('a stage id or name, or next, done or closed')) }),
-  run: (_ctx, { task, to }) => said(() => moveTask(task, to), "Couldn't move the task"),
-  did: (_input, out) => (out ? `Moved #${out.number ?? out.id}` : 'Moved the task'),
+  run: async (_ctx, { task, to }) => {
+    const out = await said(() => moveTask(task, to), "Couldn't move the task");
+    if (out.held) toast({ text: 'Held', name: out.held, kind: 'failed' });
+    return out;
+  },
+  did: (_input, out) => (out?.held ? `Held #${out.number ?? out.id}` : out ? `Moved #${out.number ?? out.id}` : 'Moved the task'),
   target: ({ task }, out) => ({ kind: 'task', id: out?.number ?? task }),
 });
 
@@ -203,8 +207,18 @@ const plural = (n: number) => `${n} task${n === 1 ? '' : 's'}`;
 
 /** Anything the server left as it was: how many, and why (the first reason). */
 function tell(left: Skipped, total: number) {
-  if (left.n) toast({ text: left.n === total ? left.why || 'Nothing changed' : `${plural(left.n)} not changed: ${left.why}`, kind: 'failed' });
+  const n = left.ids.length;
+  if (n) toast({ text: n === total ? left.why || 'Nothing changed' : `${plural(n)} not changed: ${left.why}`, kind: 'failed' });
   return left;
+}
+
+/** Undo of a bulk close. It is the toast's own button, so it says here what did not come back. */
+async function reopen(closed: readonly string[]) {
+  try {
+    tell((await moveMany(closed, 'reopen', true)).skipped, closed.length);
+  } catch (e) {
+    toast(refusalFor(e, "Couldn't reopen the tasks"));
+  }
 }
 
 export const moveAll = defineAction({
@@ -220,7 +234,7 @@ export const moveAll = defineAction({
     if (to === 'closed' && closed > 0)
       toast({
         text: `Closed ${plural(closed)}`,
-        action: moved.length ? { label: 'Undo', run: () => void moveMany(moved, 'reopen') } : undefined,
+        action: moved.length ? { label: 'Undo', run: () => void reopen(moved) } : undefined,
       });
     return left;
   },
@@ -395,40 +409,7 @@ export const makePipeline = defineAction({
   target: (_input, out) => (out ? { kind: 'page', id: where(out.id) } : null),
 });
 
-/* ---------------------------------------------------------------- Roadmap */
-
-const ROADMAP = '/roadmap';
-
-export const openRoadmap = defineAction({
-  id: 'tasks.openRoadmap',
-  title: 'Open Roadmap',
-  kind: 'view',
-  input: z.strictObject({}),
-  run: ({ router }) => router.navigate({ to: ROADMAP }),
-  show: ({ router }) => router.navigate({ to: ROADMAP }),
-  did: () => 'Opened Roadmap',
-  target: () => ({ kind: 'page', id: ROADMAP }),
-  offer: () => [{ input: {} }],
-});
-
-/** Who asked for a roadmap task: a dialog over the Roadmap, held in the address (`?requesters=<task id>`). */
-export const openRequesters = defineAction({
-  id: 'tasks.openRequesters',
-  title: 'Show who asked for a feature',
-  kind: 'view',
-  input: z.strictObject({ task, open: z.optional(z.boolean()) }),
-  run: async ({ router }, { task, open = true }) => {
-    await router.navigate({
-      to: ROADMAP,
-      search: (prev: Record<string, unknown>) => {
-        const next: Record<string, unknown> = { ...prev, requesters: task };
-        if (!open) delete next.requesters;
-        return next;
-      },
-    });
-  },
-  did: ({ open = true }) => (open ? 'Opened Requesters' : 'Closed Requesters'),
-});
+/* ---------------------------------------------------------------- requesters */
 
 const text = (max: number) => z.optional(z.string().check(z.maxLength(max)));
 const requesterFields = {
@@ -445,7 +426,7 @@ const requesterFields = {
 /** Record who asked for a task: a teammate (`actor`) or someone outside the team. */
 export const addTaskRequester = defineAction({
   id: 'tasks.addRequester',
-  title: 'Add who asked for a feature',
+  title: 'Add who asked for a task',
   kind: 'change',
   input: z.strictObject({ task, actor: z.optional(actor), ...requesterFields }),
   run: (_ctx, { task, ...input }) => said(() => addRequester(task, input), "Couldn't add the requester"),

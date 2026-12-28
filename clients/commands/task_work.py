@@ -1,4 +1,4 @@
-"""Work on a task beside its lifecycle (comments, links, readers, runs, worktrees, caps), tags, feedback, the roadmap and the General Manager.
+"""Work on a task beside its lifecycle (comments, links, readers, runs, worktrees, caps), tags, feedback and the General Manager.
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
@@ -26,10 +26,19 @@ from clients.commands._shared import (
     _uploaded,
     _visuals,
     ambiguous_page,
+    changed_task,
     document_attachment,
     text_file,
 )
 from clients.commands._requester import _as_person, _asked
+
+
+def _the_comment(answer):
+    """A comment's answer without the task's whole conversation, which the server sends back beside it: the caller wrote
+    one comment, and reads the rest with tico_task_show."""
+    if isinstance(answer, dict) and "comment" in answer:
+        return {k: v for k, v in answer.items() if k != "comments"}
+    return answer
 
 
 def _posted_file(api, path, name, data, key):
@@ -347,8 +356,8 @@ def task_run(api, args):
         "needs_action": {
             "type": "boolean",
             "default": False,
-            "description": "To a bot: wake it now. Without this a bot's message to a bot waits for that "
-            "bot's next run, whatever starts it",
+            "description": "Wake the task's owner bot (or addressed bot) now to act on this comment. Without this a "
+            "plain comment wakes nobody and a bot's comment waits for the recipient's next run",
         },
         "delivery": {
             "type": "string",
@@ -362,22 +371,31 @@ def task_run(api, args):
             "applies.",
         },
         "defer_for": DEFER_FOR,
+        "watch": {"type": "boolean", "description": "In an Assistant turn, bring the next reply back here"},
+        "dry_run": {"type": "boolean", "description": "Check the comment without posting it"},
         "reply_to": _s("Reply: the id of the comment on this task it answers; it reaches that comment's author"),
         "to": _s("An agent on the task: a message in that agent's session, which wakes it"),
     },
     required=("id", "text"),
     writes=True,
+    pack='core',
 )
 def task_comment(api, args):
     blank = [k for k in ("reply_to", "to") if k in args and not str(args[k] or "").strip()]
     if blank:  # an empty one would post a plain comment that reaches nobody
         raise ValueError(f"{' and '.join(blank)} needs a value, or leave it out for a plain comment")
     body = {k: args[k] for k in ("text", "attachments", "public", "needs_action", "to") if k in args}
+    if args.get("watch"):
+        body["watch"] = True
     if args.get("reply_to"):
         body["in_reply_to"] = args["reply_to"]
     if args.get("ok"):
         body["approval_id"] = args["ok"]
     body.update({"delivery": "goal"} if args.get("delivery") == "goal" else _delivery(args))
+    if args.get("dry_run"):
+        if args.get("visuals") or args.get("attachments"):
+            raise ValueError("Check the comment without attachments in a dry run")
+        body["dry_run"] = True
     local = []
     if args.get("visuals"):
         added, local = _visuals(
@@ -389,7 +407,8 @@ def task_comment(api, args):
         )
         body["attachments"] = list(body.get("attachments") or []) + added
     links = s3links.apply(api, body, ("text",))
-    result = s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/comments", body, key=_key(args)), links)
+    result = _the_comment(_asked(api, args).post(f"tasks/{args['id']}/comments", body, key=_key(args)))
+    result = s3links.annotate(result, links)
     return {**result, "visuals_local": local} if local and isinstance(result, dict) else result
 
 
@@ -413,7 +432,8 @@ def task_comment_edit(api, args):
     if args.get("ok"):
         body["approval_id"] = args["ok"]
     links = s3links.apply(api, body, ("text",))
-    return s3links.annotate(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}", body, key=_key(args)), links)
+    result = _the_comment(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}", body, key=_key(args)))
+    return s3links.annotate(result, links)
 
 
 @tool(
@@ -424,7 +444,19 @@ def task_comment_edit(api, args):
     writes=True,
 )
 def task_comment_delete(api, args):
-    return api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/delete", {}, key=_key(args))
+    return _the_comment(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/delete", {}, key=_key(args)))
+
+
+@tool(
+    "tico_task_comment_withdraw",
+    "Withdraw the @s of a comment you wrote on a task, once it was answered elsewhere (say a reply on the pull "
+    "request): the comment stays, marked withdrawn, and leaves the Inbox of everyone it named.",
+    {"id": TASK_ID, "comment_id": COMMENT_ID},
+    required=("id", "comment_id"),
+    writes=True,
+)
+def task_comment_withdraw(api, args):
+    return _the_comment(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/withdraw", {}, key=_key(args)))
 
 
 @tool(
@@ -461,9 +493,8 @@ def task_restore(api, args):
     "tico_task_label",
     "Add or remove labels on a task; it only adds or takes off the labels named. A project is a "
     "label; so is a kind (bug, front-end). A bot changes labels on a task it owns or asked for; "
-    "goal:on and goal:off need a person. The version is optional: given, a task changed since you "
-    "were shown it is refused; left out, the labels are changed at the version read, and a change "
-    "made in between is refused, never lost.",
+    "goal:on and goal:off need a person. Deltas merge atomically on the server, so concurrent label "
+    "edits never lose a tag or fail with task_changed.",
     {
         "id": TASK_ID,
         "add": {"type": "array", "items": {"type": "string"}, "description": "Labels to add"},
@@ -475,18 +506,14 @@ def task_restore(api, args):
     writes=True,
 )
 def task_label(api, args):
-    current = api.get("tasks/" + args["id"])["task"]  # the labels it adds to or takes from
-    # The version the caller saw, when given; else the one just read, which guards these labels against a change
-    # made since the read (task_changed: read again and run it again).
-    version = args.get("version") if args.get("version") not in (None, "") else current.get("version")
-    labels = [x for x in current.get("labels") or []]
-    drop = {str(x).strip().lower() for x in args.get("remove") or []}
-    labels = [x for x in labels if x not in drop]
-    for x in args.get("add") or []:
-        x = str(x).strip().lower()
-        if x and x not in labels:
-            labels.append(x)
-    return _asked(api, args).post("tasks/" + args["id"], {"version": version, "labels": labels}, key=_key(args))
+    body = {}
+    if args.get("version") not in (None, ""):
+        body["version"] = args["version"]
+    if added := [x for raw in args.get("add") or [] if (x := str(raw).strip().lower())]:
+        body["labels_add"] = added
+    if removed := [x for raw in args.get("remove") or [] if (x := str(raw).strip().lower())]:
+        body["labels_remove"] = removed
+    return _asked(api, args).post("tasks/" + args["id"], body, key=_key(args))
 
 
 @tool(
@@ -511,9 +538,10 @@ def task_label(api, args):
     },
     required=("id", "url"),
     writes=True,
+    pack='core',
 )
 def task_link(api, args):
-    return _asked(api, args).post(
+    result = _asked(api, args).post(
         f"tasks/{args['id']}/links",
         {
             "url": args["url"],
@@ -524,6 +552,7 @@ def task_link(api, args):
         },
         key=_key(args),
     )
+    return changed_task(result, "links")
 
 
 @tool(
@@ -594,7 +623,9 @@ FOLLOW_LEVEL = {"type": "string", "enum": ["live", "mentions", "digest", "muted"
 
 @tool(
     "tico_task_follow",
-    "Follow a task, set your level, or unfollow. `who`: someone else, if you may change the task.",
+    "Turn 'Notify me when done' on or off for a task so its closing Done line reaches Inbox. "
+    "`unfollow`: true turns it off. `who`: another human, when you may work the task. "
+    "`level` is accepted for older callers and ignored.",
     {"id": TASK_ID, "level": FOLLOW_LEVEL, "who": _s("human:<id> or bot:<slug>"), "unfollow": {"type": "boolean"}},
     required=("id",),
     writes=True,
@@ -622,12 +653,11 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
     "names OKs that version. Attaching again replaces it; on a document approval (QA report, Spec) a different page "
     "also replaces the pages attached to it in this stage, unless add is true (then every page is judged together). "
     "With a new version after a send back, say what changed "
-    "(changed: up to 5 one-line bullets) and what you did with each of their points (answered: "
-    "\"<point>: done|not done, <why>\"); never quote their note back to them. "
+    "(changed: up to 15 bullets of 500 characters each) and what you did with each point (answered: up to 12 entries of 1000 characters each). "
     "With document instead, the HTML in text or the .html file at path is that document: a page linked to the task "
     "with that name as its role, the same as tico page publish --task --as. Say what changed in a comment; a document "
-    "takes no note. Spec, QA report (the proof), Release report, Invoice, Proposal, Results and Checked in production "
-    "are the names a stage approves; name any other document as you like.",
+    "takes no note. Use any clear 1-40 character label (such as Spec, QA report, Release report, or Launch plan) "
+    "matching the stage's instructions.",
     {
         "id": _s("Task id"),
         "document": {
@@ -644,18 +674,18 @@ REPLACES_ALONE = "replaces is for a file: a document or a page requirement conti
         "poster": _s("Optional local PNG or JPEG poster with path"),
         "text": _s("The file's text, for a text or Markdown file"),
         "content_base64": _s("The file's bytes, base64-encoded, for anything that is not text"),
-        "note": {"type": "string", "maxLength": 500},
+        "note": {"type": "string", "maxLength": 2000},
         "changed": {
             "type": "array",
-            "items": {"type": "string", "maxLength": 120},
-            "maxItems": 5,
-            "description": "With a page: what changed in this version, up to 5 one-line bullets",
+            "items": {"type": "string", "maxLength": 500},
+            "maxItems": 15,
+            "description": "With a page: what changed in this version, up to 15 bullets",
         },
         "answered": {
             "type": "array",
-            "items": {"type": "string", "maxLength": 300},
+            "items": {"type": "string", "maxLength": 1000},
             "maxItems": 12,
-            "description": 'With a page: each point of the last send back, as "<point>: done|not done, <why>"',
+            "description": 'With a page: what you did about each point from the last send back',
         },
         "add": {
             "type": "boolean",
@@ -678,7 +708,7 @@ def task_attach(api, args):
         for field in ("note", "changed", "answered", "add"):
             if args.get(field):
                 body[field] = args[field]
-        return _asked(api, args).post(f"tasks/{args['id']}/pages", body, key=_key(args))
+        return changed_task(_asked(api, args).post(f"tasks/{args['id']}/pages", body, key=_key(args)), "attachments")
     if not args.get("name"):
         raise ValueError("Say the file's name (name), or attach a page with req and page")
     body = {"name": args["name"]}
@@ -687,7 +717,7 @@ def task_attach(api, args):
             raise ValueError("Stream local files with tico task attach on your Computer")
         from clients import bot_files as BF
 
-        path, _ = BF.local_file(BF.checkout_root(), args["path"])
+        path, _ = BF.local_file(BF.checkout_root(), args["path"], max_bytes=BF.ATTACHMENT_MAX_BYTES)
         with path.open("rb") as source:
             BF.check_program(path.name, source.read(16))
         fields = {k: args[k] for k in ("name", "note", "replaces") if args.get(k) is not None}
@@ -781,20 +811,6 @@ def general_manager_status(api, args):
 )
 def general_manager_set(api, args):
     return {"bot": _as_person(api).post("general-manager/turn-" + args["bot"], {}, key=_key(args, ":bot"))}
-
-
-@tool(
-    "tico_roadmap_tasks",
-    "Rank roadmap tasks by requester count, external requests, important requests, organization or size.",
-    {
-        "sort": _s("Sort", enum=['requester_count', 'external_requesters', 'important', 'organization', 'size']),
-        "direction": _s("Direction", enum=['asc', 'desc']),
-        "limit": {"type": "integer"},
-        "offset": {"type": "integer"},
-    },
-)
-def roadmap_tasks(api, args):
-    return api.get('roadmap-tasks', **{k: args[k] for k in ('sort', 'direction', 'limit', 'offset') if k in args})
 
 
 def _metadata(text):

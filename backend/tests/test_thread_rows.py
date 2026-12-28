@@ -1,9 +1,10 @@
 """A row in a thread list: a root speaks for its sub-threads and opens what is new in them; a DM says who it is with."""
 
-from types import SimpleNamespace
+import json
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend import cards, threads
+from backend import hubdb as H
+from backend import threads
 from backend.auth import Identity
 from backend.tests.helpers.api import headers  # noqa: F401  (the fixture and its helpers)
 from backend.tests.helpers.teammate_access import NOBODY, acme, set_access, who  # noqa: F401
@@ -132,7 +133,7 @@ def test_following_only_a_sub_thread_lists_its_root_and_unfollowing_takes_it_awa
     assert row_of(sidebar(api, token="ana-test"), thread["id"]) is None
 
 
-def test_the_unread_threads_card_lists_roots_with_a_dms_people_and_the_place_to_open(api):
+def test_the_sidebar_lists_roots_with_a_dms_people_and_the_place_to_open(api):
     thread = new_thread(api, title="Launch", members=("human:ben",), body="Launch is Tuesday")
     first = say(api, thread["id"], "Kickoff notes")
     reply = reply_under(api, thread["id"], first["id"], "Risks?")
@@ -142,8 +143,9 @@ def test_the_unread_threads_card_lists_roots_with_a_dms_people_and_the_place_to_
     assert made.status_code == 200, made.text
     dm = made.json().get("thread") or made.json()
     with api.app.state.store.read() as c:
-        ctx = SimpleNamespace(c=c, auth=api.app.state.auth, who=Identity("human:ana", "owner", "ana@acme.example"))
-        rows = {r["id"]: r for r in cards.thread_rows(ctx, 50)}
+        viewer = threads.viewer(api.app.state.auth, Identity("human:ana", "owner", "ana@acme.example"))
+        data = threads.sidebar(c, viewer, limit=50)
+        rows = {t["id"]: t for key in ("attention", "threads", "dms") for t in data.get(key) or []}
     assert reply["thread_id"] not in rows
     assert rows[thread["id"]]["new_at"]["message_id"] == reply["id"]
     assert rows[dm["id"]]["audience"] == "personal"
@@ -357,3 +359,43 @@ def test_the_statements_of_a_sidebar_page_stay_flat_as_a_viewer_follows_more_thr
     # The 30 followed threads add a handful of statements (the readable check of the candidates a page skips, bounded
     # by its fetch window), never one per followed thread.
     assert len(many) - len(few) < 10, (len(few), len(many))
+
+
+def test_the_sidebar_tests_only_the_threads_it_can_list_not_every_task_room(api):
+    """Most open threads of a company are tasks' with nothing unread for the reader: each list leaves them out before it
+    looks for a person's message in one. A finished task's unread thread, one that names them and a thread that
+    is no task's still list."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        rooms = [
+            H.task_create(c, "human:ana", f"Task {k}", "Details.", "human:ben", lint=False)["conversation_id"]
+            for k in range(6)
+        ]
+        done = H.task_create(c, "human:ana", "Finished", "Details.", "human:ben", lint=False)
+        threads.post(c, "human:ben", done["conversation_id"], "The last word on it")
+        H.task_done(c, "human:ben", done["id"], "Done.", seen_version=H.task(c, done["id"])["version"])
+        # Nothing in its thread is newer than its finish, so it cannot come back to the Inbox: here it is still unread.
+        c.execute("UPDATE tasks SET done_at='2099-01-01T00:00:00Z' WHERE id=?", (done["id"],))
+        # Unread as a person's message alone, not as one delivered to her.
+        c.execute("UPDATE message_deliveries SET state='read' WHERE thread_id=?", (done["conversation_id"],))
+        threads.post(c, "human:ben", rooms[0], "A question about this")
+        threads.post(c, "human:ben", rooms[1], "@ana a word?")
+        plain = threads.create(c, "human:ana", audience="company", title="Launch")["id"]
+        ana = threads.actor_viewer(c, "human:ana")
+        for room in rooms[1:]:
+            threads.mark_all_read(c, ana, room)
+
+    pages = []
+    with store.read_transaction() as c:
+        c.set_trace_callback(lambda sql: pages.append(sql) if "AS place" in sql else None)
+        try:
+            body = threads.sidebar(c, threads.actor_viewer(c, "human:ana"))
+        finally:
+            c.set_trace_callback(None)
+        plans = [[r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql)] for sql in pages]
+    listed = {t["id"] for t in body["threads"]}
+    assert {rooms[0], rooms[1], done["conversation_id"], plain} <= listed and not listed & set(rooms[2:])
+    assert len(plans) == 2 and not any(room in sql for room in rooms[2:] for sql in pages)
+    for plan in plans:
+        assert any(step.startswith("SCAN l ") for step in plan), plan
+        assert not any(step.split()[:2] == ["SCAN", "r"] for step in plan), plan

@@ -29,7 +29,7 @@ struct AddCompanyView: View {
                         .accessibilityHidden(true)
                     Text(welcome ? "Welcome to Tico" : "Add a company")
                         .font(.largeTitle.bold())
-                    Text("Your team of people and bots, on your phone. Each company keeps its own sign-in.")
+                    Text("Your team of people and agents, on your phone. Each company keeps its own sign-in.")
                         .foregroundStyle(.secondary)
                 }
 
@@ -65,6 +65,7 @@ struct AddCompanyView: View {
                         .submitLabel(.go)
                         .focused($focused)
                         .onSubmit(add)
+                        .onChange(of: address) { error = nil }
                         .padding(12)
                         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                     if let error {

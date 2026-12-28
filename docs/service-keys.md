@@ -2,7 +2,9 @@
 
 A service key lets another system, such as your product's backend, put work in front of a person or a bot in Tico,
 change it, and take it away when the work is done over there. An [update key](#update-keys) instead lets a release bot
-on another install update this one. A weekly report is ready, so its account manager gets a
+on another install update this one, and an [availability key](#availability-keys) lets a booking page read open times
+and book; a [bookings key](#bookings-keys) only reads the bookings made. A weekly report is ready, so its
+account manager gets a
 task to review it; the report is sent, so the task closes. The key files, updates and closes tasks and does nothing
 else. Do not put a personal API token in a product backend: it carries everything its person may do.
 
@@ -38,6 +40,7 @@ returning its secret again; the retry cache stores only metadata. There is no Se
 | `due` | ISO 8601 with a timezone. |
 | `close` | `true` when the work is done over there. |
 | `note` | What a close says. |
+| `create_only` | `true` to file the task once and never change it. Default `false`. Not with `close`. |
 
 Each call says what the work looks like now, and the route makes the task match it. It is idempotent and
 order-independent: no call depends on an earlier one, the same call twice changes nothing the second time, and the last
@@ -49,6 +52,10 @@ call wins. No `Idempotency-Key` header is needed.
 - `"close": true` closes the task, with `note`. On a closed task it does nothing. For a `key` that never had a task it
   files nothing.
 - A call without `close` on a closed task reopens it in the stage it was last in, and applies the rest.
+- With `"create_only": true` a call for a `key` that has a task changes nothing, whatever the task's state and whatever
+  else the call says: no reopen, no new owner, no words. It answers with that task and `created` and `changed` both
+  `false`. With no task yet it files one as usual. Use it when you retry a webhook, so a late retry never undoes what
+  people did with the task. A deleted task no longer counts: the next call files a new one.
 - The task is filed in General ([Pipelines and stages](tasks.md#pipelines-and-stages)).
 
 The answer is `{"task": {...}, "created": true|false, "changed": true|false}`, with only `{"id": "..."}` acknowledging the task, or
@@ -72,7 +79,7 @@ curl -sS https://tico.acme.example/api/v2/inbound/tasks \
 ## Update keys
 
 An update key lets a release bot on another Tico install update this one, which is how one team's Release Owner rolls
-a release out to several installs ([Releasing](releasing.md#the-release-managers-rollout)). Only the owner makes one,
+a release out to several installs ([Releasing](releasing.md#the-release-owners-rollout)). Only the owner makes one,
 because only the owner updates the install:
 
 ```sh
@@ -86,13 +93,50 @@ owner's **Check for updates** and **Update now** use, and nothing else:
 |---|---|
 | `POST /api/v2/system/update/check` | Look for a new release now (at most once a minute); answers `current`, `latest`, `available` |
 | `POST /api/v2/system/update` `{"version": "X.Y.Z"}` | Start the update to that release through the install's updater |
-| `GET /api/v2/system/update/speed` `?base=X.Y.Z` | Each route's request count and p95 since the install took its release (its first 2 minutes left out), and in the last hour it ran `base` (default the release before): route templates and times only. The release train's speed check ([Releasing](releasing.md)) reads it |
+| `GET /api/v2/system/update/speed` `?base=X.Y.Z` | Each route's request count, p50 and p95 since the install took its release (its first 2 minutes left out), and in the day before it left `base` (default the release before): route templates and times only. The release train's speed check ([Releasing](releasing.md)) reads it |
 | `GET /api/v2/system/update` | How the update stands (`state`, `from`, `to`, `message`), the release `running`, and `computers`: online computers counted by state (`current`, `updating`, `needs_update`, `incompatible`, `unknown`) |
 
 `GET /healthz` needs no key; its `release` is the release the server runs. Every other route answers `403`, the task
 routes included, and a tasks key answers `403` on these. The update is recorded as started by the key
 (`system.update.started` with actor `service:<id>`). The updater checks, snapshots and rolls back exactly as for the
 owner's click ([Updates](updates.md#the-servers-own-updater)). `tico service-key list` shows each key's `scope`.
+
+## Availability keys
+
+An availability key lets a website or another team's app book with your team through an
+[availability endpoint](availability.md). The owner and the admins make one, then list it on the endpoint:
+
+```sh
+tico service-key create --label "Acme website" --scope availability
+tico availability update acme-demo --caller service:<key id>
+```
+
+It reaches these routes, and only on endpoints whose `callers` list it; any other endpoint answers `404`, and every other
+route `403`:
+
+| Route | |
+|---|---|
+| `GET /api/v2/availability/{slug}/slots` | Open times |
+| `POST /api/v2/availability/{slug}/book` | Book one |
+| `GET /api/v2/availability/{slug}/bookings/{id}` | Read a booking the key made, by its id or `request_id` |
+| `PATCH`, `DELETE /api/v2/availability/{slug}/bookings/{id}` | Move or cancel a booking, with its `manage_token` or as the key that made it |
+
+An availability key never lists bookings: it sits behind a public page, and a booking holds a guest's details.
+
+## Bookings keys
+
+A bookings key lets another system, such as your reporting, read an endpoint's bookings and do nothing else. The owner
+and the admins make one, then list it on the endpoint beside the callers it has:
+
+```sh
+tico service-key create --label "Acme reporting" --scope bookings
+tico availability update acme-demo --caller service:<website key id> --caller service:<reporting key id>
+```
+
+It reaches `GET /api/v2/availability/{slug}/bookings` only, on endpoints whose `callers` list it, archived ones
+included; any other endpoint answers `404`, and every other route `403`. It gets what the endpoint's owner reads there:
+each booking's times, host, status, live meeting link (`meet_url`) and what the rules said, and the guest's name, email,
+answers and `context`. Keep it on a server.
 
 ## What a person sees
 
@@ -102,16 +146,21 @@ as made by Tico.
 
 ## Security
 
-- A tasks key works on `POST /api/v2/inbound/tasks` only, an update key on the three update routes only. Anywhere else that needs a sign-in it is refused with `403`, the
-  SQL page, MCP and the service key routes included. It returns only a task id and write flags; task contents, comments, links and attachments are never returned.
+- A tasks key works on `POST /api/v2/inbound/tasks` only, an update key on the four update routes only, an
+  availability key on the slots, booking and single bookings of the endpoints that list it, and a bookings key on
+  their lists of bookings. Anywhere else that needs a sign-in it is refused with `403`, the
+  SQL page, MCP and the service key routes included. A tasks key is told only a task id and write flags; task contents, comments, links and attachments are never returned.
 - A task marked private is refused with `403` before any update, reopen or close, even when this key filed it.
+  A `create_only` call changes nothing, so it gets its usual answer: the id the key was given when it filed the task,
+  with `created` and `changed` both `false`, and nothing that says the task is private.
 - Tico keeps a hash of the key, never the key; SQL cannot read either.
 - Revoking a key stops it at once. The tasks it filed stay. A new key has its own `key`s: work filed with the old key is
   not found with the new one, so close those tasks first, or let people close them.
 - Tasks are filed by Tico itself, so a key does not carry its maker's access: it can give work to any active bot and any
   person on the roster. Keep it as you would any credential with that reach.
-- The audit log has every key made (`service_key.create`), every call (`service_key.use`, with the `key` and the task)
-  and every revocation (`service_key.revoke`). A call the task rules refuse (a request's wording, an inactive bot) is
-  recorded as a refusal under the key.
+- The audit log has every key made (`service_key.create`), every call a tasks key makes (`service_key.use`, with the
+  `key` and the task) and every revocation (`service_key.revoke`). For the other keys it has the updates they start and
+  the bookings they make, move or cancel; a read, so all a bookings key does, only sets the key's `last_used_at`. A
+  call the task rules refuse (a request's wording, an inactive bot) is recorded as a refusal under the key.
 - A key made with a personal token stops with that token, so a leaked token leaves no key behind. Keys made signed in,
   and keys made before this rule, last until revoked.

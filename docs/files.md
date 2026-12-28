@@ -141,13 +141,13 @@ the server's upload limit (`TICO_UPLOAD_MAX_BYTES`, 2 GiB by default). They stre
 Content-Length, never as base64, and the server hashes the bytes as they arrive. A video or audio file must start with
 the container its extension names, or it is refused. Older servers do not advertise `features.file_media_stream`: they
 take video and audio only up to 25 MB, and the client refuses a larger one before it reads it.
-Automatic file publishing (the runner's) keeps its 25 MiB cap. Task attachments use the server upload limit
-(2 GiB by default; 10 MB on older servers).
+Automatic file publishing (the runner's) keeps its 25 MiB cap. Task attachments accept up to 50 MB per file
+(10 MB on older servers).
 Agents attach and publish any work file, as people do (captions, code, archives, hidden files like `.gitignore`),
 except a program, known by its extension (`.exe`, `.sh`, `.dmg` and the like) or its first bytes (ELF, Mach-O, or
-`#!` on a file with no extension; `clients/bot_files.py` check_program). A `.env`, anything with a credential-like
-name, a symbolic link, a file with more than one hard link, and any path that resolves outside
-the checkout is refused. Uploads go through a durable outbox in the runner's own state with an
+`#!` on a file with no extension; `clients/bot_files.py` check_program). Credential files such as `.env` and `.pem` are refused. Common document and media extensions can
+use words such as “credentials” in their names. Symbolic links
+and paths outside the checkout are refused. Uploads go through a durable outbox in the runner's own state with an
 idempotency key per file and content, so a restart or a lost reply retries safely and lands once. A
 file that could not be uploaded is not linked and never opens nothing.
 
@@ -181,7 +181,7 @@ A file inherits the visibility of where it came from:
   activity entry from it, on the bot's page or anywhere else;
 - **bot-wide**: anyone with **Read** permission on the bot ([See, Read and Write](permissions.md)). **See** alone lets them reach the bot's page, not read its files;
 - a pin widens nothing: a page pinned to a bot's sidebar is read with each reader's own rights
-  ([Company](overview.md#sidebar-cards-and-pins)). Each pin and unpin is in the file's activity (`pinned`, `unpinned`,
+  ([Company](overview.md#sidebar-pins)). Each pin and unpin is in the file's activity (`pinned`, `unpinned`,
   with the place).
 
 The check applies to every list row, the total, metadata, activity, versions and every download.
@@ -256,12 +256,23 @@ carrying that tag ([Tags, metadata and made from](#tags-metadata-and-made-from))
 ## Search
 
 Search finds files by title and text: Markdown and plain text as they are, HTML as its visible text (never its
-scripts or styles), and CSV or TSV by its header and first 50 rows. PDFs and office files are found by title. The
-ranking follows [Docs](docs.md#search): title first, then text, each hit with an excerpt. Every hit passes the same
-visibility check as a list row.
+scripts or styles), CSV or TSV by its header and first 50 rows, and a PDF or Word file (`.docx`) by its plain words
+(no Markdown marks in the excerpt). Other office files (old `.doc`, Excel, PowerPoint) and scanned PDFs with no text
+layer are found by title only. The ranking follows [Docs](docs.md#search): title first, then text, each hit with an
+excerpt. Every hit passes the same visibility check as a list row.
 
-Tico indexes a version when it is published. A file from before this release is indexed in the background, a few
-hundred at a time; until then only its title is found.
+Tico indexes a version when it is published. A PDF or Word file is found by its title at once and by its words within
+a few minutes: a background pass reads it with the same worker, limits and safety checks as a [Docs
+import](docs.md) (500 pages, no password-protected PDFs, Word files with XML entities or that unpack too large are
+refused), oldest upload first, each file saved as soon as it is read, 30 seconds a file at most, and no new read more
+than 45 seconds into a pass, never while people's imports need every worker. While such files wait, the next pass starts
+5 seconds after the last, not a minute. Files attached when a task is made (or a meeting is sent as one) are found by
+title at once too. A file it cannot read in time, or at all, stays
+findable by its title and the uploader sees no error. The search hit shows the words it was found by, in Library ›
+Files and in ⌘K. The first 200,000 characters are kept. A new version replaces
+the old words at once, whether it was published or attached to a task. PDF and Word files indexed before their words were read are put back in line once, in the
+background, behind every newer upload. A file from before this release is indexed in the background, a few hundred at a time; until then only
+its title is found.
 
 `GET /api/v2/files/search?q=&limit=&kind=&tag=`, `tico file search "<words>" [--kind page] [--tag client:acme]`, file hits
 in the search box (⌘K), and the Librarian, which searches files beside the docs. With `tag` and no words, the files
@@ -542,7 +553,7 @@ storage for when file hosting stops or Gateway credits run out.
 
 Files already stored keep opening: Tico tries the bucket taking new files, earlier buckets (newest first), then
 the server's storage. When the company's own bucket takes new files, Tico also copies files from the server's disk
-into it in the background (**Settings › General › Health › Details** shows progress). Files in another bucket stay where they are.
+into it in the background (**Settings › Status › Health › Details** shows progress). Files in another bucket stay where they are.
 **Use the server's storage** selects the server's storage instead of the company's own bucket; it does not stop
 Tico file hosting. The bucket stays on the list of places files are read from. Backups (docs/install.md) read each
 file from wherever it is stored, so they use the company's keys for its bucket.
@@ -598,10 +609,10 @@ copy. Failed copies retry on the next server start. `/healthz` returns only coun
 
 `POST /api/v2/tasks/{id}/files` accepts multipart fields `file`, optional `name`, `note`, `ask`
 (a JSON string), and `poster` (PNG or JPEG). Uploads spool to private temporary files and are
-hashed in chunks. `TICO_UPLOAD_MAX_BYTES` defaults to 2 GiB; larger files get a 413 with the limit.
+hashed in chunks. The file limit is 50 MB or `TICO_UPLOAD_MAX_BYTES` if lower. The request limit is 100 MB.
 Staging needs enough free disk space for the upload and media processing. Temporary files are
 removed after processing; abandoned media staging directories expire after a day.
-The JSON `text`/`content_base64` route still accepts files up to 10 MB for older clients.
+The JSON `text`/`content_base64` route accepts up to 50 MB of file data.
 
 `tico task attach <id> cut.mp4 --poster poster.jpg --note "Rough cut"` streams from disk when
 `/api/v2/config` advertises `features.task_files_multipart`. An older server receives the existing

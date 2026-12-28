@@ -25,12 +25,17 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     private var signingIn = false
     var shownAt: Double = 0
     /// The main frame could not load: the Unreachable card shows this instead of a white page.
-    private(set) var failure: String?
+    private(set) var failure: PageFailure?
+    /// WebContent process terminated while backgrounded: reload cleanly on foreground without burning CrashLoop.
+    private(set) var needsReloadOnForeground = false
+    private var liveMicrophone = false
+    private var captureObservation: NSKeyValueObservation?
     private var themeObservation: NSKeyValueObservation?
     private var bridge: Bridge?
+    private var keyboard: KeyboardControls?
     private var crashes = CrashLoop()
-    /// The load the app started for a sign-in (POST /auth/session), and what to do once it has loaded.
-    private var signInLoad: (navigation: WKNavigation, finished: () -> Void)?
+    /// The load the app started for a sign-in (POST /auth/session), and what to do once it finishes or fails.
+    private var signInLoad: (navigation: WKNavigation, finished: () -> Void, failed: () -> Void)?
     /// Each download under way, and the folder of its own it lands in.
     private var downloads: [ObjectIdentifier: URL] = [:]
     private let log = Logger(subsystem: "team.tico.ios", category: "page")
@@ -43,6 +48,11 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     var isLoaded: Bool { webView != nil }
+
+    var isShowingAppPage: Bool {
+        guard let raw = webView?.url?.absoluteString else { return false }
+        return Address.isAppURL(raw, origin: origin)
+    }
 
     /// Makes the web view, in this company's own data store, and loads `url` (else the company's last place).
     func load(_ company: Company, store: WKWebsiteDataStore, url: String?) -> WKWebView {
@@ -71,10 +81,18 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         view.underPageBackgroundColor = lastColor
         view.scrollView.backgroundColor = lastColor
         view.scrollView.contentInsetAdjustmentBehavior = .automatic
+        keyboard = KeyboardControls(view)
         themeObservation = view.observe(\.themeColor, options: [.new]) { [weak self] view, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.themeChanged(view.themeColor)
+            }
+        }
+        // A permission sheet can outlive a switch or hang-up. Stop even a late grant in the warm view.
+        captureObservation = view.observe(\.microphoneCaptureState, options: [.new]) { [weak self] view, _ in
+            MainActor.assumeIsolated {
+                guard let self, view === self.webView, view.microphoneCaptureState != .none else { return }
+                if !self.canCapture || (self.capabilities.bridge && !self.liveMicrophone) { self.stopCapture() }
             }
         }
         webView = view
@@ -84,20 +102,34 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     func open(_ url: String) {
+        failSignInLoad()
         guard let webView, let target = URL(string: url) else { return }
         failure = nil
+        needsReloadOnForeground = false
         AppModel.shared.pool.noteChange()
         webView.load(URLRequest(url: target))
     }
 
     func reload() {
+        failSignInLoad()
         failure = nil
+        needsReloadOnForeground = false
         AppModel.shared.pool.noteChange()
         if webView?.url == nil { open(Address.appURL(origin)) } else { webView?.reload() }
     }
 
+    /// Shows a retry/switch prompt if native sign-in was cancelled before any page committed in this web view.
+    func markSignInCancelled() {
+        guard webView?.url == nil else { return }
+        failure = .signInCancelled
+        AppModel.shared.pool.noteChange()
+    }
+
     /// Unloads the page. Native calls go on; the page adopts the call again when it loads (`calls.current()`).
     func unload() {
+        stopCapture()
+        captureObservation = nil
+        failSignInLoad()
         themeObservation = nil
         webView?.stopLoading()
         webView?.navigationDelegate = nil
@@ -105,17 +137,34 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         webView?.configuration.userContentController.removeAllScriptMessageHandlers()
         webView?.removeFromSuperview()
         webView = nil
+        keyboard = nil
         bridge = nil
         bridgeReady = false
-        signInLoad = nil
+        needsReloadOnForeground = false
+        if !downloads.isEmpty {
+            let folders = Array(downloads.values)
+            downloads.removeAll()
+            Task.detached(priority: .utility) {
+                for folder in folders { Self.remove(folder) }
+            }
+        }
         docGen += 1
         AppModel.shared.calls.pageDetached(companyId)
+    }
+
+    /// Removes orphaned temporary download folders left behind by an earlier crash or app termination.
+    static func sweepTemporaryDownloads() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("downloads", isDirectory: true)
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: root)
+        }
     }
 
     /// Stops the bridge now: the page's messages are refused (its handler is gone), no event reaches it, and a document
     /// that loads next gets no `window.tico`. The page itself stays until it is made again.
     func revokeBridge() {
         guard !bridgeRevoked else { return }
+        stopCapture()
         bridgeRevoked = true
         bridgeReady = false
         docGen += 1
@@ -130,9 +179,11 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     /// The bridge's hello: a new document starts, and everything addressed to an older one is stale.
     func newDocument() -> Int {
+        stopCapture()
         docGen += 1
         bridgeReady = true
         AppModel.shared.pageAttached(self)
+        AppModel.shared.pool.noteChange()
         return docGen
     }
 
@@ -145,12 +196,38 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                                     in: nil, in: .page) { _ in }
     }
 
+    /// Wakes the page's live stream after returning from background or switching back to a warm company.
+    func wake() {
+        push("wake", true)
+    }
+
+    /// Re-checks whether the loaded app page can close the keyboard itself (e.g. once React mounts and reports in).
+    func recheckKeyboardBar() {
+        keyboard?.recheckIfNeeded()
+    }
+
     /// A sign-in the app started: load an address on its origin, as the page. `finished` runs once that load (its
-    /// redirects included) has finished, never for a later one.
-    func load(_ request: URLRequest, finished: @escaping () -> Void) {
+    /// redirects included) has finished; `failed` runs if the load fails, terminates, or is redirected back to sign-in.
+    func load(_ request: URLRequest, finished: @escaping () -> Void, failed: @escaping () -> Void) {
         failure = nil
-        guard let navigation = webView?.load(request) else { return }
-        signInLoad = (navigation, finished)
+        needsReloadOnForeground = false
+        guard let navigation = webView?.load(request) else {
+            failed()
+            return
+        }
+        signInLoad = (navigation, finished, failed)
+    }
+
+    /// Clears a completed sign-in load without triggering its failure callback (e.g. when reportSelf confirmed early).
+    func clearSignInLoad() {
+        signInLoad = nil
+    }
+
+    private func failSignInLoad() {
+        guard let load = signInLoad else { return }
+        signInLoad = nil
+        webView?.stopLoading()
+        load.failed()
     }
 
     private func themeChanged(_ color: UIColor?) {
@@ -173,12 +250,16 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void)
     {
         guard let raw = action.request.url?.absoluteString else { return decisionHandler(.cancel) }
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            handleNewWindow(webView, action: action)
+            return
+        }
         if action.shouldPerformDownload, action.targetFrame?.isMainFrame ?? false, Navigation.downloadAllowed(raw, origin: origin) {
             return decisionHandler(.download)
         }
         guard action.targetFrame?.isMainFrame ?? false else {
             // A frame inside the page (a user-made page on the files origin, the /visuals/ redirect to it).
-            if action.targetFrame == nil { return decisionHandler(.cancel) }
             return decisionHandler(Navigation.subframeAllowed(raw) ? .allow : .cancel)
         }
         if let from = webView.url?.absoluteString, signingIn, Navigation.leftSignIn(from: from, to: raw, origin: origin) {
@@ -193,6 +274,11 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
             decisionHandler(.allow)
         default:
             decisionHandler(.cancel)
+            if signInLoad != nil {
+                // POST /auth/session redirected back to sign-in or off-app: fail the finishing sign-in fast.
+                failSignInLoad()
+                return
+            }
             AppModel.shared.apply(decision, from: self)
         }
     }
@@ -201,6 +287,14 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         // The new document's hello (not this callback, which may come after it) moves the generation on.
         if let url = webView.url?.absoluteString {
             if Navigation.signInOver(url, origin: origin) { signingIn = false }
+            if !Address.isAppURL(url, origin: origin) {
+                stopCapture()
+                bridgeReady = false
+                keyboard?.restoreBar()
+                AppModel.shared.pool.noteChange()
+            } else {
+                keyboard?.onAppCommit()
+            }
             AppModel.shared.store.setLastUrl(companyId, url)
         }
     }
@@ -208,8 +302,22 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
-        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let http = response.response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if response.isForMainFrame, signInLoad != nil, status >= 400 || !response.canShowMIMEType {
+            decisionHandler(.cancel)
+            failSignInLoad()
+            return
+        }
+        let disposition = http?.value(forHTTPHeaderField: "Content-Disposition")
         let download = response.isForMainFrame && Navigation.isDownload(canShowMIMEType: response.canShowMIMEType, contentDisposition: disposition)
+        if response.isForMainFrame, !download, status >= 500 {
+            decisionHandler(.cancel)
+            bridgeReady = false
+            failure = .unreachable("\(Address.hostOf(origin)) is temporarily unavailable (HTTP \(status)).")
+            AppModel.shared.pool.noteChange()
+            return
+        }
         decisionHandler(download ? .download : .allow)
     }
 
@@ -228,42 +336,56 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
             signInLoad = nil
             load.finished()
         }
+        keyboard?.pageLoaded()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loadFailed(error)
+        loadFailed(error, navigation: navigation)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loadFailed(error)
+        loadFailed(error, navigation: navigation)
     }
 
-    private func loadFailed(_ error: Error) {
+    private func loadFailed(_ error: Error, navigation: WKNavigation?) {
+        if let load = signInLoad, load.navigation === navigation {
+            signInLoad = nil
+            load.failed()
+            return
+        }
         let ns = error as NSError
         // A cancelled load (a decision above, a newer load) is not a failure.
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
-        failure = ns.domain == NSURLErrorDomain
+        failure = .unreachable(ns.domain == NSURLErrorDomain
             ? "Could not reach \(Address.hostOf(origin)). Check your connection and try again."
-            : "\(Address.hostOf(origin)) did not load."
+            : "\(Address.hostOf(origin)) did not load.")
         AppModel.shared.pool.noteChange()
     }
 
     /// iOS ended this page's web content process (memory, a crash). The call, owned by Swift, goes on; the page loads
-    /// again (now if on screen, else when shown) and adopts it. A page that keeps ending says so instead of reloading
-    /// forever.
+    /// again (now if active in foreground, on next foreground if backgrounded, else when shown) and adopts it. A page
+    /// that keeps ending in the foreground says so instead of reloading forever.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        failSignInLoad()
         bridgeReady = false
         docGen += 1
         AppModel.shared.calls.pageDetached(companyId)
+        AppModel.shared.pool.noteChange()
+        guard AppModel.shared.pool.activeId == companyId else { return unload() }
+        if UIApplication.shared.applicationState != .active {
+            // Do not reload in the background (often stalls blank or burns CrashLoop); reload cleanly on foreground.
+            needsReloadOnForeground = true
+            log.notice("web content ended in background; deferring reload until foreground")
+            return
+        }
         let again = crashes.crashed(at: Date().timeIntervalSince1970)
         log.error("web content ended (again: \(again, privacy: .public))")
-        guard AppModel.shared.pool.activeId == companyId else { return unload() }
         if again {
             // Through reload(), so a page that ended before its first load finished opens its start again.
             reload()
         } else {
-            failure = "\(Address.hostOf(origin)) stopped working on this iPhone."
+            failure = .stopped
             AppModel.shared.pool.noteChange()
         }
     }
@@ -312,20 +434,62 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     // MARK: WKUIDelegate
 
     /// No second window: the company's own address loads in this view (a file it answers with downloads), and the
-    /// rest goes where the navigation rules send it.
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
-                 windowFeatures: WKWindowFeatures) -> WKWebView?
-    {
-        guard let raw = action.request.url?.absoluteString else { return nil }
-        switch Navigation.decideNewWindow(raw, navContext) {
-        case .stay where action.shouldPerformDownload:
+    /// rest goes where the navigation rules send it. Shared by decidePolicyFor (`targetFrame == nil` for `<a target="_blank">`)
+    /// and createWebViewWith (JS `window.open`).
+    private func handleNewWindow(_ webView: WKWebView, action: WKNavigationAction) {
+        guard let raw = action.request.url?.absoluteString else { return }
+        // Handle main-frame target="_blank" downloads first so blob:/data: downloads aren't blocked by HTTP-only rules.
+        if action.shouldPerformDownload, action.sourceFrame.isMainFrame, Navigation.downloadAllowed(raw, origin: origin) {
             webView.startDownload(using: action.request) { [weak self] download in download.delegate = self }
+            return
+        }
+        // A sandboxed iframe (e.g. user-authored filesOrigin page) must never trigger GET /api/v2/logout or /auth/* top-level.
+        if !action.sourceFrame.isMainFrame, Address.originOf(raw) == origin, !Address.isPageURL(raw, origin: origin) {
+            return
+        }
+        switch Navigation.decideNewWindow(raw, navContext) {
         case .stay, .signIn:
             webView.load(action.request)
         case let decision:
             AppModel.shared.apply(decision, from: self)
         }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView?
+    {
+        handleNewWindow(webView, action: action)
         return nil
+    }
+
+    var activePage: Bool {
+        guard let webView else { return false }
+        return AppModel.shared.pool.activeWebView === webView && isShowingAppPage
+            && (!capabilities.bridge || (bridgeReady && !bridgeRevoked))
+    }
+
+    private var canCapture: Bool { activePage && !AppModel.shared.calls.microphoneBusy }
+
+    /// Only a page with the Live controls can opt in. WebKit still prompts for permission.
+    func beginLiveMicrophone() -> Bool {
+        guard canCapture else { return false }
+        liveMicrophone = true
+        return true
+    }
+
+    func stopCapture() {
+        liveMicrophone = false
+        if let webView, webView.microphoneCaptureState != .none {
+            webView.setMicrophoneCaptureState(.none, completionHandler: nil)
+        }
+    }
+
+    /// The native join holds a ticket so a new Live request cannot start while WebKit is stopping.
+    func yieldMicrophone() async {
+        liveMicrophone = false
+        if let webView, webView.microphoneCaptureState != .none {
+            await webView.setMicrophoneCaptureState(.none)
+        }
     }
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
@@ -333,7 +497,10 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     {
         let requesting = WebURL("\(origin.protocol)://\(origin.host)\(origin.port == 0 ? "" : ":\(origin.port)")")?.origin
         let allowed = Navigation.mediaCaptureAllowed(requestingOrigin: requesting, isMainFrame: frame.isMainFrame,
-                                                     companyOrigin: self.origin, nativeCalls: capabilities.bridge)
+                                                     companyOrigin: self.origin, nativeCalls: capabilities.bridge,
+                                                     liveAudio: liveMicrophone && type == .microphone,
+                                                     activePage: webView === self.webView && activePage,
+                                                     callBusy: AppModel.shared.calls.microphoneBusy)
         decisionHandler(allowed ? .prompt : .deny)
     }
 
@@ -363,7 +530,7 @@ final class WebViewPool {
 
     func session(_ id: String?) -> CompanySession? { id.flatMap { sessions[$0] } }
 
-    var activeFailure: String? {
+    var activeFailure: PageFailure? {
         _ = revision
         return session(activeId)?.failure
     }
@@ -371,16 +538,20 @@ final class WebViewPool {
     var activeHasBridge: Bool {
         _ = revision
         guard let session = session(activeId) else { return false }
-        return session.capabilities.bridge && !session.bridgeRevoked
+        return session.capabilities.bridge && !session.bridgeRevoked && session.bridgeReady && session.isShowingAppPage
     }
 
     func noteChange() { revision &+= 1 }
 
     /// Shows a company, loading its page if it is not warm, then trims the pool.
     func show(_ company: Company, url: String?, store: WKWebsiteDataStore, capabilities: ServerCapabilities, callCompany: String?) {
+        if activeId != company.id { self.session(activeId)?.stopCapture() }
         let session: CompanySession
         // A page whose bridge was revoked is never shown again, even when its server now offers that bridge back.
-        if let existing = sessions[company.id], existing.capabilities == capabilities, !existing.bridgeRevoked {
+        // Otherwise the page holding the call is kept until the call is released (AppModel.callReleased).
+        if let existing = sessions[company.id], !existing.bridgeRevoked,
+           company.id == callCompany || existing.capabilities.samePage(as: capabilities)
+        {
             session = existing
         } else {
             sessions[company.id]?.unload()
@@ -435,35 +606,282 @@ enum ThemeColors {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
         let value = (Int(r * 255) << 16) | (Int(g * 255) << 8) | Int(b * 255)
-        UserDefaults.standard.set(String(value, radix: 16), forKey: "tico.theme.\(companyId)")
+        let hex = String(value, radix: 16)
+        let key = "tico.theme.\(companyId)"
+        if UserDefaults.standard.string(forKey: key) != hex {
+            UserDefaults.standard.set(hex, forKey: key)
+        }
+    }
+
+    static func forget(_ companyId: String) {
+        UserDefaults.standard.removeObject(forKey: "tico.theme.\(companyId)")
     }
 }
 
 /// Hosts the active company's web view. Swapping companies swaps the subview; the others stay warm off screen.
+/// Takes `activeId` + `revision` instead of storing `WKWebView` strongly in SwiftUI's attribute graph so removed
+/// companies release their web view before `WKWebsiteDataStore.remove(forIdentifier:)` runs.
 struct CompanyWebContainer: UIViewRepresentable {
-    let webView: WKWebView?
+    let activeId: String?
+    let revision: Int
+    let pool: WebViewPool
 
     func makeUIView(context: Context) -> HostView { HostView() }
 
-    func updateUIView(_ host: HostView, context: Context) { host.show(webView) }
+    func updateUIView(_ host: HostView, context: Context) {
+        _ = activeId
+        _ = revision
+        host.show(pool.activeWebView)
+    }
 
     final class HostView: UIView {
+        private static let switchFadeDuration: TimeInterval = 0.10
+
         private weak var current: WKWebView?
+        private var transitionOverlay: UIView?
+        private var transitionToken = 0
 
         func show(_ webView: WKWebView?) {
             guard current !== webView else { return }
-            current?.removeFromSuperview()
+            let previous = current
+            let shouldFade = previous != nil && webView != nil && !UIAccessibility.isReduceMotionEnabled && bounds.width > 0 && bounds.height > 0
+            // Snapshot what is currently visible before swapping so rapid switches never pop or flash.
+            let snapshot = shouldFade ? snapshotView(afterScreenUpdates: false) : nil
+
+            transitionToken &+= 1
+            let token = transitionToken
+            transitionOverlay?.removeFromSuperview()
+            transitionOverlay = nil
+
+            previous?.removeFromSuperview()
             current = webView
-            guard let webView else { return }
-            webView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(webView)
-            NSLayoutConstraint.activate([
-                webView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                webView.topAnchor.constraint(equalTo: topAnchor),
-                webView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
+
+            if let webView {
+                webView.translatesAutoresizingMaskIntoConstraints = false
+                // Pre-size to host bounds before attaching so WebKit avoids a 1-frame zero-rect reflow flash.
+                if bounds.width > 0 && bounds.height > 0 { webView.frame = bounds }
+                addSubview(webView)
+                NSLayoutConstraint.activate([
+                    webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    webView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    webView.topAnchor.constraint(equalTo: topAnchor),
+                    webView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                ])
+                layoutIfNeeded()
+            }
+
+            guard let snapshot else { return }
+            snapshot.frame = bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            snapshot.isUserInteractionEnabled = false
+            addSubview(snapshot)
+            transitionOverlay = snapshot
+            UIView.animate(
+                withDuration: Self.switchFadeDuration,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+            ) {
+                snapshot.alpha = 0
+            } completion: { [weak self, weak snapshot] _ in
+                snapshot?.removeFromSuperview()
+                if let self, self.transitionToken == token, self.transitionOverlay === snapshot {
+                    self.transitionOverlay = nil
+                }
+            }
         }
+    }
+}
+
+/// Takes the grey previous, next and Done bar off the keyboard for this web view's fields, and closes the keyboard on a
+/// drag down the page instead, keeping the field's draft unsaved (TicoCore KeyboardBar). WebKit has no setting for the
+/// bar: it is the `inputAccessoryView` of WebKit's content view, the fields' first responder. Rather than calling
+/// `object_setClass` (which breaks or must bail out when KVO wraps `WKContentView` in `NSKVONotifying_WKContentView`),
+/// this swizzles `WKContentView.inputAccessoryView` once and checks a per-`WKWebView` associated flag, calling the
+/// original implementation whenever the bar should stay (off-app pages or older servers without `closeKeyboard`).
+@MainActor
+final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
+    private nonisolated(unsafe) static var hideBarKey: UInt8 = 0
+    private static var swizzledClasses: Set<ObjectIdentifier> = []
+
+    private weak var webView: WKWebView?
+    private weak var cachedContentView: UIView?
+    private var trackingDrag = false
+    private var closedThisDrag = false
+    private var keyboardTopY: Double?
+    private var offApp = false
+    private var barHidden = false
+    private var probing = false
+    private var probeGen = 0
+    private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+    init(_ webView: WKWebView) {
+        self.webView = webView
+        super.init()
+        Self.installSwizzleIfNeeded(in: webView)
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+        drag.cancelsTouchesInView = false
+        drag.delaysTouchesBegan = false
+        drag.delaysTouchesEnded = false
+        drag.delegate = self
+        webView.addGestureRecognizer(drag)
+        let center = NotificationCenter.default
+        observers.append(
+            center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let webView = self.webView, webView.window != nil else { return }
+                    self.recheckIfNeeded()
+                }
+            }
+        )
+        observers.append(
+            center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+                let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                MainActor.assumeIsolated {
+                    guard let self, let webView = self.webView, let window = webView.window, let frame else { return }
+                    let local = webView.convert(frame, from: window.screen.coordinateSpace)
+                    self.keyboardTopY = local.height > 0 && local.minY < webView.bounds.height ? Double(local.minY) : nil
+                }
+            }
+        )
+        observers.append(
+            center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keyboardTopY = nil }
+            }
+        )
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// A new app-origin document committed: allow probing again once it loads.
+    func onAppCommit() {
+        offApp = false
+        barHidden = false
+        probing = false
+        probeGen &+= 1
+        if let webView { Self.setBarHidden(false, in: webView) }
+    }
+
+    /// Restores the accessory bar immediately when navigating to an auth or off-app page.
+    func restoreBar() {
+        offApp = true
+        barHidden = false
+        probing = false
+        probeGen &+= 1
+        guard let webView else { return }
+        Self.setBarHidden(false, in: webView)
+    }
+
+    /// A page finished loading: the bar comes off when it can close the keyboard itself, and is back when it cannot.
+    func pageLoaded() {
+        guard !offApp, let webView else { return }
+        probeGen &+= 1
+        let gen = probeGen
+        probing = true
+        webView.evaluateJavaScript(KeyboardBar.probeScript) { [weak self] answer, _ in
+            let closes = KeyboardBar.pageCloses(answer)
+            MainActor.assumeIsolated {
+                guard let self, self.probeGen == gen else { return }
+                self.probing = false
+                guard !self.offApp, let webView = self.webView else { return }
+                self.barHidden = closes
+                Self.setBarHidden(closes, in: webView)
+            }
+        }
+    }
+
+    /// Re-probes if an app page has not yet hidden the bar (e.g. `didFinish` fired before module scripts finished).
+    func recheckIfNeeded() {
+        guard !probing, KeyboardBar.shouldRetryProbe(offApp: offApp, barHidden: barHidden) else { return }
+        pageLoaded()
+    }
+
+    @objc private func dragged(_ drag: UIPanGestureRecognizer) {
+        switch drag.state {
+        case .began:
+            closedThisDrag = false
+            trackingDrag = contentView()?.isFirstResponder == true
+        case .changed:
+            guard trackingDrag, !closedThisDrag, let webView else { return }
+            let moved = drag.translation(in: webView)
+            let loc = drag.location(in: webView)
+            guard KeyboardBar.closes(dx: Double(moved.x), dy: Double(moved.y)),
+                  KeyboardBar.reachesKeyboard(locationY: Double(loc.y), keyboardTopY: keyboardTopY) else { return }
+            closedThisDrag = true
+            trackingDrag = false
+            webView.evaluateJavaScript(KeyboardBar.closeScript, completionHandler: nil)
+        default:
+            trackingDrag = false
+        }
+    }
+
+    private func contentView() -> UIView? {
+        if let cached = cachedContentView, cached.superview != nil { return cached }
+        guard let webView else { return nil }
+        let found = Self.contentView(of: webView)
+        cachedContentView = found
+        return found
+    }
+
+    /// The page keeps scrolling under the drag.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool
+    {
+        true
+    }
+
+    private static func contentView(of webView: WKWebView) -> UIView? {
+        webView.scrollView.subviews.first { KeyboardBar.isContentView(NSStringFromClass(type(of: $0))) }
+    }
+
+    /// Updates the per-webView bar flag, ensures `WKContentView.inputAccessoryView` is swizzled once, and reloads input
+    /// views if the content view is already first responder.
+    private static func setBarHidden(_ hidden: Bool, in webView: WKWebView) {
+        let wasHidden = (objc_getAssociatedObject(webView, &hideBarKey) as? NSNumber)?.boolValue == true
+        objc_setAssociatedObject(webView, &hideBarKey, hidden ? NSNumber(value: true) : nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        installSwizzleIfNeeded(in: webView)
+        if wasHidden != hidden, let content = contentView(of: webView), content.isFirstResponder {
+            content.reloadInputViews()
+        }
+    }
+
+    /// Swizzles `inputAccessoryView` once on WebKit's real content-view class (`type(of:)` hides KVO subclasses, so
+    /// `NSKVONotifying_WKContentView` inherits the swizzle safely without touching `object_setClass`).
+    private static func installSwizzleIfNeeded(in webView: WKWebView) {
+        guard let content = contentView(of: webView) else { return }
+        let cls: AnyClass = type(of: content)
+        guard KeyboardBar.canSwizzle(NSStringFromClass(cls)) else { return }
+        guard swizzledClasses.insert(ObjectIdentifier(cls)).inserted else { return }
+        let getter = #selector(getter: UIResponder.inputAccessoryView)
+        guard let method = class_getInstanceMethod(cls, getter) else { return }
+        let origIMP = method_getImplementation(method)
+        let encoding = method_getTypeEncoding(method)
+        typealias Getter = @convention(c) (AnyObject, Selector) -> UIView?
+        let orig = unsafeBitCast(origIMP, to: Getter.self)
+        let replacement: @convention(block) (AnyObject) -> UIView? = { obj in
+            MainActor.assumeIsolated {
+                if let view = obj as? UIView, Self.isBarHidden(for: view) {
+                    return nil
+                }
+                return orig(obj, getter)
+            }
+        }
+        let newIMP = imp_implementationWithBlock(unsafeBitCast(replacement, to: AnyObject.self))
+        if !class_addMethod(cls, getter, newIMP, encoding) {
+            method_setImplementation(method, newIMP)
+        }
+    }
+
+    private static func isBarHidden(for contentView: UIView) -> Bool {
+        var current = contentView.superview
+        while let view = current {
+            if let webView = view as? WKWebView {
+                return (objc_getAssociatedObject(webView, &hideBarKey) as? NSNumber)?.boolValue == true
+            }
+            current = view.superview
+        }
+        return false
     }
 }
 

@@ -49,6 +49,8 @@ pub const CAPABILITIES: &[&str] = &[
     // Still accepted by every supported server (backend/models.py); nothing on this runner keys on it.
     "private_lanes_v1",
     "model_subscriptions_v1",
+    "inbox_rewrites_v1",
+    "inbox_rewrites_v2",
     ATTEMPT_CREDENTIALS,
     "model_subscription_activation_v1",
     // Turns of a bot with a browser exit go through it (browser_exit.rs); the server hands them to no other runner.
@@ -76,6 +78,7 @@ pub const CAPABILITIES: &[&str] = &[
     BURST_PREPARATION,
     // Antigravity turns and Connect's check over ACP (hosts/antigravity.rs): plans go only to a runner with this.
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
+    crate::jobs::CAPABILITY,
 ];
 const DROP_FOR: Duration = Duration::from_secs(600);
 // A 0.6.0 hub that reports only a list refusal can need several posts while the runner drops capabilities.
@@ -117,6 +120,10 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    crate::job_probes::PLAIN,
+    crate::jobs::CAPABILITY,
+    "inbox_rewrites_v2",
+    "inbox_rewrites_v1",
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
     BURST_PREPARATION,
     crate::model_exit::CODEX_CAPABILITY,
@@ -169,7 +176,8 @@ pub fn capabilities(computer_logins: bool) -> Vec<&'static str> {
         .chain(browser)
         .chain([PLAN_USAGE])
         .chain(computer_logins.then_some(COMPUTER_LOGINS))
-        .filter(|c| !held_back(c))
+        .chain(crate::job_probes::offers().then_some(crate::job_probes::PLAIN))
+        .filter(|c| !held_back(c) && (*c != crate::jobs::CAPABILITY || crate::jobs::RUNS_HERE))
         .collect()
 }
 
@@ -180,6 +188,8 @@ const ROOT_FIELDS: &[&str] = &[
     "repositories",
     "restart",
     "device_id",
+    "kept_sessions",
+    "compute_running",
 ];
 
 fn rows<'a>(body: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -360,6 +370,7 @@ mod tests {
                 crate::browser::CAPABILITY,
                 PLAN_USAGE,
                 COMPUTER_LOGINS,
+                crate::job_probes::PLAIN,
             ])
             .collect()
     }
@@ -700,6 +711,9 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    crate::jobs::CAPABILITY,
+                    "inbox_rewrites_v2",
+                    "inbox_rewrites_v1",
                     crate::model_subscriptions::AGY_ACP_CAPABILITY,
                     BURST_PREPARATION,
                     crate::model_exit::CODEX_CAPABILITY,
@@ -745,11 +759,47 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some(crate::model_subscriptions::AGY_ACP_CAPABILITY)
+            Some(crate::jobs::CAPABILITY)
+        );
+        let index_v2 = CAPABILITIES
+            .iter()
+            .position(|c| *c == "inbox_rewrites_v2")
+            .unwrap();
+        assert_eq!(
+            refused_field(
+                &format!("body.capabilities.{index_v2}: Input should be 'task_lanes_v2'"),
+                &all
+            )
+            .as_deref(),
+            Some("inbox_rewrites_v2")
         );
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
+            .filter(|c| *c != crate::jobs::CAPABILITY)
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some("inbox_rewrites_v2")
+        );
+        let older: Vec<&str> = older
+            .into_iter()
+            .filter(|c| *c != "inbox_rewrites_v2")
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some("inbox_rewrites_v1")
+        );
+        let older: Vec<&str> = older
+            .into_iter()
+            .filter(|c| *c != "inbox_rewrites_v1")
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some(crate::model_subscriptions::AGY_ACP_CAPABILITY)
+        );
+        let older: Vec<&str> = older
+            .into_iter()
             .filter(|c| *c != crate::model_subscriptions::AGY_ACP_CAPABILITY)
             .collect();
         assert_eq!(

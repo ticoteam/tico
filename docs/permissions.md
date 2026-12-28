@@ -16,11 +16,16 @@ never counts as a repeat against the sender ([How it works](how-it-works.md), ru
 
 An audience is **Everyone**, or a list of **humans**, **groups** and **bots**. Naming a group names everyone in it and in the groups nested in it, humans and bots. People and groups have the same three levels ([People and groups](#people-and-groups)). Anyone who may read or write a bot can also see it, whatever its See list says.
 
+Read shows a bot's automations and their run status, read-only, to the people and bots that have it; changing, pausing,
+running or deleting them still needs its owner or someone above it (a bot may still propose a new version, which a
+person with the rights restores). Whoever sees a bot but may not read it, and asks for its automations
+(`tico automation list --owner <slug>`), is told they are hidden (403), not given an empty list.
+
 New bots, and every bot after an upgrade, start **Open**: Everyone for all three.
 
 ## Setting it
 
-Settings > Bots has an **Access** column. **Edit** opens the editor, with three presets and a custom mode:
+Settings > Agents has an **Access** column. **Edit** opens the editor, with three presets and a custom mode:
 
 | Preset | See | Read | Write |
 | --- | --- | --- | --- |
@@ -35,7 +40,7 @@ appear in the settings history, where the owner can undo them, like the humans a
 
 Who may edit a bot's access: its owners (see [Bot owners](#bot-owners)): the team owner, the admins, the bot's creator
 and other owners, and the humans it reports up to on the team chart (the same humans who may change the bot's other settings).
-The Assistant, Agent Ops, the Librarian and the Strategy Owner can have their access edited too.
+The Assistant, Agent Ops, the Librarian and the General Manager can have their access edited too.
 
 ## Always full access
 
@@ -59,7 +64,7 @@ People and groups have the same three levels, with the same audiences (Everyone,
 
 | Level | A person | A group |
 | --- | --- | --- |
-| **See** | Them in the team chart, the people lists, the @ picker, their page and photo, and `tico sql`. | It in the team chart, the group lists, team pages and `tico sql`. |
+| **See** | Them in the team chart, the people lists, the @ picker, their page and photo, and internal guarded views. | It in the team chart, the group lists, team pages and internal guarded views. |
 | **Read** | Their Home. | Its Home. |
 | **Write** | DMs to them, and adding them to a thread. | Posting to it, and adding it to a thread. |
 
@@ -101,7 +106,7 @@ Hidden means hidden (for Private bots and offboarded people): a Private bot you 
 (`/api/employees`, `/api/v2/bots`, a bot's detail and `/api/v2/org`: operator, owners, users, team, department and who
 they report to), messages and tasks in answers and the event stream (`from_actor`, `to_actor`, a conversation's
 participants, a task's `owner`, `requester`, `closed_by`, `origin_actor` and `from_person`, which read `""`), the
-stream's actors, and `tico sql`, and its page and access answer the same `404` as one that does not exist. Inside a
+stream's actors, and internal guarded views, and its page and access answer the same `404` as one that does not exist. Inside a
 conversation you are in, and on a task you own or asked for, everyone in it stays known to you. The owner, the admins
 and whoever manages a Private bot always see it.
 
@@ -169,7 +174,7 @@ Threads ([Threads](threads.md)) have their own audience, separate from a bot's t
 - **company**: every person on the team. **team**: the people in one group, and the company owner. **members**: the people,
   bots and groups added to the thread. It is private by default.
 - **home**: a bot's or a person's Home, readable by its Read audience. A person's personal chat with a bot moves into
-  that bot's Home with its messages, unless its owner may not read that Home. The Assistant's and the Strategy Owner's
+  that bot's Home with its messages, unless its owner may not read that Home. The Assistant's and the retired Strategy Owner's
   chats, the Librarian's per-person docs chats, and chats with a bot synced from another app, stay where they are.
   Everyone who can read the Home can read those messages, except one whose own references name a task, a file under
   `target`, `answer`, `review` or `body_sources`, or a meeting under `live_meeting` or `live_meetings`, that its reader
@@ -202,41 +207,41 @@ that audience check. Only managers see its chosen names ([Pages](pages.md#who-ca
 
 ## Sidebar pins
 
-A bot's sidebar (`bot:<slug>`) is the one place pages and cards are pinned. Whoever may Read the bot sees it; the bot
-itself, or a person who manages it, arranges it. A bot pins only its own pages and cards; a person who manages a bot may
-pin a page they may read to its sidebar. A pin never changes who may read a page: each reader sees a pinned page or card
-only with their own rights ([Company](overview.md#sidebar-cards-and-pins), [Files](files.md)). A team page audience
+A bot's sidebar (`bot:<slug>`) is the one place pages are pinned. Whoever may Read the bot sees it; the bot itself, or a
+person who manages it, arranges it. A bot pins only its own pages; a person who manages a bot may pin a page they may
+read to its sidebar. A pin never changes who may read a page: each reader sees a pinned page only with their own
+rights ([Company](overview.md#sidebar-pins), [Files](files.md)). A team page audience
 narrowed before team pages were retired moved into its group's Read once on upgrade: whoever both the page and the
 group's Read let in (the page's audience when Read was Everyone), never more; See was left as it was. Agent Ops does all
-of this with the rights of the person who asked (`tico card`, `tico pin`).
+of this with the rights of the person who asked (`tico pin`).
 
 ## History's Log
 
-Settings > History > Log reads through the reader's own SQL rights ([Hub SQL](hub-sql.md)): a row shows when that
-person or bot could select it from `POST /api/v2/sql`, and never otherwise. A member sees their own rows and those of
+Settings > Status > History > Log reads through the reader's own guarded SQL views ([Guarded SQL views](dev/hub-sql.md)): a row shows when that
+person or bot could select it from those views, and never otherwise. A member sees their own rows and those of
 the tasks, chats and bots they may read. Not even the owner sees a decision made in someone else's personal chat. Filtering by a bot needs Read on that bot. A credential's name shows
 only to someone who may see the credential. A blocked send names its automation only while the reader may see that
 automation; otherwise it shows “An automation”. Export CSV (`GET /api/v2/history.csv`) is the owner's and the Admins'.
 
 ## Team rules
 
-The product favours getting going fast, and the owner tightens it later. Settings > People (owner only, saved as they change;
-`GET` and `PUT /api/v2/access/rules`) has twelve switches, all **on** by default:
+Settings > People links to Permissions > Rules & defaults. Changes are saved through `PUT /api/v2/access/rules`.
 
 | Rule | On (default) | Off |
 | --- | --- | --- |
 | **Assistant acts without asking** | the Assistant does what the human asks for in their Assistant chat, as them, with their rights as the ceiling; only what it may never do there (credentials, sign-in, owner transfer, support reports, deleting people, the server connection or storage) is a card ([Assistant](assistant.md)) | the Assistant writes only the human's own tasks and changes to tasks that are theirs alone; everything else, including what they asked for in chat, is a card |
 | **Agent Ops changes providers and limits without asking** (`agent_ops_direct`) | Agent Ops changes the AI providers and raises spending limits for the person who asked, with their rights | a provider change, or a limit raised or removed, is a Confirm card in that person's Agent Ops chat; lowering a limit stays direct |
-| **Agent Ops manages every bot** (`agent_ops_manages_bots`) | in its own runs (the daily update, or a routine the owner set for Agent Ops) Agent Ops manages every bot but the built-in ones: their Tools, repositories, contact and Instructions, with write access to each bot's repository in its GitHub token (below) | Agent Ops in its own runs changes only itself |
+| **Agent Ops manages every bot** (`agent_ops_manages_bots`) | in its own runs (daily updates, Health wakes, or routines maintained by Tico, the owner or an Admin) Agent Ops manages every bot but the built-in ones: their Tools, repositories, contact and Instructions, with write access to each bot's repository in its GitHub token (below) | Agent Ops in its own runs changes only itself |
 | **Managers change their direct reports** (`managers_manage_reports`) | a bot changes its direct reports' model, task model, name and description, as itself, unless that manager's own switch is off; Agent Ops creates, archives and restores a report for it, within `report_creates_per_week` and `report_archives_per_week` ([Managers and their reports](#managers-and-their-reports)) | no bot changes a report's model, task model, name or description, or creates, archives or restores it, whatever the bots' own switches say |
 | **Admins store credentials** | Admins are credential administrators | only the owner (and `TICO_CREDENTIAL_ADMINS`) stores credentials |
 | **Members store credentials for their bots** | anyone on the team stores a credential for a bot they own or manage, granted to that bot | only credential administrators store credentials |
 | **Admins see SQL** | Admins open the SQL page | the SQL page is the owner's |
 | **Members make personal tokens** | any human makes a personal API token, which sees what they see | the owner and the Admins do |
+| **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions, confirm an agent's mail setup and give their own OKs with a personal API credential | people give those approvals in their own browser session |
 | **Owners and admins may let Tico support in** (`support_access`) | an owner or admin may open a time-limited support session from their own request ([below](#tico-support)) | nobody can, and a live session ends |
-| **Bots send reports to Tico support without asking** (`bot_reports_direct`, Settings > General > Team) | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
+| **Bots send reports to Tico support without asking** (`bot_reports_direct`, and `health_monitor_reports` for Health Monitor's own; **Reports to Tico support** in Settings > General > Agents sets both). Off by default on a self-hosted server, on where the Tico team runs it | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
 
-Only the Owner changes them, directly in Settings or by asking Agent Ops to act with the Owner's rights.
+The owner changes **Personal API approvals** from their own browser session.
 
 `task_stale_hours` (6 by default, 1 to 168) is a number the owner sets the same way, through `PUT /api/v2/access/rules`
 or Agent Ops: an open task with no update for that many hours counts as stale. The heads' marks (an agent's, and
@@ -247,13 +252,11 @@ it in `GET /api/v2/config`. A task's update is any change to it, including a new
 and remove groups and put humans and bots in them; members read them. A group is an access audience, so moving a human or a bot into a
 group, or a group under another, can change who reads a bot. Agent Ops does this as the person who asked it (`POST`, `PATCH` and `DELETE`
 on `/api/v2/groups` through `tico api`, or `tico group update`), with that person's own rights: an owner or an admin, at once; a member is
-refused. The Strategy Owner only suggests org changes; when the person in its chat asks for one, it makes it citing their message, with the
-same rights. Built-in bots stay in the General group, which nobody adds to or removes from by hand.
+refused. Built-in bots stay in the General group, which nobody adds to or removes from by hand.
 
-**The built-in bots** (the Assistant, Agent Ops, the Librarian, the Strategy Owner, the General Manager, the Finance Owner, the Rules Owner and the Design Owner) act for the whole team, so only the owner changes their settings,
+**The built-in bots** (the Assistant, Agent Ops, the Librarian, the General Manager, the Rules Owner, the Tools Owner, the Loop Agent, and the Finance, Design, Updates and Automations Owners when the team has them) act for the whole team, so only the owner changes their settings,
 routines, access or place, and only the owner may add them. A member cannot register a bot with the name `assistant`, `agent-ops`,
 `librarian`, `strategy-owner` or `assistant`; an Admin can, and manages every other bot.
-The Strategy Owner's name, and writing the strategy, are the owner's alone: an Admin cannot change them ([Your Strategy Owner](strategy-bot.md)).
 
 A member may have at most **25 active bots** by default; owners and admins have no limit. An admin changes the number in
 Settings > People (**Bot limit per member**). Past it, adding a bot answers `409 bot_limit` with what to do. A starter bot that is still `needs_setup`
@@ -262,7 +265,7 @@ it says it is set up, and that call answers `bot_limit` when the member is alrea
 
 ## Bots that create repositories
 
-Two switches in a bot's **Settings → Repositories** let it create GitHub repositories in the connected organization. Each is
+Two switches on a bot's page, in its settings under **Repositories**, let it create GitHub repositories in the connected organization. Each is
 kept outside the bot's editable definition, so a bot never turns one on for itself, and both need the GitHub App's
 Administration: write ([GitHub App](github-app.md#when-the-app-cannot-create-repositories)).
 
@@ -304,7 +307,7 @@ An incoming webhook (a trigger) is an address outside senders post to ([Webhooks
   data from outside Tico.
 - **Rules on a call** (`webhook.received`): the owner and admins write team rules; a bot's owners, its operator and Agent Ops write
   that bot's rules. Waking a bot needs rights over that bot. A rule that sends to an outgoing endpoint is written by a person, or by
-  a bot with its outbound send switch on, never the Strategy Owner. The endpoint must exist and its maker must own it or be an admin: Tico checks
+  a bot with its outbound send switch on. The endpoint must exist and its maker must own it or be an admin: Tico checks
   that when the rule is saved, and again when it runs.
 - **Tico Team** is a built-in webhook. Nobody deletes it; only its keep days change.
 - **Screening** checks a call's text before a bot gets it ([Screening](#screening)).
@@ -365,8 +368,9 @@ The check has four layers. Two of them can be switched off in the same card:
   request), through the model and shows which it got right. Each sample counts against the person's decision budget.
 
 Skills are screened separately, by the skill screening job, before an admin can approve one. That screen is mandatory
-and has no off switch. It never fails open: with no answer from Decide High, the proposal is not screened and cannot be
-approved. See [Skills: Screening](skills.md#screening).
+and has no off switch. It never fails open: with no answer from the model that screens, the proposal is not screened and
+cannot be approved. Only on a server with no model connected at all can an owner or admin approve it unscreened, on their own
+acknowledged review; the audit records that. See [Skills: Screening](skills.md#screening).
 
 ## Outgoing webhooks
 
@@ -378,7 +382,6 @@ An endpoint is an address Tico posts events to ([API](api.md#outgoing-webhooks))
   made, owned by the person who OK'd it from its preview, when the bot repeats the call. A bot sees every endpoint
   without its full address, and changes none.
 - **Custom events** (`tico webhook send`, names `custom.*`) are sent by people, and by a bot only while its outbound send switch is on.
-  The Strategy Owner never sends one and never causes a webhook.
 - **Privacy.** An endpoint hears of a task, ask or bot only when its owner could read it themselves; the event body is
   built
   from what that person sees. Health, inbound and webhook events go to owner and admin endpoints only.
@@ -393,8 +396,8 @@ is the same humans who always have full access to it. A bot owner can:
 
 - edit its configuration: instructions, model, routines, name and description, repository;
 - set its See, Read and Write access;
-- pause it, rename it, archive it (never the built-in Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner or Design Owner);
-- add or remove owners (`POST /api/v2/bots/{bot}/co-owners`, Settings > Bots, **Owned by**);
+- pause it, rename it, archive it (never the built-in Assistant, Agent Ops, Librarian, General Manager, Tools Owner or Loop Agent);
+- add or remove owners (`POST /api/v2/bots/{bot}/co-owners`, Settings > Agents, **Owned by**);
 - give it a stored credential they hold themselves or stored themselves, and no one else's.
 
 A member cannot change a bot that is not theirs, through Settings, the API or Agent Ops. A bot's manager bot may change
@@ -467,14 +470,21 @@ Computers without process isolation still share one user and filesystem ([SECURI
 created by a member has Instructions the Team has not reviewed, so it does not go on just any Computer. Each computer has
 **Accepts members' bots** (Settings > Computers, owners and admins):
 
-- **On** for every new computer, whoever enrols it, so members' bots go on any computer without asking; an owner or an admin turns
-  it off per computer. A computer that existed before this default keeps what it had: turn it on where you want it.
+- **On** for a new server, whoever enrols it, so members' bots go on it without asking. **Off** for a new Mac or Windows
+  computer when the company has another computer that takes members' bots, so nobody's own machine fills up with them;
+  on when it is the company's only one. An owner or an admin changes it per computer.
+  A computer that existed before this default, or is enrolled again, keeps what it had.
+- While a Mac or Windows computer has it off and is in no Pool, Tico never picks that computer for a bot by itself, unless it is the
+  company's only one: only bots made by the member who enrolled it go there without a person choosing it. An owner or an admin
+  can still place any bot there by name.
+- Turning it off stops members' bots that are already there, the company owner's computer included, until an owner or an admin
+  places them there again by name. Turning it on and off again forgets those choices.
 - A bot created by a member can only be placed on **its own owner's computer, or a computer that takes members' bots**.
   With none, it stays planned, and the answer says to ask an admin to place it or to open a computer. Admins may place a member's
   bot on any computer. Placing a member's bot never hands it to the computer's owner: it stays theirs.
 - Setup that places bots for you (a computer enrolling, the wizard) leaves a member's bot alone unless the computer is its owner's
   or takes members' bots.
-- **Turns at once** on a computer is set by owners and admins only. A member who manages a bot sets that bot's **Turns
+- **Turns at once** on a computer is set by owners and admins only; 0 pauses it. A member who manages a bot sets that bot's **Turns
   at once** in its editor, like its other settings.
 
 A computer still hosts its owner's bots and the team owner's; taking members' bots adds members' bots, it does not move anyone else's.
@@ -579,7 +589,7 @@ human whose own chat message started its current run**, checked with that human'
 
 For unfinished work, Agent Ops can create a continuation task with `tico task create --request-id <originating message id>`.
 The server checks that the request came from the human's own Agent Ops chat and keeps that human as requester.
-Progress with `tico task update <id> --brief --note "..."` stays on the task; chat still shows its link and status.
+Progress with `tico task update <id> --note "..."` stays on the task; chat still shows its link and status.
 
 Every Agent Ops tool uses the requester's rights by default. A human's chat or task uses that human's full rights.
 A task lends its human requester's rights only when Agent Ops has owned it since it was filed or the requester moved it
@@ -591,8 +601,8 @@ A bot's message or task uses only that bot's rights, including its Credential gr
 or its own wider access. The one exception is a person's own request the bot hands on: a bot filing an Agent Ops task may cite
 the person's message (`tico task create --owner botops --request-id turn`, or the message id). When that person wrote it
 to the bot themselves, in their 1:1 chat with it (the app or a Slack DM) or as a comment on an open task they asked it for,
-in the conversation the bot's run is working on and within the last week, Agent Ops' run on the task files and updates tasks, docs,
-goals and KPIs with the person's rights while the task is open and has never been finished (`agent_ops_act.CARRIED`, an
+in the conversation the bot's run is working on and within the last week, Agent Ops' run on the task files and updates tasks, docs
+and goals with the person's rights while the task is open and has never been finished (`agent_ops_act.CARRIED`, an
 allow-list). Everything else, access, settings, undo, bots and spending included, never uses rights a hand-off lent:
 Agent Ops tries it with the bot's rights, and a refusal is the Confirm card below. A citation that lends nothing (no message cited, the Assistant's words, a channel, another conversation,
 older than a week) still names the person: a change Agent Ops can't make with the bot's rights comes back as `needs_confirm`,
@@ -622,14 +632,50 @@ would stop. The same change made in Settings > General > Repositories (or `tico 
 A message cited by id (`on_behalf_of`) must be the requester's own, in their own chat with Agent Ops rather than a thread another human
 spoke in, and it must be the same human whose message started the run. Someone who has left lends nothing.
 
-**Agent Ops' own runs manage every bot.** Only a run from Agent Ops' own schedule is its own: the daily update, and a timed routine
-of Agent Ops that the owner (or the product) set and only they changed. Its rights make it a manager of every bot that is not
+**A person's comment on a task acts on that task.** Any bot whose run a person's own comment on a task started (sent to that
+bot, in their own words: not the task's request text, not through the Assistant, Slack, mail or routing, at most a week old)
+may change that task's own state as that person, citing its turn (`on_behalf_of: turn`, `--on-behalf-of turn`): close, done,
+reopen, a move, a snooze (with no bot snooze limit) or a new owner (backend/comment_lend.py). The route then checks the
+change with the person's live rights, the same check as their own buttons, so someone who has left, or who could not make
+the change themselves, is refused. It reaches no other task, and nothing outside the task's state (sends, spend, OKs,
+deletes): it never lets someone see the task (`let_see` and a move to another pipeline, with its readers, need the
+person's own tap), and it never makes a change that would carry other tasks with it: a close or a move back that would
+close what the task filed or what is open under it, or an Undo that would reopen them. The comment is checked again inside the write, so one deleted or edited since the
+request was lent stops it (an edited comment lends nothing: the person asks again). Agent Ops on the task the person's comment started its run on takes the same path. Each write
+records the person as its actor, `via: comment`, the bot, and the comment it came from, and the task's Comments say
+"Closed" or "Done" by that person "via comment".
+
+**What a comment cannot do becomes a card in the task's thread** (backend/comment_cards.py). When the bot cites the comment
+for something it cannot lend, the server makes a card from the call and the verified comment, never from the bot's words,
+and the bot is told a card is waiting instead of being refused:
+- the commenter could not make the change themselves, or could not close every open sub-task a close would close too: an
+  OK card for exactly one person who could, the task's requester, else its person owner, else the team's owner (never the
+  commenter, never a bot);
+- a close with open sub-tasks the commenter could all close: their own Confirm card, listing them, "Close all" or "Keep open".
+  Its tap closes exactly what it listed: a sub-task filed since makes the tap change nothing, and the bot asks again;
+- a call outside the task's state that a Confirm card can carry (a delete on the card list): their own Confirm card;
+- what only the person does themselves: an OK (how a bot's letter or outside send waits for a person), a letter's send or a
+  market research spend: their own card, whose tap is their own click, so the route checks it exactly as if they had
+  clicked it there;
+- an OK on exactly what was asked (an email, a letter): a line under the comment, for the person the OK is asked of,
+  whose card opens that ask, where its preview and Approve are. Nothing is given until they open it and approve it there,
+  so no card skips the preview.
+Each card names the commenter, quotes the comment and says the exact action, in a line everyone in the thread reads; only
+its person can tap it, and the tap runs the action as their own click with their rights checked then. The thread's line,
+the bot's answer and the team's list of waiting cards name only the task and the comment (the list, to its readers); the
+sub-tasks, the file, the letter's recipient or the research by name are on the card, which only its person opens (a
+file or letter only when they could read it as the card was made; a teammate who withdraws the card is answered without them). Each comment's card is its own: the same call
+from another comment, or another task's, gets another card in that thread.
+
+**Agent Ops' own runs manage every bot.** These runs come from its daily update, Health, and timed routines Agent Ops owns
+that Tico, the owner or an Admin authored. The owner and Admins can add context directly to those tasks without changing
+the run's rights. Its rights make it a manager of every bot that is not
 built in: it changes their Tools, repositories, contact (`bot_contact`) and Instructions, and its GitHub token writes every
 bot's repository. In a bot's definition it changes only `bot_contact`; who the bot reports to, its repository link, its status
 and its template stay with the people who manage it. It never changes people or owners, never sees a Credential value, never
 turns on sending to outsiders and never archives a bot with its own rights. Every other run Tico starts carries words
 someone else wrote and gets only Agent Ops' plain rights: a service key's or a watcher's task, a stopped job's request, a routine
-Agent Ops set itself, an event routine, a task someone else wrote or commented on. A run a person or a
+Agent Ops set itself, a routine triggered by an external event, or a task with input from an untrusted author. A run a person or a
 bot asked for keeps that requester's rights, so Agent Ops never lends this to another bot. The team rule **Agent Ops manages every
 bot** turns it off. In a run carrying a person's rights, the token writes the repositories of the bots that person manages
 (owner, admin, the bot's owners, above it on the chart); in a run a bot asked for, and for the computer's git helper with no Agent Ops
@@ -718,7 +764,11 @@ The commands (with MCP tools of the same names):
 | `tico group list`, `tico group update [<group>] [--name] [--parent] [--lead] [--add-human] [--add-bot] [--remove-human] [--remove-bot]`, `tico group delete <group>` | the groups; create (no group given), rename, move, lead, fill or delete one, owners and admins only (a lead within its groups) |
 | `tico org reports-to <bot:slug\|human:id> <manager>` | change who a teammate reports to, with the asker's rights |
 
-| `tico bot place <bot> [--computer C]` | puts a bot on a computer: the one named, or the only one, or the least busy that takes it |
+| `tico bot place <bot> [--computer C]` | chooses a computer automatically when omitted. Naming a computer explicitly clears Pool membership even if that computer belongs to the Pool |
+| `tico bot place <bot> --pool P` | assigns the bot to a Pool and tries its online computers, preferring your own machines. With none available, placement waits |
+| `tico pool list`, `tico pool show P` | lists Pools and shows computers, settings and visible bots |
+| `tico pool create NAME`, `set P`, `delete P`, `add P COMPUTER`, `remove P COMPUTER` | owners and admins manage Pools. Removing a busy computer marks it draining. Removing an idle one leaves it enrolled |
+| `tico compute run -- <command>`, `tico compute list`, `show J`, `get J`, `stop J` | runs a command on a Pool ([guide](computers.md#run-a-command-on-a-pool)). An agent uses its own Pool and sees its own jobs; owners and admins use any Pool and see the jobs whose run they may read; other people have no access. `tico compute move` is an agent's own: it moves only itself, within its Pool, and not when an admin keeps it on one computer |
 | `tico bot go-live <bot> [--computer C]` | places it if it has no computer, turns it on, and for a starter bot starts its setup chat as the requester. When the computer does not have the bot's repository yet but GitHub does (or GitHub cannot be asked), the placement is kept and the answer is HTTP 202 `waiting_for_repository` (the CLI says so and exits 0): the computer clones it, and the readiness report that says it has the repository finishes the go-live, once, with the requester's rights. When GitHub could not be asked the answer says so, since a repository that doesn't exist never arrives. Health lists each waiting go-live for the owner, admins and whoever manages the bot. One that can't finish, or hasn't finished within 7 days, stops, and the requester gets one notice to run go-live again. A repository GitHub does not have is refused (`repository_missing`) with how to create it; when it is waiting for the GitHub App's permission to create repositories, the refusal is `repository_waiting_for_permission` and names the owner's Needs you task with the two fixes. |
 | `tico bot model <bot> [<model>] [--effort E] [--on-behalf-of <task>]`, `tico bot pause\|resume <bot>` | the model (none: list the choices; a change answers with the computer's `readiness`), stop and restart; a manager bot may set its direct report's model ([Managers and their reports](#managers-and-their-reports)) |
 | `tico bot profile <bot> [name] [--digest-hour H]`, `POST /api/v2/bots/{bot}/profile` | a bot's profile (doer, reviewer, lead, manager, responder, monitor, custom): what wakes it and which tasks it takes; its owner, operator, a person it reports up to, or Agent Ops; an Admin or the owner. A profile grants no right |
@@ -727,7 +777,7 @@ The commands (with MCP tools of the same names):
 | `tico automation update <id> --enable\|--disable` | an automation (a routine) on or off |
 | `tico computer list [--computer C [--section S --offset N]]`, `tico health check` | the computers a bot may go on, one short row each (one computer in full with `--computer`, large sections paged); what is wrong with the bots, most urgent first, each with its fix |
 | `tico computer performance <computer> [--hours 24]` | the computer's CPU and memory over the window, its overloads and what ran in them, and its busiest processes |
-| `tico computer turns-at-once <computer> <N\|automatic>` | turns at once, 1 to 256 or `automatic`; owners and admins |
+| `tico computer turns-at-once <computer> <N\|automatic>` | turns at once, 0 to 256 or `automatic`; 2 or more keeps 1 for people's messages; 0 pauses the computer: turns already running finish and nothing new starts; owners and admins |
 | `tico credential request\|set\|list` | a card for a credential in the chat, storing one a human pasted, the credentials with their bots (never a value); see [credential-vault.md](credential-vault.md) |
 | `tico credential grant <name> --to <bot>`, `tico credential revoke <name> --from <bot>` | give a bot a stored credential, or take it away; at once for a credential administrator, the person who stored it (for a bot they own or manage), or a holder delegating to a bot they own or run; revoke the delegation to take it away |
 | `tico credential import <VAR> --from-bot <bot>` | move one variable from that bot's own secrets file into Credentials, granted to that bot; the computer sends the value itself and nobody sees it |
@@ -738,17 +788,20 @@ The server applies the requester's rights to every Agent Ops v2 call, including 
 Older Computers receive the same behavior without adding a delegation header. `X-Tico-On-Behalf-Of: turn` and
 `on_behalf_of` remain supported; citing another human cannot widen the current requester's access. `/me` identifies
 the calling credential so clients can discover which tools are offered; it does not change the rights used by tools.
-A code bot (the Builder, both Reviewers, and the QA, Release and Code Hygiene Owners) gets `tool_profile: developer`
-there, and its MCP server lists only the tools a code bot uses (`hubtools.DEVELOPER_TOOLS`, about 35). Only the list is
-shorter: a call to any other tool its kind allows still runs, and the `tico` CLI still reaches every route.
+Every agent Tico runs but the Rules Owner gets `tool_packs: []` there and is listed no MCP tools: it works through the
+`tico` CLI, which has a command for every tool. Only the list is empty: a call by name to any tool its kind allows still
+runs. Its turn's claim says `hub_mcp: false`, so its runner starts no Tico MCP server for that turn; a runner too old to
+read it starts one that lists nothing. The Assistant keeps its list (and its server) in chat. Where a company sets
+`PUT /api/v2/settings/tool-listing` to `short`, people and outside agents get the short core list.
 The route's normal permission checks apply, just as when the requester uses it directly. No per-tool opt-in is needed.
 A Credential never travels in a `tico api` body (a key named `secret`, `password`, `token`, `api_key` and the like is refused).
 
 Everyday edits, requested bot deletion, outside-domain invites by an Owner or Admin, Tico updates, and the Owner's
 Team rule changes run directly with the requester's rights. Sending to outsiders stays off until enabled for that bot.
 Archiving removes Routines and placement and may revoke its External agent Credential; restoring the bot does not
-recover those. Other settings edits have history for undo. The four Built-in bots cannot be deleted, and the Librarian
-cannot be copied.
+recover those. Other settings edits have history for undo. Seven built-in bots are required (the Assistant, Agent Ops,
+the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent); all but the Rules Owner cannot be
+archived or deleted, and no built-in bot can be copied.
 
 A bot's Instructions and the text it reads cannot select a human whose rights Agent Ops should borrow. The server resolves
 the requester from the run's message or task, checks that human is still on the roster, and applies only that identity's
@@ -779,7 +832,7 @@ tool's key at its level, a key on no tool, a website account), one row per servi
 ### A computer for every active bot
 
 A bot that becomes active without a computer (added active, turned on, resumed, or built by Agent Ops) is placed by the server: on the team's
-only computer, else the least busy online one that takes it (a bot Agent Ops builds prefers Agent Ops's own computer, where its repository is). A member's bot goes on that member's own computer or one opened to members' bots,
+only computer, else the least busy online one that takes it (a bot Agent Ops builds prefers Agent Ops's own computer, where its repository is, unless that is a Mac or Windows computer and another one online can have the repository). A paused computer comes after the others. A member's bot goes on that member's own computer or one opened to members' bots,
 and never on a closed one. With none that takes it the bot stays as it is and the answer says so; the scheduler places it as soon as one can
 (`backend/placement.py`). Humans see a bot that is only set up, not yet turned on, as "Setting up".
 
@@ -802,23 +855,23 @@ what `set` does when Agent Ops or the Assistant asks for a person (the same answ
 - **direct** (reversible, inside the team, no new spend: routines, tags, a bot's model, release times,
   the privacy count): it changes at once, as that person, and the answer names the new value.
 - **confirm** (spending more, people and roles, sending or publishing outside, anything destructive, team rules,
-  ownership, the Strategy Owner): Agent Ops gets a Confirm card for the person to tap; nothing changes until they do, and nothing
+  ownership): Agent Ops gets a Confirm card for the person to tap; nothing changes until they do, and nothing
   confirms it for them. A wake rule is direct unless it sends a webhook or forwards the call. The person's own
-  `tico settings set` runs at once. The person's tap is their own click, also on the routes that take only that (the
-  Strategy Owner's level and checks, company storage, turning the Assistant on). A confirm entry whose route Agent Ops can't yet
+  `tico settings set` runs at once. The person's tap is their own click, also on the routes that take only that (company
+  storage, turning the Assistant on). A confirm entry whose route Agent Ops can't yet
   put on a card is person-only until it can (`NO_CARD_YET`, empty now; the catalogue test fails once one can, so it
   goes back to confirm).
 - **person** (a sign-in, a secret value, an upload such as the team icon, the person's own OKs and mail, and a
   new outgoing webhook or Gateway wake URL, whose signing secret is shown only once, in Settings): Agent Ops answers with
   a one-line reason and the card's link.
 
-The Assistant's Confirm card is in the person's own Assistant chat (the owner's Strategy Owner chat), and it may card every
+The Assistant's Confirm card is in the person's own Assistant chat, and it may card every
 catalogue route Agent Ops may. A direct or a confirm entry runs on the person's own words: the Assistant's run cites their
 message in that chat, as a task action does (its route checks who may change it). Without that, or while the owner's
 "Assistant acts without asking" is off, it is a card too. A card or a cited write from the Assistant is exactly one
 entry's body: two settings at once, or a person-only one, is refused.
 
-Someone without the rights is refused with who can change it ("Only the owner or an admin changes Release times").
+Someone without the rights is refused with who can change it (`Only the owner or an admin can change "Release times"`).
 "Whose it is" is read from the thing itself: a trigger's or an outgoing webhook's maker (a bot that made an incoming
 trigger manages it too, as its route allows), a computer's operator, and the people who manage a wake rule's scope (the
 owner or an admin for a team rule); a person's role is the owner's alone.
@@ -848,7 +901,10 @@ so a private bot can still be replied to. To stop unsolicited bot-to-bot contact
 manager and solicited replies through, turn on `replies_only` in Reach settings (`PUT /api/v2/reach/settings/{party}`).
 To let everyone send requests without reading the bot's work, set its access to **Requests only**.
 
-Personal API tokens, the MCP tools and the Assistant act as the human, with the human's access.
+A personal API token acts as the person who issued it, including access to untainted private work through the org chart.
+Agent credentials issued through MCP OAuth or setup handoff, delegated bot turns, scoped devices, app views,
+service keys and Support are excluded from that org-chart access. Self-service routes such as the Tico feed and
+Assistant settings accept a personal API token issued directly by the person.
 
 **Personal tokens** never leave a credential behind: a token is refused (`403`) on making or revoking tokens, creating or
 rotating a bot's agent credential, approving a pairing and making a SCIM token. A service key made with a token stops
@@ -874,7 +930,7 @@ under a hidden bot hang from the nearest thing above it that is still shown.
 The Legal bot reviews contracts. Everyone should be able to send it a request, but its work is
 Legal's business.
 
-1. Settings > Bots, **Edit** in Legal's Access column.
+1. Settings > Agents, **Edit** in Legal's Access column.
 2. Choose **Requests only**.
 3. Under *Who can read its work* tick the **Legal** group. Save.
 
@@ -902,15 +958,15 @@ An unchanged save answers `409 unchanged`.
 
 `private_owners` and `routing_permissions` in `registry/hub-access.yaml` no longer decide anything, and
 neither does a bot's "Can use" list (`owner_ids`), which now only says who a bot works for. The first start after upgrading resets every bot to **Open**. If either list was in the
-file, the server logs one warning and the owner finds a note on Settings > General > Health > Details, "hub-access.yaml
-private/routing lists are no longer used; bots are now Open; set access in Settings > Bots". Set the
+file, the server logs one warning and the owner finds a note on Settings > Status > Health > Details, "hub-access.yaml
+private/routing lists are no longer used; bots are now Open; set access in Settings > Agents". Set the
 access you meant there; saving any bot's access, or dismissing the note, clears it.
 
-## In SQL
+## In internal guarded views
 
-`POST /api/v2/sql` is the one place a bot the caller may only see or write to does not appear: the
+Internal guarded SQL views (`backend/sql.py`, backing `GET /api/v2/history` and `GET /api/v2/stats/weekly`) are the one place a bot the caller may only see or write to does not appear: the
 `bots`, `bot_status`, `schedules`, `bot_config`, `bot_settings`, `attempts`, `jobs` and related tables hold the bots the caller can read,
-and tasks follow the rule above ([Tico SQL](hub-sql.md)).
+and tasks follow the rule above ([Guarded SQL views](dev/hub-sql.md)).
 
 ## Tags
 

@@ -1,0 +1,5 @@
+{
+  "scripts/tests/test_pr_checks.py": {
+    "or-assert": 4
+  }
+}

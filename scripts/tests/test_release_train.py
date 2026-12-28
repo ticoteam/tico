@@ -4,6 +4,7 @@ automatically when no person is needed), and that a failure reaches the release-
 import copy
 from datetime import datetime, timedelta, timezone
 import io
+import json
 import re
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import zipfile
 from zoneinfo import ZoneInfo
 
 import pytest
+import time_machine
 import yaml
 
 from scripts import release_train as rt
@@ -30,11 +32,20 @@ MORNING = pt(2026, 11, 5, 7, 0)  # half an hour before NOW
 
 
 def run(
-    sha, version="v0.6.501", previous="v0.6.500", *, status="completed", conclusion="success", at=NOW, id=1, anchor=None
+    sha,
+    version="v0.6.501",
+    previous="v0.6.500",
+    *,
+    status="completed",
+    conclusion="success",
+    at=NOW,
+    id=1,
+    anchor=None,
+    omit_previous_page_assets=False,
 ):
     return {
         "id": id,
-        "display_title": rt.title(sha, version, previous, anchor),
+        "display_title": rt.title(sha, version, previous, anchor, omit_previous_page_assets=omit_previous_page_assets),
         "status": status,
         "conclusion": conclusion,
         "html_url": "https://github.example/run/%d" % id,
@@ -49,6 +60,7 @@ class FakeGitHub:
     def __init__(self, runs=(), tags=None, head=C, published=MORNING - timedelta(hours=6)):
         self.tags_ = dict(tags if tags is not None else {"v0.6.499": "0" * 40, "v0.6.500": A, "v0.6.0-rc.1": B})
         self.order = [A, B, C]
+        self.browser_security_markers = {}
         self.head_ = head
         self.runs = list(runs)
         self.others = {"ci.yml": [], "hotfix.yml": []}  # runs on other branches/events (recent_runs only)
@@ -81,6 +93,9 @@ class FakeGitHub:
     def head(self, ref="main"):
         return self._sha(ref)
 
+    def browser_security_marker(self, ref):
+        return self.browser_security_markers.get(self._sha(ref))
+
     def compare(self, base, head):
         base, head = self._sha(base), self._sha(head)
         if base == head:
@@ -94,6 +109,9 @@ class FakeGitHub:
 
     def validation_runs(self):
         return list(self.runs)
+
+    def daily_validation_runs(self, day):
+        return [item for item in self.recent_runs("ci.yml") if item["created_at"].startswith(day)]
 
     def workflow_run(self, run_id):
         return next(item for item in self.runs if str(item["id"]) == str(run_id))
@@ -150,6 +168,15 @@ class FakeGitHub:
 
     def get(self, path):
         return self.find(int(path.removeprefix("issues/")))
+
+    def issue(self, number):
+        return self.find(number)
+
+    def issue_events(self, number):
+        return list(self.events.get(number, []))
+
+    def issue_comments(self, number):
+        return list(self.user_comments.get(number, []))
 
     def add_issue(self, title, *, labels=(), body="", state="open", number=None):
         number = number if number is not None else next(self.numbers)
@@ -336,6 +363,27 @@ def test_versions_order_numerically_and_skip_prereleases():
     assert rt.newest_stable({"v0.6.0-rc.1"}) is None
 
 
+def test_automatic_cut_waits_for_clean_pages_on_the_marked_commit():
+    normal = run(C, id=1, at=MORNING)
+    gh = FakeGitHub([normal])
+    gh.browser_security_markers[C] = "browser security fix"
+    assert plan(gh, now=MORNING)["action"] == "wait"
+
+    selected = plan(gh, now=MORNING + timedelta(hours=5))
+    assert selected["action"] == "dispatch"
+    assert selected["omit_previous_page_assets"] is True
+
+    clean = run(C, id=2, at=MORNING, omit_previous_page_assets=True)
+    gh.runs.append(clean)  # The ordinary validation is still first in the list.
+    selected = plan(gh, now=MORNING)
+    assert selected["action"] == "ship"
+    assert selected["run"] == clean
+
+    gh.browser_security_markers[A] = gh.browser_security_markers[C]
+    selected = plan(gh, now=MORNING)
+    assert selected["run"] == normal
+
+
 def test_validation_title_round_trips_for_release_yml():
     assert rt.parse_title(rt.title(C, "v0.6.501", "v0.6.500")) == (C, "v0.6.501", "v0.6.500")
     assert rt.parse_title("Release train check") is None
@@ -483,7 +531,7 @@ def test_a_finished_red_candidate_of_the_next_release_is_reported():
     assert plan(FakeGitHub(), finished=dict(finished, conclusion="success"))["red"] is None
 
 
-CEILING_HOLD = "Full runs: ceiling reached (12/day) · next after 00:00 UTC"
+CEILING_HOLD = "Full runs: ceiling reached (20/day) · next after 00:00 UTC"
 
 
 def test_a_run_the_ceiling_stopped_holds_the_train_and_is_never_a_failure():
@@ -677,7 +725,7 @@ def test_plan_step_early_return_order_and_ceiling_precheck_and_full_dispatch():
     assert checked == [10], "ceiling_stopped must only be called on the single head_failed run"
     assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
 
-    # 4. ceiling pre-check: >= 11 non-incremental runs today UTC holds automatic cuts; 10 allows; manual still dispatches.
+    # 4. ceiling pre-check: >= 19 non-incremental runs today UTC holds automatic cuts; 18 allows; manual still dispatches.
     prior_today = NOW.replace(hour=1, minute=0)  # same UTC day, before 07:00 PT (15:00 UTC)
     under_runs = [out(B, id=i, at=prior_today + timedelta(minutes=i)) for i in range(1, rt.DAILY_FULL_PRECHECK)]
     # An incremental run today does not count toward the full-run pre-check.
@@ -1268,6 +1316,140 @@ def test_an_earlier_updates_outcome_is_not_judged(monkeypatch):
     answers = iter([stale, {"state": "restarting", "running": "0.6.500", "to": "0.6.501"}, stale])
     with pytest.raises(rt.Fail, match="rolled_back"):
         rt.update_install(rt.install("CANARY", ENV), "v0.6.501")
+
+
+# ---- stable: an update request whose answer does not say whether it started ----
+
+BUSY_503 = (503, {"error": {"code": "busy", "detail": "database is busy", "retryable": True}})
+
+
+def uncertain_stable(monkeypatch, installs, post, reads, snapshot=None):
+    """Stable answers its update request with `post`, then each status read after it with the next of `reads` (the last
+    repeats); a clock that only the train's own waits move. Returns the update requests sent and the reads made."""
+    clock, sent, done = [0.0], [], []
+    monkeypatch.setattr(rt, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(rt, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    if snapshot:
+        installs["stable"].update(snapshot)
+    fake = rt.rollout.call
+    answers = list(reads)
+
+    def call(target, method, path, body=None, key=True):
+        if target["name"] != "stable" or path != rt.UPDATE_PATH:
+            return fake(target, method, path, body, key)
+        if method == "POST":
+            sent.append(body["version"])
+            return post
+        if not sent:
+            return fake(target, method, path, body, key)
+        done.append(clock[0])
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(rt.rollout, "call", call)
+    return sent, done
+
+
+def status(state, to="0.6.500", running="0.6.499", message=""):
+    return 200, {"state": state, "to": to, "running": running, "message": message}
+
+
+@pytest.mark.parametrize("post", [BUSY_503, (0, {"error": "URLError"})], ids=["busy-503", "answer-lost"])
+def test_stable_healthy_on_the_target_after_an_uncertain_update_answer_is_promoted(installs, monkeypatch, post):
+    # Nov 30: stable answered 503 busy to v0.6.422 and was running it 47 seconds later; the train had said "refused".
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, _ = uncertain_stable(
+        monkeypatch,
+        installs,
+        post,
+        [(502, {}), status("pulling"), status("restarting"), status("healthy", running="0.6.500")],
+    )
+    rt.promote(gh, ENV)
+    assert sent == ["0.6.500"]  # the update request is sent once, never again
+    assert record["state"] == "closed" and gh.latest == ["v0.6.500"]
+    assert any("stable updated v0.6.499 -> v0.6.500, healthy" in line for line in rt.LOG)
+    assert not any("refused" in line for line in rt.LOG)
+
+
+def test_stable_seen_updating_to_the_target_is_followed_under_the_rollout_timeout(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    steps = rt.RECONCILE_WAIT // rt.UPDATE_POLL
+    sent, _ = uncertain_stable(
+        monkeypatch,
+        installs,
+        BUSY_503,
+        [status("pulling")] * (3 * steps) + [status("healthy", running="0.6.500")],
+    )
+    rt.promote(gh, ENV)  # past the reconciliation window: it was seen under way, so the rollout wait applies
+    assert sent == ["0.6.500"] and record["state"] == "closed" and gh.latest == ["v0.6.500"]
+
+
+def test_stable_under_way_after_an_uncertain_answer_but_never_healthy_fails_at_the_rollout_timeout(
+    installs, monkeypatch
+):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, _ = uncertain_stable(monkeypatch, installs, BUSY_503, [status("restarting")])
+    with pytest.raises(rt.Fail, match="did not report v0.6.500 healthy within 30 minutes"):
+        rt.promote(gh, ENV)
+    assert sent == ["0.6.500"] and record["state"] == "open" and gh.latest == []
+
+
+def test_a_stale_rollback_after_an_uncertain_answer_is_uncertain_not_judged(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    stale = {"state": "rolled_back", "to": "0.6.500", "running": "0.6.499", "message": "earlier"}
+    sent, reads = uncertain_stable(monkeypatch, installs, BUSY_503, [(200, dict(stale))], snapshot=stale)
+    with pytest.raises(rt.Fail) as failed:
+        rt.promote(gh, ENV)
+    text = str(failed.value)
+    assert "uncertain" in text and "rolled_back" not in text.split("last status")[0]
+    assert '"busy"' in text and "503" in text  # the original answer is kept
+    assert not failed.value.unsent
+    assert sent == ["0.6.500"] and record["state"] == "open" and gh.latest == []
+    assert reads and max(reads) <= rt.RECONCILE_WAIT + rt.UPDATE_POLL  # bounded
+
+
+def test_a_fresh_rollback_after_an_uncertain_answer_fails_at_once(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, reads = uncertain_stable(
+        monkeypatch,
+        installs,
+        BUSY_503,
+        [status("pulling"), status("rolled_back", message="health check failed"), status("healthy")],
+    )
+    with pytest.raises(rt.Fail, match=r"stable: update to v0.6.500 rolled_back \(health check failed\)"):
+        rt.promote(gh, ENV)
+    assert sent == ["0.6.500"] and len(reads) == 2 and record["state"] == "open" and gh.latest == []
+
+
+def test_a_refused_stable_update_is_not_reconciled(installs, monkeypatch):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, reads = uncertain_stable(
+        monkeypatch, installs, (409, {"error": {"code": "conflict"}}), [status("healthy", running="0.6.500")]
+    )
+    with pytest.raises(rt.Fail, match=r"stable refused the update to v0.6.500 \(409\)") as failed:
+        rt.promote(gh, ENV)
+    assert failed.value.unsent and sent == ["0.6.500"] and reads == []
+    assert record["state"] == "open" and gh.latest == []
+
+
+@pytest.mark.parametrize("reads", [[(502, {})], [(0, {"error": "URLError"})], [status("healthy", "0.6.499")]])
+def test_stable_unreadable_or_unchanged_after_an_uncertain_answer_stays_uncertain(installs, monkeypatch, reads):
+    gh = FakeGitHub()
+    record = approval_for(gh, "v0.6.500", approved_by="chris")
+    sent, done = uncertain_stable(monkeypatch, installs, BUSY_503, reads)
+    with pytest.raises(rt.Fail) as failed:
+        rt.promote(gh, ENV)
+    text = str(failed.value)
+    assert text.startswith("stable: the update to v0.6.500 is uncertain") and "refused" not in text
+    assert "503" in text and "database is busy" in text
+    assert not failed.value.unsent
+    assert sent == ["0.6.500"] and record["state"] == "open" and gh.latest == []
+    assert len(done) > 1 and max(done) <= rt.RECONCILE_WAIT + rt.UPDATE_POLL
 
 
 # ---- the promotion gate ----
@@ -1976,6 +2158,60 @@ def test_hotfix_needs_a_real_reason_and_a_commit_on_main(installs):
     assert gh.dispatched == [] and gh.tagged == []
 
 
+def test_hotfix_with_a_spent_full_validation_budget_stops_before_dispatch(installs):
+    gh = hotfix_github()
+    gh.others["ci.yml"] = [run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP)]
+
+    with time_machine.travel(NOW, tick=False), pytest.raises(rt.Fail, match="20/day.*00:00 UTC"):
+        rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True)
+
+    assert gh.dispatched == []
+    assert gh.tagged == []
+    assert installs["updated"] == []
+
+
+def test_hotfix_can_use_the_last_slot_ignoring_incremental_runs_and_yesterday(installs):
+    gh = hotfix_github()
+    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP - 1)]
+    malformed = run(B, id=52, at=NOW)
+    malformed["display_title"] += " (incremental on invalid-anchor)"
+    gh.runs.extend([run(B, id=50, at=NOW, anchor=A), run(B, id=51, at=NOW - timedelta(days=1)), malformed])
+
+    with time_machine.travel(NOW, tick=False):
+        assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
+
+    assert gh.dispatched[0][0] == "ci.yml"
+
+
+def test_hotfix_uses_the_new_budget_if_reuse_lookup_crosses_utc_midnight(installs):
+    gh = hotfix_github()
+    midnight = NOW.replace(hour=0, minute=0) + timedelta(days=1)
+    gh.runs = [run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP)]
+    validation_runs = gh.validation_runs
+
+    with time_machine.travel(midnight - timedelta(seconds=1), tick=False) as clock:
+
+        def lookup():
+            clock.move_to(midnight)
+            return validation_runs()
+
+        gh.validation_runs = lookup
+        assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
+
+    assert gh.dispatched[0][0] == "ci.yml"
+
+
+def test_hotfix_can_reuse_green_validation_with_a_spent_budget(installs):
+    gh = hotfix_github()
+    gh.runs = [run(C, at=NOW), *(run(B, id=i, at=NOW) for i in range(10, 10 + rt.DAILY_FULL_CAP - 1))]
+
+    with time_machine.travel(NOW, tick=False):
+        assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
+
+    assert all(workflow != "ci.yml" for workflow, _, _ in gh.dispatched)
+    assert gh.tagged == [("v0.6.501", C)]
+
+
 def test_hotfix_validates_publishes_and_updates_canary_then_stable(installs):
     gh = hotfix_github()
     assert rt.hotfix(gh, ENV, "", "Tasks vanish from the board after an update", True) == "v0.6.501"
@@ -2274,6 +2510,30 @@ def test_a_route_twice_as_slow_on_the_canary_holds_stable_and_routes_over_1s_are
     assert installs["updated"] == [("stable", "0.6.500")]
 
 
+def test_two_slow_requests_of_a_few_never_hold_stable_and_a_slower_median_does(installs, monkeypatch):
+    """Under 100 requests a p95 is the few slowest ones: the medians are compared. An install that sends none still
+    has its p95 compared."""
+    gh = FakeGitHub()
+    approval_for(gh, "v0.6.500", approved_by="chris")
+    answer = {"release": "0.6.500", "base": "0.6.499", "since": 1000, "now": 1600}
+
+    def few(p50, p95, n=36):
+        return {
+            "route": "GET /api/v2/tasks",
+            "before": {"n": 1400, "p50": 40, "p95": 301},
+            "after": {"n": n, "p50": p50, "p95": p95},
+        }
+
+    for slower, said in ((few(400, 1100), "p50 400 ms, was 40 ms"), (few(30, 1100, n=100), "p95 1100 ms, was 301 ms")):
+        speeds(monkeypatch, installs, canary=[dict(answer, routes=[slower])])
+        with pytest.raises(rt.Fail, match=said):
+            rt.promote(gh, ENV)
+    assert installs["updated"] == []
+    speeds(monkeypatch, installs, canary=[dict(answer, routes=[few(30, 1100)])])
+    assert rt.promote(gh, ENV) == ("v0.6.500", "v0.6.499")
+    assert any("over 1000 ms at p95: GET /api/v2/tasks 1100 ms (36 requests)" in line for line in rt.LOG)
+
+
 def test_the_check_waits_until_the_canary_has_run_the_release_a_few_minutes(installs, monkeypatch):
     gh = FakeGitHub()
     approval_for(gh, "v0.6.500", approved_by="chris")
@@ -2369,3 +2629,179 @@ def test_a_cancelled_web_journeys_job_is_its_own_failure_never_fail_fast():
     assert rt.fail_fast_cancelled({**quick, "name": "python-3"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys-2"})
+
+
+def test_ops_issues_repo_routes_issue_calls_and_keeps_code_and_permission_calls_on_main_repo(monkeypatch):
+    seen = []
+
+    class Reply:
+        def __init__(self, status, data, link=""):
+            self.status, self._raw, self.headers = status, json.dumps(data).encode(), {"Link": link}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=30):
+        seen.append((request.get_method(), request.full_url, request.get_header("Authorization")))
+        url = request.full_url
+        if request.get_method() == "POST" and url.endswith("/issues"):
+            return Reply(201, {"number": 88})
+        if request.get_method() == "POST" and url.endswith("/comments"):
+            return Reply(201, {"id": 1})
+        if "labels=release-approval" in url and "&page=2" not in url:
+            return Reply(
+                200,
+                [{"number": 1}],
+                '<https://api.github.example/repos/ticoteam/tico-internal/issues?labels=release-approval&page=2>; rel="next"',
+            )
+        if "&page=2" in url:
+            return Reply(200, [{"number": 2}])
+        if url.endswith("/commits/main"):
+            return Reply(200, {"sha": C})
+        if "/collaborators/" in url:
+            return Reply(200, {"permission": "write"})
+        if url.endswith("/issues/88"):
+            return Reply(200, {"number": 88, "body": "ok"})
+        if "/comments" in url:
+            return Reply(200, [{"body": "last"}])
+        return Reply(200, [])
+
+    monkeypatch.setattr(rt.urllib.request, "urlopen", urlopen)
+    gh = rt.GitHub.from_env(
+        {
+            "GITHUB_REPOSITORY": "ticoteam/tico",
+            "GITHUB_TOKEN": "code_tok",
+            "OPS_ISSUES_REPO": "ticoteam/tico-internal",
+            "OPS_ISSUES_TOKEN": "ops_tok",
+        }
+    )
+    gh.api = "https://api.github.example"
+
+    assert gh.head("main") == C
+    assert gh.permission("chris") is True
+    assert gh.issues(rt.ISSUE_LABEL) == []
+    assert [i["number"] for i in gh.approval_issues()] == [1, 2]
+    assert gh.issue(88)["number"] == 88
+    assert gh.issue_events(88) == []
+    assert gh.issue_comments(88) == [{"body": "last"}]
+    gh.ensure_label(rt.ISSUE_LABEL, "d93f0b", "desc")
+    assert gh.create_issue("t", "b", [rt.ISSUE_LABEL]) == {"number": 88}
+    assert gh.edit(88, "b2") == {"number": 88, "body": "ok"}
+    assert gh.last_text({"number": 88, "comments": 1}) == "last"
+    gh.comment(88, "hi")
+    gh.close(88)
+
+    code_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico/" in u]
+    ops_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico-internal/" in u]
+    assert len(code_calls) == 2 and all(a == "Bearer code_tok" for _, _, a in code_calls)
+    assert len(ops_calls) == 12 and all(a == "Bearer ops_tok" for _, _, a in ops_calls)
+
+
+def test_ops_issues_defaults_to_github_repository_and_token_when_unset():
+    for ops_repo in ("", "  ", "ticoteam/tico"):
+        gh = rt.GitHub.from_env(
+            {
+                "GITHUB_REPOSITORY": "ticoteam/tico",
+                "GITHUB_TOKEN": "code_tok",
+                "OPS_ISSUES_REPO": ops_repo,
+                "OPS_ISSUES_TOKEN": "ops_tok",
+            }
+        )
+        assert gh.repo == "ticoteam/tico" and gh.issues_repo == "ticoteam/tico"
+        assert gh.token == "code_tok" and gh.issues_token == "code_tok"
+        assert gh._issues_client() is gh
+
+
+def test_workflows_pass_ops_issues_env_and_use_from_env_in_fallbacks():
+    train = yaml.safe_load((rt.ROOT / ".github/workflows/train.yml").read_text())
+    guard_step = next(s for s in train["jobs"]["guard"]["steps"] if s.get("id") == "guard")
+    for env in (guard_step["env"], train["jobs"]["train"]["env"]):
+        assert env["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+        assert env["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+    fallback = next(
+        s for s in train["jobs"]["train"]["steps"] if s.get("name") == "Report a train step that did not finish"
+    )
+    assert "GitHub.from_env" in fallback["run"]
+
+    hotfix = yaml.safe_load((rt.ROOT / ".github/workflows/hotfix.yml").read_text())
+    assert hotfix["jobs"]["hotfix"]["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+    assert hotfix["jobs"]["hotfix"]["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+    hf_fallback = next(
+        s for s in hotfix["jobs"]["hotfix"]["steps"] if s.get("name") == "Report a hotfix that did not finish"
+    )
+    assert "GitHub.from_env" in hf_fallback["run"]
+
+    main_red = yaml.safe_load((rt.ROOT / ".github/workflows/main-red.yml").read_text())
+    for job_name in ("alarm", "bisect"):
+        step = next(s for s in main_red["jobs"][job_name]["steps"] if "main_red.py" in str(s.get("run", "")))
+        assert step["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+        assert step["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+
+    release = yaml.safe_load((rt.ROOT / ".github/workflows/release.yml").read_text())
+    report = next(
+        s for s in release["jobs"]["electron-assets"]["steps"] if s.get("name") == "Report desktop asset upload failure"
+    )
+    assert report["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+    assert report["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+    assert 'if [ -n "$ops_repo" ] && [ "$ops_repo" != "$GITHUB_REPOSITORY" ]; then' in report["run"]
+
+    ci = yaml.safe_load((rt.ROOT / ".github/workflows/ci.yml").read_text())
+    owner_step = next(s for s in ci["jobs"]["main-red"]["steps"] if "tell_release_owner.sh" in str(s.get("run", "")))
+    assert owner_step["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+    assert owner_step["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+
+
+CEILING_LOG = "2026-12-07T22:32:42.2096662Z ##[error]12 full runs today; ceiling reached\n"
+
+
+@pytest.mark.parametrize(
+    "case, ceiling, log, incremental, held",
+    [
+        ("v0.6.471 ceiling stop", "failure", CEILING_LOG, False, "true"),
+        (
+            "ceiling job error",
+            "failure",
+            "gh: Server Error (HTTP 502)\n##[error]Process completed with exit code 1.\n",
+            False,
+            "false",
+        ),
+        ("validation failed", "success", "", False, "false"),
+        ("incremental", "failure", CEILING_LOG, True, "false"),
+    ],
+)
+def test_ceiling_held_tells_ci_yml_a_hold_only_on_the_ceilings_own_message(
+    monkeypatch, tmp_path, case, ceiling, log, incremental, held
+):
+    """ci.yml's main-red job skips the Release Owner hand-off only on `held=true` (run 47935159264, v0.6.471)."""
+    gh = rt.GitHub("ticoteam/tico", "token")
+    title = rt.title(C, "v0.6.471", "v0.6.470", B if incremental else None)
+    monkeypatch.setattr(gh, "get", lambda path: {"id": 47935159264, "display_title": title, "conclusion": None})
+    monkeypatch.setattr(
+        gh, "pages", lambda path, key=None, limit=10: [{"id": 5, "name": "ceiling", "conclusion": ceiling}]
+    )
+    monkeypatch.setattr(gh, "job_log", lambda job_id: log)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert rt.cmd_ceiling_held(gh, 47935159264) == 0
+    assert out.read_text() == "held=%s\n" % held, case
+
+
+def test_ceiling_held_sets_no_output_when_the_run_cannot_be_read(monkeypatch, tmp_path):
+    """Only positive evidence holds: a read error fails the step (continue-on-error), and the Release Owner is told."""
+    gh = rt.GitHub("ticoteam/tico", "token")
+
+    def fail(path):
+        raise rt.Fail("GitHub GET actions/runs/9: 502 Server Error")
+
+    monkeypatch.setattr(gh, "get", fail)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    with pytest.raises(rt.Fail):
+        rt.cmd_ceiling_held(gh, 9)
+    assert not out.exists()

@@ -79,9 +79,10 @@ from fastapi import Request
 from pydantic import Field
 
 from clients import judge as J
-from . import bot_settings as BS
 from . import judge as B
 from . import org_rules as R
+from . import read_cache
+from . import roster_clock
 from . import rule_breaks
 from . import groups as G
 from . import team_rules
@@ -94,14 +95,14 @@ from .entities import rules as DR
 from .api_contract import api_v2
 from . import api_routing
 from .deps import Injected
-from .models import Contract
+from .models import Contract, Text
 
 LOG = logging.getLogger("tico.org_rule_check")
 QUESTION_SET = "rule-check"
 RULES_TARGET = "rule-check@%"  # the judge.call rows a rule check writes (`rule-check@<version>`)
 # The most one check waits for its answer, by Decide level (Low is Jev; Medium and High are language models).
-DEADLINES = {"low": 5, "medium": 10, "high": 15}
-CONCURRENCY = 8  # calls at once, per process, when the setting names none
+DEADLINES = {"low": 15, "medium": 10, "high": 15}
+CONCURRENCY = 24  # calls at once, per process, when the setting names none
 # Rule checks ask Jev only, as every decision does (backend/judge.py `server_engine`): the Gateway at Low
 # (`tico-decide-low`), or a customer's own TypeSafe key, so a check is always a Jev call or unchecked (`RULE_LEVEL`).
 RULE_LEVEL = "low"
@@ -147,6 +148,13 @@ OPERATIONS = {
     "chat_upload": "a chat message with files",
     "assistant_message": "a message to the Assistant",
 }
+
+
+def written(operation):
+    """What a write is, after "Your" or "Held": OPERATIONS' words without their article ("reply in a conversation")."""
+    return OPERATIONS.get(operation, operation).removeprefix("an ").removeprefix("a ")
+
+
 DRAFT_AS = {"message": "message", "comment": "comment", "task": "task_create", "assign": "task_owner"}
 
 # Send anyway's writes, by operation: fn(c, bot identity, hold, replay data, prepared) -> the write's answer. Registered
@@ -161,7 +169,7 @@ AUDIENCE = {}
 # The request path of the write being checked (app.mutate sets it): kept on a hold, so Send anyway runs that path's
 # privacy guard again as the bot (task_privacy.guard_write).
 PATH = contextvars.ContextVar("org_rule_path", default="")
-CHECK_FAILED = "The rule check could not run, so nothing was written. Try again."
+CHECK_FAILED = "The rule check could not run, so nothing was written. Try again in a few minutes."
 SUMMARY_RULES, SUMMARY_CHARS, SUMMARY_NAMES = 3, 200, 10  # a hold summary's rule previews, their length, its names
 
 
@@ -387,6 +395,11 @@ DRAFT_CALL = B.DECIDE_DRAFT
 UNASKED = ("busy", "breaker", "budget", "spend_cap", "unconfigured")
 # The longest output a gate reads whole.
 MAX_CHARS = J.MAX_STATE_CHARS // 2
+TASK_GATE_WARN = {
+    "busy": "the rule check was busy",
+    "timeout": "the rule check timed out",
+    "too_large": "the rule check input was too large",
+}
 
 
 def digest(operation, author, recipients, output, obj, rules, label, level, context=None):
@@ -676,6 +689,7 @@ def check_as(
     first_only=False,
     advisory=False,
     matched_rules: list[tuple[str, int]] | None = None,
+    task_gate=False,
 ):
     """Check one output held as `principal` (a person or a bot). `sender` is who made it and `via` the route
     (`checked_as` reads both from an identity). `place`: the write's place, or a function of (c, principal,
@@ -690,7 +704,8 @@ def check_as(
     through unchecked, with no warning line and nothing queued for later.
     `most_calls`: the calls this check may make (preflight, recheck and mail_prepare pass it on); needing more is
     unchecked (`too_many_calls`), asking nothing. `first_only`: ask one provider, never a second after it fails (unchecked
-    instead): the link checks (backend/rule_links.py); email keeps its fallback."""
+    instead): the link checks (backend/rule_links.py); email keeps its fallback. A `task_gate` check trims oversized
+    judge input and lets a transient timeout or busy check warn."""
     author = principal
     if not author:
         return None
@@ -738,6 +753,7 @@ def check_as(
                 "attempt_id": attempt_id or "",
                 "context": ctx,
                 "obj": obj or "",
+                "task_gate": task_gate,
             }
             hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
             if hit:
@@ -753,9 +769,9 @@ def check_as(
             # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
             # one (`J.pack`), never silently the first ones only.
             sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
-            batches = J.pack(
-                rules,
-                lambda batch: (
+
+            def build(batch):
+                return (
                     _questions(qset, batch),
                     {
                         "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
@@ -763,10 +779,25 @@ def check_as(
                         "output": output,
                         "from": sender_name,
                         "to": recipient_names,
-                        "context": ctx,
+                        "context": judge_context,
                     },
-                ),
-            )
+                )
+
+            judge_context = ctx
+            batches = J.pack(rules, build)
+            truncated = task_gate and batches is None
+            if truncated:
+                # Trim what is sent to Decide, leaving the full write and each rule intact.
+                excerpt = json.dumps({k: v for k, v in ctx.items() if k != "facts"}, default=str)
+                while batches is None and (output or excerpt):
+                    if len(output) >= len(excerpt):
+                        output = output[: len(output) // 2]
+                    else:
+                        excerpt = excerpt[: len(excerpt) // 2]
+                        judge_context = {"facts": ctx["facts"], "context_excerpt": excerpt}
+                    batches = J.pack(rules, build)
+                if batches is None:
+                    return {**verdict, "outcome": "unchecked", "error": "too_large"}
             if batches is None:
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
             if most_calls is not None and len(batches) > most_calls:
@@ -789,9 +820,9 @@ def check_as(
                     unasked.append(done)
 
         broken, failed, errors, calls = [], [], [], []
-        # A write every rule only warns waits once for the whole check, however many calls its rules need: one
-        # deadline for them all, and the batches it leaves are unchecked (`timeout`), asking nothing.
-        until = monotonic() + deadline(level) if all(r["if_broken"] == "warn" for r in rules) else None
+        # A task check or a Warn-only check has one deadline across all batches. Batches beyond it are unchecked
+        # (`timeout`), asking nothing.
+        until = monotonic() + deadline(level) if task_gate or all(r["if_broken"] == "warn" for r in rules) else None
         for batch, questions, state in batches:
             left = None if until is None else until - monotonic()
             if left is not None and left <= 0:
@@ -811,6 +842,9 @@ def check_as(
                 broken += found
         release_gate(store, unasked)
         call = calls[0] if calls else None
+        if failed and task_gate:
+            # One transient failure must never downgrade a different failure in another batch.
+            errors.sort(key=lambda error: error in TASK_GATE_WARN)
         if failed and len(failed) == len(rules):
             return {**verdict, "outcome": "unchecked", "error": errors[0], "call": call}
         if failed:
@@ -824,8 +858,11 @@ def check_as(
                 "error": errors[0],
                 "unchecked_rules": failed,
             }
-        # A complete verdict is cached as a plain list of the rules it broke. The cache only saves a later call: a
-        # failure to write it leaves the verdict the judge gave, so a refusal or a hold is never lost to it.
+        # A truncated verdict must never be reused as a check of the full text.
+        if truncated:
+            return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
+        # A complete verdict is cached as a plain list of the rules it broke. A cache write failure leaves the
+        # verdict the judge gave, so a refusal or a hold is never lost to it.
         try:
             with store.transaction() as c:
                 c.execute(
@@ -972,16 +1009,11 @@ def _warn_structured(c, verdict, warned, tell, payload=None):
         "org_rule:" + strictest["id"],
         {"operation": operation, "rules": [r["id"] for r in warned], "cached": False},
     )
-    line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
-    told = (
-        f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
-        f"'{strictest['text']}'."
-    )
+    told = f"Your {written(operation)} was delivered with a warning: it may break the rule '{strictest['text']}'."
     saved = rule_breaks.record(c, verdict, warned, payload)
     if tell and not saved:
         _tell_bot(c, author, told)
     return {
-        "warn": line,
         "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in warned], "text": told},
         **({"breaks": saved} if saved else {}),
     }
@@ -1151,6 +1183,7 @@ def preflight(
     contacts=(),
     targets=(),
     most_calls=None,
+    task_gate=False,
 ):
     """The stable entry for a write one identity makes (core's `threads.post` calls it): `check_as` for the principal,
     sender and route `checked_as` reads from `who`. `place`: the write's place, or a function of (c, principal,
@@ -1198,6 +1231,7 @@ def preflight(
         place=place,
         attempt_id=attempt_id,
         most_calls=most_calls,
+        task_gate=task_gate,
     )
     if structured is None:
         return verdict
@@ -1251,6 +1285,35 @@ def refused(problem):
     return {"refused": problem}
 
 
+def _task_gate_warns(verdict):
+    return verdict.get("task_gate") and verdict.get("error") in TASK_GATE_WARN
+
+
+def _with_task_gate_warning(c, verdict, gate=None, *, tell=False):
+    """Add the unchecked batch warning to a task write that will go through."""
+    if not _task_gate_warns(verdict):
+        return gate
+    reason = TASK_GATE_WARN[verdict["error"]]
+    line = f"Warning: {reason}, so some company rules could not be checked."
+    if tell:
+        _tell_bot(c, verdict["author"], line)
+    ids = set(verdict.get("unchecked_rules") or [r["id"] for r in verdict["rules"]])
+    warned_rules = [{"id": r["id"], "text": r["text"]} for r in verdict["rules"] if r["id"] in ids]
+    if gate is None:
+        return {"warn": line, "warned": {"rules": warned_rules, "text": line}}
+    warned = gate["warned"]
+    known = {r["id"] for r in warned["rules"]}
+    return {
+        **gate,
+        "warn": line,
+        "warned": {
+            **warned,
+            "rules": [*warned["rules"], *(r for r in warned_rules if r["id"] not in known)],
+            "text": f"{warned['text']}\n{line}",
+        },
+    }
+
+
 def fails_closed(verdict):
     """The Block or Escalate rules a bot's unchecked verdict left unchecked, which `_fail_closed` holds the write on
     (the day's calls spent, Decide out, a timeout); empty for a person's own write, a draft, Decide not configured or
@@ -1261,7 +1324,7 @@ def fails_closed(verdict):
         return []
     if verdict.get("outcome") != "unchecked" and not verdict.get("unchecked_rules"):
         return []
-    if verdict.get("error") in (*UNCONFIGURED, "rules_changed"):
+    if verdict.get("error") in (*UNCONFIGURED, "rules_changed") or _task_gate_warns(verdict):
         return []
     rules = verdict.get("rules") or []
     unchecked = set(verdict.get("unchecked_rules") or [r["id"] for r in rules])
@@ -1584,11 +1647,9 @@ def apply(
         )
     verdict = _fail_closed(c, verdict)
     if verdict["outcome"] not in ("broken", "too_large"):
-        return (
-            _warn_structured(c, verdict, verdict["structured_warned"], tell, payload)
-            if verdict.get("structured_warned")
-            else None
-        )
+        warned = verdict.get("structured_warned")
+        gate = _warn_structured(c, verdict, warned, tell, payload) if warned else None
+        return _with_task_gate_warning(c, verdict, gate, tell=tell)
     broken = [r for r in verdict["rules"] if r["id"] in verdict["broken"]]
     if not broken:
         return None
@@ -1609,8 +1670,8 @@ def apply(
         could_not = "was too long to check" if cause == "too_large" else "could not be checked"
         line = f"Warning: {_author_name(c, author)}'s message {could_not} against the rule '{strictest['text']}'."
         told = (
-            f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it "
-            + ("is too long to check" if cause == "too_large" else "could not be checked today")
+            f"Your {written(operation)} was delivered with a warning: it "
+            + ("is too long to check" if cause == "too_large" else "could not be checked")
             + f" against the rule '{strictest['text']}'."
         )
         if tell:
@@ -1620,7 +1681,6 @@ def apply(
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told, "too_large": True},
         }
     if mode == "warn":
-        line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
         H.event(
             c,
             author,
@@ -1628,20 +1688,17 @@ def apply(
             "org_rule:" + strictest["id"],
             {"operation": operation, "rules": [r["id"] for r in broken], "cached": verdict["cached"]},
         )
-        told = (
-            f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
-            f"'{strictest['text']}'."
-        )
+        told = f"Your {written(operation)} was delivered with a warning: it may break the rule '{strictest['text']}'."
         # Each Warn rule broken is saved, for a person to answer "Yes, block" or "Don't block" (backend/rule_breaks.py):
         # that answer is what the bot hears, so no note goes now.
         saved = rule_breaks.record(c, verdict, broken, payload)
         if tell and not saved:
             _tell_bot(c, author, told)
-        return {
-            "warn": line,
+        gate = {
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told},
             **({"breaks": saved} if saved else {}),
         }
+        return _with_task_gate_warning(c, verdict, gate, tell=tell)
     return _write_hold(
         c,
         verdict,
@@ -1728,7 +1785,7 @@ def _fail_closed(c, verdict):
         return verdict
     if verdict["outcome"] != "unchecked" and not verdict.get("unchecked_rules"):
         return verdict
-    if verdict.get("error") in (*UNCONFIGURED, "rules_changed"):
+    if verdict.get("error") in (*UNCONFIGURED, "rules_changed") or _task_gate_warns(verdict):
         return verdict
     unchecked = set(verdict.get("unchecked_rules") or [r["id"] for r in verdict["rules"]])
     enforcing = [r["id"] for r in verdict["rules"] if r["id"] in unchecked and r["if_broken"] in ("block", "escalate")]
@@ -1753,7 +1810,8 @@ def _charge_hold(c, verdict, enforcing):
         wants[f"bot:{H.actor_id(author)}"] = GATE_HOLD
     taken = limits.take(c, f"gate.hold:{H.new_id()}", wants)
     if isinstance(taken, limits.Limited):
-        raise Problem("rule_check", f"{CHECK_FAILED} ({taken.words()})", 503, retryable=True)
+        # The next try asks the check again, so it does not wait for room here: a check that answers needs none.
+        raise Problem("rule_check", CHECK_FAILED, 503, retryable=True)
 
 
 def _write_hold(
@@ -1815,6 +1873,7 @@ def _write_hold(
             "via": verdict.get("via") or "",
             "place": verdict.get("place"),
             "origin": verdict.get("origin"),
+            **({"task_gate": True} if verdict.get("task_gate") else {}),
         },
         "input": {
             "context": verdict.get("context") or {},
@@ -1892,10 +1951,10 @@ def _write_hold(
         why = "it broke the rule"
         if too_large:
             local = verdict.get("local")
-            why = f"it {'could not be checked today' if local else 'is too long to check'} against the rule"
+            why = f"it {'could not be checked' if local else 'is too long to check'} against the rule"
         quoted = f" '{strictest['text']}'"
     told = (
-        f"Your {OPERATIONS.get(operation, operation)} was held: {why}{quoted}. "
+        f"Your {written(operation)} was held: {why}{quoted}. "
         + ("It is waiting for review. " if mode == "escalate" else "")
         + appeal_line(c, hold_id, reviewer, author)
     ).strip()
@@ -1926,6 +1985,11 @@ def warn_line(gate):
 
 
 # A warning line as apply writes it (`warn`), alone in its paragraph at the head of a text warned_note built.
+TASK_GATE_WARN_LINE = re.compile(
+    r"Warning: (?:"
+    + "|".join(re.escape(reason) for reason in TASK_GATE_WARN.values())
+    + r"), so some company rules could not be checked\."
+)
 WARN_LINE = re.compile(
     r"Warning: [^\n]*'s message (?:may break|was too long to check against|could not be checked against) "
     r"the rule '[^\n]*'\."
@@ -1938,7 +2002,7 @@ def unwarned(text):
     text = text or ""
     while True:
         head, sep, rest = text.partition("\n\n")
-        if not WARN_LINE.fullmatch(head):
+        if not (WARN_LINE.fullmatch(head) or TASK_GATE_WARN_LINE.fullmatch(head)):
             return text
         text = rest if sep else ""
 
@@ -2227,21 +2291,45 @@ def _reader_sql(who):
     return None, (), False
 
 
+def _reports(c):
+    """{who: the bots whose `reports_to` names them, as (place in bot_config, bot)}: the column, or while it is empty the
+    declaration's own `reports_to`. Built from the roster's shared rows and kept while they are unchanged."""
+
+    def build():
+        found = {}
+        for place, row in enumerate(read_cache.configs(c)):
+            above = row["reports_to"] or json.loads(row["config"] or "{}").get("reports_to")
+            if above and isinstance(above, str):
+                found.setdefault(above, []).append((place, row["bot"]))
+        return found
+
+    # The snapshot's copy serves a connection that has written, with which the roster shares nothing.
+    key = ("org_rule_check.reports",)
+    return read_cache.value(c, key, lambda: roster_clock.shared(c, key, build), shared=True)
+
+
 def _bots_below(c, person):
     """The bots that may report up to `person` first (report_managers.person_above), as actors, at most BOTS_BELOW: the
     authors whose holds can be held for them. More than that is fine; `represented` settles each hold."""
+    reports = _reports(c)
     found, frontier, seen = [], [person], {person}
     while frontier and len(found) < BOTS_BELOW:
-        rows = c.execute(
-            f"SELECT bc.bot FROM bot_config bc {BS.JOIN} WHERE bc.reports_to IN (SELECT value FROM json_each(?)) OR "
-            "(COALESCE(bc.reports_to,'')='' AND "
-            "json_extract(s.extra,'$.reports_to') IN (SELECT value FROM json_each(?)))",
-            (json.dumps(frontier), json.dumps(frontier)),
-        ).fetchall()
-        frontier = [r[0] for r in rows if r[0] not in seen]
+        rows = sorted(row for above in frontier for row in reports.get(above, ()))
+        frontier = [bot for _, bot in rows if bot not in seen]
         seen.update(frontier)
         found += frontier
     return [f"bot:{b}" for b in found[:BOTS_BELOW]]
+
+
+def _any_held(c):
+    """Whether any write is held at all, asked once a snapshot: mostly none is, and then no list of them reads the org
+    chart."""
+    return read_cache.value(
+        c,
+        ("org_rule_holds_any",),
+        lambda: c.execute("SELECT 1 FROM org_rule_holds WHERE state='held' LIMIT 1").fetchone() is not None,
+        shared=True,
+    )
 
 
 def held_for(c, who, operations, limit=None):
@@ -2249,6 +2337,8 @@ def held_for(c, who, operations, limit=None):
     it is held for, oldest first, each with its `role`, at most `limit`. The owner's and Admins' fallback is not listed:
     a hold with no reviewer is for their review page, not a person's list. Only their own candidates are read: their
     own holds and their bots' (the author index) and the ones they review (org_rule_holds_reviewer)."""
+    if not _any_held(c):
+        return []
     marks = ",".join("?" * len(operations))
     authors = [who.actor, *(_bots_below(c, who.actor) if H.is_human(who.actor) else [])]
     most = -1 if limit is None else max(0, int(limit))
@@ -2418,7 +2508,7 @@ def keep(c, who, hold_id, auth=None):
     _tell_bot(
         c,
         hold["author"],
-        f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} stays blocked (hold {hold_id}).",
+        f"Your held {written(hold['operation'])} stays blocked (hold {hold_id}).",
     )
     return view_hold(c, who, _hold(c, hold_id), "reviewer", auth=auth)
 
@@ -2437,8 +2527,7 @@ def withdraw(c, who, hold_id, auth=None):
         _tell_bot(
             c,
             hold["author"],
-            f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} was withdrawn "
-            f"and stays blocked (hold {hold_id}).",
+            f"Your held {written(hold['operation'])} was withdrawn and stays blocked (hold {hold_id}).",
         )
     return view_hold(c, who, _hold(c, hold_id), auth=auth)
 
@@ -2465,7 +2554,7 @@ def expire_unreviewed(c, at, limit=HELD_EXPIRE_MAX):
     return expired
 
 
-EXPIRED = "This hold expired unsent: nobody reviewed it in time. The bot was told to write it again."
+EXPIRED = "This hold expired unsent: nobody reviewed it in time. The agent was told to write it again."
 
 
 def _expired(hold):
@@ -2478,7 +2567,7 @@ def _expire(c, tico, hold):
     _tell_bot(
         c,
         hold["author"],
-        f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} was not sent: nobody reviewed it "
+        f"Your held {written(hold['operation'])} was not sent: nobody reviewed it "
         f"within {HELD_HOURS} hours (hold {hold['id']}). Write it again within the rules, or drop it.",
     )
 
@@ -2639,6 +2728,7 @@ def recheck(store, primary, hold, audience=None, auth=None, most_calls=None):
         attempt_id=prov.get("attempt_id") or "",
         origin=prov.get("origin"),
         most_calls=most_calls,
+        task_gate=bool(prov.get("task_gate")),
     )
     if fresh is None:
         return sorted(now), verdict
@@ -3090,11 +3180,13 @@ def stats(c, settings):
     hits = count("rules.blocked", "rules.escalated", "rules.warned")
     cap = float(B.budget_cap(c, settings))
     left = None if cap <= 0 else round(max(0.0, cap - B.spent_this_month(c)), 2)
-    # What the people's checks cost this month, out of Decide's budget: the judge.call rows carry each call's cost.
+    # What the people's checks cost this month, out of Decide's budget: the judge.call rows carry each call's cost, which
+    # events_judge_call_cost holds, so the sum reads that index alone (from the rows it read a month of them, 18 s cold).
+    # INDEXED BY, since its statistics count only judge.call rows, so the planner rates the actor index above it.
     month = H.now()[:7] + "-01T00:00:00"
     people = c.execute(
-        "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events WHERE actor=? AND "
-        "action='judge.call' AND target LIKE ? AND created_at>=? AND json_extract(detail,'$.people')=1",
+        "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events INDEXED BY events_judge_call_cost "
+        "WHERE actor=? AND action='judge.call' AND target LIKE ? AND created_at>=? AND json_extract(detail,'$.people')=1",
         (H.TICO_ACTOR, RULES_TARGET, month),
     ).fetchone()[0]
     return {
@@ -3127,7 +3219,7 @@ def health_findings(c, settings):
             "title": f"{share}% of rule checks went unchecked today",
             "detail": f"{s['unchecked_today']} of {total} bot outputs that rules apply to went out unchecked today "
             "(no decision model, the decisions monthly cap, the day's call cap, the deadline or an error).",
-            "fix": "Check the Tico AI Gateway key and the Monthly cap in Automations > Maintenance; the Rules page "
+            "fix": "Check the Tico AI Gateway key and the Monthly cap in Automations > Routines > Maintenance; the Rules page "
             "header shows what is left.",
         }
     ]
@@ -3280,7 +3372,7 @@ class HoldAppeal(Contract):
 
 
 class DraftCheck(Contract):
-    text: str = Field(min_length=1, max_length=200_000)
+    text: Text
     to: str = Field(min_length=1, max_length=200)
     as_: Literal["message", "comment", "task", "assign"] = Field(default="message", alias="as")
 

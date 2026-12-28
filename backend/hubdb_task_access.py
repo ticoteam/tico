@@ -18,6 +18,9 @@ import re
 from collections.abc import Callable
 from typing import Any, cast
 
+from .hubdb_identity import writer_refusal
+from .hubdb_core import hub as _H
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -25,6 +28,11 @@ __all__ = [
     "general_manager_acts",
     "task_private",
     "task_private_readable",
+    "direct_task_human",
+    "company_task_collaborator",
+    "company_task_bot_collaborator",
+    "company_task_role_bot",
+    "company_task_stage_mover",
     "assigned_tasks",
     "stage_read_held",
     "STAGE_READ_FILED",
@@ -45,6 +53,8 @@ __all__ = [
     "task_parties",
     "new_readers",
     "may_change_readers",
+    "may_add_assignment_reader",
+    "COMPANY_READERS_NOTE",
     "set_task_readers",
     "MAX_TASK_READERS",
     "bot_only",
@@ -76,12 +86,6 @@ __all__ = [
 ]
 
 
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
-
-
 GENERAL_MANAGER = "bot:general-manager"
 
 
@@ -100,6 +104,44 @@ def general_manager_acts(conn: Any, actor: Any, row: Any):
         else None
     )
     return (built or {}).get("template") == "general-manager" and H.task_private_readable(conn, actor, row)
+
+
+def direct_task_human(actor: Any) -> bool:
+    H = _H()
+    return bool(H.is_human(actor) and not H.VIA.get())
+
+
+def company_task_collaborator(actor: Any, row: Any) -> bool:
+    """A direct person may collaborate after the caller has checked roster membership and task access."""
+    return row.get("lane") == "company" and direct_task_human(actor)
+
+
+def company_task_bot_collaborator(conn: Any, actor: Any, row: Any) -> bool:
+    """An active, non-onboarding workspace bot that works tasks may edit normal fields on a non-private company task."""
+    H = _H()
+    if not H.is_bot(actor) or row.get("lane") != "company" or H.task_private(conn, row):
+        return False
+    slug = H.actor_id(actor)
+    bot = H.bot(conn, slug)
+    if not bot or bot.get("state") != "active" or H._onboarding(conn, slug):
+        return False
+    return H.task_taking_refusal(conn, H.TICO_ACTOR, actor) is None
+
+
+def company_task_role_bot(conn: Any, actor: Any, row: Any) -> bool:
+    """A bot a person put on a company task in a role (its developer, its QA) and that may collaborate on it."""
+    if not company_task_bot_collaborator(conn, actor, row):
+        return False
+    held = conn.execute(
+        "SELECT 1 FROM task_roles WHERE task_id=? AND actor=? AND added_by LIKE 'human:%' LIMIT 1", (row["id"], actor)
+    ).fetchone()
+    return held is not None
+
+
+def company_task_stage_mover(conn: Any, actor: Any, row: Any) -> bool:
+    """Who moves a company task between its stages without being able to work it: a direct teammate, or a bot a
+    person put on it in a role. Neither finishes, closes or reopens it."""
+    return company_task_collaborator(actor, row) or company_task_role_bot(conn, actor, row)
 
 
 def task_private(conn: Any, row: Any):
@@ -166,10 +208,12 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         # Its own routine turn is still a page copy's to deny (below), as Auth.task_sql denies it.
         own = kind == "task" and row.get("id") == value
         actor, nobody = str(actor), True
-    from . import counsel, teammate_access
+    from . import counsel
 
     copied = cast(Any, counsel).page_copies(conn).get(row["id"])
     if copied and (not copied["removed"] or copied["page"]["state"] == "deleted"):
+        from . import teammate_access
+
         # Native hub connections autocommit. A read gate must not leave their later writes in a new transaction.
         outside = not conn.in_transaction
         try:
@@ -183,7 +227,7 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
     if own or not H.task_private(conn, row):
         return True
     if "owner_id" not in row or "requester_id" not in row:
-        row = H.task(conn, row["id"])
+        row = H.task_untagged(conn, row["id"])
         if not row:
             return False
     if nobody:
@@ -202,7 +246,7 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         return True
     task_id = row["id"]
     if "readers" not in row:
-        extra = H._one(conn, "SELECT readers, assignee_id FROM tasks WHERE id=?", (task_id,)) or {}
+        extra = H._one(conn, "SELECT readers, assignee_id, live_meeting_id FROM tasks WHERE id=?", (task_id,)) or {}
         row = {**row, **extra}
     if H.task_reader(conn, actor, row):
         return True
@@ -241,7 +285,7 @@ def stage_read_held(conn: Any, actor: Any, row: Any):
         return None
     row = dict(row)
     if "owner_id" not in row or "requester_id" not in row or "stage_id" not in row:
-        row = H.task(conn, row["id"]) or {}
+        row = H.task_untagged(conn, row["id"]) or {}
     if not row or not H.task_private(conn, row):
         return None
     filed = H._one(
@@ -465,6 +509,43 @@ def may_change_readers(conn: Any, actor: Any, row: Any, mover: Any = None):
     return actor == H.TICO_ACTOR or H._task_party(conn, actor, row) or bool(H.task_mover(conn, actor, row, mover))
 
 
+def may_add_assignment_reader(conn: Any, actor: Any, row: Any, bot: Any, mover: Any = None) -> bool:
+    """Whether an assignment may add a new bot to the reader list, using the assigner's existing access."""
+    H = _H()
+    if H.is_human(actor) and H.VIA.get():
+        from .auth import CURRENT_CONFIRMED_IDENTITY
+
+        confirmed = CURRENT_CONFIRMED_IDENTITY.get()
+        if not confirmed or confirmed.actor != actor:
+            return False
+    return bool(
+        actor
+        and H.is_bot(bot)
+        and bot != H.assistant_actor(conn)
+        and bot != row.get("requester_id")
+        and H.task_private(conn, row)
+        and _can_write_task(conn, actor, row)
+        and H.may_change_readers(conn, actor, row, mover)
+        and not H.stage_read_only(conn, actor, row)
+        and bot not in (readers := H.task_readers(row))
+        and len(readers) < H.MAX_TASK_READERS
+        and H._actor_exists(conn, bot)
+        and writer_refusal(conn, actor, row["id"]) is None
+    )
+
+
+def add_assignment_reader(conn: Any, actor: Any, row: Any, bot: Any, mover: Any = None) -> bool:
+    """Keep an assigned bot's access after it stops holding the task."""
+    if not may_add_assignment_reader(conn, actor, row, bot, mover):
+        return False
+    before = _H().task_readers(row)
+    _write_readers(conn, row["id"], actor, before, [*before, bot])
+    return True
+
+
+COMPANY_READERS_NOTE = "company task: visible to all"
+
+
 def set_task_readers(
     conn: Any,
     actor: Any,
@@ -480,12 +561,12 @@ def set_task_readers(
     `check(added)` may refuse the readers being added (task_privacy.require_readers). Returns the list as it is now."""
     H = _H()
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
     if not H.task_private(conn, row):
-        H.refuse(conn, actor, "private", "A company task is seen by everyone: make it private to choose who sees it")
+        return []
     H.refuse_stage_reader(conn, actor, row)
     if not H.may_change_readers(conn, actor, row, mover):
         H.refuse(
@@ -512,8 +593,14 @@ def set_task_readers(
         check(fresh)
     if len(wanted) > H.MAX_TASK_READERS:
         H.refuse(conn, actor, "lint", f"A private task lists at most {H.MAX_TASK_READERS} readers: add a group instead")
+    _write_readers(conn, task_id, actor, before, wanted)
+    return wanted
+
+
+def _write_readers(conn: Any, task_id: str, actor: str, before: list[str], wanted: list[str]) -> None:
     if wanted == before:
-        return before
+        return
+    H = _H()
     conn.execute(
         "UPDATE tasks SET readers=?, updated_at=? WHERE id=?", (H._dump(wanted) if wanted else None, H.now(), task_id)
     )
@@ -523,7 +610,6 @@ def set_task_readers(
     for reader in wanted:
         if reader not in before:
             H._task_event(conn, task_id, actor, "reader", None, reader, "")
-    return wanted
 
 
 MAX_TASK_READERS = 50
@@ -553,7 +639,7 @@ def task_reach_refusal(conn: Any, actor: Any, row: Any, person: Any):
     H = _H()
     if not row or not H.task_private(conn, row) or H.task_private_readable(conn, person, row):
         return None
-    row = H.task(conn, row["id"]) or row
+    row = H.task_untagged(conn, row["id"]) or row
     who = H.actor_id(person)
     if not H.is_human(person) or not H.human(conn, who):
         return f"{person} is not a person on the team"
@@ -569,7 +655,7 @@ def task_reach_refusal(conn: Any, actor: Any, row: Any, person: Any):
     if not H.task_represents(conn, actor, row["owner_id"]):
         return "Only the bot that owns a private task or its managers bring a person into it"
     for parent_id in H.TR.ancestors(conn, row["id"]):
-        parent = H.task(conn, parent_id)
+        parent = H.task_untagged(conn, parent_id)
         if (
             parent
             and H.task_private(conn, parent)
@@ -591,7 +677,7 @@ def subtask_flows_up(conn: Any, row: Any, parent: Any):
     H = _H()
     if not row or not parent or not H.task_private(conn, parent) or H.TR.parent_of(conn, row["id"]) != parent["id"]:
         return False
-    row = H.task(conn, row["id"]) or {}
+    row = H.task_untagged(conn, row["id"]) or {}
     parties = [p for p in (row.get("requester_id"), row.get("owner_id")) if p] + sorted(H.reader_actors(conn, row))
     return bool(parties) and all(H.task_private_readable(conn, p, parent) for p in parties)
 
@@ -602,23 +688,25 @@ def task_reach(conn: Any, actor: Any, row: Any, person: Any):
     H = _H()
     if H.task_private_readable(conn, person, row):
         return
-    readers = H.task_readers(H.task(conn, row["id"]))
+    readers = H.task_readers(H.task_untagged(conn, row["id"]))
     conn.execute("UPDATE tasks SET readers=? WHERE id=?", (H._dump(readers + [person]), row["id"]))
     H._task_event(conn, row["id"], actor, "reader", None, person, "")
 
 
-def _task_private_writer(conn: Any, actor: Any, row: Any):
+def _can_write_task(conn: Any, actor: Any, row: Any) -> bool:
     # Tico performs internal maintenance; it is never an authenticated task reader.
     H = _H()
     if H.actor_kind(actor) == "integration":
         from . import issue_sync
 
         # Two-way issue sync's integration writes only the task its active pair syncs, which its owner consented to.
-        if not issue_sync.integration_task(conn, actor, row["id"]):
-            H.refuse(conn, actor, "not-found", "Task not found")
-        return
-    if actor != H.TICO_ACTOR and not H.task_private_readable(conn, actor, row):
-        H.refuse(conn, actor, "not-found", "Task not found")
+        return bool(issue_sync.integration_task(conn, actor, row["id"]))
+    return bool(actor == H.TICO_ACTOR or H.task_private_readable(conn, actor, row))
+
+
+def _task_private_writer(conn: Any, actor: Any, row: Any):
+    if not _can_write_task(conn, actor, row):
+        _H().refuse(conn, actor, "not-found", "Task not found")
 
 
 def private_tasks_default(conn: Any, actor: Any, declared: Callable[[Any], Any] | None = None):
@@ -757,9 +845,16 @@ def free_bot_folder(conn: Any, slug: Any, bot_id: Any):
     raise ValueError(f"no free folder for {slug}")
 
 
+_RUNNER_BOTS_SQL = "SELECT b.id, b.slug FROM assignments a JOIN bots b ON b.id=a.bot WHERE a.runner_id=?"
+
+
 def folder_clash(conn: Any, bot_id: Any, runner_id: Any):
     """The slug of another bot on this computer whose checkout would be this bot's folder, or None. A branch of a bot
-    with branches works in its original's checkout by design (shared_from), so it neither clashes nor is clashed with."""
+    with branches works in its original's checkout by design (shared_from), so it neither clashes nor is clashed with.
+    A pool computer's claim asks it for every queued job, so the declarations come from the roster's shared map and the
+    computer's bots are read once a snapshot. A connection that cannot share the map builds them in the statement."""
+    from . import read_cache, roster_clock
+
     H = _H()
 
     def declared(raw: Any) -> dict[str, Any]:
@@ -769,17 +864,27 @@ def folder_clash(conn: Any, bot_id: Any, runner_id: Any):
             value = {}
         return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
 
-    mine = H._one(conn, H.BS.ONE_SQL, (bot_id,))
-    config = declared(mine["config"] if mine else None)
+    configs = cast(Any, roster_clock).configs(conn)
+    if configs is None:
+        mine = H._one(conn, H.BS.ONE_SQL, (bot_id,))
+        config = declared(mine["config"] if mine else None)
+    else:
+        config = declared(configs.get(bot_id))
     if config.get("shared_from"):
         return None
     folder = H.bot_folder(bot_id, config).lower()
-    for row in conn.execute(
-        f"SELECT b.id, b.slug, {H.BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
-        f"LEFT JOIN bot_config bc ON bc.bot=a.bot {H.BS.JOIN} WHERE a.runner_id=? AND a.bot<>?",
-        (runner_id, bot_id),
-    ):
-        other = declared(row["config"])
+    if configs is None:
+        rows = conn.execute(
+            f"SELECT b.id, b.slug, {H.BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
+            f"LEFT JOIN bot_config bc ON bc.bot=a.bot {H.BS.JOIN} WHERE a.runner_id=? AND a.bot<>?",
+            (runner_id, bot_id),
+        )
+    else:
+        rows = cast(Any, read_cache).rows(conn, _RUNNER_BOTS_SQL, (runner_id,))
+    for row in rows:
+        if row["id"] == bot_id:
+            continue
+        other = declared(row["config"] if configs is None else configs.get(row["id"]))
         if not other.get("shared_from") and H.bot_folder(row["id"], other).lower() == folder:
             return row["slug"]
     return None
@@ -822,7 +927,7 @@ def isolate_private_task(conn: Any, row: Any):
                     conn.execute("UPDATE messages SET conversation_id=? WHERE id=?", (thread["id"], message["id"]))
         conv = thread
     conn.execute("UPDATE conversations SET participants=? WHERE id=?", (H._dump(parties), conv["id"]))
-    return H.task(conn, row["id"])
+    return H.task_untagged(conn, row["id"])
 
 
 def task_reopen_hint(conn: Any, actor: Any, row: Any):

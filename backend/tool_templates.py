@@ -336,7 +336,7 @@ def proxy_auth(c: Any, vault: Any, tool: Any, spec: Any, subject: Any) -> Any:
         missing = [f["env"] or f["suffix"] for f in spec["fields"] if f["role"] == "secret" and f["id"] not in values]
         raise Problem(
             "tool_access",
-            f"{name} needs {' and '.join(missing[:3]) or 'its keys'} to call it. Add them in Tools > {name} > Keys",
+            f"{name} needs {' and '.join(missing[:3]) or 'its keys'} to call it. Add them in Library > Apps > {name}",
             403,
         )
     headers, query, sent = render(way, values)

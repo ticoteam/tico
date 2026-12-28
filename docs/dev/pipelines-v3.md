@@ -44,7 +44,12 @@ architecture) and C (the screens).
 
 ### Settled
 
-- Anyone, bots included, may push past unmet requirements with a reason.
+- Direct teammates can edit fields, change plain labels, and move readable company tasks between stages.
+- A bot a person put on a non-private company task in a role (its developer, its QA) moves it between stages too,
+  held to what each stage needs like any bot. It never marks it done, closes it or reopens it.
+- Roadmap publication and its public text require existing task edit authority.
+- A push past needs a reason and is recorded with its actor and unmet requirements. A direct Owner or Admin can push
+  past any stage requirement.
 - Validate loops have no limit.
 - One feature owner takes a Product task from a chat to production, in one task and one session; there are no
   Builders (Nov 14). Engineering work no feature owns goes, through the Engineering Manager, to the owner of its area.
@@ -106,8 +111,8 @@ Close calls that change behavior, C1 to C31. They are part of sign-off A. Text i
   no end date shows as "Snoozed", the manager bot is told once, and it is listed on the manager's rail. A bot's snooze
   past its pipeline's limits is refused (Snooze). *Draft 4 refused a bot's snooze with no end date.*
 - **C2.** A snoozed task gives up its slot in a stage that has a limit, and so does one that waits only on a person's OK ("Limits").
-- **C3.** Push past is off by default for **PR merged** and **In a release** only. It is on for everything else, Checks
-  pass included. A task that can't be pushed past can still be moved back or closed.
+- **C3.** **PR merged** and **In a release** require a direct Owner or Admin to push past. The stage's push-past
+  setting controls whether other requirements can be pushed past by other task movers.
 - **C4.** What counts as progress, and resets the 3 tries: a move, a requirement changing state, a new commit, a new
   page version, an ask, a snooze, a sub-task filed. A comment alone does not count, so a bot can't loop on "working on
   it".
@@ -262,7 +267,7 @@ That gives three kinds of stage, and no others:
 
 Two switches sit on a requirement:
 
-- **Can be pushed past.** On, except for PR merged and In a release (C3).
+- **Can be pushed past.** On, except for PR merged and In a release (C3). A direct Owner or Admin can move past a requirement with this switch off.
 - **Who OKs**, on kinds 2 and 3: "People only" or "People, with exceptions". With exceptions is the default: a bot may
   push past with a reason, and the task shows it. People only: no bot OKs it or pushes past it, and only a person
   changes or removes it in the settings. A people-only page that names nobody waits on a person after Jev passes it.
@@ -370,8 +375,9 @@ The life of a task, in a line: First stage → Stage → Last stage → Done.
   (`task_engine.refile`). A re-file, not a forward move: the old stage's requirements don't hold it, and entering the
   new stage is a normal entry (owner rule, stage rules, room, wake). The old visit ends `moved`, its asks withdrawn; a
   snooze ends; the old stage's on-enter action is undone as by Back, but sub-tasks stay open where they are. A Done or
-  Closed task lands in the new pipeline's Done or Closed. Anyone who reads the task; a bot with a reason, never past a
-  people-only OK. Refused while a bot's turn on the task runs (`task_turn_running`) and into a full stage.
+  Closed task keeps its status unless the mover names a work stage and can reopen the task. Anyone who reads the task
+  may refile it without reopening it. A bot gives a reason,
+  respects people-only OKs, and waits while another bot's turn is running (`task_turn_running`).
 
 Every move records who, when and why, and raises the task's version. A move made against an old version is refused with
 "changed since you looked". A bot's command always carries the version from its wake.
@@ -425,7 +431,9 @@ lists all of them. The list is never empty for an open task. Each state's look i
    - If not: It stays in their Needs you. No reminders.
 3. **Paused**
    - Starts: It is a bot's turn but the bot can't run: paused, out of credit, over a limit, quarantined, no computer, or
-     a login to reconnect.
+     a login to reconnect. A usage limit pauses only the tasks whose own turn it holds: a turn already running, or one
+     queued on another plan that has room, shows as the bot's turn. One whose own plan can't take it for another reason
+     (a sign-in, a computer to update) is Paused for that reason.
    - Ends: The bot can run again.
    - If not: One row per cause in the list of the person who can fix it.
 4. **A bot's turn**
@@ -436,7 +444,7 @@ lists all of them. The list is never empty for an open task. Each state's look i
    - Starts: A page is attached.
    - Asked: every rubric, a preset's line or a team's own, is asked the same way: one question about the
      requirement, the work (with any commits or release it is judged against) and the page, in one call
-     (backend/pipeline_judges.py `judge_once`), read on one bar: met at 0.75 or more, not met at 0.2 or less, unsure
+     (backend/pipeline_judges.py `judge_once`), read on one bar: met at 0.80 or more, not met at 0.2 or less, unsure
      between. The reason is one line naming the requirement and the verdict, never a probability or the page's own
      words: the person it goes to may not be able to read the page.
    - Ends: Pass: met, or on to the person's OK. Fail: the bot's turn, with the reason; on a page a person OKs
@@ -986,8 +994,8 @@ Stages: On deck → Build → Review → Fixes → QA → Release → Done · Cl
 - **QA** (`engineering-qa`). Owner: Builder. To leave: Checks pass, and the QA report, which the decision model checks
   against the linked PRs' newest commits. No person signs it.
 - **Release** (`engineering-release`). Owner: Release Owner. On enter: queue the PRs. To leave: PR merged and In a
-  release; neither can be pushed past. Merge is folded in here: what the pair's Merge says of a PR GitHub takes out of
-  the queue holds here, sending the task back to QA. Expected time: 1 day.
+  release. Both require a direct Owner or Admin to push past. Merge is folded in here: what the pair's Merge says of
+  a PR GitHub takes out of the queue holds here, sending the task back to QA. Expected time: 1 day.
 
 With no Builder or Reviewer bots yet, Engineering's stages fall to its manager, then the General Manager, until the
 role's bot appears.
@@ -1102,8 +1110,8 @@ Preset stages: On deck → Build → Review → Fixes → QA → Merge → Relea
   its OK keeps the person's; its send back goes to the Builder, and the person is asked again once the next commits
   were read. Until Tico has read what the new commits change, the page waits on GitHub. A new version of the same page
   published at the commits the person OK'd keeps the OK: nobody is asked again (Nov 13); another page is asked again.
-- **Merge.** Owner: Release Owner. On enter: queue the PRs. To leave: PR merged. Can't be pushed past. Expected
-  time: 2 hours. If GitHub takes a PR out of the queue, the owner queues it again as it is, pushes its own fix to the
+- **Merge.** Owner: Release Owner. On enter: queue the PRs. To leave: PR merged (only a direct Owner or Admin can push
+  past). Expected time: 2 hours. If GitHub takes a PR out of the queue, the owner queues it again as it is, pushes its own fix to the
   PR's branch (a rebase, a conflict, a flaky or broken test, a small code fix) and queues it again, or sends it back
   when the fault needs the Builder. A bot queues a new commit only when it changes the same lines as the one the task
   came into Merge with; otherwise it sends the task back to QA, where the last reviewer reads it and the person's OK
@@ -1114,8 +1122,8 @@ Preset stages: On deck → Build → Review → Fixes → QA → Merge → Relea
   minutes past the merge it waited for.* A task that goes after another one ("after #40": `tico task after 42 40`,
   or `--after` when filing) is not queued while #40 is open and has not merged; see "GitHub", Merge. *Added Nov 12:
   in conflict-storm drill B the order "B6, then B7" lived on a side task, and B7 merged first.*
-- **Release.** Owner: Release Owner. To leave: In a release. Can't be pushed past. Expected time: 1 day. The Release
-  Owner cuts the release with `tico task release` (see "GitHub", Release).
+- **Release.** Owner: Release Owner. To leave: In a release (only a direct Owner or Admin can push past). Expected time: 1 day.
+  The Release Owner cuts the release with `tico task release` (see "GitHub", Release).
 
 A review finding on a task's own PR (a bug, a security flaw, a risky path) goes back through the review: blocking on the
 Review page, or a send back in QA, so the task goes to Fixes and the Builder fixes it. It never becomes a task for
@@ -1157,7 +1165,7 @@ Success Monitoring. Who manages a pipeline is that pipeline's setting, and a per
     `result:watching` the owner first files a Monitoring task as its follow-up, and the page names and links it (Jev
     reads the page's text, so it sees the name, not the link). Expected time: 2 days, snoozed time not counted. Done is a measured experiment; Closed is one stopped before.
 - **Growth Monitoring** (GM) and **Success Monitoring** (SM). Keep what worked working. One task per kept thing: what
-  it is (a link), its KPI and range, and the experiment it came from. Every stage is the assignee's.
+  it is (a link), its number and range, and the experiment it came from. Every stage is the assignee's.
   Stages: Watching → Slipping → Done · Closed
   - **Watching.** By hand: the resting stage. Nothing is Late; nobody is woken. The owner moves it to Slipping when its
     number leaves its range.
@@ -1378,10 +1386,9 @@ person (`waiting_on.company_person`). Every one, the fallback included, must be 
 A person's availability (`humans.availability`: on, async or off; `availability_until` ends it) is theirs to set, or any
 admin's: `PUT /api/v2/humans/{id}/availability` (`tico human availability-set`, MCP `tico_human_availability_set`), read
 with `GET` by whoever may see them on the team chart (`tico human availability`). Unset or ended, it comes from their
-effective Calendar working hours (`calendar_api.work_settings`: saved, else weekdays 08:00-18:00) in Calendar's zone
-for them (`calendar_api.effective_zone`: saved, else their Google calendar's, else UTC): on inside them, async outside.
-Routing makes no Google call inside a write: a Google zone not held from the last hour is unknown, and the person is
-on. The end is computed at read: nothing rewrites the row.
+effective Calendar working hours (`calendar_api.work_settings`: saved, else weekdays 08:00-18:00) in the zone
+they saved (`humans.time_zone`): on inside them, async outside. A person with no saved zone is on; the app
+saves their device's zone the first time they open it. The end is computed at read: nothing rewrites the row.
 
 ### Modules
 
@@ -1443,7 +1450,7 @@ def move(task, to, by, why=None, seen_version=None):
     else:
         for r in unmet(t):                           # the stage's, ones added to this task, any stage skipped
             if not why:              refuse("not met: " + r)
-            if not r.can_push_past:  refuse(r + " can't be pushed past. Move back or close.")
+            if not r.can_push_past and not by.direct_owner_or_admin:  refuse(r + " can't be pushed past. Move back or close.")
             if r.people_only and by.is_bot:  refuse(r + " needs a person")
             record_pushed_past(t, r, by, why)
         if to.kind == work and not has_room(to):  refuse("no room in " + to)
@@ -1498,8 +1505,7 @@ late. Nothing depends on the exact 10 seconds.
 - **How checks are read.** Each check run and commit status at the PR's newest commit. A check run is its name inside
   its check suite: two workflows or two Apps that both name a run `checks` are two checks, and a red one fails the PR
   whichever GitHub lists first. A re-run stays in its suite, so only its newest run counts (a re-run that goes green
-  passes; one that goes red fails). A skipped or neutral run fails nothing, but it is not a pass: when every check was
-  skipped, Checks pass is not met, and it is the owner's turn ("No checks ran on ...: every check was skipped").
+  passes; one that goes red fails). When every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge
@@ -1987,13 +1993,17 @@ On a bot's page the words Blocked, Waiting on a human and Waiting on a bot go aw
 
 ### S15. Health
 
-**Health · Tasks:** five lines, each a big number then words:
+**Health · Tasks** shows the hourly reading:
 
 - "0" waiting on nothing
 - "3" on a retry
 - "1" with a manager
 - "1" at the ladder's end
 - "6" can't run
+- Tasks waiting on a bot that has no live run or queued work, including when its last wake already ran
+- Rule breaks and private tasks with no one to move them
+
+Health names the rules and tasks for readers who can open the affected tasks. Company-wide counts remain visible to admins.
 
 ### S16. What bots see
 
@@ -2213,15 +2223,17 @@ How each one works on the engine.
 - **Moving a task to another pipeline.** The same task moves, keeping its number and label, into the stage picked (the
   first by default) ([The moves](#the-moves)).
 - **Goals.** Not tasks. A goal links to the tasks that serve it.
-- **Private tasks.** Same engine. Who can see them doesn't change, except that entering a private pipeline adds its
-  manager and the company's owner. The bot a pipeline names for a stage (its fixed owner bot, or a bot on its "One of
+- **Private tasks.** Entering a private pipeline adds its manager and the company's owner. An assignment to a bot,
+  at creation or on handoff, adds it to Who can see when the assigner can manage readers. On automatic moves, Tico
+  uses the current holder's sharing rights when nobody initiated the handoff. A delayed pick checks the authority
+  behind the move into its stage. The bot a pipeline names for a stage (its fixed owner bot, or a bot on its "One of
   several" list; never a person, a group, an "assignee" stage's assignee or the General Manager) reads a private task
   while it holds that stage, as its owner, and its managers with it. That read is not on Who can see, ends when the
   task moves on, and is a line on the task's history ("Reviewer 1 can read this while it holds Review"). A bot that
   reads only that way shares nothing: it adds no reader, gives the task to nobody, and what it files from the task is
   private with the task's readers, for itself or for someone who already reads the task. The filer keeps reading what
   it filed after it leaves the stage, as any requester does, and shares that no more than the task it came from. On a pipeline holding an open private task only a person changes who holds a stage.
-  Anyone else a stage needs (a person asked for an OK, an assignee, the General Manager) must already
+  Anyone else a stage needs (a person asked for an OK, an unshared assignee the assigner could not add, the General Manager) must already
   read the task: until someone shares it, the task waits and the line names who can. Whoever files a private task
   into a pipeline is told, before Create, who reads it that way and, when a stage waits on an open PR, that its code
   and pull request go to GitHub: a line in the new-task window, under Private in Visible to, and in `tico task create`
@@ -2401,7 +2413,7 @@ Numbered in order so they can be cited (scenario 1 to 49).
     marked with what changed.
 15. A bot pushes a task past Review with a reason: it moves, shows Pushed past, and the manager is told once.
 16. A bot tries to push past a people-only OK: refused.
-17. Anyone tries to push past PR merged: refused, offered Move back and Close.
+17. A direct Owner or Admin pushes past PR merged with a reason: the move records who did it and the requirement. Other callers are refused.
 18. A task is dragged two stages ahead: every skipped requirement is recorded as pushed past, with one reason.
 19. A new org gets the presets: every work stage has an owner and at least one requirement. On deck has none. Tasks leave
     Ideas by hand, except a person's request in Product.

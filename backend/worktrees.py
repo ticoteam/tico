@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
+import anyio.to_thread
 from fastapi import Request
 from pydantic import Field
 from clients import git_repository
@@ -17,6 +18,7 @@ from clients import git_repository
 from . import api_routing, hubdb as H, repositories as R, runner_wire, worktree_waits as waits
 from .auth import validate_identity
 from .deps import Injected
+from .fast_json import answering_json
 from .models import Contract
 from .slugs import slugify
 from .store import Problem, readiness_document
@@ -52,6 +54,8 @@ IDENTITY = ('expected_head', 'checkout_target', 'expected_base')
 ACTION_FAILED = 'Worktree action failed;'
 REMOVAL = ('cleanup_requested', 'release_requested', 'delete_requested')
 RETIRED = 'Left on a retired computer'
+# A `left_behind` mark that names no computer: the checkout's bot is archived (`saved_away`).
+ARCHIVED = 'archived'
 WORKTREE_OWNER = (
     "coalesce(json_extract(l.detail,'$.owner'),CASE WHEN l.added_by LIKE 'bot:%' THEN l.added_by ELSE t.owner_id END)"
 )
@@ -62,6 +66,49 @@ def retired(c, computer):
     return bool(
         computer and not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (computer,)).fetchone()
     )
+
+
+def left_behind(c, row, computer):
+    """The computer the checkout's bot was moved to, when it is not `computer`, or None. A bot runs on one computer;
+    a checkout it left on another, still live one is never worked in there again, and that computer is the only place
+    its unpushed work exists. So that computer saves the checkout to GitHub and removes it, and the bot's current
+    computer sets it up again as a retired computer's would be (task #6829). A bot assigned nowhere is paused, not
+    moved: its checkouts stay where they are."""
+    owner = row.get('owner_id') or ''
+    if not H.is_bot(owner):
+        return None
+    now = home_computer(c, H.actor_id(owner))
+    return now if now and now != computer else None
+
+
+def saved_away(c, row, computer):
+    """Why `computer` saves and removes the checkout, never to be worked in there again: the computer its bot was moved
+    to (`left_behind`), or ARCHIVED when its bot is archived. An archived bot has no assignment, so it is not moved,
+    yet nobody works in its checkouts again: each is saved and removed as a left-behind one of a finished task, with
+    the same fresh tries and its ignored files kept aside (runner-rs worktrees.rs), and set up on no computer
+    (`carry_over` reads `left_behind` only). Before, they sat given up on 'kept: ignored files' (task #7448)."""
+    if row.get('bot_state') == 'archived':
+        return ARCHIVED
+    return left_behind(c, row, computer)
+
+
+def home_computer(c, bot):
+    """The live computer `bot`'s task checkouts belong on, or None: the one it is assigned to, or, while it is a guest
+    on an overflow computer (compute_pool), the one it goes back to: its own shared Base's computer, else the computer
+    it left. A guest runs no task turn there (`base_only`), so its checkouts wait for it at home and are not left
+    behind, and a new one is made there."""
+    found = c.execute(
+        'SELECT coalesce(shared.id,left_from.id,a.runner_id) FROM assignments a '
+        'JOIN runners r ON r.id=a.runner_id AND r.revoked_at IS NULL '
+        'LEFT JOIN burst_guests g ON g.bot=a.bot AND g.runner_id=a.runner_id '
+        "LEFT JOIN cloud_machines p ON g.bot IS NOT NULL AND p.bot=a.bot AND p.mode='cloud' AND p.placement='shared' "
+        "LEFT JOIN cloud_machines m ON p.bot IS NOT NULL AND m.bot=coalesce(p.base,'_shared') "
+        'LEFT JOIN runners shared ON shared.id=m.runner_id AND shared.revoked_at IS NULL AND shared.id<>a.runner_id '
+        'LEFT JOIN runners left_from ON left_from.id=g.base_runner AND left_from.revoked_at IS NULL '
+        'WHERE a.bot=?',
+        (bot,),
+    ).fetchone()
+    return found[0] if found else None
 
 
 def worktree_task(c, bot, task_id, root):
@@ -342,6 +389,9 @@ def relative(path):
 
 
 LIMIT = 100  # live worktrees per bot; the computer's free-disk floor can stop it sooner
+# The computer a left-behind checkout goes to and the runner version of the one it is on, when its cleanup tries were
+# last counted afresh (task #7027).
+LEFT_BEHIND_TRIES = 'left_behind_tries'
 CLEANUP_TRIES = 6  # a refused worktree cleanup is asked again after 2, 4, ... 64 minutes, then left
 READINGS = ('last_activity', 'size_mb', 'activity_at')  # a worktree report's readings that move as a bot works
 READINGS_EVERY = 300
@@ -683,12 +733,7 @@ def preparable(c, row, detail):
     if recovery:
         task = H.task(c, row['task_id'])
         owner = detail.get('owner')
-        if (
-            task['owner_id'] != owner
-            or not c.execute(
-                'SELECT 1 FROM assignments WHERE bot=? AND runner_id=?', (H.actor_id(owner), row['computer_id'])
-            ).fetchone()
-        ):
+        if task['owner_id'] != owner or home_computer(c, H.actor_id(owner)) != row['computer_id']:
             return False
         computer = c.execute(
             'SELECT readiness FROM runners_with_state WHERE id=? AND revoked_at IS NULL', (row['computer_id'],)
@@ -702,6 +747,7 @@ def preparable(c, row, detail):
 
 def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
     rows = {r['id']: r for r in inventory(c, who.runner_id)}
+    saved = []  # left-behind checkouts this computer has just saved and removed
     for report in reports or []:
         row = rows.get(report.link_id)
         if not row:
@@ -839,6 +885,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         if report.state == 'removed' and not stale and detail.get('cleanup_requested'):
             if row['state'] != 'removed':
                 released_event(c, row, detail)
+                if left_behind(c, row, who.runner_id):
+                    saved.append(row['id'])
             detail['removed_by'] = 'cleanup'
         reported = report.model_dump(
             exclude_none=True,
@@ -926,6 +974,9 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         row['detail'] = json.dumps(detail)
         if branch:
             row['branch'] = branch
+    for link_id in saved:
+        if carry_over(c, link_id, who.runner_id):
+            rows.pop(link_id)  # now the new computer's: this computer's cleanup pass must not write its old record
     # What this computer reported may have freed a place, or finished preparing a reserved worktree.
     hosted = [r[0] for r in c.execute("SELECT 'bot:' || bot FROM assignments WHERE runner_id=?", (who.runner_id,))]
     waits.serve(c, hosted, default_org)
@@ -951,6 +1002,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
     # This pass changes checkout records, not the tasks carried by active attempts. Share provenance only
     # inside this transaction: fifty finished trees must not walk the same hundred runs fifty times.
     live_tasks = {} if live_tasks is None else live_tasks
+    moved_to = {}  # each owner's computer when it is not this one, read once per pass
+    runner_version = None  # this computer's runner version, read once per pass when a checkout is left behind
     for row in rows.values():
         detail = json.loads(row['detail'] or '{}')
         stored = dict(detail)
@@ -958,6 +1011,28 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         prs = [pr['state'] for pr in pr_links]
         finished = all(state in PR_FINISHED for state in prs)
         closed = row['task_status'] in CLOSED or row['bot_state'] == 'archived' or detail.get('delete_requested')
+        if row['state'] == 'removed':
+            away = None
+        elif (away := moved_to.get(row['owner_id'], '')) == '':
+            away = moved_to[row['owner_id']] = saved_away(c, row, who.runner_id)
+        if away:
+            detail['left_behind'] = away
+            if runner_version is None:
+                found = c.execute('SELECT version FROM runner_states WHERE runner_id=?', (who.runner_id,)).fetchone()
+                runner_version = (found and found[0]) or ''
+            tries_for = f'{away} {runner_version}'.strip()
+            if detail.get(LEFT_BEHIND_TRIES) != tries_for:
+                # Saving and removing a left-behind checkout is a new job: refusals before the move (a finished task's
+                # ignored files, the token the bot's old assignment was refused) must not have used up its tries. A
+                # checkout marked before this key existed gets its fresh count once too. So does one whose computer
+                # was updated since: an older runner refuses what a newer one saves and removes, and a server updated
+                # first must not have spent the tries on it (task #7027).
+                detail[LEFT_BEHIND_TRIES] = tries_for
+                for key in ('cleanup_attempts', 'cleanup_retry_at', 'cleanup_gave_up'):
+                    detail.pop(key, None)
+        else:
+            detail.pop('left_behind', None)
+            detail.pop(LEFT_BEHIND_TRIES, None)
         # A worktree whose pull requests are all merged or closed has done its job even while its task waits on
         # something else (a release, an acceptance): it is released so it stops counting against the bot's limit.
         # The computer removes it only while no turn runs on its task and only when it is clean and pushed (runner-rs worktrees.rs).
@@ -966,6 +1041,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         # A tree coming back for a reopened task is new work starting: it is judged once it is present.
         released = (
             not closed
+            and not away  # a release refuses unsaved work; a left-behind checkout's is saved before it goes
             and bool(prs)
             and finished
             and (row['state'] == 'present' or row['state'] == 'pending' and not detail.get('restore_on_reopen'))
@@ -991,6 +1067,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         reason = (
             'task finished'
             if closed
+            else 'bot moved to another computer'
+            if away
             else 'pull request merged'
             if any(s in ('merged', 'shipped') for s in prs)
             else 'pull request closed'
@@ -998,7 +1076,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         if (
             row['state'] == 'pending'
             and not held
-            and (released or closed and (finished or detail.get('delete_requested')))
+            and (released or away or closed and (finished or detail.get('delete_requested')))
             and detail.get('checkout_state') in ('queued', 'attached_pending')
             and not (detail.get('current_branch') or detail.get('last_commit'))
         ):  # nothing reported on disk
@@ -1009,6 +1087,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
             row['state'] == 'pending'
             and not closed
             and not released
+            and not away
             and not detail.get('pending_expired')
             and detail.get('checkout_state') != 'setup_failed'
             and H.shift(row['updated_at'] or row['created_at'], hours=PENDING_HOURS) < H.now()
@@ -1034,7 +1113,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         # Restore and guarded retired-computer preparation select the same saved history before setup.
         action = (
             'remove'
-            if (closed or released) and row['state'] != 'removed'
+            if (closed or released or away) and row['state'] != 'removed'
             else 'restore'
             if not closed
             and restore_requested(row, detail)
@@ -1059,12 +1138,17 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
                 if detail.get('cleanup_retry_at') and now < detail['cleanup_retry_at']:
                     action = None
                 elif detail.get('cleanup_attempts', 0) >= CLEANUP_TRIES:
-                    action = None
-                    detail['cleanup_gave_up'] = True
+                    if away:
+                        # Keep trying a blocked handoff after the fast retries, for example after access is restored.
+                        detail.pop('cleanup_gave_up', None)
+                        detail['cleanup_retry_at'] = H.shift(now, hours=1)
+                    else:
+                        action = None
+                        detail['cleanup_gave_up'] = True
                 else:
                     detail['cleanup_attempts'] = detail.get('cleanup_attempts', 0) + 1
                     detail['cleanup_retry_at'] = H.shift(now, minutes=2 ** detail['cleanup_attempts'])
-        elif detail.get('cleanup_requested') and row['state'] != 'removed':
+        elif detail.get('cleanup_requested') and row['state'] != 'removed' and not away:
             # Removal is no longer asked (the task reopened): the refused cleanup's record goes with it.
             for key in (
                 'cleanup_requested',
@@ -1178,6 +1262,8 @@ def _reallocate(c, existing, detail, computer, owner, attaching=False):
         'pending_expired',
         'error',
         'held',
+        'left_behind',
+        LEFT_BEHIND_TRIES,
     ):
         detail.pop(key, None)
     detail['allocation_started'] = H.now()
@@ -1235,6 +1321,26 @@ def follow_replacement(c, gone, computer, bots):
             _reallocate(c, existing, detail, computer, owner)
             moved += 1
     return moved, closed
+
+
+def carry_over(c, link_id, computer):
+    """A left-behind checkout `computer` has just saved and removed: an open task its bot still owns gets it back on
+    the bot's current computer, as the same queued recovery a retired computer's checkout gets (runner-rs
+    recover_retired: the task branch or the newer wip/ copy this computer pushed). A finished task, or one that changed
+    hands, gets nothing back: reopening it restores the checkout, and a new owner adds its own."""
+    row = c.execute(
+        f"SELECT l.*,{WORKTREE_OWNER} AS owner_id,t.status AS task_status,t.owner_id AS task_owner "
+        "FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE l.id=? AND l.state='removed' AND l.computer_id=?",
+        (link_id, computer),
+    ).fetchone()
+    if not row or not row['repo'] or row['task_status'] in CLOSED or row['owner_id'] != row['task_owner']:
+        return False
+    detail = json.loads(row['detail'] or '{}')
+    if detail.get('delete_requested') or not (to := left_behind(c, dict(row), computer)):
+        return False
+    _recovery(row, detail)
+    _reallocate(c, row, detail, to, row['owner_id'])
+    return True
 
 
 def provision(c, who, task, repo, path=None, branch=None, default_org='', brief=False):
@@ -1737,9 +1843,7 @@ def token(request: Request, link_id: str, deps: Injected):
             raise Problem('not_found', 'No worktree on this computer', 404)
         if not link['repo']:
             raise Problem('worktree_repo', 'Repository not identified yet', 409)
-        assigned = c.execute(
-            'SELECT 1 FROM assignments WHERE bot=? AND runner_id=?', (H.actor_id(link['owner_id']), who.runner_id)
-        ).fetchone()
+        assigned = home_computer(c, H.actor_id(link['owner_id'])) == who.runner_id
         detail = json.loads(link['detail'] or '{}')
         closed = link['task_status'] in CLOSED or link['bot_state'] == 'archived' or detail.get('delete_requested')
         prs = [
@@ -1751,6 +1855,9 @@ def token(request: Request, link_id: str, deps: Injected):
             or detail.get('release_requested')
         )
         restoring = not closed and restore_requested(link, detail)
+        removing = removing or bool(
+            link['state'] != 'removed' and detail.get('cleanup_requested') and saved_away(c, link, who.runner_id)
+        )
         if not assigned and not (removing or restoring):
             raise Problem('forbidden', 'No worktree action on this computer', 403)
         service: "GitHubApp" = request.app.state.github_app
@@ -1767,11 +1874,18 @@ def token(request: Request, link_id: str, deps: Injected):
 
 
 @router.post('/api/v2/runners/me/session-tasks')
-def session_tasks(request: Request, body: SessionTasks, deps: Injected):
+async def session_tasks(request: Request, body: SessionTasks, deps: Injected):
     """The status of each task a bot's session checkout on this computer is kept for (runner-rs/src/sessions.rs),
-    so the computer can take away the checkouts of finished tasks between turns, and idle ones on a low disk. Only
-    a task this computer ran a turn of that bot in that task's lane is answered; any other is left out, and the
-    computer keeps it."""
+    so the computer can take away the checkouts of finished tasks between turns, and idle ones over the cap or on a low
+    disk. A task this computer ran no turn of that bot for, in that task's lane, is answered only when it is finished,
+    the bot is assigned here, and the bot owns it or had a turn in that lane elsewhere; its owner is not said. Any other
+    is left out."""
+    return await anyio.to_thread.run_sync(
+        answering_json(_session_tasks), request, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _session_tasks(request: Request, body: SessionTasks, deps: Injected):
     store = deps.store
     who = request.state.identity
     with store.read() as c:
@@ -1784,25 +1898,38 @@ def session_tasks(request: Request, body: SessionTasks, deps: Injected):
             # low disk take away idle worktrees of open tasks, other bots' tasks first (runner-rs/src/disk_clean.rs).
             row = c.execute(
                 "SELECT t.status, t.owner_id, (SELECT MAX(COALESCE(a.finished_at, a.started_at, a.created_at)) "
-                "FROM attempts a WHERE a.runner_id=? AND a.bot_id=? AND a.lane=?) AS last_turn_at "
+                "FROM attempts a WHERE a.runner_id=? AND a.bot_id=? AND a.lane=?) AS last_turn_at, "
+                "EXISTS(SELECT 1 FROM assignments s WHERE s.bot=? AND s.runner_id=?) AND (t.owner_id=? OR "
+                "EXISTS(SELECT 1 FROM attempts b WHERE b.bot_id=? AND b.lane=?)) AS own "
                 "FROM tasks t WHERE t.id=?",
-                (who.runner_id, item.bot, 'task:' + item.task, item.task),
+                (
+                    *(who.runner_id, item.bot, 'task:' + item.task),
+                    *(item.bot, who.runner_id, 'bot:' + item.bot),
+                    *(item.bot, 'task:' + item.task, item.task),
+                ),
             ).fetchone()
-            if row and row['last_turn_at']:
+            # A computer registered again keeps its checkouts, but its earlier turns are under its old registration.
+            if row and (row['last_turn_at'] or (row['status'] in CLOSED and row['own'])):
                 out.append(
                     {
                         'bot': item.bot,
                         'task': item.task,
                         'status': row['status'],
-                        'owner': row['owner_id'] or '',
-                        'last_turn_at': row['last_turn_at'],
+                        'owner': (row['owner_id'] or '') if row['last_turn_at'] else '',
+                        'last_turn_at': row['last_turn_at'] or '',
                     }
                 )
         return {'sessions': out}
 
 
 @router.get('/api/v2/runners/me/worktrees')
-def listing(request: Request, deps: Injected):
+async def listing(request: Request, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_listing), request, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _listing(request: Request, deps: Injected):
     store = deps.store
     who = request.state.identity
     with store.read() as c:

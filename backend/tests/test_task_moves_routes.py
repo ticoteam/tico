@@ -12,7 +12,7 @@ import pytest
 
 from backend import hubdb
 from backend import store as store_module
-from backend import task_depends
+from backend import task_asks, task_depends
 from backend import task_engine as E
 from backend import task_requirements as R
 from backend.auth import Identity
@@ -73,6 +73,46 @@ def test_done_finishes_a_general_task_and_reopen_needs_a_why(api):
     assert body["error"] == "task_why" and body["detail"]
     back = post(api, f"tasks/{made['id']}/move", {"to": "reopen", "why": "The barn cancelled."})
     assert back["status"] == "open"
+
+
+def test_done_preflight_checks_the_version_without_a_write_or_receipt(api):
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    path = f"tasks/{made['id']}/done"
+    version = made["version"]
+    for note in (" x ", "y", "probe:"):
+        assert (
+            refused(api, path, {"note": note, "version": version}, token=bot, status=422)["error"]["code"]
+            == "probe_text"
+        )
+    stale = refused(api, path, {"note": "The release is ready.", "version": version + 1, "dry_run": True}, token=bot)
+    assert stale["error"] == "task_changed" and stale["version"] == version
+    body = {"note": "The release is ready.", "version": version}
+    assert post(api, path, {**body, "dry_run": True}, token=bot, key="same-write") == {"dry_run": True, "allowed": True}
+    assert show(api, made["id"])["status"] == "open"
+    assert post(api, path, body, token=bot, key="same-write")["status"] == "done"
+
+
+def test_bot_cannot_complete_a_task_with_a_probe_through_move(api):
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    task_id = made["id"]
+    path = f"tasks/{task_id}/move"
+    for destination in ("done", "Done", "general-done", "next"):
+        error = refused(api, path, {"to": destination, "why": "x", "version": made["version"]}, token=bot, status=422)[
+            "error"
+        ]
+        assert error["code"] == "probe_text"
+    bulk = post(api, "tasks/move", {"ids": [task_id], "to": "Done", "why": "probe:"}, token=bot)
+    assert bulk["moved"] == [] and [row["code"] for row in bulk["skipped"]] == ["probe_text"]
+    refused(
+        api,
+        "task-bulk",
+        {"action": "move", "to": "done", "why": "x", "filter": {"ids": [task_id]}},
+        token=bot,
+        status=403,
+    )
+    assert show(api, task_id)["status"] == "open"
 
 
 def test_a_stale_version_is_refused_flat_with_the_version_now(api):
@@ -285,9 +325,7 @@ def test_a_bot_asks_for_an_ok_only_with_a_version_and_only_for_a_generic_subject
     assert item["requirement_id"] == rid and item["task_id"] == made["id"]
 
 
-def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_shown(api):
-    from backend.auth import Identity
-
+def test_an_ok_checks_the_approver_and_any_supplied_preview_hash(api):
     bot = as_bot(api)
     api.app.state.auth.settings.test_identities["ben-token"] = Identity(
         "human:ben", "human", "ben@acme.example", via_token=True
@@ -296,28 +334,33 @@ def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_sho
     content = {"text": "We ship on Friday."}
     rid = ask_ok(api, bot, made["id"], content)
     give = f"tasks/{made['id']}/asks/{rid}/ok"
+    answer = f"tasks/{made['id']}/asks/{rid}/answer"
     use = {"subject": FORUM, "content": content, "note": "Posted."}
 
     shown = get(api, f"oks/{rid}", token="ben-test")
     assert shown["content"] == content and shown["standing"] == "waiting" and shown["task_id"] == made["id"]
     right = shown["shown_hash"]
-    # Nothing is used before an OK, and a plain "ok" answer is not one.
+    # Nothing is used before an OK.
     assert no(api, f"oks/{rid}/use", use, bot, 409)["code"] == "task_ok_missing"
     # A bot never gives an OK, not even its own ask's with the right hash.
     assert no(api, give, {"shown_hash": right}, bot, 403)["code"] == "identity"
-    # Nor does the person through a token: only their own click in their own session.
+    changed = api.put("/api/v2/access/rules", json={"personal_token_approvals": False}, headers=headers())
+    assert changed.status_code == 200, changed.text
     assert no(api, give, {"shown_hash": right}, "ben-token", 403)["code"] == "identity"
     # A person who is not one of its parties may not open it, and her click with the right hash is refused.
     assert api.get(f"/api/v2/oks/{rid}", headers=headers("cara-test")).status_code == 404
     assert "Ben" in no(api, give, {"shown_hash": right}, "cara-test", 409)["detail"]
     # A hash that is not what was asked about is refused.
-    wrong = no(api, give, {"shown_hash": "0" * 64}, "ben-test", 409)
+    wrong = no(api, answer, {"value": "ok", "shown_hash": "0" * 64}, "ben-test", 409)
     assert wrong["code"] == "task_changed"
+    stale = no(api, answer, {"value": "ok", "version": made["version"] + 1}, "ben-test", 409)
+    assert stale["code"] == "task_changed"
     assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "waiting"
 
     key = "ok-" + rid
-    first = api.post("/api/v2/" + give, json={"shown_hash": right}, headers=headers("ben-test", key))
-    again = api.post("/api/v2/" + give, json={"shown_hash": right}, headers=headers("ben-test", key))
+    body = {"value": "ok", "shown_hash": right}
+    first = api.post("/api/v2/" + answer, json=body, headers=headers("ben-test", key))
+    again = api.post("/api/v2/" + answer, json=body, headers=headers("ben-test", key))
     assert first.status_code == again.status_code == 200, again.text
     assert again.json() == first.json()
     assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "ok"
@@ -331,6 +374,42 @@ def test_an_ok_is_only_the_asked_persons_own_click_on_exactly_what_they_were_sho
     assert no(api, f"oks/{rid}/use", use, bot, 422)["code"] == "consumed"
     assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "used"
     assert api.get("/api/v2/oks/nope", headers=headers("ben-test")).status_code == 404
+
+
+def test_retrying_a_bound_ok_after_it_is_used_returns_the_original_answer(api):
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    content = {"text": "Release notes."}
+    rid = ask_ok(api, bot, made["id"], content)
+    shown = get(api, f"oks/{rid}", token="ben-test")
+    url = f"/api/v2/tasks/{made['id']}/asks/{rid}/ok"
+    body = {"shown_hash": shown["shown_hash"]}
+    signed = headers("ben-test", key="give-bound-ok")
+    first = api.post(url, json=body, headers=signed)
+    assert first.status_code == 200, first.text
+
+    post(api, f"oks/{rid}/use", {"subject": FORUM, "content": content}, token=bot)
+    assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "used"
+    replay = api.post(url, json=body, headers=signed)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+    assert get(api, f"oks/{rid}", token="ben-test")["standing"] == "used"
+
+
+def test_send_anyway_cannot_replay_a_bound_approval(ruled):
+    api, _ = ruled
+    bot = as_bot(api)
+    made = task(api, owner="ops")
+    rid = ask_ok(api, bot, made["id"], {"text": "Release notes."})
+    color_rule(api, who={"everyone": True})
+    path = f"tasks/{made['id']}/asks/{rid}/answer"
+    held = post(api, path, {"value": "ok", "note": "The favorite color is gold."}, token="ben-test")["held"]
+    hold = get(api, f"rule-holds/{held['id']}")
+    refused = post(api, f"rule-holds/{held['id']}/send", {"nonce": hold["nonce"]}, expected=403)
+    assert refused["error"]["code"] == "ok_not_yours"
+    with api.app.state.store.read() as c:
+        assert task_asks.standing(c, rid) == task_asks.WAITING
+    post(api, path, {"value": "ok"}, token="ben-test")
 
 
 def test_an_unrelated_reader_cannot_finish_or_hand_over_through_the_owners_done(api):
@@ -464,8 +543,9 @@ def test_an_old_install_sending_an_ask_thumb_is_told_plainly_it_was_removed(api)
     assert show(api, made["id"])["version"] == made["version"]
 
 
-def test_the_retired_follower_route_lists_nobody_and_changes_nothing(api):
-    """Nobody follows a task: an older client's follow on create, the followers route and a new holder change nothing."""
+def test_task_followers_stores_notify_done_without_following_comments(api):
+    """Task comments have no followers (`thread_followers.following` stays 0), while GET/PUT /tasks/{id}/followers
+    toggles the per-person 'Notify me when done' opt-in and enforces private-task visibility."""
     made = post(api, "tasks", {"owner": "ops", "follow": True, "title": "Ops sweep", "body": "Check the queue."})
 
     def following():
@@ -473,11 +553,44 @@ def test_the_retired_follower_route_lists_nobody_and_changes_nothing(api):
             room = H.task(c, made["id"])["conversation_id"]
             return c.execute("SELECT actor FROM thread_followers WHERE thread_id=? AND following=1", (room,)).fetchall()
 
-    assert following() == [], "neither the holder nor a filer who asked to follow"
+    assert following() == [], "task comments stay a log: thread_followers.following never turns on"
     assert get(api, f"tasks/{made['id']}/followers")["followers"] == []
-    for body in ({"following": True, "actor": "ben", "notify": "live"}, {"following": False}):
-        r = api.put(f"/api/v2/tasks/{made['id']}/followers", json=body, headers=headers())
-        assert r.status_code == 200 and r.json()["followers"] == [], r.text
+
+    # Opt Ben in (Ana may work the task), then opt Ben out; Ana's own toggle reflects on GET /tasks/{id}.
+    r = api.put(
+        f"/api/v2/tasks/{made['id']}/followers",
+        json={"following": True, "actor": "ben", "notify": "live"},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and r.json()["followers"] == [
+        {"actor": "human:ben", "notify": "done", "actor_name": "Ben"}
+    ], r.text
+    assert following() == []
+
+    r = api.put(f"/api/v2/tasks/{made['id']}/followers", json={"following": True}, headers=headers())
+    assert r.status_code == 200 and r.json()["following"] is True and r.json()["notify"] == "done"
+    assert show(api, made["id"])["notify_done"] is True
+
+    r = api.put(f"/api/v2/tasks/{made['id']}/followers", json={"following": False}, headers=headers())
+    assert r.status_code == 200 and r.json()["following"] is False and r.json()["notify"] is None
+    assert show(api, made["id"])["notify_done"] is False
+
+    # Private task: cannot opt in a person who may not read it, and legacy notify="muted" turns it off.
+    priv = post(api, "tasks", {"owner": "ops", "private": True, "title": "Private audit", "body": "Sensitive."})
+    r = api.put(
+        f"/api/v2/tasks/{priv['id']}/followers",
+        json={"following": True, "actor": "ben"},
+        headers=headers(),
+    )
+    assert r.status_code == 403, r.text
+    r = api.put(
+        f"/api/v2/tasks/{made['id']}/followers",
+        json={"following": True, "notify": "muted"},
+        headers=headers(),
+    )
+    assert r.status_code == 200 and r.json()["following"] is False
+    assert show(api, made["id"])["notify_done"] is False
+
     with api.app.state.store.transaction() as c:
         H.task_reassign(c, "human:ana", made["id"], "human:ben", "Ben takes it", mover=True)
     assert following() == []
@@ -574,11 +687,10 @@ def test_many_move_in_one_write_and_what_cannot_move_is_listed_with_why(api):
         seq = c.execute("SELECT MAX(seq) FROM changes").fetchone()[0]
     ids = [t["id"] for t in (*mine, hidden, busy)]
     out = post(api, "tasks/move", {"ids": ids, "to_pipeline": "Backlog", "to": "On ice"}, token="ben-test")
-    assert out["moved"] == [t["id"] for t in mine] and out["batch_id"]
+    assert out["moved"] == [t["id"] for t in (*mine, busy)] and out["batch_id"]
     # One the mover may not read is counted, never named.
     assert [(s.get("id"), s["code"]) for s in out["skipped"]] == [
         (None, "not_found"),
-        (busy["id"], "task_turn_running"),
     ]
     for t in mine:
         assert get(api, "tasks/" + t["id"])["task"]["stage"]["id"] == "on-ice"
@@ -746,6 +858,13 @@ def test_close_all_in_a_column_closes_each_in_its_own_pipeline_and_undo_reopens_
     # only closes tasks she works/requested and skips Ana's.
     mine = [idea(api, f"Cara's {n}", owner="cara", token="cara-test") for n in range(3)]
     anas = idea(api, "Ana's", owner="ana")
+
+    def visits():
+        with api.app.state.store.read() as c:
+            rows = c.execute("SELECT id, task_id, stage_id FROM visits WHERE left_at IS NULL ORDER BY id")
+            return [tuple(row) for row in rows]
+
+    before = visits()
     seq = last_seq(api)
     ids = [t["id"] for t in (*mine, anas)]
     out = post(api, "tasks/move", {"ids": ids, "to": "closed"}, token="cara-test")
@@ -757,9 +876,22 @@ def test_close_all_in_a_column_closes_each_in_its_own_pipeline_and_undo_reopens_
         task = get(api, "tasks/" + t["id"])["task"]
         assert (task["status"], task["pipeline"]["id"]) == ("closed", "dev")
     assert get(api, "tasks/" + anas["id"])["task"]["status"] == "open"
-    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "why": "Undone"}, token="cara-test")
-    assert sorted(back["moved"]) == sorted(out["moved"])
+    # A plain reopen is a new decision, so it says why; the Undo of her own close needs nothing but the tasks.
+    asked = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen"}, token="cara-test")
+    assert asked["moved"] == [] and {s["code"] for s in asked["skipped"]} == {"task_why"}
+    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "undo": True}, token="cara-test")
+    assert sorted(back["moved"]) == sorted(out["moved"]) and back["skipped"] == []
     assert {get(api, "tasks/" + t["id"])["task"]["status"] for t in mine} == {"open"}
+    assert visits() == before, "each is back in the visit it left"
+
+
+@pytest.mark.parametrize("where", [{"to": "closed"}, {"to": "reopen", "to_pipeline": "dev"}])
+def test_the_undo_of_a_bulk_close_only_reopens(api, where):
+    boards(api)
+    made = idea(api, "Idea")
+    r = api.post("/api/v2/tasks/move", json={"ids": [made["id"]], "undo": True, **where}, headers=headers())
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_request"
+    assert get(api, "tasks/" + made["id"])["task"]["status"] == "open"
 
 
 def test_move_all_inside_the_pipeline_keeps_back_what_its_stage_still_needs(api):
@@ -801,16 +933,36 @@ def test_snooze_all_sets_each_aside_and_a_bad_date_changes_none(api):
     assert {(get(api, "tasks/" + i)["task"].get("snooze") or {}).get("until", "")[:4] for i in ids} == {"2999"}
 
 
-def test_a_bot_alone_reassigns_or_snoozes_one_task_at_a_time(api):
+def test_a_personal_api_token_can_try_again(api):
+    from backend.tests.helpers.people_access import person_headers
+
+    made = task(api, owner="ops")
+    r = api.post(
+        f"/api/v2/tasks/{made['id']}/try-again",
+        json={"why": "The input is ready."},
+        headers=person_headers(api, "ana"),
+    )
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        retry = c.execute(
+            "SELECT actor_id FROM history_events WHERE subject_id=? AND kind='try_again'", (made["id"],)
+        ).fetchone()
+    assert retry[0] == "human:ana"
+
+
+def test_a_bot_bulk_snoozes_and_reassigns_its_tasks(api):
     boards(api)
     bot = as_bot(api)
-    made = idea(api, "The bot's", owner="ops", token=bot)
-    before = get(api, "tasks/" + made["id"])["task"]["owner_id"]
-    for route, body in (("tasks/owner", {"owner": "human:cara"}), ("tasks/snooze", {})):
-        r = api.post(f"/api/v2/{route}", json={"ids": [made["id"]], "why": "All of them", **body}, headers=headers(bot))
-        assert r.status_code == 403, (route, r.text)
-        task = get(api, "tasks/" + made["id"])["task"]
-        assert (task["owner_id"], task.get("snooze")) == (before, None), route
+    ids = [idea(api, f"Ops idea {n}", owner="ops", token=bot)["id"] for n in range(2)]
+    post(api, f"tasks/{ids[0]}/move", {"to": "closed"})
+    snoozed = post(api, "tasks/snooze", {"ids": ids, "why": "Waiting for feedback"}, token=bot)
+    assert snoozed["changed"] == ids and snoozed["skipped"] == []
+    for tid in ids:
+        row = show(api, tid)
+        assert row["status"] == "open" and row["snooze"]["until"]
+    reassigned = post(api, "tasks/owner", {"ids": ids, "owner": "ana", "why": "Ana has the context"}, token=bot)
+    assert reassigned["changed"] == ids and reassigned["skipped"] == []
+    assert {show(api, tid)["owner_id"] for tid in ids} == {"human:ana"}
 
 
 ANA, BEN = X.ANA, "human:ben"
@@ -859,7 +1011,7 @@ def test_a_move_offers_push_only_when_every_unmet_requirement_may_be_pushed_past
     row = X.new_task(c, ANA, "Sign the lease", "legal")
     (ok, owner_done) = R.unmet(c, row)
     assert R.can_push_past(ok.requirement) and not R.can_push_past(owner_done.requirement), "pushable comes first"
-    for by in (ANA, "bot:builder"):
+    for by in ("human:cara", "bot:builder"):
         with _refused("task_no_push_past") as refused:
             E.move(c, row["id"], E.NEXT, by, seen_version=row["version"])
         offered = " ".join(refused.value.extra.get("next") or ())
@@ -990,7 +1142,7 @@ def test_an_undo_of_a_done_a_later_write_consumed_is_refused(c):
 
 def test_an_undo_of_a_done_at_the_version_of_a_later_edit_or_with_no_receipt_is_refused(c):
     row, done = _done(c)
-    H.task_update(c, ANA, row["id"], note="Sent to the printer")
+    H.task_update(c, ANA, row["id"], title="Sent to the printer")
     edited = E.task(c, row["id"])["version"]
     assert edited > done["version"]
     with _refused("task_no_undo"):
@@ -1118,3 +1270,192 @@ def test_a_database_from_before_pipelines_with_tasks_in_every_status_is_refused_
     assert [dict(row) for row in c.execute("SELECT * FROM tasks ORDER BY id")] == before
     assert c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
     c.close()
+
+
+def test_direct_teammate_edits_labels_and_moves_a_readable_company_task(api):
+    boards(api)
+    made = idea(api, "Plan the team offsite", owner="ops")
+    task_id = made["id"]
+    path = f"tasks/{task_id}"
+    with api.app.state.store.transaction() as c:
+        H.tag_create(c, X.ANA, "risk:schedule", owner=X.ANA, kind="risk")
+    protected = ["goal:on", "risk:schedule"]
+    post(api, path, {"labels": protected})
+    edited = post(
+        api, path, {"title": "Plan the spring offsite", "labels": [*protected, "planning"]}, token="cara-test"
+    )
+    assert edited["title"] == "Plan the spring offsite"
+    assert edited["labels"] == [*protected, "planning"]
+
+    for labels in (["goal:on", "planning"], ["risk:schedule", "planning"], [*protected, "risk:unregistered"]):
+        error = refused(api, path, {"labels": labels}, token="cara-test", status=403)
+        assert error["error"]["code"] == "label"
+    assert show(api, task_id)["labels"] == edited["labels"]
+
+    moved = post(api, path + "/move", {"to": "next"}, token="cara-test")
+    assert moved["stage"]["id"] == "build"
+    for to in ("next", "done", moved["pipeline"]["id"] + "-done"):
+        error = refused(api, path + "/move", {"to": to, "why": "The venue is booked."}, token="cara-test", status=403)
+        assert error["error"]["code"] == "identity"
+    assert show(api, task_id)["stage"]["id"] == "build"
+
+    hidden = post(
+        api, "tasks", {"title": "Plan the surprise", "body": "Book the room.", "owner": "ops", "private": True}
+    )
+    refused(api, f"tasks/{hidden['id']}", {"labels": ["planning"]}, token="cara-test", status=404)
+
+
+def test_company_task_collaboration_does_not_grant_people_only_push_past(api):
+    stages = (
+        {
+            "name": "Sign",
+            "owner": "bot:ops",
+            "requirements": [{"kind": "ok", "person": X.ANA, "who_oks": "people_only"}],
+        },
+        {"name": "Ship", "by_hand": True},
+    )
+    with api.app.state.store.transaction() as c:
+        X.pipeline(c, "signoff", "Sign-off", stages)
+        made = H.task_create(
+            c, X.ANA, "Send the quote", "Review the quote.", "bot:ops", pipeline="signoff", private=False
+        )
+    path = f"tasks/{made['id']}/move"
+    body = {"to": "next", "why": "Send the quote today."}
+    assert refused(api, path, body, token="cara-test")["error"] == "task_needs_person"
+    assert show(api, made["id"])["stage"]["name"] == "Sign"
+    assert post(api, path, body)["stage"]["name"] == "Ship"
+
+
+def test_company_task_collaborator_cannot_close_a_private_subtask_by_moving_its_parent(api):
+    boards(api)
+    parent = idea(api, "Build the importer", owner="ops")
+    path = f"tasks/{parent['id']}/move"
+    assert post(api, path, {"to": "Build"})["stage"]["name"] == "Build"
+    with api.app.state.store.transaction() as c:
+        child = H.task_create(
+            c, X.ANA, "Review private data", "Check the import fields.", "bot:ops", parent_id=parent["id"], private=True
+        )
+    hidden = api.get(f"/api/v2/tasks/{child['id']}", headers=headers("cara-test"))
+    assert hidden.status_code == 404
+
+    body = {"to": "Ideas", "why": "The design is changing."}
+    error = refused(api, path, body, token="cara-test")
+    assert error["error"] == "task_needs_person"
+    assert child["id"] not in json.dumps(error) and child["title"] not in json.dumps(error)
+    assert show(api, parent["id"])["stage"]["name"] == "Build"
+    assert show(api, child["id"])["status"] == "open"
+
+    assert post(api, path, body)["stage"]["name"] == "Ideas"
+    assert show(api, child["id"])["status"] == "closed"
+
+
+def test_exiting_a_side_stage_enforces_fixed_requirements_and_audits_an_owner_override(api):
+    stages = (
+        {"name": "Merge", "owner": "bot:ops", "requirements": [X.github("pr_merged")]},
+        {"name": "Hold", "owner": "bot:ops", "by_hand": True},
+        {"name": "Ship", "by_hand": True},
+    )
+    with api.app.state.store.transaction() as c:
+        pipeline = X.pipeline(c, "release", "Release", stages)
+        c.execute("UPDATE stages SET side=1 WHERE id=?", (pipeline["stages"]["Hold"],))
+        made = H.task_create(
+            c, X.ANA, "Ship the importer", "Release the importer.", "bot:ops", pipeline="release", private=False
+        )
+    path = f"tasks/{made['id']}/move"
+    held = post(api, path, {"to": "Hold"}, token="cara-test")
+    assert held["stage"]["name"] == "Hold"
+
+    why = "The change shipped in a different pull request."
+    body = {"to": "next", "why": why, "version": held["version"]}
+    assert refused(api, path, body, token="cara-test")["error"] == "task_no_push_past"
+    assert refused(api, path, body, token=as_bot(api))["error"] == "task_no_push_past"
+    for _ in range(2):
+        response = api.post(f"/api/v2/{path}", json={"to": "next"}, headers=headers(key="hold-exit"))
+        assert response.status_code == 409, response.text
+        assert response.json()["error"] == "task_not_met" and "PR merged" in response.json()["missing"][0]
+    assert show(api, made["id"])["stage"]["name"] == "Hold"
+
+    assert post(api, path, body)["stage"]["name"] == "Ship"
+    with api.app.state.store.transaction() as c:
+        event = [e for e in H.task_history(c, made["id"], provenance=True) if e["field"] == "move"][-1]
+    assert event["actor"] == X.ANA and event["note"] == why
+    assert json.loads(event["data"])["pushed_past"] == [
+        {"id": pipeline["requirements"]["Merge"][0], "name": "PR merged"}
+    ]
+
+
+def test_an_external_agent_token_does_not_get_direct_teammate_rights(api):
+    api.app.state.auth.settings.test_identities["cara-agent"] = Identity(
+        "human:cara", "human", email="cara@acme.example", via_token=True, agent_token=True
+    )
+    made = post(
+        api, "tasks", {"title": "Plan the team offsite", "body": "Pick a date.", "owner": "ops", "private": False}
+    )
+    path = f"tasks/{made['id']}"
+    for route, fields in ((path, {"labels": ["planning"]}), (path + "/move", {"to": "next", "why": "Booked."})):
+        error = refused(api, route, fields, token="cara-agent", status=403)
+        assert error["error"]["code"] == "identity"
+
+
+def test_ok_synonyms_cannot_bypass_token_authz_and_work_on_bound_ok_own_click(api):
+    from backend import task_asks as K
+    from backend import team_rules
+
+    api.app.state.auth.settings.test_identities["ana-pat"] = Identity(
+        "human:ana", "human", email="ana@acme.example", via_token=True, agent_token=False
+    )
+    made = post(api, "tasks", {"title": "Check OK route authz", "body": "Verify.", "owner": "ops", "private": False})
+    with api.app.state.store.transaction() as c:
+        team_rules.save(c, X.ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+        plain = E.add_requirement(c, made["id"], "bot:ops", "ok", X.ANA, "OK the copy", seen_version=made["version"])
+        email = {"to": ["pat@example.com"], "subject": "Receipt", "body_sha256": "c" * 64}
+        bound = K.ask_ok(
+            c, "bot:ops", X.ANA, "Send receipt?", shows=["email:e3"], subject="hq_reply:TK-3", content=email
+        )
+        shown_hash = K.content_hash(email)
+
+    # Non-own_click token cannot bypass OWN_IN_TICO with an approval synonym
+    err = refused(
+        api, f"tasks/{made['id']}/asks/{plain['requirement_id']}/answer", {"value": "yes"}, token="ana-pat", status=403
+    )
+    assert err["error"]["code"] == "ok_not_yours"
+
+    # Direct own_click answering a bound OK with a normalized synonym ("OK" / "yes") routes cleanly to give_ok
+    ok_res = post(
+        api,
+        f"tasks/{bound['task_id']}/asks/{bound['requirement_id']}/answer",
+        {"value": "OK", "shown_hash": shown_hash},
+        token="ana-test",
+    )
+    assert ok_res.get("answer_id")
+
+
+TWO_STEPS = ({"name": "Build", "owner": "assignee"}, {"name": "Check", "owner": "assignee"})
+
+
+def test_a_bot_a_person_put_on_a_company_task_in_a_role_moves_it_between_stages_only(c):
+    from backend import task_roles
+
+    X.pipeline(c, "dev", "Dev", TWO_STEPS, manager="bot:manager")
+    row = X.new_task(c, BEN, "Fix the header", "dev", assignee=BEN)
+    c.execute("UPDATE tasks SET lane='company', private=0 WHERE id=?", (row["id"],))
+    with _refused("identity"):
+        H.task_move(c, "bot:builder", row["id"], "Check")
+
+    c.execute(
+        "INSERT INTO task_roles(task_id,role,actor,added_by,created_at) VALUES(?,?,?,?,?)",
+        (row["id"], "developer", "bot:builder", "bot:manager", H.now()),
+    )
+    with _refused("identity"):
+        H.task_move(c, "bot:builder", row["id"], "Check")
+
+    task_roles.set_roles(c, BEN, row["id"], {"developer": []})
+    task_roles.set_roles(c, BEN, row["id"], {"developer": ["bot:builder"]})
+    moved = H.task_move(c, "bot:builder", row["id"], "Check", seen_version=E.task(c, row["id"])["version"])
+    assert moved["stage"]["name"] == "Check"
+    back = H.task_move(c, "bot:builder", row["id"], "Build", "Needs another pass", seen_version=moved["version"])
+    assert back["stage"]["name"] == "Build"
+    for to in (E.DONE, E.CLOSED):
+        with _refused("identity"):
+            H.task_move(c, "bot:builder", row["id"], to, seen_version=back["version"])
+    assert E.task(c, row["id"])["status"] == "open"

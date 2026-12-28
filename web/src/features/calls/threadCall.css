@@ -5,7 +5,6 @@
 .btn-sm .ico{width:15px;height:15px}
 
 /* ---------- the picker: who to call or ask ---------- */
-.pop{--surface:var(--raised);padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
 .call-pick{width:304px;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-2h)}
 .call-to{align-self:stretch;justify-self:stretch;min-height:44px;display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-1h);padding:var(--s-1h) var(--s-2);border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--faint)}
 .call-to:focus-within{box-shadow:inset 0 0 0 1.5px var(--focus)}
@@ -13,7 +12,8 @@
 .call-to-chip button{width:22px;height:22px;border:0;border-radius:var(--r-key);background:none;color:var(--muted);display:grid;place-items:center}
 .call-to-chip button .ico{width:12px;height:12px;stroke-width:2}
 .call-to-in{flex:1 1 auto;min-width:0;height:28px;border:0;padding:0;background:none;color:var(--ink);font-family:inherit;font-size:inherit;outline:0}
-.call-to-in::placeholder{color:var(--faint)}
+.call-to-in:focus-visible{outline:0}
+.call-to-in::placeholder{color:var(--muted)}
 .pick{display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);margin:0 calc(var(--s-1h) * -1);max-height:320px;overflow:auto;scrollbar-width:none}
 .pick-row{width:100%;min-height:var(--ctl);display:flex;align-items:center;padding:0 var(--s-2);border:0;border-radius:var(--r-row);gap:var(--s-2h);background:none;color:inherit;font-family:inherit;font-size:inherit;text-align:left;cursor:pointer}
 .pick-box{width:16px;height:16px;flex:none;display:grid;place-items:center;border-radius:var(--r-key);color:var(--on-fill);box-shadow:inset 0 0 0 1.5px var(--faint)}
@@ -23,7 +23,8 @@
 .pick-row:hover,.pick-row:focus-visible{background:var(--raised-hover)}
 .pick-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pick-row small{font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
-.pick hr{border:0;border-top:1px solid var(--line);margin:calc(var(--s-1) + 1px) var(--s-1h)}
+/* a rule is overflow:hidden of its own: in a list at its full height Safari and Firefox then give it no room */
+.pick hr{overflow:visible;border:0;border-top:1px solid var(--line);margin:calc(var(--s-1) + 1px) var(--s-1h)}
 .pick-ico{width:22px;height:22px;flex:none;border-radius:var(--r-chip);display:grid;place-items:center;background:var(--well-2);color:var(--ink-2)}
 .pick-ico .ico{width:14px;height:14px}
 .pop-go{width:100%}

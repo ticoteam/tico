@@ -52,7 +52,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Subscriptions | Provider logins and usage for a computer's own sign-in. |
 | Team chart | Humans and bots, and who reports to whom. |
 | Bots | The bots a person can see, and their live status. |
-| Computers | The computers that run bots: what each one runs at once. |
+| Computers | The computers that run bots: what each one runs at once, and the commands agents run on their Pool. |
 | Conversations | Chats with bots: send, list, and stream replies. |
 | Tasks | Work assigned to people and bots. |
 | Pipelines | The stages a task goes through and what it takes to leave each one. |
@@ -60,23 +60,24 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Changelog | Product announcements and the signed-in person's read state ([guide](updates.md)). |
 | Needs you | What is waiting on the signed-in person: approvals, tasks and what holds them up. |
 | Inbox | Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules. |
+| Availability | Availability endpoints ([guide](availability.md)): pools of hosts whose open slots a site or a bot reads and books, with plain-English rules a decision model applies. |
 | Meetings | Recorded meetings. |
 | Calls | Calls in a thread ([guide](meet.md)): a Google Meet, or a Tico Meet call with audio and screen share, a live transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for audio and screen share only, never a camera; joining a Google Meet hands back its link. |
 | Files | What a bot creates, revises or delivers, listed on its page ([guide](files.md)). |
 | Pages | HTML pages bots publish and keep current ([guide](pages.md)): a file with a cadence, a data date and a status line. |
 | Docs | The team's docs ([guide](docs.md)): internal docs written or imported in Tico, with history and locks; external sources, including indexed public GitHub docs; and search across them. |
 | Assistant | The signed-in person's own private Assistant chat ([guide](assistant.md)): ask, and confirm what it proposes. |
-| Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour the Strategy Owner works out from their KPIs, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
-| KPIs | Measures that stand on their own: a goal links to them and carries the target. Readings are facts with a period, evidence and a quality, never edited; a correction supersedes the old one. |
+| Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour Tico works out, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
 | Usage | Estimated model spend per bot ([guide](usage.md)): tokens counted by each run's computer, priced at list price. |
 | Limits | Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view. |
 | Health | Whether the installation is working. |
+| Monitor | Read-only activity, people, and refusal debugging for owners and admins (backend/debug_monitor.py). |
 | Live events | One server-sent event stream for a person's pages (docs/custom-frontend.md, Live events): tasks, messages, runs, bots and Needs you as they change, resumable from a change number. |
 | Tags | Tags, metadata, markdown checklists and reusable templates. |
 | Events | The catalog of named events ([guide](routines.md)). |
 | Finance | Budgets, the P&L, expenses, bills, invoices, contacts, reports and the work inbox, as far as the caller sees; Finance actions, committed or sent to one person for approval. |
 | Automations | A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; one permission rule for UI, CLI and MCP. |
-| Roadmaps | The Roadmap's ranked Product tasks and internal requesters ([guide](roadmaps.md)). |
+| Requesters | Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments ([guide](tasks.md)). |
 | Support | Reports to Tico support ([guide](support.md)). |
 | Improve | Improve ([guide](improve.md)): the changes the Loop Agent and the daily pre-pass propose for the company and each shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path. |
 | Rules | Org rules: what teammates follow (internal) and what someone outside requires (external), with their due dates and sources. |
@@ -84,7 +85,6 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Page history | The pages the signed-in person opened in the app in the last 30 days, newest first, kept so Tico knows where they have been. Nobody else reads them; clearing removes the list. |
 | Contacts | People, organizations and places as the caller sees them, records per connection, and relationship activity including outside conversations. |
 | Products | Our products: kind, status, tax kind, owner, code, the agreement each is sold under and the vendors it depends on. Each is a Contacts Product record company/self owns. |
-| Strategy | The team's strategy: what the owner saves is live at once as the next numbered version; the bets goals serve. |
 | Inbound | Shared company inbound email and SMS for people and agents; reads never consume messages. |
 | Triggers | Webhook triggers: an address any sender can post to, how its calls are verified, kept and run again. |
 | Tools | Every way the company reaches the outside world in one list, and API tools: their keys per level, who can use each, its checks and calls. |
@@ -93,8 +93,9 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Screening | Prompt-injection screening of outside text at the doors it comes in by (backend/screening.py). |
 | Notices | Notices from Tico Team: the ones that came through the Gateway relay and the current one from the release check. |
 | Outbound actions | The outbound gate ([guide](outbound-actions.md)): one queue for sends and outside writes, each decided by the company's policy per channel and audience, approved once where it asks first, and settled from the provider's answer. |
+| Social | Connected accounts, posts, media uploads, comments, reviews, direct messages, mentions, analytics and weekly scheduling through the Tico Gateway ([guide](outbound-actions.md)). |
 | Webhooks | Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log ([guide](webhooks.md)). |
-| Cards and pins | Tico's built-in cards and the pages and cards pinned to a bot's sidebar ([guide](overview.md)). A card shows each reader only what they may see, and a pin widens nobody's read. |
+| Pins | Library pages pinned to a bot's sidebar ([guide](overview.md)). A pin widens nobody's read. |
 | Model subscriptions | Saved plans and keys in people's pools, and each agent's Paid by per runtime. People can add their own plans and API keys. Owners and admins can add for a teammate. The provider's owner or an admin can manage it. A value is sent only to add or reconnect a subscription. No answer carries it. |
 | Slack links | A thread's link to a Slack channel, both ways ([guide](slack.md)): asked for by an admin, checked by the gateway, then active, suspended or refused. Admins only. |
 | Threads | Threads: the sidebar, a thread and its timeline, read marks, search, members, follow, and the messages in a thread. A thread the viewer may not read answers 404, never 403. |
@@ -102,7 +103,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Mailboxes | Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows). |
 | Email | Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids. |
 | Letters out | Physical letters sent through the Gateway; approvals bind the saved proof and price. |
-| Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](physical-mail.md)). |
+| Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](dev/physical-mail.md)). |
 | Email sending | One sending policy and durable undo queue for bots, automations and people acting through Tico. |
 | Alerts | Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert. |
 | Skills | The company's approved skills: proposals and approval, screening state, and installs for bots and people ([guide](skills.md)). |
@@ -129,7 +130,7 @@ Tico's own app uses more of the API than the spec lists. The line:
 - **Internal.** Everything else: the `/api/...` routes without `v2` (the web app's own: `/api/me`, `/api/employees`,
   `/api/meetings`, `/api/status` and others; a custom frontend uses `GET /api/v2/bots/{bot}` and
   `GET /api/v2/bots` where the web app uses `/api/employees`), runner and bot endpoints (`/api/v2/runners`,
-  `/jobs`, `/attempts`, `/agents`), settings, access, credentials, tools, market, routines, `/mcp` and
+  `/jobs`, `/attempts`, `/agents`), settings, access, credentials, tools, routines, `/mcp` and
   `/scim`. They change between releases without notice. A route you need that is not in the spec: open an issue to
   have it added to the stable set.
 - **Inside answers.** Fields that hold JSON in storage come back parsed: `refs` is an object, `participants` a list,
@@ -142,7 +143,7 @@ generates the same bytes twice.
 
 ## History
 
-`GET /api/v2/history` is the audit log behind Settings > History > Log, newest first. Each item has `id`, `at`,
+`GET /api/v2/history` is the audit log behind Settings > Status > History > Log, newest first. Each item has `id`, `at`,
 `kind`, `actor`, `about` (the teammate it concerns), `subject`, `result` and `link`; `names` gives display names, and
 `next` is the `before` that continues the list. Pages are at most `limit` rows (200 at most, 100 by default) and
 256 KB.
@@ -168,7 +169,9 @@ the owner's and the Admins' (403 for others). A cell that would start a spreadsh
 Whatever the credential, the caller is a human on your roster and sees what that human sees. Another system that
 only files, updates and closes tasks, such as your product's backend, uses a service key instead,
 `Authorization: Bearer tico_sk_...`: it is no one on your roster and reaches `POST /api/v2/inbound/tasks` and nothing
-else ([service-keys.md](service-keys.md)).
+else ([service-keys.md](service-keys.md)). A booking page uses one of scope `availability`, which reads open times and books
+([availability.md](availability.md)). A system that reads the bookings made uses one of scope `bookings`, which only
+lists them ([service-keys.md](service-keys.md#bookings-keys)).
 A person's skills helper holds a device token, `Authorization: Bearer tico_sd_...`: it is that person, but reaches only
 the skills marketplace, its zips and the helper's two reports ([skills.md](skills.md#peoples-claude-code)).
 
@@ -186,8 +189,8 @@ included:
   `403 forbidden` with what is missing. A task, update, file or run of a bot they cannot read is left out of
   lists (counts and pages included) and answers `403` when asked for by id.
 - `GET /api/v2/bots/{bot}` is one bot: its profile if the caller can see it, its status, queue and goals too if they can
-  read it. `GET /api/v2/bots/{bot}/routines` needs Read, and so do `GET /api/v2/bots/{bot}/kpis` and a bot's goals and
-  KPIs on the Goals routes ([goals-and-kpis.md](goals-and-kpis.md)); a team goal is visible to everyone.
+  read it. `GET /api/v2/automations?owner={bot}` (its routines) needs Read, and so do a bot's goals on the Goals
+  routes ([goals-and-kpis.md](goals-and-kpis.md)); a team goal is visible to everyone.
 - `GET /api/v2/bots/{bot}/access` and `PUT /api/v2/bots/{bot}/access` read and set the three audiences, for the
   bot's managers: `{"see": {"everyone": true}, "read": {"teams": ["legal"]}, "write": {"everyone": true}, "revision": 3}`.
   A stale `revision` is `409 version_conflict`.
@@ -195,18 +198,23 @@ included:
 ## Rate limits and size limits
 
 Each API client has a fair share of the server, so one script cannot slow everyone else: an API token or service key
-runs at most 4 requests at once and 240 a minute, a bot or a person's Assistant 8 at once and 600 a minute. Past
+runs at most 4 requests at once and 300 a minute, a bot or a person's Assistant 8 at once and 600 a minute. Past
 either, the request is refused at once with `429 rate_limited`, a `Retry-After` header and the same seconds in
-`retry_after`; the `tico` client retries it. Runners and people in the app have no limit. The server's
-operator changes the numbers with `TICO_FAIR_SHARE_TOKEN_CONCURRENT`, `TICO_FAIR_SHARE_TOKEN_PER_MINUTE`,
-`TICO_FAIR_SHARE_BOT_CONCURRENT` and `TICO_FAIR_SHARE_BOT_PER_MINUTE` (0 is no limit). Writes are limited to 2 MB
+`retry_after`; the `tico` client waits that long, a minute at most, and sends it again. A person's own sign-in has a ceiling of 24 at once and 600 a minute, across
+all their tabs; `/api/v2/events`, `/api/v2/me`, file thumbnails and the team icon do not count toward it. Reading a whole
+task (`GET /api/v2/tasks/{task}` without `?view=detail`) is limited to 2 at once and 300 a minute for each client, on top
+of its own limit. The social routes (`/api/v2/social/…`) are limited to 120 a minute for each client in the same way,
+since they share the company's Tico HQ allowance with its rule checks: read a page of posts, not one post at a time.
+Runners have no limit. The server's operator changes the numbers with
+`TICO_FAIR_SHARE_<KIND>_CONCURRENT` and `TICO_FAIR_SHARE_<KIND>_PER_MINUTE`, where the kind is `TOKEN`, `BOT`, `SESSION`
+or `FULL_TASK` (0 is no limit), and `TICO_FAIR_SHARE_SOCIAL_PER_MINUTE`. Writes are limited to 2 MB
 (uploads and meeting imports 20 MB, `413 too_large`), a few actions have a daily budget (`429`), and each open live
 stream costs the server a small read every second. [custom-frontend.md](custom-frontend.md#rate-limits) has the
 guidance.
 
-File imports have limits of their own. A conversion stops after 30 seconds, or when it needs more than 1 GiB of memory.
-The import then fails with `422 import_failed`, and its `detail` says to split the file. Two conversions run at once.
-A third import gets `503 imports_busy` at once, and it is retryable. A converted file over 1,000,000 characters also fails
+File imports have limits of their own. A conversion stops after 120 seconds, or when it needs more than 1 GiB of memory.
+The import then fails with `422 import_failed`, and its `detail` says to split the file. Three conversions run at once.
+A fourth import gets `503 imports_busy` at once, and it is retryable. A converted file over 1,000,000 characters also fails
 with `422 import_failed`. The accepted types and the menu are in [Docs](docs.md#internal-docs).
 
 ## Tags
@@ -239,8 +247,8 @@ routes: `done`, `move`, `owner`, `snooze`, `unsnooze`, `try-again` and `asks`, e
 refusal is a 409 that says what is missing and what may be done next. The routes and the task as JSON are in
 [Tasks](tasks.md#api).
 
-A mover may pass an imported task's own `number` (`422 duplicate` when it is taken), and `#18945` (`%2318945` in a URL)
-works wherever a task id does. `GET /api/v2/tasks` takes `owner`, `requester`, `status` (`open`, `done`, `closed`),
+A mover may pass an imported task's own `number` (`422 duplicate` when it is taken), and a task's number,
+`18945` or `#18945` (`%2318945` in a URL), works wherever a task id does. `GET /api/v2/tasks` takes `owner`, `requester`, `status` (`open`, `done`, `closed`),
 `label`, `number` and `sort` (`queue` or `finished`). A client that polls asks `updated_since=<ISO 8601 with a
 timezone>`
 for only the tasks changed after that instant, and `brief=true` to leave out bodies and acceptance criteria.
@@ -275,7 +283,7 @@ Every entry in a task's `comments` carries `edited_at`, null until it is edited;
 listed or included in future bot context. The task's `updated_at` moves, and its `events` gain
 `{"field": "comment", "old": "<comment id>", "new": "<comment id>"}` for an edit and `"new": null` for a
 delete. The audit log keeps only change metadata. Deleted comments have their text cleared and are excluded
-from `POST /api/v2/sql` for every caller, including the owner. Cached write replies are refreshed when
+from internal guarded history views for every caller, including the owner. Cached write replies are refreshed when
 a comment changes; an edit or delete retry still checks the caller's current task read access.
 Only plain comments without attachments or structured review data can change. Prior delivery does
 not prevent an author from editing or deleting the current record. Queued outbound copies stop;
@@ -283,6 +291,13 @@ no correction or deletion is sent to external services. Provider threads, existi
 and external copies already delivered remain outside this operation. An edit accepts only `text`,
 not `ask` or attachments.
 A client can tell a server offers this by the `editTaskComment` and `deleteTaskComment` operations in `GET /api/v2/openapi.json`.
+
+`POST /api/v2/tasks/{tid}/comments/{mid}/withdraw` with `{}` withdraws the @s of a message the caller wrote on the task,
+once it was answered elsewhere; `POST /api/v2/messages/{message_id}/withdraw` does the same for any thread message. The
+message stays, with its words, and carries `withdrawn_at`; it no longer waits on anyone it named or replied to, so it
+leaves their Inbox, and a bot's run it had not started yet does not start. Only its author may, signed in as themselves (`403` otherwise);
+`422 no_mentions` when it names and answers no one. Doing it again changes nothing. A new @ or message raises the
+thread again as usual.
 
 ## Branches
 
@@ -301,7 +316,7 @@ MCP uses `tico_bot_branch(bot, runner_id?)` and `tico_bot_update(slug, shared=)`
 New tasks and canonical chats to an original route to the caller's active branch when branches are allowed.
 Stored keys, room-mode `shared`, independent copy routes and older runner payloads keep their meanings.
 
-Requesters and the Roadmap are described in [Roadmap](roadmaps.md).
+Requesters are described in [Tasks](tasks.md#requesters).
 
 ## Threads
 
@@ -336,9 +351,8 @@ story, with the CLI, is on [Webhooks](webhooks.md).
 ## Outgoing webhooks
 
 Tico posts an event to an address you choose when something happens: a task is made, moves to a new stage, is done
-or closed; a bot is held or fails; a message is held by a rule; and more. Add them in Tools → Add tool → Outgoing
-webhook, or use
-the API, `tico webhook` or the `tico_webhook_*` tools ([Webhooks](webhooks.md#outgoing)).
+or closed; a bot is held or fails; a message is held by a rule; and more. Add them in Library > Apps > Add tool >
+Webhook, or use the API, `tico webhook` or the `tico_webhook_*` tools ([Webhooks](webhooks.md#outgoing)).
 
 ```
 tico webhook create --name "Acme orders" --url https://hooks.acme.example/tico --events 'task.*' 'custom.*'
@@ -402,7 +416,7 @@ Requests, acceptance and cancellation never buy a number. Direct `POST inboxes` 
 returns `409 phone_approval_required`, including for an owner or admin. These controls are absent
 from agent tools; the server binds the actor to the signed-in owner/admin, not a supplied identity.
 
-`GET /api/v2/inbound/messages` returns previews, up to 100 rows and 96 KB, newest first. Filters:
+`GET /api/v2/inbound/messages` returns previews, up to 100 rows and 256 KiB, newest first. Filters:
 `inbox_ids` (comma-separated; absent means all, one unknown id fails the request), `kind`, `from`,
 `q`, `has_code`, `spam`, `after` and `before` (message sequence numbers). `next` is the `before`
 for the next older page. Bodies and revealed codes are excluded; previews mask an extracted code.

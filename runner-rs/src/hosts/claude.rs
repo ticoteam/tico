@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -54,6 +54,7 @@ use super::{
 use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::util::{iso, log, py_dumps, text_of};
 
+pub mod listed;
 mod process;
 pub(crate) use process::{ends_turn, ClaudeProcess, TurnUsage};
 
@@ -112,6 +113,20 @@ const TICO_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
 const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
 /// The tools whose every call keeps running in the background.
 const BACKGROUND_TOOLS: &[&str] = &["Monitor"];
+/// How often a turn still thinking says so (`ClaudeHost::thinking_signal`): an empty `thought` delta, never the thinking
+/// itself, so the chat reads "Thinking" instead of the last tool while the model is quiet.
+const THOUGHT_EVERY: Duration = Duration::from_secs(10);
+
+/// Whether a call is reported as soon as the model starts writing it (its stream's `content_block_start`), before its
+/// input has streamed: one whose report needs nothing from its input. A shell's label and its outside actions are read
+/// from its command, a subagent's from its type and a skill's from its name, so those wait for the whole call.
+fn starts_before_input(name: &str) -> bool {
+    !name.is_empty()
+        && name != "Bash"
+        && name != "Skill"
+        && !AGENT_TOOLS.contains(&name)
+        && !BACKGROUND_TOOLS.contains(&name)
+}
 pub const RESTORING: &str =
     "Saved provider session is unavailable; restoring this conversation's context.";
 
@@ -129,8 +144,10 @@ pub fn own_version(text: &str) -> Option<(u64, u64, u64)> {
 /// The Claude models a turn may name, each with the oldest Claude Code that runs it (none: any release at the manifest's
 /// `[version] minimum`). Taken from T3 Code's model manifest, `providers.claudeAgent.models` in
 /// apps/server/src/provider/model-manifest.json at pingdotgg/t3code b3b67b31860d (2026-11-28; MIT, Copyright (c) 2026
-/// T3 Tools Inc.), in its order; its current models are Opus 5.5, Sonnet 5.5, Fable 5.2 and Haiku 5.5.
+/// T3 Tools Inc.), plus Opus 5.6 and Sonnet 5.6 (2026-12-21, Claude Code 2.1.354).
 pub const MODELS: &[(&str, Option<(u64, u64, u64)>)] = &[
+    ("claude-opus-5-6", Some((2, 1, 354))),
+    ("claude-sonnet-5-6", Some((2, 1, 354))),
     ("claude-opus-5-5", Some((2, 1, 280))),
     ("claude-sonnet-5-5", Some((2, 1, 284))),
     ("claude-fable-5-2", Some((2, 1, 321))),
@@ -453,7 +470,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// A running Claude: its stream, its stderr, and what a later turn of its thread needs to go on in it.
 struct Live {
     stdin: Stdin,
-    stdout: Lines<BufReader<ChildStdout>>,
+    stdout: crate::lines::Lines<ChildStdout>,
     stopper: super::Stopper,
     exited: watch::Receiver<Option<i32>>,
     stderr: crate::run_diagnostics::Stderr,
@@ -466,6 +483,8 @@ struct Live {
     /// The turn mark it and all it starts carry (crate::turn_sweep), and the scope stem it was launched under.
     mark: String,
     stem: Option<String>,
+    /// Every process it started, followed even out of its group and session (crate::turn_sweep::Tracking).
+    tracking: Option<Arc<Mutex<crate::turn_sweep::Tracking>>>,
     thread: String,
     /// What it was started with (`fingerprint`); None when it is not to be kept.
     key: Option<Inputs>,
@@ -500,6 +519,40 @@ struct Live {
 }
 
 impl Live {
+    /// Why it may not take another turn (`Session::alive`), or None when it may: its output ended, it exited, its plan
+    /// login was signed in again, what runs under it cannot be read or grew past its helpers, its program was replaced,
+    /// or it missed writing a message to the session's transcript.
+    fn unfit(&self) -> Option<&'static str> {
+        if self.closed {
+            return Some("closed");
+        }
+        if !self.running() {
+            return Some("exited");
+        }
+        if !self
+            .plan
+            .as_ref()
+            .is_none_or(|plan| plan.sign_in().is_some_and(|s| Some(s) == self.signed))
+        {
+            return Some("signed_in_again");
+        }
+        let Some(helpers) = &self.helpers else {
+            return Some("helpers_unknown");
+        };
+        match descendants(self.pid, self.reaping.as_deref()) {
+            None => return Some("helpers_unknown"),
+            Some(now) if !now.is_subset(helpers) => return Some("helper_running"),
+            Some(_) => {}
+        }
+        if self.replaced() {
+            return Some("replaced");
+        }
+        if self.missed_transcript() {
+            return Some("missed_transcript");
+        }
+        None
+    }
+
     fn attach(&self, tx: Option<Events>) {
         self.sink.attach(tx);
     }
@@ -573,7 +626,7 @@ impl Live {
                 .collect(),
             keep,
             keep_trees,
-            tracking: None,
+            tracking: self.tracking.clone(),
         }
     }
 }
@@ -586,17 +639,7 @@ impl Session for Live {
     /// turn may have replaced it, and a process that may run on another account takes no other turn), and nothing
     /// running under Claude beyond what it ran at its init. Asked once as a turn takes it, before its token is lent.
     fn alive(&self) -> bool {
-        !self.closed
-            && self.running()
-            && self
-                .plan
-                .as_ref()
-                .is_none_or(|plan| plan.sign_in().is_some_and(|s| Some(s) == self.signed))
-            && self.helpers.as_ref().is_some_and(|h| {
-                descendants(self.pid, self.reaping.as_deref()).is_some_and(|now| now.is_subset(h))
-            })
-            && !self.replaced()
-            && !self.missed_transcript()
+        self.unfit().is_none()
     }
 
     /// Its stderr is masked of the token before Claude can read it.
@@ -791,6 +834,35 @@ fn process_table() -> Option<HashMap<u32, u32>> {
     whole.then_some(parents)
 }
 
+/// Whether a `/proc/<pid>/stat` read that failed leaves the table whole: the process exited since the folder was
+/// listed, or it is hidden from this reader (a `hidepid` mount, an LSM) and owned by a user other than Claude's.
+/// `owner` is the uid on the process's `/proc` folder. Claude runs as `claude_uid`, which is not always the reader's
+/// own: under two-user isolation the supervisor reads the bot user's processes. A hidden process Claude's user owns
+/// (one that made itself non-dumpable) may be Claude's, and so may one whose owner cannot be read: neither is skipped.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // read on Linux only; tested everywhere
+fn not_ours_to_read(e: &std::io::Error, owner: std::io::Result<u32>, claude_uid: u32) -> bool {
+    let gone = |e: &std::io::Error| {
+        e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
+    };
+    if gone(e) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        && match owner {
+            Ok(uid) => uid != claude_uid,
+            Err(o) => gone(&o),
+        }
+}
+
+/// The user Claude and what it starts run as: the bot user under two-user isolation, else this process's.
+#[cfg(target_os = "linux")]
+fn claude_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions.
+    crate::isolation::identity()
+        .map(|(uid, _)| uid)
+        .unwrap_or_else(|| unsafe { libc::geteuid() })
+}
+
 /// Each running process's parent, and whether all were read.
 fn read_parents() -> (HashMap<u32, u32>, bool) {
     let mut parent: HashMap<u32, u32> = HashMap::new();
@@ -799,6 +871,8 @@ fn read_parents() -> (HashMap<u32, u32>, bool) {
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return (parent, false);
         };
+        use std::os::unix::fs::MetadataExt;
+        let claude = claude_uid();
         let mut whole = true;
         for entry in entries {
             let Ok(entry) = entry else {
@@ -814,11 +888,7 @@ fn read_parents() -> (HashMap<u32, u32>, bool) {
             };
             let stat = match std::fs::read_to_string(entry.path().join("stat")) {
                 Ok(stat) => stat,
-                // It exited since the folder was listed.
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        || e.raw_os_error() == Some(libc::ESRCH) =>
-                {
+                Err(e) if not_ours_to_read(&e, entry.metadata().map(|m| m.uid()), claude) => {
                     continue
                 }
                 Err(_) => {
@@ -978,7 +1048,6 @@ struct Usage {
     /// A result wrote to the cache without saying for how long: the turn's split is unknown and is not reported.
     cache_write_unsplit: bool,
     cost: Option<f64>,
-    texts: Vec<String>,
     /// Each model request this turn, the bot's and its subagents', in the order Claude made them ([`request_usage`]);
     /// true for the bot's own.
     requests: Vec<(String, [i64; 4], bool)>,
@@ -1200,9 +1269,19 @@ fn last_cost_state(path: &std::path::Path, limit: u64) -> Result<Option<Spent>, 
 /// A thinking block, for `ClaudeHost::progress_line`.
 struct Thinking {
     message: Value,
+    model: String,
     text: String,
     /// It came right after another thinking block of the same message.
     follows_thinking: bool,
+}
+
+impl Thinking {
+    /// Whether the block is what the model says before the call that follows it (`ClaudeHost::progress_line`).
+    fn is_update(&self) -> bool {
+        self.follows_thinking
+            && !self.text.trim().is_empty()
+            && writes_updates_as_thinking(&self.model)
+    }
 }
 
 /// Whether the model writes what it says before a tool call as a thinking block: Claude 5.1 and later (as T3 Code's
@@ -1219,6 +1298,12 @@ fn writes_updates_as_thinking(model: &str) -> bool {
     major > 5 || (major == 5 && number(2).unwrap_or_default() >= 1)
 }
 
+#[derive(PartialEq, Eq)]
+enum LimitSource {
+    Notice,
+    Rejected,
+}
+
 #[derive(Default)]
 struct Inner {
     up: bool,
@@ -1229,7 +1314,7 @@ struct Inner {
     last_message: HashMap<String, (Value, String)>,
     /// Each turn's last thinking block of the bot's own messages (Claude 5.1+ writes its progress lines as thinking).
     thinking: HashMap<String, Thinking>,
-    limited: HashSet<String>,
+    limited: HashMap<String, LimitSource>,
     /// Turns an assistant message of which said `error: "authentication_failed"`: Claude's sign-in is gone.
     auth_failed: HashSet<String>,
     usage: HashMap<String, Usage>,
@@ -1237,12 +1322,15 @@ struct Inner {
     done_turns: HashSet<String>,
     replay_fallback_logged: bool,
     reader: Option<tokio::task::JoinHandle<()>>,
+    /// The process that started the active turn, watched during the cold sign-in hold.
+    started_process: Option<watch::Receiver<Option<i32>>>,
     /// The status file of the reaping parent the last launched Claude runs under (crate::reap).
     reaping: Option<std::path::PathBuf>,
     /// What the session the last launched Claude starts from had spent (Pipe::cost).
     start_spent: Option<Spent>,
-    /// The turn mark of the process the running turn reads (Live::mark).
+    /// The turn mark of the process the running turn reads (Live::mark), and what it started (Live::tracking).
     mark: Option<String>,
+    tracking: Option<Arc<Mutex<crate::turn_sweep::Tracking>>>,
     /// How far each thread's transcript has been read for goal records.
     goal_offsets: HashMap<String, u64>,
     /// This turn's tool calls by `tool_use` id, the bot's own and its subagents'.
@@ -1263,6 +1351,10 @@ struct Inner {
     pooled: bool,
     /// Whether this attempt's first turn went on in a process already running.
     warm: Option<bool>,
+    /// Why the next turn will not go on in a running process (`reuse`), told with its start.
+    warm_miss: Option<&'static str>,
+    /// When the running turn last said it is thinking (`ClaudeHost::thinking_signal`).
+    thought_at: Option<Instant>,
     /// The launch scopes of the kept processes this attempt went on in (Host::kept_scopes).
     units: Vec<String>,
     /// Called each time a turn's pipe has just been published (ordering tests).
@@ -1291,6 +1383,8 @@ struct ToolCall {
     command: Option<String>,
     /// What a failed call is shown with in the run's capture: the command, or its input when it has none, clipped.
     input: String,
+    /// Reported from its stream's first piece, before its input came (`starts_before_input`).
+    early: bool,
 }
 
 struct Shared {
@@ -1552,16 +1646,26 @@ impl ClaudeHost {
     /// What a process for a turn of `thread_id` would be started with, the turn's own token, scope and plan home
     /// aside: its command line (model and effort among it, the session it resumes not), environment, whether it has
     /// a hub token, folder (by path, device and inode: a copy made again at the same path is another), background
-    /// wait, and a plan login's plan with its sign-in's revision. None when it is not to be kept: Claude routed
-    /// through a plan exit (its settings are the turn's own), a credential file (each attempt's own, removed when it
-    /// settles), a folder that cannot be read, or a plan whose home cannot be held.
-    fn fingerprint(&self, thread_id: &str, t: &Thread, effort: Option<&str>) -> Option<Inputs> {
-        if self.0.keeper.is_none() || t.settings.model_exit {
-            return None;
+    /// wait, and a plan login's plan with its sign-in's revision. Why not, as a `warm_miss` word, when it is not to be
+    /// kept: no keeper, Claude routed through a plan exit (its base URL and token are the attempt's own listener's, in
+    /// its environment and `--settings`, gone when the attempt settles), a credential file (each attempt's own, removed
+    /// when it settles), a command line that cannot be built, a folder that cannot be read, or a plan whose home cannot
+    /// be held.
+    fn fingerprint(
+        &self,
+        thread_id: &str,
+        t: &Thread,
+        effort: Option<&str>,
+    ) -> Result<Inputs, &'static str> {
+        if self.0.keeper.is_none() {
+            return Err("no_keeper");
+        }
+        if t.settings.model_exit {
+            return Err("model_exit");
         }
         let env = turn_env(&t.settings);
         if crate::env::has_credential_file(&env) {
-            return None;
+            return Err("credential_file");
         }
         let fresh = Thread {
             started: false,
@@ -1569,7 +1673,9 @@ impl ClaudeHost {
             session_id: None,
             ..t.clone()
         };
-        let mut argv = self.argv(thread_id, &fresh, effort).ok()?;
+        let mut argv = self
+            .argv(thread_id, &fresh, effort)
+            .map_err(|_| "command_line")?;
         // `--session-id <thread>`: the keeper holds one process per thread already.
         argv.truncate(argv.len().saturating_sub(2));
         let mut inputs = Inputs::default();
@@ -1579,7 +1685,7 @@ impl ClaudeHost {
         // HUB_TOKEN at all to read it from.
         let hub = env.get("HUB_TOKEN").is_some_and(|t| !t.is_empty());
         inputs.add("hub_token", if hub { "yes" } else { "no" });
-        let folder = std::fs::metadata(&t.settings.cwd).ok()?;
+        let folder = std::fs::metadata(&t.settings.cwd).map_err(|_| "folder")?;
         inputs.add(
             "folder",
             &format!(
@@ -1594,30 +1700,37 @@ impl ClaudeHost {
             &format!("{:?}", t.settings.background_wait),
         );
         if let Some(home) = env.get("CLAUDE_CONFIG_DIR") {
-            let plan = crate::model_subscriptions::turn_plan(std::path::Path::new(home))?;
+            let plan =
+                crate::model_subscriptions::turn_plan(std::path::Path::new(home)).ok_or("plan")?;
             inputs.add("plan", &plan);
         }
-        Some(inputs)
+        Ok(inputs)
     }
 
     /// Before a turn of `thread_id`, the one place it is decided whether the turn goes on in a running process: one the
     /// host or the keeper holds for the thread does when the turn would start it the same way, on the session it runs
     /// (`fits`), and it is still fit to (`Live::alive`); then the turn's token is lent to it. Any other is stopped now,
     /// before a new one starts on that session, and `start_turn` starts one. A thread whose turn would not be kept lets
-    /// go of any.
+    /// go of any. Why the turn does not go on in a running process is left for `start_turn` to tell (`warm_miss`).
     pub async fn reuse(&self, thread_id: &str, effort: Option<&str>) {
+        let miss = self.reused(thread_id, effort).await;
+        self.inner().warm_miss = miss;
+    }
+
+    /// `reuse`, answering why no running process takes the turn: None when one does (or a turn is already running).
+    async fn reused(&self, thread_id: &str, effort: Option<&str>) -> Option<&'static str> {
         let (key, token, started, stale, have) = {
             let mut inner = self.inner();
             if inner.turn.is_some() {
-                return;
+                return None;
             }
             let Some(t) = inner.threads.get(thread_id).cloned() else {
-                return;
+                return Some("unknown_thread");
             };
             let key = self.fingerprint(thread_id, &t, effort);
             let token = t.settings.env.get("HUB_TOKEN").cloned().unwrap_or_default();
             let stale = inner.live.take_if(|l| {
-                !(fits(l, thread_id, &t, key.as_ref()) && l.alive() && l.lend(&token))
+                !(fits(l, thread_id, &t, key.as_ref().ok()) && l.alive() && l.lend(&token))
             });
             if stale.is_some() {
                 inner.pooled = false;
@@ -1627,18 +1740,27 @@ impl ClaudeHost {
         if let Some(stale) = stale {
             stale.stop().await;
         }
-        let Some(keeper) = self.0.keeper.clone() else {
-            return;
-        };
-        if have || !started {
-            return;
+        if have {
+            return None;
         }
-        let Some(key) = key else {
-            keeper.release(thread_id).await;
-            return;
+        let Some(keeper) = self.0.keeper.clone() else {
+            return Some("no_keeper");
+        };
+        if !started {
+            // Its first turn: there is no session yet for a process to have kept.
+            return Some("new_session");
+        }
+        let key = match key {
+            Ok(key) => key,
+            Err(why) => {
+                keeper.release(thread_id).await;
+                return Some(why);
+            }
         };
         let Some(live) = keeper.take::<Live>(thread_id, &key, &token).await else {
-            return;
+            // None was kept, or the one kept was started another way (the keeper logs which inputs changed), was past
+            // its time, or was no longer fit (the turn that left it logged why it was not kept).
+            return Some("none_kept");
         };
         // The keeper asked `alive` and lent the token; what it cannot tell is the session, and whether the host was
         // stopped or given another turn meanwhile.
@@ -1648,16 +1770,30 @@ impl ClaudeHost {
                 .threads
                 .get(thread_id)
                 .is_some_and(|t| fits(&live, thread_id, t, Some(&key)));
-            if fit && inner.up && inner.live.is_none() && inner.turn.is_none() {
-                inner.live = Some(live);
-                inner.pooled = true;
-                None
+            let miss = if !fit {
+                Some("session_mismatch")
+            } else if !inner.up {
+                Some("exited")
+            } else if inner.live.is_some() || inner.turn.is_some() {
+                Some("host_busy")
             } else {
-                Some(live)
+                None
+            };
+            match miss {
+                None => {
+                    inner.live = Some(live);
+                    inner.pooled = true;
+                    None
+                }
+                Some(why) => Some((live, why)),
             }
         };
-        if let Some(live) = extra {
-            live.stop().await;
+        match extra {
+            Some((live, why)) => {
+                live.stop().await;
+                Some(why)
+            }
+            None => None,
         }
     }
 
@@ -1672,12 +1808,25 @@ impl ClaudeHost {
         }
         let live = self.inner().live.take();
         let Some(live) = live else { return };
+        let why = match (&self.0.keeper, &live.key) {
+            (None, _) => "no_keeper",
+            // The runner keeps none for a fresh or one-off chat, a personal chat with no copy of its own, or a turn
+            // that did not end well (execute/turn.rs `keeps`).
+            _ if !keep => "not_asked",
+            (_, None) => "no_key",
+            _ => live.unfit().unwrap_or_default(),
+        };
         match (&self.0.keeper, live.key.clone()) {
-            (Some(keeper), Some(key)) if keep && live.alive() => {
+            (Some(keeper), Some(key)) if why.is_empty() => {
                 let thread = live.thread.clone();
                 keeper.put(&thread, key, live, held).await
             }
-            _ => live.stop().await,
+            _ => {
+                if self.0.keeper.is_some() {
+                    log(&format!("claude[{}]: process not kept: {why}", self.0.bot));
+                }
+                live.stop().await
+            }
         }
     }
 
@@ -1690,17 +1839,22 @@ impl ClaudeHost {
         }
         reader.abort();
         let _ = reader.await;
-        let mark = {
-            let inner = self.inner();
-            let kept = inner.pipe.as_ref().is_some_and(|p| p.kept.is_some());
-            inner.mark.clone().filter(|_| !kept)
+        let (mark, tracking) = {
+            let mut inner = self.inner();
+            // An empty `kept` names no shell to leave: a wait cut short while it looked for them (`end_waiting`), say.
+            let kept = inner
+                .pipe
+                .as_ref()
+                .and_then(|p| p.kept.as_ref())
+                .is_some_and(|kept| !kept.is_empty());
+            (inner.mark.clone().filter(|_| !kept), inner.tracking.take())
         };
         if let Some(mark) = mark {
             let left = crate::turn_sweep::Turn {
                 mark,
                 groups: vec![],
                 cgroups: vec![],
-                tracking: None,
+                tracking,
                 keep: vec![],
                 keep_trees: vec![],
             };
@@ -1733,6 +1887,22 @@ impl ClaudeHost {
             .clone()
             .filter(|(t, _)| t == thread)
             .map(|(_, u)| u)
+    }
+
+    /// Release the shared sign-in hold when the process that was to renew it exits.
+    pub(crate) async fn wait_for_process_exit(&self, turn: &str) {
+        let exited = {
+            let inner = self.inner();
+            inner.started_process.clone().filter(|_| {
+                inner
+                    .turn
+                    .as_ref()
+                    .is_some_and(|(_, active)| active == turn)
+            })
+        };
+        if let Some(exited) = exited {
+            super::exit(exited).await;
+        }
     }
 
     pub fn start_thread(&self, settings: &Settings) -> String {
@@ -1878,6 +2048,9 @@ impl ClaudeHost {
                 .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
                 .unwrap_or_default();
         let mut merged = project;
+        // `tico` is the hub's reserved name (crate::mcp::TICO_SERVER): a project's own `tico` never starts, even on a
+        // turn that starts no hub server (`HUB_MCP` off).
+        merged.remove(crate::mcp::TICO_SERVER);
         merged.extend(servers);
         servers = merged;
         if managed_mcp {
@@ -2067,16 +2240,29 @@ impl ClaudeHost {
             scrub.clone(),
         );
         let pid = child.id();
+        // On macOS a child that leaves Claude's group and session, and whose environment (its mark) cannot be read,
+        // is found only by having been followed from Claude (as CodexHost does).
+        let tracking = pid.map(crate::turn_sweep::Tracking::new);
+        #[cfg(target_os = "macos")]
+        if let Some(tracking) = &tracking {
+            crate::turn_sweep::Tracking::watch(tracking);
+        }
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("claude has no stdout"))?;
         let stdin = child.stdin.take();
-        let (stopper, status) = super::own(child);
+        #[cfg(target_os = "macos")]
+        let before_reap = tracking
+            .clone()
+            .map(|tracking| move || crate::turn_sweep::Tracking::sample_before_reap(&tracking));
+        #[cfg(not(target_os = "macos"))]
+        let before_reap = None::<fn()>;
+        let (stopper, status) = super::own_with_before_reap(child, before_reap);
         let exited = super::exit_code(status);
         Ok(Live {
             stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
-            stdout: BufReader::new(stdout).lines(),
+            stdout: crate::lines::lines(stdout),
             stopper,
             exited,
             stderr,
@@ -2086,6 +2272,7 @@ impl ClaudeHost {
             reaping,
             mark: mark.to_string(),
             stem: env.get(crate::turn_limits::SCOPE_ENV).cloned(),
+            tracking,
             thread: thread_id.to_string(),
             unit: crate::turn_limits::launch_unit(&env, pid),
             key,
@@ -2126,8 +2313,14 @@ impl ClaudeHost {
         // A turn that may end on its background wait runs under a reaping parent, which learns its shells' exit codes.
         let reaping =
             (cfg!(target_os = "linux") && t.settings.background_wait.is_some()).then(|| {
+                #[cfg(test)]
+                if let Some(path) = crate::reap::tests::STATUS_PATH.with(|p| p.borrow_mut().take())
+                {
+                    return path;
+                }
                 std::env::temp_dir().join(format!(
-                    "tico-claude-reap-{}",
+                    "{}{}",
+                    crate::temp_names::CLAUDE_REAP,
                     uuid::Uuid::new_v4().simple()
                 ))
             });
@@ -2162,6 +2355,8 @@ impl ClaudeHost {
                 "reap::tests::as_parent",
                 "--exact",
                 "--test-threads=1",
+                // The reaper calls process::exit, so libtest would discard its captured stderr.
+                "--nocapture",
                 "-q",
             ]);
         }
@@ -2219,7 +2414,7 @@ impl ClaudeHost {
             .as_ref()
             .filter(|_| !kept)
             .and_then(|t| start_spent(t, thread_id));
-        let (live, warm, transcript_bytes) = {
+        let (live, warm, miss, transcript_bytes) = {
             let mut inner = self.inner();
             if !inner.up {
                 return Err(failed("claude host is not running"));
@@ -2242,6 +2437,8 @@ impl ClaudeHost {
             let pooled = std::mem::take(&mut inner.pooled);
             let reused = inner.live.take();
             let warm = reused.is_some();
+            // A turn started without `reuse` (one the host itself carries on) says no more than that.
+            let miss = inner.warm_miss.take().unwrap_or("not_reused");
             let live = match reused {
                 Some(l) => {
                     l.scrub
@@ -2262,18 +2459,21 @@ impl ClaudeHost {
                 None => {
                     inner.start_spent = spent;
                     inner.warm.get_or_insert(false);
-                    let key = self.fingerprint(thread_id, &t, effort);
+                    let key = self.fingerprint(thread_id, &t, effort).ok();
                     self.spawn(thread_id, &t, effort, &turn, key)
                         .map_err(|e| failed(format!("could not start claude: {e}")))?
                 }
             };
             inner.reaping = live.reaping.clone();
             inner.mark = Some(live.mark.clone());
+            inner.tracking = live.tracking.clone();
             inner.turn = Some((thread_id.into(), turn.clone()));
+            inner.started_process = Some(live.exited.clone());
             inner.reply.insert(turn.clone(), String::new());
             inner.tools.clear();
+            inner.thought_at = None;
             inner.context.remove(thread_id);
-            (live, warm, size.unwrap_or(0))
+            (live, warm, (!warm).then_some(miss), size.unwrap_or(0))
         };
         // Spawned now: whatever the runner holds the turn for after this (a cold sign-in) is not Claude's boot.
         if !warm {
@@ -2286,18 +2486,19 @@ impl ClaudeHost {
             serde_json::json!(transcript_bytes),
         );
         log(&format!(
-            "claude[{}]: turn started {}pid {}",
+            "claude[{}]: turn started {}pid {}{}",
             self.0.bot,
             if warm { "in kept " } else { "" },
-            live.pid.map_or("?".into(), |p| p.to_string())
+            live.pid.map_or("?".into(), |p| p.to_string()),
+            miss.map_or(String::new(), |m| format!(", not warm: {m}"))
         ));
-        // `tool_events`: this run reports every tool call, so a run with none provably called none.
-        self.emit(event(
-            "status",
-            Some(thread_id),
-            None,
-            json!({"state": "active", "tool_events": true}),
-        ));
+        // `tool_events`: this run reports every tool call, so a run with none provably called none. `warm_miss`: why it
+        // did not go on in a process an earlier turn left running, so the run's own events say it.
+        let mut status = json!({"state": "active", "tool_events": true, "warm": warm});
+        if let Some(miss) = miss {
+            status["warm_miss"] = json!(miss);
+        }
+        self.emit(event("status", Some(thread_id), None, status));
         let host = self.clone();
         let (tid, t2, text, effort) = (
             thread_id.to_string(),
@@ -2471,7 +2672,7 @@ impl ClaudeHost {
                             if gone_at.is_some_and(|at| at <= Instant::now()) {
                                 break;
                             }
-                            if self.end_waiting() {
+                            if self.end_waiting().await {
                                 continue;
                             }
                             let mut inner = self.inner();
@@ -2707,10 +2908,13 @@ impl ClaudeHost {
                             let t = t.clone();
                             // A new session: Claude restores no earlier spend.
                             inner.start_spent = Some(Spent::default());
-                            let key = self.fingerprint(&tid, &t, effort.as_deref());
+                            let key = self.fingerprint(&tid, &t, effort.as_deref()).ok();
                             self.spawn(&tid, &t, effort.as_deref(), &mark, key)
                                 .ok()
-                                .inspect(|l| inner.reaping = l.reaping.clone())
+                                .inspect(|l| {
+                                    inner.reaping = l.reaping.clone();
+                                    inner.tracking = l.tracking.clone();
+                                })
                         }
                         _ => None,
                     }
@@ -2742,14 +2946,24 @@ impl ClaudeHost {
             // the next attempt's token; what Claude said before echoing the prompt was no turn's. Either way, or when
             // either cannot be told, the process is not kept again, and goes with all it runs when the attempt lets go
             // of it.
-            if held
-                && (unattributed
-                    || !echoed
-                    || live.helpers.as_ref().is_none_or(|h| {
-                        descendants(live.pid, live.reaping.as_deref())
-                            .is_none_or(|now| !now.is_subset(h))
-                    }))
-            {
+            let unkept = if !held || live.key.is_none() {
+                None
+            } else if unattributed {
+                Some("unattributed_output")
+            } else if !echoed {
+                Some("prompt_not_echoed")
+            } else {
+                match (
+                    &live.helpers,
+                    descendants(live.pid, live.reaping.as_deref()),
+                ) {
+                    (Some(h), Some(now)) if now.is_subset(h) => None,
+                    (Some(_), Some(_)) => Some("helper_running"),
+                    _ => Some("helpers_unknown"),
+                }
+            };
+            if let Some(why) = unkept {
+                log(&format!("claude[{}]: process not kept: {why}", self.0.bot));
                 live.key = None;
             }
             self.sweep(&tid, &turn, &mark, &launched, held.then_some(&live))
@@ -2813,6 +3027,8 @@ impl ClaudeHost {
         launched: &[(u32, Option<String>)],
         held: Option<&Live>,
     ) {
+        // Let go here, so its macOS watch ends with the process that holds it (a kept one) or now.
+        let tracking = self.inner().tracking.take();
         let target = if let Some(live) = held {
             live.leftovers(true)
         } else {
@@ -2840,7 +3056,7 @@ impl ClaudeHost {
                     .collect(),
                 keep,
                 keep_trees,
-                tracking: None,
+                tracking,
             }
         };
         if let Some(report) =
@@ -2896,7 +3112,7 @@ impl ClaudeHost {
 
     /// The turn has waited its bound on nothing but its shells: it ends as completed and its shells run on. Claude is
     /// killed outright, since a stop lets it end them first.
-    fn end_waiting(&self) -> bool {
+    async fn end_waiting(&self) -> bool {
         let (pid, held, waited) = {
             let mut inner = self.inner();
             let inner = &mut *inner;
@@ -2933,21 +3149,30 @@ impl ClaudeHost {
             };
             (claude, held, p.wait.unwrap_or_default())
         };
+        // `ps` and `lsof` (per shell, on a Mac) run on the blocking pool, not on one of the runtime's async workers, and
+        // the strays they find are stopped there too, with no await between finding and signalling them.
+        let tasks = held.clone();
         #[cfg(test)]
-        tests::before_discovery(self);
-        let kept = pid.map(|pid| shells_of(pid, &held)).unwrap_or_default();
-        let kept_pids: Vec<u32> = kept
-            .iter()
-            .filter_map(|k| k["pid"].as_u64())
-            .map(|p| p as u32)
-            .collect();
-        let strays = pid
-            .map(|pid| strays_of(pid, &kept_pids))
-            .unwrap_or_default();
-        for stray in &strays {
-            // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
-            unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
-        }
+        let host = self.clone();
+        let (kept, strays) = crate::util::off_worker(move || {
+            #[cfg(test)]
+            tests::before_discovery(&host);
+            let kept = pid.map(|pid| shells_of(pid, &tasks)).unwrap_or_default();
+            let kept_pids: Vec<u32> = kept
+                .iter()
+                .filter_map(|k| k["pid"].as_u64())
+                .map(|p| p as u32)
+                .collect();
+            let strays = pid
+                .map(|pid| strays_of(pid, &kept_pids))
+                .unwrap_or_default();
+            for stray in &strays {
+                // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
+                unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
+            }
+            (kept, strays)
+        })
+        .await;
         let ((tid, turn), reaping) = {
             let mut inner = self.inner();
             let ids = inner.turn.clone().unwrap_or_default();
@@ -3009,7 +3234,6 @@ impl ClaudeHost {
     fn settle(&self, turn: &str, result: &Value) {
         let (inp, out) = usage_tokens(&result["usage"]);
         let mut inner = self.inner();
-        let text = result["result"].as_str().unwrap_or_default().to_string();
         // `total_cost_usd` and `modelUsage` are the session's whole spend, a resumed one's from before this process
         // too: the turn is charged what they grew by since the process's last known count.
         let before = inner.pipe.as_ref().and_then(|p| p.cost.clone());
@@ -3044,9 +3268,6 @@ impl ClaudeHost {
             (_, Some((cost, _))) => u.cost = Some(u.cost.unwrap_or(0.0) + cost),
             (Some(n), None) if n.cost > 0.0 => u.cost_unknown = true,
             _ => {}
-        }
-        if !text.is_empty() && u.texts.last() != Some(&text) {
-            u.texts.push(text);
         }
         if let Some(p) = inner.pipe.as_mut() {
             // This process's own count from here on, whatever it started from; none, and the next is unknown.
@@ -3094,6 +3315,7 @@ impl ClaudeHost {
                 }
                 let ev = &msg["event"];
                 let delta = &ev["delta"];
+                self.thinking_signal(ev, tid, turn);
                 if ev["type"] == "content_block_delta" && delta["type"] == "text_delta" {
                     if let Some(text) = voice_delta(msg) {
                         self.emit(event(
@@ -3115,18 +3337,26 @@ impl ClaudeHost {
                     self.inner().auth_failed.insert(turn.into());
                 }
                 let m = &msg["message"];
-                let text: String = m["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                let blocks = m["content"].as_array().map_or(&[][..], Vec::as_slice);
+                let last_tool = blocks.iter().rposition(|b| b["type"] == "tool_use");
+                let trailing = &blocks[last_tool.map_or(0, |last| last + 1)..];
+                let progress = last_tool.is_some() && !trailing.iter().any(|b| b["type"] == "text");
+                let text: String = if progress { blocks } else { trailing }
+                    .iter()
                     .filter(|c| c["type"] == "text")
                     .map(|c| c["text"].as_str().unwrap_or_default())
                     .collect();
                 let id = m.get("id").cloned().unwrap_or(Value::Null);
                 let limit = limit_notice(msg, &text);
                 let mut inner = self.inner();
+                if last_tool.is_some() {
+                    inner.reply.remove(turn);
+                }
                 if limit {
-                    inner.limited.insert(turn.into());
+                    inner
+                        .limited
+                        .entry(turn.into())
+                        .or_insert(LimitSource::Notice);
                 }
                 if let Some(p) = inner.pipe.as_mut() {
                     if limit {
@@ -3144,14 +3374,15 @@ impl ClaudeHost {
                     inner
                         .last_message
                         .insert(turn.into(), (id.clone(), text.clone()));
-                    inner.reply.insert(turn.into(), text.clone());
+                    if !progress {
+                        inner.reply.insert(turn.into(), text.clone());
+                    }
                     drop(inner);
-                    self.emit(event(
-                        "message",
-                        Some(tid),
-                        Some(turn),
-                        json!({"text": text, "final": false, "item_id": id}),
-                    ));
+                    let mut fields = json!({"text": text, "final": false, "item_id": id});
+                    if progress {
+                        fields["progress"] = json!(true);
+                    }
+                    self.emit(event("message", Some(tid), Some(turn), fields));
                 }
             }
             "system" if msg["subtype"] == "background_tasks_changed" => {
@@ -3239,7 +3470,39 @@ impl ClaudeHost {
     /// T3 Tools Inc.). It is marked `progress`: shown in the thread, never the turn's reply (drive.rs). Subagents'
     /// messages are not the bot's.
     fn progress_line(&self, msg: &Value, tid: &str, turn: &str) {
-        if msg["type"] != "assistant" || crate::util::truthy(msg.get("parent_tool_use_id")) {
+        if crate::util::truthy(msg.get("parent_tool_use_id")) {
+            return;
+        }
+        // A call reported before its input streams (`starts_before_input`) is introduced by its line then: the
+        // thinking block before it is the turn's last, of the message streaming.
+        let (ev, block) = (&msg["event"], &msg["event"]["content_block"]);
+        if msg["type"] == "stream_event" && ev["type"] == "message_start" {
+            let mut inner = self.inner();
+            if inner
+                .thinking
+                .get(turn)
+                .is_some_and(|t| t.message != ev["message"]["id"])
+            {
+                inner.thinking.remove(turn);
+            }
+            return;
+        }
+        if msg["type"] == "stream_event"
+            && ev["type"] == "content_block_start"
+            && block["type"] == "tool_use"
+            && starts_before_input(block["name"].as_str().unwrap_or_default())
+        {
+            let update = self
+                .inner()
+                .thinking
+                .remove(turn)
+                .filter(Thinking::is_update);
+            if let Some(t) = update {
+                self.emit_progress(&t.message, t.text, tid, turn);
+            }
+            return;
+        }
+        if msg["type"] != "assistant" {
             return;
         }
         let m = &msg["message"];
@@ -3257,32 +3520,64 @@ impl ClaudeHost {
                         turn.into(),
                         Thinking {
                             message: id.clone(),
+                            model: model.into(),
                             text,
                             follows_thinking,
                         },
                     );
                     continue;
                 }
-                if let Some(t) = inner.thinking.remove(turn).filter(|t| {
-                    b["type"] == "tool_use"
-                        && t.follows_thinking
-                        && t.message == id
-                        && !t.text.trim().is_empty()
-                        && writes_updates_as_thinking(model)
-                }) {
+                if let Some(t) = inner
+                    .thinking
+                    .remove(turn)
+                    .filter(|t| b["type"] == "tool_use" && t.message == id && t.is_update())
+                {
                     lines.push(t.text);
                 }
             }
         }
         for text in lines {
-            let item = format!("{}:thinking", id.as_str().unwrap_or_default());
-            self.emit(event(
-                "message",
-                Some(tid),
-                Some(turn),
-                json!({"text": text, "final": false, "progress": true, "item_id": item}),
-            ));
+            self.emit_progress(&id, text, tid, turn);
         }
+    }
+
+    fn emit_progress(&self, message: &Value, text: String, tid: &str, turn: &str) {
+        let item = format!("{}:thinking", message.as_str().unwrap_or_default());
+        self.emit(event(
+            "message",
+            Some(tid),
+            Some(turn),
+            json!({"text": text, "final": false, "progress": true, "item_id": item}),
+        ));
+    }
+
+    /// While the model thinks, an empty `thought` delta: as each thinking block starts, and then at most once every
+    /// THOUGHT_EVERY. The thinking's words stay with Claude.
+    fn thinking_signal(&self, ev: &Value, tid: &str, turn: &str) {
+        let starts =
+            ev["type"] == "content_block_start" && ev["content_block"]["type"] == "thinking";
+        let thinks = ev["type"] == "content_block_delta" && ev["delta"]["type"] == "thinking_delta";
+        if !starts && !thinks {
+            return;
+        }
+        {
+            let mut inner = self.inner();
+            let now = Instant::now();
+            if !starts
+                && inner
+                    .thought_at
+                    .is_some_and(|at| now.duration_since(at) < THOUGHT_EVERY)
+            {
+                return;
+            }
+            inner.thought_at = Some(now);
+        }
+        self.emit(event(
+            "delta",
+            Some(tid),
+            Some(turn),
+            json!({"text": "", "delta_kind": "thought"}),
+        ));
     }
 
     /// `tool` events from one stream-json line: a call starting (`tool_use`), moving to the background
@@ -3306,7 +3601,18 @@ impl ClaudeHost {
         ) {
             ("assistant", _) => {
                 for b in blocks().filter(|b| b["type"] == "tool_use") {
-                    self.tool_started(b, parent, tid, turn);
+                    self.tool_started(b, parent, tid, turn, false);
+                }
+            }
+            // The call is reported as the model starts writing it: a large input (a file being written) can take
+            // minutes to stream, and the turn would read as still on its last call until then.
+            ("stream_event", _) => {
+                let (ev, block) = (&msg["event"], &msg["event"]["content_block"]);
+                if ev["type"] == "content_block_start"
+                    && block["type"] == "tool_use"
+                    && starts_before_input(block["name"].as_str().unwrap_or_default())
+                {
+                    self.tool_started(block, parent, tid, turn, true);
                 }
             }
             ("user", _) => {
@@ -3414,7 +3720,17 @@ impl ClaudeHost {
         }
     }
 
-    fn tool_started(&self, block: &Value, parent: Option<&str>, tid: &str, turn: &str) {
+    /// A call starting: from its stream's first piece when `early` (its input still to come), else from the whole call.
+    /// A call reported early is reported again once whole only when its input adds to what was said (its summary,
+    /// that it runs in the background).
+    fn tool_started(
+        &self,
+        block: &Value,
+        parent: Option<&str>,
+        tid: &str,
+        turn: &str,
+        early: bool,
+    ) {
         let id = block["id"].as_str().unwrap_or_default();
         let name = block["name"]
             .as_str()
@@ -3427,10 +3743,16 @@ impl ClaudeHost {
             json!({"id": id, "parent_id": parent, "type": input.get("subagent_type").cloned().unwrap_or(Value::Null),
                    "model": input.get("model").cloned().unwrap_or(Value::Null), "status": "started"})
         });
+        // A tool server's arguments are its own: a `path` or `command` there can carry anything.
+        let summary = if name.starts_with("mcp__") || early {
+            String::new()
+        } else {
+            tool_summary(input)
+        };
         {
             let mut inner = self.inner();
-            if id.is_empty() || inner.tools.contains_key(id) {
-                return; // Claude repeats an assistant message as it grows; a call starts once
+            if id.is_empty() {
+                return;
             }
             let command: Option<String> = input["command"]
                 .as_str()
@@ -3439,7 +3761,7 @@ impl ClaudeHost {
                 Some(c) => c.clone(),
                 None => input.to_string().chars().take(COMMAND_CHARS).collect(),
             };
-            let call = ToolCall {
+            let mut call = ToolCall {
                 name: name.into(),
                 parent: parent.map(String::from),
                 subagent: subagent.clone(),
@@ -3447,15 +3769,24 @@ impl ClaudeHost {
                 ended: false,
                 command,
                 input: shown,
+                early,
             };
-            inner.tools.insert(id.into(), call);
+            match inner.tools.get_mut(id) {
+                // Whole now: what its end and the run's capture read comes from its input.
+                Some(had) if had.early && !early && !had.ended => {
+                    call.background |= had.background;
+                    *had = call;
+                    if summary.is_empty() && !background {
+                        return;
+                    }
+                }
+                // Claude repeats an assistant message as it grows; a call starts once.
+                Some(_) => return,
+                None => {
+                    inner.tools.insert(id.into(), call);
+                }
+            }
         }
-        // A tool server's arguments are its own: a `path` or `command` there can carry anything.
-        let summary = if name.starts_with("mcp__") {
-            String::new()
-        } else {
-            tool_summary(input)
-        };
         let mut fields = json!({"tool": name, "status": "started", "item_id": id, "summary": summary, "parent_id": parent});
         if name == "Bash" {
             if let Some(command) = input["command"].as_str() {
@@ -3532,6 +3863,7 @@ impl ClaudeHost {
             let mut inner = self.inner();
             if inner.turn.as_ref().is_some_and(|(_, t)| t == turn) {
                 inner.turn = None;
+                inner.started_process = None;
                 inner.pipe = None;
             }
             let reply = inner.reply.remove(turn).unwrap_or_default();
@@ -3581,10 +3913,11 @@ impl ClaudeHost {
                 json!({"status": "interrupted"}),
             ));
         } else if ok {
-            let text = match usage.as_ref().filter(|u| !u.texts.is_empty()) {
-                Some(u) => u.texts.join("\n\n"),
-                None => reply,
-            };
+            let text = result
+                .as_ref()
+                .and_then(|r| r["result"].as_str())
+                .filter(|text| !text.trim().is_empty())
+                .map_or(reply, str::to_owned);
             if !text.is_empty() {
                 self.emit(event(
                     "message",
@@ -3611,6 +3944,7 @@ impl ClaudeHost {
             let class = super::failure::claude(
                 result.as_ref(),
                 auth_failed,
+                limited == Some(LimitSource::Rejected),
                 &error,
                 crate::util::epoch_s(),
             );
@@ -3624,9 +3958,13 @@ impl ClaudeHost {
                 .unwrap_or_default();
             let error = needs_update(&error, &installed).unwrap_or(error);
             let mut fields = class.fields();
+            if process_exit && error.starts_with(crate::reap::STATUS_OPEN_ERROR) {
+                fields["process_exit_detail"] = json!(&error);
+            }
             fields["error"] = json!(error);
             fields["limit"] = json!(
-                (limited || class.is_limit() || is_limit(&error)) && class.retryable != Some(false)
+                (limited.is_some() || class.is_limit() || is_limit(&error))
+                    && class.retryable != Some(false)
             );
             fields["auth_retry"] = json!(
                 is_auth_retryable(&error) && class.retryable != Some(false) && !class.sign_in
@@ -3861,7 +4199,7 @@ impl ClaudeHost {
         }
         if limit_rejected(info) {
             let mut inner = self.inner();
-            inner.limited.insert(turn.into());
+            inner.limited.insert(turn.into(), LimitSource::Rejected);
             if let Some(p) = inner.pipe.as_mut() {
                 p.limit_at.get_or_insert(Instant::now() + LIMIT_SETTLE);
                 p.limit_text
@@ -4197,6 +4535,15 @@ pub fn error_text(result: Option<&Value>, rc: i32, stderr: &str) -> String {
             return text_of(&r["subtype"]);
         }
     }
+    // A reaper that cannot open its status file exits before starting Claude.
+    if result.is_none() && rc == 2 {
+        if let Some(reason) = stderr
+            .lines()
+            .find(|line| line.starts_with(crate::reap::STATUS_OPEN_ERROR))
+        {
+            return reason.to_string();
+        }
+    }
     if !stderr.is_empty() {
         return crate::run_diagnostics::process_reason(rc, stderr);
     }
@@ -4327,6 +4674,11 @@ fn turn_env(settings: &Settings) -> crate::env::Env {
     }
     // Belt and braces: `--strict-mcp-config` already skips the claude.ai connectors.
     env.insert("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into());
+    // MCP tools' schemas stay out of the first request until the model searches for them, as the local CLI starts:
+    // a smaller prompt to send and cache on every turn. A value the turn sets still wins. Set here, not at spawn, so a
+    // kept process's fingerprint (`ClaudeHost::fingerprint`) reads the same value it was started with.
+    env.entry("ENABLE_TOOL_SEARCH".into())
+        .or_insert_with(|| "true".into());
     // The turn's "Compact at", as Codex gets it (`model_auto_compact_token_limit`): Claude Code's auto-compact window,
     // which it reads ahead of every setting and keeps within its own range and the model's window. Any Claude Code
     // reads it without a version check; one older than the variable ignores it. A turn given none keeps Claude's own.
@@ -4361,15 +4713,27 @@ mod tests {
     #[test]
     fn a_computer_reports_the_claude_models_its_claude_code_can_run() {
         let current = [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-2",
             "claude-haiku-5-5",
         ];
-        let new = crate::hosts::models("claude", None, "2.1.326 (Claude Code)");
+        let new = crate::hosts::models("claude", None, "2.1.354 (Claude Code)");
         for m in current {
             assert!(new.iter().any(|n| n == m), "{m} missing from {new:?}");
         }
+        // 2.1.353 predates Opus 5.6 and Sonnet 5.6 (2.1.354).
+        let before_5_6 = crate::hosts::models("claude", None, "2.1.353 (Claude Code)");
+        assert!(
+            !before_5_6.iter().any(|m| m == "claude-opus-5-6"),
+            "{before_5_6:?}"
+        );
+        assert!(
+            !before_5_6.iter().any(|m| m == "claude-sonnet-5-6"),
+            "{before_5_6:?}"
+        );
         // 2.1.290 runs Opus 5.5 (2.1.280) and Sonnet 5.5 (2.1.284) but not Haiku 5.5 (2.1.293) or Fable 5.2 (2.1.321).
         let older = crate::hosts::models("claude", None, "2.1.290 (Claude Code)");
         assert!(older.iter().any(|m| m == "claude-opus-5-5"), "{older:?}");
@@ -4541,11 +4905,16 @@ mod tests {
             }
             // These shared Python snapshots hold no outside actions; Rust adds recovery labels and whether each
             // line only reads (their `cat` and `wc` lines do, `sleep 4; echo done` does not).
+            // Rust's start also says the turn did not go on in a kept process, and why (no `reuse` before it here).
             for event in &mut expected {
                 if event["tool"] == "Bash" && event["status"] == "started" {
                     event["outside_actions"] = json!([]);
                     event["reads_only"] =
                         json!(matches!(event["summary"].as_str(), Some("cat" | "wc")));
+                }
+                if event["kind"] == "status" && event["state"] == "active" {
+                    event["warm"] = json!(false);
+                    event["warm_miss"] = json!("not_reused");
                 }
             }
             assert_eq!(got, expected, "{}", path.display());
@@ -4632,6 +5001,7 @@ mod tests {
                 None,
                 "th",
                 "tu",
+                false,
             );
             let got = rx.try_recv().unwrap();
             assert_eq!(got, case["claude"], "{}", case["command"]);
@@ -4762,6 +5132,23 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reaper_disk_quota_error_is_a_local_process_failure() {
+        let quota = std::io::Error::from_raw_os_error(libc::EDQUOT);
+        let reason = format!(
+            "{prefix}/tmp/reap-status: {quota}",
+            prefix = crate::reap::STATUS_OPEN_ERROR
+        );
+        let error = error_text(None, 2, &reason);
+        assert!(error.contains("/tmp/reap-status"), "{error}");
+        assert!(
+            error.contains("Disk quota exceeded (os error 122)"),
+            "{error}"
+        );
+        assert!(!super::super::is_limit(&error), "{error}");
+    }
+
     #[test]
     fn claudes_refusal_to_run_as_root_is_the_turns_plain_reason() {
         let stderr = "Error: --dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n";
@@ -4837,6 +5224,23 @@ mod tests {
         assert_eq!(config["mcpServers"]["repo"]["command"], "x");
         assert_ne!(config["mcpServers"]["tico"]["command"], "stale");
         assert!(config["mcpServers"].get("hub").is_none());
+        // A turn that starts no hub server (`HUB_MCP` off) never starts the project's own `tico` in its place.
+        let mut off = settings.clone();
+        off.env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+        let off_thread = host.start_thread(&off);
+        let off_argv = host
+            .argv(
+                &off_thread,
+                &host.inner().threads[&off_thread].clone(),
+                None,
+            )
+            .unwrap();
+        let off_config: Value = serde_json::from_str(
+            &off_argv[off_argv.iter().position(|a| a == "--mcp-config").unwrap() + 1],
+        )
+        .unwrap();
+        assert_eq!(off_config["mcpServers"]["repo"]["command"], "x");
+        assert!(off_config["mcpServers"].get("tico").is_none());
         let env = turn_env(&settings);
         assert_eq!(env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false");
         // A turn with no memory folder (a stateless bot) keeps auto memory off, over an inherited setting too.
@@ -5104,6 +5508,8 @@ mod tests {
         let update = "Reading the runner's Claude host.";
         let turn = [thinking(""), thinking(update), tool.clone()];
         for model in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-1",
@@ -5164,6 +5570,248 @@ mod tests {
         while let Ok(ev) = rx.try_recv() {
             assert_ne!(ev["kind"], "message", "{ev}");
         }
+    }
+
+    #[test]
+    fn only_a_hidden_process_another_user_owns_leaves_the_process_table_whole() {
+        use std::io::{Error, ErrorKind};
+        let claude = 10003;
+        let owner = |uid: u32| -> std::io::Result<u32> { Ok(uid) };
+        // Exited since the folder was listed: whoever owned it.
+        for e in [
+            Error::from(ErrorKind::NotFound),
+            Error::from_raw_os_error(libc::ESRCH),
+        ] {
+            assert!(not_ours_to_read(&e, owner(claude), claude), "{e}");
+            assert!(
+                not_ours_to_read(&e, Err(Error::from(ErrorKind::NotFound)), claude),
+                "{e}"
+            );
+        }
+        for e in [
+            Error::from(ErrorKind::PermissionDenied),
+            Error::from_raw_os_error(libc::EACCES),
+            Error::from_raw_os_error(libc::EPERM),
+        ] {
+            // Hidden and another user's (a container's root processes, the supervisor's own under isolation).
+            assert!(not_ours_to_read(&e, owner(0), claude), "{e}");
+            assert!(not_ours_to_read(&e, owner(10002), claude), "{e}");
+            // Hidden but Claude's user's (a child that made itself non-dumpable): may be Claude's.
+            assert!(!not_ours_to_read(&e, owner(claude), claude), "{e}");
+            // Owner unreadable: may be Claude's, unless it exited meanwhile.
+            assert!(
+                !not_ours_to_read(&e, Err(Error::from(ErrorKind::PermissionDenied)), claude),
+                "{e}"
+            );
+            assert!(
+                not_ours_to_read(&e, Err(Error::from(ErrorKind::NotFound)), claude),
+                "{e}"
+            );
+        }
+        assert!(!not_ours_to_read(
+            &Error::from_raw_os_error(libc::EIO),
+            owner(0),
+            claude
+        ));
+    }
+
+    #[test]
+    fn claude_searches_its_tools_unless_the_turn_says_otherwise() {
+        let mut settings = Settings::default();
+        settings.env.insert("HOME".into(), "/h".into());
+        assert_eq!(turn_env(&settings)["ENABLE_TOOL_SEARCH"], "true");
+        settings
+            .env
+            .insert("ENABLE_TOOL_SEARCH".into(), "false".into());
+        assert_eq!(turn_env(&settings)["ENABLE_TOOL_SEARCH"], "false");
+    }
+
+    fn stream_line(event: Value) -> Value {
+        json!({"type": "stream_event", "parent_tool_use_id": null, "event": event})
+    }
+
+    fn tool_start_line(id: &str, name: &str) -> Value {
+        stream_line(json!({"type": "content_block_start", "index": 1,
+                           "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}))
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_call_is_reported_as_the_model_starts_writing_it_and_once_more_only_with_what_its_input_adds(
+    ) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let model = "claude-opus-5-5";
+        // A file being written: reported before its content streams, then once whole with its path.
+        host.on_message(&tool_start_line("t1", "Write"), "th", "tu");
+        let early = drain(&mut rx);
+        assert_eq!(early.len(), 1, "{early:?}");
+        assert_eq!(
+            (
+                &early[0]["kind"],
+                &early[0]["tool"],
+                &early[0]["status"],
+                &early[0]["item_id"],
+                &early[0]["summary"]
+            ),
+            (
+                &json!("tool"),
+                &json!("Write"),
+                &json!("started"),
+                &json!("t1"),
+                &json!("")
+            )
+        );
+        let write = json!({"type": "tool_use", "id": "t1", "name": "Write",
+                           "input": {"file_path": "/w/notes.md", "content": "long"}});
+        host.on_message(&block_line(model, "msg_1", write.clone()), "th", "tu");
+        let whole = drain(&mut rx);
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert_eq!(whole[0]["item_id"], "t1");
+        assert_eq!(whole[0]["summary"], "/w/notes.md");
+        host.on_message(&block_line(model, "msg_1", write), "th", "tu");
+        assert!(drain(&mut rx).is_empty(), "a call starts once");
+        // A tool server's input adds nothing it may show: reported once.
+        host.on_message(&tool_start_line("t2", "mcp__tico__task_list"), "th", "tu");
+        let mcp = json!({"type": "tool_use", "id": "t2", "name": "mcp__tico__task_list", "input": {"q": "x"}});
+        host.on_message(&block_line(model, "msg_1", mcp), "th", "tu");
+        let once = drain(&mut rx);
+        assert_eq!(once.len(), 1, "{once:?}");
+        assert!(host
+            .tool_ended("t2", "completed", false, &Value::Null, "th", "tu")
+            .is_some());
+        drain(&mut rx);
+        // A shell's label and outside actions are read from its command: it waits for the whole call.
+        host.on_message(&tool_start_line("t3", "Bash"), "th", "tu");
+        assert!(drain(&mut rx).is_empty());
+        let bash = json!({"type": "tool_use", "id": "t3", "name": "Bash", "input": {"command": "gh pr merge 4"}});
+        host.on_message(&block_line(model, "msg_1", bash), "th", "tu");
+        let shell = drain(&mut rx);
+        assert_eq!(shell.len(), 1, "{shell:?}");
+        assert_eq!(shell[0]["outside_actions"], json!(["merge pull request"]));
+    }
+
+    #[test]
+    fn a_call_reported_early_still_follows_the_line_that_introduces_it() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let model = "claude-opus-5-5";
+        let thinking = |t: &str| json!({"type": "thinking", "thinking": t, "signature": "s"});
+        let update = "Writing the notes.";
+        host.on_message(
+            &stream_line(
+                json!({"type": "message_start", "message": {"id": "msg_1", "model": model}}),
+            ),
+            "th",
+            "tu",
+        );
+        host.on_message(&block_line(model, "msg_1", thinking("")), "th", "tu");
+        host.on_message(&block_line(model, "msg_1", thinking(update)), "th", "tu");
+        host.on_message(&tool_start_line("t1", "Write"), "th", "tu");
+        let write =
+            json!({"type": "tool_use", "id": "t1", "name": "Write", "input": {"content": "x"}});
+        host.on_message(&block_line(model, "msg_1", write), "th", "tu");
+        let kinds: Vec<(String, String)> = drain(&mut rx)
+            .iter()
+            .filter(|e| e["kind"] != "delta")
+            .map(|e| (text_of(&e["kind"]), text_of(&e["text"])))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("message".to_string(), update.to_string()),
+                ("tool".to_string(), String::new())
+            ]
+        );
+        // The thinking of a message that ended is not the next message's line.
+        host.on_message(&block_line(model, "msg_2", thinking("")), "th", "tu");
+        host.on_message(&block_line(model, "msg_2", thinking(update)), "th", "tu");
+        host.on_message(
+            &stream_line(
+                json!({"type": "message_start", "message": {"id": "msg_3", "model": model}}),
+            ),
+            "th",
+            "tu",
+        );
+        host.on_message(&tool_start_line("t2", "Write"), "th", "tu");
+        assert!(drain(&mut rx).iter().all(|e| e["kind"] != "message"));
+    }
+
+    #[test]
+    fn a_thinking_model_says_it_thinks_at_most_every_few_seconds_and_never_what() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let secret = "The private Q3 numbers say";
+        host.on_message(&stream_line(json!({"type": "content_block_start", "index": 0,
+                                            "content_block": {"type": "thinking", "thinking": ""}})), "th", "tu");
+        for _ in 0..1000 {
+            host.on_message(&stream_line(json!({"type": "content_block_delta", "index": 0,
+                                                "delta": {"type": "thinking_delta", "thinking": secret}})), "th", "tu");
+        }
+        let said = drain(&mut rx);
+        assert_eq!(
+            said,
+            [
+                json!({"kind": "delta", "thread_id": "th", "turn_id": "tu", "text": "", "delta_kind": "thought"})
+            ]
+        );
+        // A later thinking block is a new stretch of thinking: said again at once.
+        host.on_message(&stream_line(json!({"type": "content_block_start", "index": 2,
+                                            "content_block": {"type": "thinking", "thinking": ""}})), "th", "tu");
+        let again = drain(&mut rx);
+        assert_eq!(again.len(), 1);
+        assert!(!again[0].to_string().contains(secret));
+        // Then once more only after THOUGHT_EVERY.
+        host.inner().thought_at = Some(Instant::now() - THOUGHT_EVERY);
+        host.on_message(&stream_line(json!({"type": "content_block_delta", "index": 2,
+                                            "delta": {"type": "thinking_delta", "thinking": secret}})), "th", "tu");
+        assert_eq!(drain(&mut rx).len(), 1);
+    }
+
+    #[test]
+    fn a_process_is_not_kept_for_a_plan_exit_or_a_credential_file_and_says_so() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-miss-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let keeper = Arc::new(Keeper::new(dir.join("warm"), 4));
+        let host = ClaudeHost::with_keeper("acme", vec!["claude".into()], tx.clone(), Some(keeper));
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        settings
+            .env
+            .insert("HOME".into(), dir.display().to_string());
+        let id = host.start_thread(&settings);
+        let thread = || host.inner().threads[&id].clone();
+        assert!(host.fingerprint(&id, &thread(), None).is_ok());
+        let mut t = thread();
+        t.settings.model_exit = true;
+        assert_eq!(host.fingerprint(&id, &t, None).err(), Some("model_exit"));
+        let mut t = thread();
+        t.settings.env.insert(
+            "ACME_KEY_FILE".into(),
+            dir.join(format!("{}acme", crate::env::CREDENTIAL_FILE))
+                .display()
+                .to_string(),
+        );
+        assert_eq!(
+            host.fingerprint(&id, &t, None).err(),
+            Some("credential_file")
+        );
+        let mut t = thread();
+        t.settings.cwd = dir.join("gone").display().to_string();
+        assert_eq!(host.fingerprint(&id, &t, None).err(), Some("folder"));
+        let bare = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        assert_eq!(
+            bare.fingerprint(&id, &thread(), None).err(),
+            Some("no_keeper")
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -5862,10 +6510,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .rev()
             .find(|e| e["kind"] == "message" && e["final"] == true)
             .unwrap();
-        assert_eq!(
-            last["text"],
-            "Three builders are working.\n\nNo, I am building them myself."
-        );
+        assert_eq!(last["text"], "No, I am building them myself.");
         assert!(got.iter().any(|e| e["kind"] == "turn_completed"), "{got:?}");
     }
 
@@ -6240,7 +6885,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         );
     }
 
-    type Hook = Box<dyn Fn(&ClaudeHost) + Send + Sync>;
+    type Hook = Arc<dyn Fn(&ClaudeHost) + Send + Sync>;
 
     /// Per bot, what a test runs in `end_waiting` once it has decided to end the turn and before it looks for shells.
     fn hooks() -> &'static Mutex<HashMap<String, Hook>> {
@@ -6249,9 +6894,70 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
     }
 
     pub(super) fn before_discovery(host: &ClaudeHost) {
-        if let Some(hook) = hooks().lock().unwrap().get(&host.0.bot) {
+        let hook = hooks().lock().unwrap().get(&host.0.bot).cloned();
+        if let Some(hook) = hook {
             hook(host);
         }
+    }
+
+    /// A turn's reader ended while its wait still looks for the shells to keep has none on record, so what the turn
+    /// started is stopped as any other cut-short turn's is, not left running with nothing watching it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_turn_cut_short_while_its_wait_looks_for_shells_leaves_nothing_running() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-cut-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = format!("{SHELL_STARTED}\n{}\n", result_line("Suite running."));
+        std::fs::write(dir.join("first.jsonl"), first).unwrap();
+        let path = dir.join("claude");
+        // Out of Claude's group and session, as Claude Code starts a command: only the sweep finds it.
+        crate::util::write_script(
+            &path,
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nsetsid sh -c 'echo $$ > shell.pid; exec sleep 900' </dev/null >/dev/null 2>&1 &\nwhile [ ! -s shell.pid ]; do sleep 0.05; done\ncat first.jsonl\nwhile :; do sleep 1 >/dev/null; done\n",
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme-cut", vec![path.display().to_string()], tx);
+        host.start().await.unwrap();
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            background_wait: Some(Duration::from_millis(100)),
+            ..Default::default()
+        };
+        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (looking, mut looks) = mpsc::unbounded_channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        hooks().lock().unwrap().insert(
+            "acme-cut".into(),
+            Arc::new(move |_: &ClaudeHost| {
+                let _ = looking.send(());
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }),
+        );
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "hello", None).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), looks.recv())
+            .await
+            .expect("the wait never ended the turn");
+        let shell: i32 = std::fs::read_to_string(dir.join("shell.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let reader = host.inner().reader.take().unwrap();
+        host.end_reader(reader, Duration::ZERO).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while alive(shell) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let left = alive(shell);
+        let _ = go.send(());
+        hooks().lock().unwrap().remove("acme-cut");
+        // SAFETY: the shell this test's fake started.
+        unsafe { libc::kill(shell, libc::SIGKILL) };
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!left, "the turn's shell outlived it, with no record of it");
     }
 
     #[tokio::test]
@@ -6260,7 +6966,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         let seen = refused.clone();
         hooks().lock().unwrap().insert(
             "acme-steer".into(),
-            Box::new(move |host: &ClaudeHost| {
+            Arc::new(move |host: &ClaudeHost| {
                 let (thread, turn) = host.inner().turn.clone().unwrap();
                 let sent = host.steer(&thread, &turn, "Also check the docs.");
                 *seen.lock().unwrap() = Some(matches!(sent, Err(HostError::SteerRefused(_))));
@@ -6915,6 +7621,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         let blocked = r#"{"type": "assistant", "message": {"id": "m", "model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "API Error: Request rejected (429)"}]}, "parent_tool_use_id": null, "error": "rate_limit", "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"status": "rejected", "rateLimitType": "seven_day", "resetsAt": 4102444800, "overageStatus": "rejected", "isUsingOverage": false}}}"#;
         let (got, _) = limit_turn(&format!("{blocked}\n"), "", false).await;
         let failed = got.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["code"], "api_error_429", "{got:?}");
         assert_eq!(failed["limit"], true, "{got:?}");
         let window = got.iter().find(|e| e["kind"] == "rate_limits").unwrap();
         assert_eq!(
@@ -7194,12 +7901,14 @@ cat >/dev/null"#;
             None,
             "th",
             "tu",
+            false,
         );
         host.tool_started(
             &json!({"id": "t2", "name": "Bash", "input": input}),
             None,
             "th",
             "tu",
+            false,
         );
         let (server, bash) = (rx.try_recv().unwrap(), rx.try_recv().unwrap());
         assert_eq!(
@@ -7213,14 +7922,15 @@ cat >/dev/null"#;
     fn a_skill_call_carries_its_name_and_nothing_else() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
-        host.tool_started(&json!({"id": "s1", "name": "Skill", "input": {"skill": "acme-brief", "args": "the private Q3 numbers"}}), None, "th", "tu");
+        host.tool_started(&json!({"id": "s1", "name": "Skill", "input": {"skill": "acme-brief", "args": "the private Q3 numbers"}}), None, "th", "tu", false);
         host.tool_started(
             &json!({"id": "s2", "name": "Skill", "input": {"skill": "plugin:Other Name"}}),
             None,
             "th",
             "tu",
+            false,
         );
-        host.tool_started(&json!({"id": "s3", "name": "Read", "input": {"skill": "acme-brief", "file_path": "/w/a.md"}}), None, "th", "tu");
+        host.tool_started(&json!({"id": "s3", "name": "Read", "input": {"skill": "acme-brief", "file_path": "/w/a.md"}}), None, "th", "tu", false);
         let (named, plugin, other) = (
             rx.try_recv().unwrap(),
             rx.try_recv().unwrap(),
@@ -7718,7 +8428,7 @@ def result(text, cost=None):
     if cost is not None:
         r["total_cost_usd"] = cost
     send(r)
-note("starts", {"pid": os.getpid(), "hub": hub, "args": args, "mcp_nonblocking": os.environ.get("MCP_CONNECTION_NONBLOCKING"), "resume": [os.environ.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN"), os.environ.get("CLAUDE_CODE_RESUME_REASON")]})
+note("starts", {"pid": os.getpid(), "hub": hub, "args": args, "mcp_nonblocking": os.environ.get("MCP_CONNECTION_NONBLOCKING"), "tool_search": os.environ.get("ENABLE_TOOL_SEARCH"), "resume": [os.environ.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN"), os.environ.get("CLAUDE_CODE_RESUME_REASON")]})
 note("events", ["start", os.getpid()])
 sid = args[args.index("--resume") + 1] if "--resume" in args else args[args.index("--session-id") + 1]
 helper = None
@@ -8097,6 +8807,50 @@ note("events", ["exit", os.getpid(), token()])
         assert_eq!(starts[0]["mcp_nonblocking"], Value::Null);
         assert_eq!(starts[1]["mcp_nonblocking"], "0");
         assert_eq!(starts[2]["mcp_nonblocking"], "1");
+        rig.done().await;
+    }
+
+    #[tokio::test]
+    async fn each_turn_says_whether_it_went_on_in_a_kept_claude_and_why_not() {
+        let rig = Rig::new();
+        let said = |r: &Ran| {
+            let s = r
+                .events
+                .iter()
+                .find(|e| e["kind"] == "status" && e["state"] == "active")
+                .cloned()
+                .unwrap();
+            (s["warm"].clone(), s["warm_miss"].clone())
+        };
+        let one = rig
+            .attempt(None, &rig.settings("opus"), "first", false)
+            .await;
+        assert_eq!(said(&one), (json!(false), json!("new_session")));
+        let two = rig
+            .attempt(Some(&one.thread), &rig.settings("opus"), "second", false)
+            .await;
+        assert!(two.warm);
+        assert_eq!(said(&two), (json!(true), Value::Null));
+        let three = rig
+            .attempt(Some(&one.thread), &rig.settings("sonnet"), "third", false)
+            .await;
+        assert_eq!(said(&three), (json!(false), json!("none_kept")));
+        // Tool search is on in every process started, warm or cold, and the kept one was started with it.
+        let starts = rig.starts();
+        assert_eq!(starts.len(), 2);
+        assert!(
+            starts.iter().all(|s| s["tool_search"] == "true"),
+            "{starts:?}"
+        );
+        let mut given = rig.settings("sonnet");
+        given
+            .env
+            .insert("ENABLE_TOOL_SEARCH".into(), "false".into());
+        let four = rig
+            .attempt(Some(&one.thread), &given, "fourth", false)
+            .await;
+        assert_eq!(said(&four), (json!(false), json!("none_kept")));
+        assert_eq!(rig.starts()[2]["tool_search"], "false");
         rig.done().await;
     }
 

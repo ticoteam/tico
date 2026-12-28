@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
-import { useAction } from '@/actions';
+import { thenClose, useAction } from '@/actions';
 import type { Actor } from '@/data';
 import { firstPipeline, pipelinesQuery } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
@@ -144,10 +144,7 @@ export function EditDialog({
 }) {
   const [text, setText] = useState(value);
   const save = useAction(action);
-  const send = () => {
-    onOpenChange(false);
-    void save.run(input(text.trim()));
-  };
+  const send = () => thenClose(save.run(input(text.trim())), onOpenChange);
   return (
     <Dialog
       open={open}
@@ -182,6 +179,7 @@ export function PickLine({
   onPick,
   trail,
   face,
+  disabled,
 }: {
   label: string;
   options: readonly SelectOption[];
@@ -196,6 +194,7 @@ export function PickLine({
   trail?: ReactNode;
   /** Before the value: the face of who it names (Reports to, t-settings). */
   face?: ReactNode;
+  disabled?: boolean;
 }) {
   const save = useAction(action ?? '');
   const words = options.find((o) => o.value === value)?.label ?? shown;
@@ -225,6 +224,7 @@ export function PickLine({
           options={options}
           value={value || null}
           placeholder={shown}
+          disabled={disabled}
           onValueChange={(v) => v !== value && pick(v)}
         />
       </span>

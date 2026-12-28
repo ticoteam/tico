@@ -1,9 +1,9 @@
 """Computer routes: enrollment, heartbeat, runner logins and harness actions, revoke."""
 
 import json
-import sqlite3
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from fastapi import Request
 from . import (
     api_routing,
@@ -15,12 +15,14 @@ from . import (
     model_login,
     models as M,
     providers as Providers,
+    quarantine_stops,
     runner_versions,
     views,
 )
 from .auth import Identity, validate_identity
 from .execution import runner_repository
 from .deps import Injected
+from .fast_json import answering_json
 from .store import H, P, Problem
 
 if TYPE_CHECKING:
@@ -56,39 +58,46 @@ def runner_errors(request: Request, body: M.RunnerErrors):
 
 
 @router.post("/api/v2/runners/heartbeat")
-def heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
+async def heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
+    return await anyio.to_thread.run_sync(
+        answering_json(_heartbeat), request, deps, body, limiter=request.app.state.runner_threads
+    )
+
+
+def _heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
     store = deps.store
     mutate = deps.mutate
     execution: Execution = request.app.state.execution
     from .worktrees import live_turn_cache
 
-    # Keep the expensive, repeated provenance walks off the write lock. As for claim, a concurrent
-    # commit invalidates this selection and the write falls back to current state under its lock.
+    # Keep the expensive, repeated provenance walks off the write lock, and close the read connection
+    # before queuing on WriterGate so heartbeats never hold two pooled connections at once.
     with store.read() as snapshot:
-        version = cast(sqlite3.Row, snapshot.execute("PRAGMA data_version").fetchone())[0]
         snapshot.execute("BEGIN")
         try:
-            # Inside the read transaction, so the two share one read of the computer's row (read_cache).
             validate_identity(snapshot, request.state.identity)
-            execution.runner(snapshot, request.state.identity)
+            execution.require_runner(request.state.identity)
             selected = live_turn_cache(snapshot, request.state.identity.runner_id)
         finally:
             snapshot.rollback()
 
-        def work(c):
-            from . import provenance_clock
+    from .execution_machines import prepare_heartbeat
 
-            clock = selected.get(("provenance_clock",))
-            unchanged = (
-                provenance_clock.current(c) == clock
-                if clock is not None
-                else cast(sqlite3.Row, snapshot.execute("PRAGMA data_version").fetchone())[0] == version
-            )
-            return execution.heartbeat(c, request.state.identity, body, live_tasks=selected if unchanged else None)
+    prepared = prepare_heartbeat(body)
 
-        result = mutate(request, body, work)
-        # Idempotent heartbeat replays also need the remaining time at this read.
-        if lease := cloud_machines.burst_lease(snapshot, request.state.identity.runner_id):
+    def work(c):
+        from . import provenance_clock
+
+        clock = selected.get(("provenance_clock",))
+        unchanged = clock is not None and provenance_clock.current(c) == clock
+        return execution.heartbeat(
+            c, request.state.identity, body, live_tasks=selected if unchanged else None, prepared=prepared
+        )
+
+    result = mutate(request, body, work)
+    # Idempotent heartbeat replays also need the remaining time at this read.
+    with store.read() as c:
+        if lease := cloud_machines.burst_lease(c, request.state.identity.runner_id):
             result["burst_lease"] = lease
     return result
 
@@ -103,6 +112,7 @@ def desired_runner_release(request: Request, deps: Injected, kind: str = ""):
         # `kind`: what the runner says it is, before its first report (runner_versions.through).
         wanted = runner_versions.desired_for(c, request.state.identity.runner_id, kind)
     # `screen_v1`: this server takes the capability and `readiness.screen` (an older one refuses the heartbeat).
+    # `screen_displays_v1`: `readiness.screen.displays` may list active per-turn virtual displays (an older one refuses it).
     # `limit_resets_at`: a run's result may say when its usage limit resets (an older one refuses the field).
     # `usage_requests`: a run's usage may carry each model request's tokens (an older one refuses the field).
     # `usage_request_main`: ... and a fourth count marking the bot's own requests (an older one refuses it).
@@ -133,8 +143,10 @@ def desired_runner_release(request: Request, deps: Injected, kind: str = ""):
             "task_files_multipart": True,
             "runner_commit": True,
             "screen_v1": True,
+            "screen_displays_v1": True,
             "limit_resets_at": True,
             "run_failure": True,
+            "turn_memory_limit": True,
             "usage_requests": True,
             "usage_request_main": True,
             "usage_cache_writes": True,
@@ -222,9 +234,10 @@ def adopt(request: Request, deps: Injected, body: M.Adopt):
 
 
 @router.post("/api/v2/computers/{rid}/restart")
-def restart_runner(request: Request, deps: Injected, rid: str, body: M.Empty):
-    """Restart a computer's runner on the latest code. The runner pulls
-    main when that is safe and restarts once no turn is running, so nothing is cut off."""
+def restart_runner(request: Request, deps: Injected, rid: str, body: M.ComputerRestart):
+    """Restart a computer's runner on the latest code. The runner pulls main when that is safe and restarts once no
+    turn is running; it gives running turns a few minutes. `interrupt` stops them now, and their work goes back in the
+    queue (quarantine_stops.restart)."""
     auth = deps.auth
     mutate = deps.mutate
     who = request.state.identity
@@ -236,8 +249,15 @@ def restart_runner(request: Request, deps: Injected, rid: str, body: M.Empty):
         ):
             raise Problem("forbidden", "You cannot restart this runner", 403)
         c.execute("UPDATE runners SET restart_requested_at=? WHERE id=?", (H.now(), rid))
-        H.event(c, who.actor, "runner.restart", rid)
-        return {"requested": True, "running": views.runner_busy(c, rid)}
+        interrupted = 0
+        if body.interrupt:
+            live = c.execute(
+                "SELECT * FROM attempts WHERE runner_id=? AND state IN ('leased','running') AND lease_until>?",
+                (rid, H.now()),
+            ).fetchall()
+            interrupted = sum(quarantine_stops.restart(c, row, "The computer was restarted") for row in live)
+        H.event(c, who.actor, "runner.restart", rid, {"interrupted": interrupted} if body.interrupt else None)
+        return {"requested": True, "running": views.runner_busy(c, rid), "interrupted": interrupted}
 
     return mutate(request, body, work)
 
@@ -323,7 +343,7 @@ def start_removal(request: Request, deps: Injected, rid: str, body: M.RemovalSta
 
 
 # A signed-out computer login takes the key it is given again. Attaching a shared key (`credential`) is refused:
-# keys are given to computers in Settings > Models now.
+# keys are given to computers in Settings > Providers now.
 @router.post("/api/v2/computers/{rid}/shared-key")
 def use_shared_key(request: Request, deps: Injected, rid: str, body: M.SharedKeyUse):
     auth = deps.auth
@@ -387,13 +407,13 @@ def runner_logins(request: Request, deps: Injected):
     execution: Execution = request.app.state.execution
     who = request.state.identity
     with store.read_plan_upkeep() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         if not model_login.sweep_due(c, who.runner_id):
             answer = model_login.pending(c, who.runner_id, swept=False)
             if store.plan_exit_current(c):
                 return {"logins": answer}
     with store.transaction() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         return {"logins": model_login.pending(c, who.runner_id)}
 
 
@@ -406,7 +426,7 @@ def report_login(request: Request, deps: Injected, lid: str, body: M.LoginReport
     return mutate(
         request,
         body,
-        lambda c: (execution.runner(c, who), model_login.report(c, who.runner_id, lid, body, store.settings))[1],
+        lambda c: (execution.require_runner(who), model_login.report(c, who.runner_id, lid, body, store.settings))[1],
     )
 
 
@@ -435,14 +455,14 @@ def runner_harness_actions(request: Request, deps: Injected):
     execution: Execution = request.app.state.execution
     who = request.state.identity
     with store.read() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         if not harness_actions.sweep_due(c):
             return {
                 "actions": harness_actions.pending(c, who.runner_id, swept=False),
                 "choices": harness_actions.choices(c, who.runner_id),
             }
     with store.transaction() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         return {
             "actions": harness_actions.pending(c, who.runner_id),
             "choices": harness_actions.choices(c, who.runner_id),
@@ -455,12 +475,17 @@ def report_harness_action(request: Request, deps: Injected, aid: str, body: M.Ha
     execution: Execution = request.app.state.execution
     who = request.state.identity
     return mutate(
-        request, body, lambda c: (execution.runner(c, who), harness_actions.report(c, who.runner_id, aid, body))[1]
+        request, body, lambda c: (execution.require_runner(who), harness_actions.report(c, who.runner_id, aid, body))[1]
     )
 
 
+class ComputerRevoke(M.Empty):
+    # A lost or compromised computer must still be removable immediately.
+    confirm_assigned: bool = False
+
+
 @router.post("/api/v2/computers/{rid}/revoke")
-def revoke(request: Request, deps: Injected, rid: str, body: M.Empty):
+def revoke(request: Request, deps: Injected, rid: str, body: ComputerRevoke):
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate
@@ -479,6 +504,21 @@ def revoke(request: Request, deps: Injected, rid: str, body: M.Empty):
             auth.bot_admin(who) or who.role == "human" and who.actor == "human:" + runner["owner_id"]
         ):
             raise Problem("forbidden", "You cannot revoke this runner", 403)
+        if not runner["revoked_at"] and not body.confirm_assigned:
+            assigned = c.execute(
+                "SELECT b.slug FROM assignments a JOIN bots b ON b.id=a.bot "
+                "WHERE a.runner_id=? AND b.state='active' ORDER BY b.slug LIMIT 6",
+                (rid,),
+            ).fetchall()
+            if assigned:
+                names = ", ".join(row["slug"] for row in assigned[:5])
+                if len(assigned) > 5:
+                    names += ", and others"
+                raise Problem(
+                    "computer_has_active_bots",
+                    f"{runner['label']} still runs {names}. Move them to another computer before removing it.",
+                    409,
+                )
         return {"revoked": computers.revoke(c, who.actor, rid, execution=execution if runner["guests"] else None)}
 
     result = mutate(request, body, work)

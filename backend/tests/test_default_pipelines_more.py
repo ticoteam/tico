@@ -2,8 +2,8 @@
 "Default pipelines"): a new company gets Growth Experiments, Growth Monitoring, Lead and Opportunity, and Customer,
 Success Experiments and Success Monitoring, once; nothing it retired comes back; no stage is left without an owner; an
 experiment goes live only once a person approves its Release report. Legal and Finance (private) are made once their
-owner bot is: a fresh install has the built-in Finance
-Owner (Legal starts once a company adds a Legal Owner)."""
+owner bot is: the Finance Owner is built once the company's bots can run, and Legal starts once a company adds a Legal
+Owner, so a new company with no runner has neither."""
 
 import pytest
 
@@ -59,7 +59,7 @@ def _snapshot(api):
 
 def test_a_new_company_gets_every_default_pipeline(environment):
     api = _new_company(environment)
-    assert _live(api) == {"general", "product", "engineering", "finance", *NEW}
+    assert _live(api) == {"general", "product", "engineering", *NEW}
     stages = [r["name"] for r in rows(api, "SELECT name FROM stages WHERE pipeline_id='lead' ORDER BY position")]
     assert stages == ["Targets", "Outreach", "Replies", "Qualified", "Done", "Closed"]
     stages = [
@@ -121,8 +121,8 @@ def test_a_company_set_up_before_these_presets_gets_them_at_its_next_start(envir
         c.execute(f"DELETE FROM requirements WHERE stage_id IN (SELECT id FROM stages WHERE pipeline_id IN ({ids}))")
         c.execute(f"DELETE FROM stages WHERE pipeline_id IN ({ids})")
         c.execute(f"DELETE FROM pipelines WHERE id IN ({ids})")
-    assert _live(api) == {"general", "product", "engineering", "finance"}
-    assert _live(_restart(environment)) == {"general", "product", "engineering", "finance", *NEW}
+    assert _live(api) == {"general", "product", "engineering"}
+    assert _live(_restart(environment)) == {"general", "product", "engineering", *NEW}
 
 
 # ----------------------------------------------------------------------------- an experiment, end to end
@@ -151,8 +151,8 @@ def _verdict(c, page):
     V.record(c, owed["id"], {"verdict": "met", "p": 0.9, "reason": ""})
 
 
-def test_an_experiment_goes_live_only_once_a_person_approves_its_release_report(environment):
-    """A person's idea rests in Ideas; Ideas -> Building by its bot owner, a Release report the decision model passes
+def test_an_experiment_goes_live_only_once_a_person_approves_its_go_live_page(environment):
+    """A person's idea rests in Ideas; Ideas -> Building by its bot owner, a Go-live page the decision model passes
     and a person approves, Running, a Results page, Done."""
     api = _new_company(environment)
     assignee = "bot:" + rows(api, "SELECT id FROM bots WHERE slug='general-manager'")[0]["id"]
@@ -175,9 +175,7 @@ def test_an_experiment_goes_live_only_once_a_person_approves_its_release_report(
         assert E.task(c, row["id"])["stage_id"] == "growth-experiments-ideas"
         row = E.move(c, row["id"], "growth-experiments-building", assignee, seen_version=row["version"])
         assert row["owner_id"] == assignee
-        page = P.attach(
-            c, row["id"], "Release report", "page:" + _page(c, "Go live"), assignee, seen_version=row["version"]
-        )
+        page = P.attach(c, row["id"], "Go-live", "page:" + _page(c, "Go live"), assignee, seen_version=row["version"])
         _verdict(c, page)
         row = E.task(c, row["id"])
         assert row["stage_id"] == "growth-experiments-building"  # Jev passed it: it waits on the person

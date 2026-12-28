@@ -1,18 +1,30 @@
-"""Improve (docs/improve.md): the company's feedback loop, one place where proposed changes wait for a person.
+"""Improve (docs/improve.md): the company's feedback loop. Nothing the Loop Agent proposes changes anything until a
+person approves it.
 
 Each day Maintenance's Improve step (backend/maintenance_steps/improve.py) does two things for every scope with
 activity: the company, and each active pipeline that is not private.
 - A SQL pre-pass, with no model: a rule in force for 30 days with no check, verdict, read or firing in the last 30
   becomes a `retire` proposal.
-- A routine task for the Loop Agent (templates/catalog/loop-agent), stateless, with the scope's digest and the titles a
-  person dismissed lately. The agent calls `tico improve propose` with up to five items.
+- A routine task for the Loop Agent (templates/catalog/loop-agent), stateless, with the scope's digest, the titles a
+  person dismissed lately and the titles already waiting in the pool. The agent calls `tico improve propose` with up to
+  five items.
 
-An item is one change to one native object: an org rule, a stage rule, a doc, a bot setting, or a `consider` (add,
-retire or rewire a bot), which opens an Agent Ops task when accepted. Rule proposals are written natively as
-suggestions when proposed, so the Rules pages show them too; everything else is written only on Accept. Accept writes
+Those items are the pool: nobody decides from it. Once a week the step files one company-wide editor task for the Loop
+Agent with the whole pool, and the agent answers with `tico improve brief`: at most three briefs in all, each a few
+pool items as one plain problem and proposal, and the stale or duplicate items it drops (dismissed, so they never come
+back). Each brief is an OK asked of one person (`ask_to`, default the top of the org) on a task the server files for it
+(task_asks subject `improve:<brief id>`); their own click approves it and accepts each item as them (`ok_given`). A
+brief sent back goes to the Loop Agent, which revises it (a new ask) or declines it, and one nobody answers in 14 days
+expires; either way its items are dismissed.
+
+An item is one change to one native object: an org rule, a stage rule, a doc, a bot setting, a `consider` (add, retire
+or rewire a bot), which opens an Agent Ops task when accepted, or a `task`, which files one. Proposing writes nothing
+native: a rule's own path runs for its checks and is rolled back, so no Rules page shows the pool. Accept writes
 through the object's own path and keeps the versions around the write; Undo writes the inverse only when the object
 still is at the version Accept left (409 otherwise: no merge). Dismiss keeps the item's fingerprint, which is unique,
-so the same change never comes back.
+so the same change never comes back; only an item whose target changed before its brief was approved, or one no brief
+took in time, frees it to be proposed again. Items proposed before this wrote their rule suggestions natively; those still
+settle from the Rules pages (`settle_native`).
 
 The digest reads only what every member may read: tasks that are not private, have no restricted bot on them, are no
 live or saved meeting's and no letter's, in pipelines that are not private, and no task's own Monitor. It never reads
@@ -25,7 +37,7 @@ import json
 import re
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import Request
 from pydantic import Field
@@ -36,9 +48,10 @@ from . import models_team as MT
 from .api_answers import improve as answers
 from .api_contract import api_v2
 from .deps import Injected
+from .plain_time import counted
 from .store import H, Problem
 
-OBJECTS = ("org_rule", "stage_rule", "doc", "setting", "consider")
+OBJECTS = ("org_rule", "stage_rule", "doc", "setting", "consider", "task")
 OPS = ("add", "update", "retire")
 CONSIDER = {"add_bot": "add", "retire_bot": "retire", "edit_wiring": "update"}
 SETTINGS = ("turns_at_once", "output_style", "verbosity")
@@ -46,22 +59,38 @@ STATUSES = ("pending", "applied", "dismissed", "undone")
 MAX_ITEMS = 5  # one task's proposals
 MAX_REFS = 10
 UNUSED_DAYS = 30  # a rule with no activity this long is proposed for retirement
+# How far before the pre-pass's read its write looks again for uses: a use stamped just before the read can commit after it.
+READ_SLACK_MINUTES = 10
 DISMISSED_SHOWN = 30  # dismissed titles a task lists, so the agent does not propose them again
+PENDING_SHOWN = 60  # titles waiting in the pool, from every scope, that a daily task lists for the same reason
 DIGEST_TASKS = 60
 DIGEST_CHARS = 12000
 EXCERPT_CHARS = 280
 DIFF_CHARS = 4000
-SHOWN_ITEMS = 200  # items the graph returns: pending first, then the newest decided
+SHOWN_ITEMS = 200  # items the graph returns, decided first: past 200 decided the pending ones (hidden there) fall off
 DECIDED_DAYS = 30  # decided items the graph keeps showing
 # The item Improve's own decide is writing: settle_native leaves it to decide, which writes it and its one event.
 _DECIDING: ContextVar[str | None] = ContextVar("improve_deciding", default=None)
 FILED_KEY = "improve.filed"  # registry_metadata: each scope's last task, {scope: {task_id, day}}
 COMPANY = "company"
 PIPELINE = "pipeline"
+EDITOR_KEY = "improve.editor"  # registry_metadata: the last editor task, {task_id, at, since, held?}
+ASK_TO_KEY = "improve.ask_to"  # registry_metadata: the person briefs are asked of, when not the top of the org
+SUBJECT = "improve:"  # a brief's OK (task_asks): improve:<brief id>
+MAX_BRIEFS = 3  # briefs waiting on a person at once
+BRIEF_ITEMS = 50
+EDITOR_DAYS = 7  # one editor pass a week at most
+EDITOR_SLACK_SECONDS = 60  # how early a week still counts: a run lands a few seconds either side of its bucket's start
+BRIEF_DAYS = 14  # an unanswered brief expires after this
+POOL_DAYS = 30  # a pool item no brief took in this long is dismissed
+POOL_SHOWN = 150  # pool items one editor task carries, oldest first
+EDITOR_CHARS = 40000
+RECENT_BRIEFS = 10  # declined or expired briefs an editor task lists with their notes
+SHOWN_BRIEFS = 50
 
 
 class Proposal(M.Contract):
-    object: Literal["org_rule", "stage_rule", "doc", "setting", "consider"]
+    object: Literal["org_rule", "stage_rule", "doc", "setting", "consider", "task"]
     op: Literal["add", "update", "retire"]
     title: str = Field(min_length=1, max_length=200)
     why: str = Field(default="", max_length=1000)
@@ -79,6 +108,35 @@ class Decide(M.Contract):
     do: Literal["accept", "dismiss", "undo"]
     who: dict[str, Any] | None = Field(
         default=None, description="An org rule's Who when it is accepted; a suggestion with none defaults to everyone"
+    )
+
+
+class Brief(M.Contract):
+    title: str = Field(min_length=1, max_length=200, description="One plain line, like a question a person answers")
+    problem: str = Field(min_length=1, max_length=600, description="One or two sentences in plain words")
+    proposal: str = Field(min_length=1, max_length=1000, description="What will change, in plain words")
+    item_ids: list[str] = Field(min_length=1, max_length=BRIEF_ITEMS, description="The pool items it carries")
+
+
+class Drop(M.Contract):
+    id: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class Briefs(M.Contract):
+    task_id: str = Field(min_length=1, max_length=100, description="The editor task, or a brief's task to revise it")
+    briefs: list[Brief] = Field(default_factory=list, max_length=MAX_BRIEFS)
+    drop: list[Drop] = Field(default_factory=list, max_length=POOL_SHOWN, description="Stale or duplicate items")
+
+
+class Decline(M.Contract):
+    task_id: str = Field(min_length=1, max_length=100, description="The brief's task")
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class Settings(M.Contract):
+    ask_to: str | None = Field(
+        default=None, max_length=200, description="The person briefs are asked of; none for the top of the org"
     )
 
 
@@ -177,7 +235,7 @@ def _chart(c: Any, seen: set[str]) -> list[dict[str, Any]]:
     ]
     loose = [b for b in bots if b["id"] not in placed]
     if loose:
-        nodes.append({"kind": "group", "id": "bots", "name": "Bots", "parents": ["company:"]})
+        nodes.append({"kind": "group", "id": "bots", "name": "Agents", "parents": ["company:"]})
     for b in bots:
         nodes.append(
             {
@@ -275,6 +333,8 @@ def _after_value(item: dict[str, Any]) -> Any:
         return change.get("body") or "" if item["op"] != "retire" else None
     if item["object"] == "setting":
         return change.get("value")
+    if item["object"] == "task":
+        return change.get("body")
     return change.get("detail")
 
 
@@ -347,18 +407,14 @@ def _shown(item: dict[str, Any], levels: dict[str, dict[str, Any]]) -> bool:
     return all(levels.get(b, {"read": False}).get("read") for b in _item_bots(item))
 
 
-def _visible_rows(c: Any, auth: Any, who: Any, *, pending_only: bool = False) -> tuple[list[dict[str, Any]], Any]:
+def _visible_rows(c: Any, auth: Any, who: Any) -> tuple[list[dict[str, Any]], Any]:
     levels = _bot_levels(c, auth, who)
     since = H.shift(H.now(), days=-DECIDED_DAYS)
-    where = (
-        "status='pending'"
-        if pending_only
-        else ("status='pending' OR (status IN ('applied','undone') AND decided_at>=?)")
-    )
     rows = c.execute(
-        f"SELECT * FROM improve_items WHERE {where} "
-        "ORDER BY status<>'pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
-        (SHOWN_ITEMS,) if pending_only else (since, SHOWN_ITEMS),
+        "SELECT * FROM improve_items WHERE status='pending' OR (status IN ('applied','undone') AND decided_at>=?) "
+        # Decided rows first, so a long pool never pushes the history out of the answer.
+        "ORDER BY status='pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
+        (since, SHOWN_ITEMS),
     ).fetchall()
     return [i for i in (_row(r) for r in rows) if _shown(i, levels)], levels
 
@@ -368,9 +424,12 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
     the viewer may not See is no node, and an item about a bot they may not Read is left out."""
     auth.domain(who)
     rows, levels = _visible_rows(c, auth, who)
+    admin = bool(auth.bot_admin(who))
     nodes = _chart(c, {b for b, level in levels.items() if level.get("see")})
     memo: dict[str, Any] = {}
-    items = [item_view(c, auth, who, sa, r, memo) for r in rows]
+    briefs = _visible_briefs(c, levels)
+    owner = {i: b["id"] for b in reversed(briefs) for i in b["item_ids"]}  # the newest brief an item was in
+    items = [{**item_view(c, auth, who, sa, r, memo), "brief_id": owner.get(r["id"])} for r in rows]
     counts: dict[str, dict[str, int]] = {}
     for item in items:
         key = f"{item['node_kind']}:{item['node_id']}"
@@ -385,13 +444,28 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
         "pending": sum(1 for i in items if i["status"] == "pending"),
         "applied": sum(1 for i in items if i["status"] == "applied"),
         "can_decide": _is_person(who),
+        "briefs": [brief_view(c, b, notes=admin or who.actor == b["asked_to"]) for b in briefs],
+        **settings_view(c),
     }
 
 
-def pending_count(c: Any, auth: Any, who: Any) -> int:
-    """The side rail's count: the pending items this viewer sees on the page."""
-    auth.domain(who)
-    return len(_visible_rows(c, auth, who, pending_only=True)[0])
+def _visible_briefs(c: Any, levels: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The briefs asked now and those decided in the last DECIDED_DAYS, newest first: only those whose every item the
+    viewer is shown (a brief about a bot they may not Read is left out)."""
+    since = H.shift(H.now(), days=-DECIDED_DAYS)
+    briefs = [
+        _brief_row(r)
+        for r in c.execute(
+            "SELECT * FROM improve_briefs WHERE status='asked' OR decided_at>=? ORDER BY created_at DESC, id LIMIT ?",
+            (since, SHOWN_BRIEFS),
+        )
+    ]
+    ids = sorted({i for b in briefs for i in b["item_ids"]})
+    found = {
+        r["id"]: _row(r)
+        for r in c.execute(f"SELECT * FROM improve_items WHERE id IN ({','.join('?' * len(ids))})", ids)
+    }
+    return [b for b in briefs if all(i in found and _shown(found[i], levels) for i in b["item_ids"])]
 
 
 # ----------------------------------------------------------------------------- proposing
@@ -476,11 +550,65 @@ def _bot_ok(c: Any, bot_id: Any) -> str:
     return row["id"]
 
 
+def _task_change(c: Any, op: str, change: dict[str, Any]) -> dict[str, Any]:
+    """A `task` item files one task when accepted: a title, a body, a shared pipeline (General when none) and an owner,
+    a bot or a person (Agent Ops when none: it routes work it cannot do itself)."""
+    if op != "add":
+        raise Problem("validation", "A task item only adds a task", 422)
+    title, body = str(change.get("title") or "").strip(), str(change.get("body") or "").strip()
+    if not title or not body or len(title) > 200:
+        raise Problem("validation", "A task item has a title (200 characters at most) and a body", 422)
+    out: dict[str, Any] = {"title": title, "body": body}
+    if change.get("pipeline"):
+        if change["pipeline"] not in {p["id"] for p in shared_pipelines(c)}:
+            raise Problem("validation", f"There is no shared pipeline {change['pipeline']}", 422)
+        out["pipeline"] = change["pipeline"]
+    if change.get("owner"):
+        owner = H.resolve_actor(c, change["owner"]) or ""
+        if not owner.startswith(("bot:", "human:")):
+            raise Problem("validation", f"There is no teammate {change['owner']}", 422)
+        out["owner"] = H.bot_actor(_bot_ok(c, owner[4:])) if owner.startswith("bot:") else owner
+    return out
+
+
+def _dry(c: Any, write: Any) -> Any:
+    """Run a native write for its checks alone and roll it back: a proposal is checked as its object's own path checks
+    it, and nothing of the pool shows on a Rules page."""
+    c.execute("SAVEPOINT improve_dry")
+    try:
+        return write()
+    finally:
+        c.execute("ROLLBACK TO improve_dry")
+        c.execute("RELEASE improve_dry")
+
+
+def _org_rule_body(change: dict[str, Any], who_scope: Any) -> dict[str, Any]:
+    return {
+        "kind": "internal",
+        "text": str(change.get("text") or "").strip(),
+        "who": who_scope,
+        "if_broken": change.get("if_broken") or "warn",
+        "description": change.get("description") or None,
+    }
+
+
+def _stage_fields(change: dict[str, Any]) -> dict[str, Any]:
+    """The stage rule fields an item's change carries, as the native route takes them (`then_do` is `then`)."""
+    fields = {
+        k: v
+        for k, v in change.items()
+        if k in ("name", "stages", "event", "then", "then_params", "cond", "timer", "jev", "reason")
+    }
+    if "then_do" in change and "then" not in fields:
+        fields["then"] = change["then_do"]
+    return fields
+
+
 def _native_propose(
     c: Any, auth: Any, who: Any, scope: tuple[str, str], p: Proposal
 ) -> tuple[Any, Any, dict[str, Any]]:
-    """Check one proposal against its object and write what is written at once: a rule's suggestion. Returns
-    (native_id, before_version, change)."""
+    """Check one proposal against its object, writing nothing native: a rule's own path runs and is rolled back
+    (`_dry`). Returns (native_id, before_version, change)."""
     change = {k: v for k, v in p.change.items() if k != "target"}
     if p.op != "add" or p.object in ("setting",) or (p.object == "consider" and p.change.get("kind") != "add_bot"):
         if not p.target:
@@ -488,16 +616,8 @@ def _native_propose(
         change["target"] = p.target
     if p.object == "org_rule":
         if p.op == "add":
-            text = str(change.get("text") or "").strip()
-            body = {
-                "kind": "internal",
-                "text": text,
-                "who": change.get("who") or {},
-                "if_broken": change.get("if_broken") or "warn",
-                "description": change.get("description") or None,
-            }
-            made = org_rules.add_rule(c, auth, who, body)
-            return made["id"], made.get("version", 1), change
+            _dry(c, lambda: org_rules.add_rule(c, auth, who, _org_rule_body(change, change.get("who") or {})))
+            return None, None, change
         rule = org_rules._get(c, p.target)
         if rule["status"] != "active":
             raise Problem("validation", "Only a rule in force is changed or retired", 422)
@@ -506,13 +626,7 @@ def _native_propose(
         return p.target, rule["version"], change
     if p.object == "stage_rule":
         pipeline_id = scope[1] if scope[0] == PIPELINE else ""
-        fields = {
-            k: v
-            for k, v in change.items()
-            if k in ("name", "stages", "event", "then", "then_params", "cond", "timer", "jev", "reason")
-        }
-        if "then_do" in change and "then" not in fields:
-            fields["then"] = change["then_do"]
+        fields = _stage_fields(change)
         params = fields.get("then_params")
         if isinstance(params, dict) and "retire" in params:
             # The retirement marker makes accepting the suggestion retire the rule: only a `retire` item carries it.
@@ -523,8 +637,8 @@ def _native_propose(
         if p.op == "add" and not fields.get("stages"):
             raise Problem("validation", stage_rules_api.ON_A_STAGE, 422)
         if p.op == "add":
-            made = stage_rules.add(c, who.actor, {**fields, "pipeline_id": pipeline_id})
-            return made["id"], made.get("revision"), {**change, **fields, "pipeline_id": pipeline_id}
+            _dry(c, lambda: stage_rules.add(c, who.actor, {**fields, "pipeline_id": pipeline_id}))
+            return None, None, {**change, **fields, "pipeline_id": pipeline_id}
         target = p.target or ""
         rule = stage_rules.get(c, target) if target else None
         if (
@@ -540,12 +654,11 @@ def _native_propose(
             raise Problem("validation", "A stage rule update says what changes", 422)
         if p.op == "update" and rule.get("stages") and "stages" in fields and not fields["stages"]:
             raise Problem("validation", stage_rules_api.ON_A_STAGE, 422)  # as the native route refuses it
-        made = (
-            stage_rules.edit(c, who.actor, target, fields)
-            if p.op == "update"
-            else stage_rules.retire(c, who.actor, target, p.why or "Unused")
-        )
-        return made["id"], rule["revision"], {**change, "pipeline_id": pipeline_id}
+        if p.op == "update":
+            _dry(c, lambda: stage_rules.edit(c, who.actor, target, fields))
+        return None, rule["revision"], {**change, "pipeline_id": pipeline_id}
+    if p.object == "task":
+        return None, None, _task_change(c, p.op, change)
     if p.object == "doc":
         if p.op == "add":
             if not str(change.get("title") or "").strip() or not str(change.get("body") or "").strip():
@@ -558,7 +671,6 @@ def _native_propose(
             raise Problem("validation", f"There is no doc {p.target}", 422)
         if row["locked"] or p.target == docs.constitution_id(c):
             raise Problem("validation", "A locked doc is changed by a person on Docs", 422)
-        docs.managed(c, p.target)  # a doc another module writes (Market's pages) is changed there
         if p.op == "update" and not str(change.get("body") or "").strip():
             raise Problem("validation", "A doc update says its new body", 422)
         return p.target, row["version"], change
@@ -583,14 +695,19 @@ def _native_propose(
     return None, None, change
 
 
+def _own_task(c: Any, who: Any, task_id: str) -> None:
+    """Only the Loop Agent writes to Improve, and only from an open task of its own."""
+    if who.role != "bot" or who.actor != H.bot_actor(H.LOOP_AGENT):
+        raise Problem("forbidden", "Only the Loop Agent proposes on Improve", 403)
+    task = H.task(c, task_id)
+    if not task or task["owner_id"] != who.actor or task["status"] != "open":
+        raise Problem("not_found", "Write from an open Improve task of yours", 404)
+
+
 def propose(c: Any, auth: Any, who: Any, body: Propose) -> dict[str, Any]:
     """The Loop Agent's proposals for the scope of the task it is working. Each item is checked and written on its own:
     one refused item is reported and the rest are kept. A change already proposed, applied or dismissed is skipped."""
-    if who.role != "bot" or who.actor != H.bot_actor(H.LOOP_AGENT):
-        raise Problem("forbidden", "Only the Loop Agent proposes on Improve", 403)
-    task = H.task(c, body.task_id)
-    if not task or task["owner_id"] != who.actor or task["status"] != "open":
-        raise Problem("not_found", "Propose on an open Improve task of yours", 404)
+    _own_task(c, who, body.task_id)
     scope = _scope_of_task(c, body.task_id)
     if scope is None or not _scope_ok(c, *scope):
         raise Problem("conflict", "This task is not a current Improve task", 409)
@@ -637,15 +754,9 @@ def propose(c: Any, auth: Any, who: Any, body: Propose) -> dict[str, Any]:
 
 
 def _is_person(who: Any) -> bool:
-    """A person acting as themselves: never a bot, the Assistant or Agent Ops acting for them (`via`, `task_actor`, a
-    run's lease), nor support's app access."""
-    return not (
-        who.role not in ("owner", "human")
-        or getattr(who, "support", None) == "app"
-        or getattr(who, "via", "")
-        or getattr(who, "task_actor", "")
-        or getattr(who, "attempt_id", "")
-    )
+    """A person acting as themselves (auth.Identity.is_person_self): never a bot, an external agent's token, the
+    Assistant or Agent Ops acting for them, a run's lease, nor support."""
+    return who.is_person_self()
 
 
 def _person(who: Any) -> None:
@@ -724,7 +835,13 @@ def _apply(
     obj, op, change = item["object"], item["op"], item["change"]
     target = change.get("target")
     if obj == "org_rule":
-        if op == "add":
+        if op == "add" and not item["native_id"]:
+            body = _org_rule_body(change, given_who or change.get("who") or {"everyone": True})
+            made = org_rules.add_rule(c, auth, who, body)
+            if made["status"] != "active":  # the rule would be theirs only to suggest
+                raise Problem("forbidden", "Only someone who may change this rule decides on it", 403)
+            return made["id"], made["version"], {"before": None}
+        if op == "add":  # a suggestion written when it was proposed, before the pool
             rule = org_rules._get(c, item["native_id"])
             if rule["status"] != "suggested":
                 raise Problem("conflict", "This suggestion was decided on Rules already", 409)
@@ -746,16 +863,24 @@ def _apply(
 
         stage_rules_api._refuse_unless(c, who.actor, change.get("pipeline_id") or "")
         native = item["native_id"]
-        if op == "add":
+        if op == "add" and not native:
+            made = stage_rules.add(c, who.actor, {**_stage_fields(change), "pipeline_id": change.get("pipeline_id")})
+            return made["id"], made.get("revision"), {"before": None}
+        if op == "add":  # a suggestion written when it was proposed, before the pool
             out = stage_rules.accept(c, who.actor, native)
             return native, out.get("revision"), {"before": None}
         rule = stage_rules.get(c, target)
         if not rule or rule.get("retired_at") or rule["revision"] != item["before_version"]:
             raise Problem("conflict", "The rule changed since this was proposed; propose it again", 409)
-        stage_rules.accept(c, who.actor, native)
+        if not native and op == "update":
+            stage_rules.edit(c, who.actor, target, _stage_fields(change), revision=rule["revision"])
+        elif not native:
+            stage_rules.retire(c, who.actor, target)
+        else:
+            stage_rules.accept(c, who.actor, native)
         after = stage_rules.get(c, target) or {}
         return (
-            native,
+            native or target,
             after.get("revision"),
             {
                 "before": _stage_text(rule),
@@ -782,6 +907,18 @@ def _apply(
         value, revision = _setting(c, sa, target, change["field"])
         after = _set(c, sa, who, target, change["field"], change.get("value"), revision)
         return target, after, {"before": value}
+    if obj == "task":
+        made = H.task_create(
+            c,
+            who.actor,
+            change["title"],
+            change["body"],
+            change.get("owner") or H.bot_actor("botops"),
+            pipeline=change.get("pipeline") or None,
+            lint=False,
+            deduplicate=False,
+        )
+        return made["id"], made["version"], {"before": None}
     if not auth.bot_admin(who):
         raise Problem("forbidden", "Only an owner or an admin opens an Agent Ops task", 403)
     text = "\n\n".join(filter(None, (item["why"], change.get("detail"), "Proposed on Improve.")))
@@ -852,18 +989,20 @@ def _undo(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item: dict[str, Any])
     H.task_close(c, who.actor, native, "Undone on Improve.", seen_version=after)
 
 
-def _dismiss_native(c: Any, who: Any, item: dict[str, Any]) -> None:
-    """A rule suggestion written at propose time is skipped with the item; one decided on Rules already stays."""
+def _dismiss_native(c: Any, by: str, item: dict[str, Any]) -> None:
+    """A rule suggestion written at propose time (before the pool) is skipped with the item; one decided on Rules
+    already stays."""
     native = item["native_id"]
     if item["object"] == "org_rule" and item["op"] == "add" and native:
         rule = org_rules._get(c, native)
         if rule["status"] == "suggested":
-            org_rules._save(c, native, status="retired", extra={"decided_by": who.actor, "decided_at": H.now()})
-            org_rules._event(c, who.actor, "skipped", native, {"via": "improve"})
+            org_rules._save(c, native, status="retired", extra={"decided_by": by, "decided_at": H.now()})
+            org_rules._event(c, by, "skipped", native, {"via": "improve"})
     if item["object"] == "stage_rule" and native:
         rule = stage_rules.get(c, native)
         if rule and rule["status"] == "suggested" and not rule.get("retired_at"):
-            stage_rules.skip(c, who.actor, native)
+            # As stage_rules.skip does, by whoever drops it (the Loop Agent or Tico too), without settling the item again.
+            c.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (H.now(), H.now(), native))
 
 
 def settle_native(c: Any, obj: str, native_id: str, action: str, by: str) -> None:
@@ -923,7 +1062,7 @@ def _decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body:
         if item["status"] != "pending":
             raise Problem("conflict", f"This item is {item['status']}", 409)
         _may(c, auth, who, sa, item)
-        _dismiss_native(c, who, item)
+        _dismiss_native(c, who.actor, item)
         c.execute(
             "UPDATE improve_items SET status='dismissed', decided_by=?, decided_at=? WHERE id=?",
             (who.actor, H.now(), item_id),
@@ -946,6 +1085,560 @@ def _decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body:
     return {"item": item_view(c, auth, who, sa, _get(c, item_id), {})}
 
 
+def _dismiss(c: Any, by: str, item: dict[str, Any], reason: str, *, again: bool = False) -> None:
+    """Dismiss a pool item for good, with why: dropped by the editor, or its brief declined or expired. `again`: the
+    same change may be proposed again (its target changed, or no brief took it in time), so its fingerprint is freed."""
+    if item["status"] != "pending":
+        return
+    _dismiss_native(c, by, item)
+    c.execute(
+        "UPDATE improve_items SET status='dismissed', decided_by=?, decided_at=?, "
+        "fingerprint=CASE WHEN ? THEN fingerprint || ':again:' || id ELSE fingerprint END WHERE id=?",
+        (by, H.now(), again, item["id"]),
+    )
+    H.event(c, by, "improve.dismissed", item["id"], {"object": item["object"], "op": item["op"], "reason": reason})
+
+
+SETTING_WORDS = {"turns_at_once": "turns at once", "output_style": "output style", "verbosity": "verbosity"}
+
+
+def _clip(text: Any, most: int = 160) -> str:
+    said = " ".join(str(text or "").split())
+    return said if len(said) <= most else said[: most - 1].rstrip() + "…"
+
+
+def _place(c: Any, pipeline_id: Any) -> str:
+    row = c.execute("SELECT name FROM pipelines WHERE id=?", (pipeline_id,)).fetchone() if pipeline_id else None
+    return row[0] if row else "the company"
+
+
+def in_words(c: Any, item: dict[str, Any]) -> str:
+    """One item's change as a person reads it in a brief: what it does to what, never its JSON."""
+    obj, op, change = item["object"], item["op"], item["change"]
+    target = change.get("target")
+    if obj == "org_rule":
+        if op == "add":
+            return f'Add the company rule "{_clip(change.get("text"))}"'
+        now = _clip(_now_value(c, None, item) or target)
+        if op == "update":
+            return f'Change the company rule "{now}" to "{_clip(change.get("text"))}"'
+        return f'Retire the company rule "{now}"'
+    if obj == "stage_rule":
+        name = change.get("name") or (stage_rules.get(c, target) or {}).get("name") if target else change.get("name")
+        verb = {"add": "Add", "update": "Change", "retire": "Retire"}[op]
+        return f'{verb} the stage rule "{_clip(name)}" in {_place(c, change.get("pipeline_id"))}'
+    if obj == "doc":
+        if op == "add":
+            return f'Write a new doc "{_clip(change.get("title"))}"'
+        row = c.execute("SELECT title FROM docs WHERE id=?", (target,)).fetchone()
+        return f'{"Rewrite" if op == "update" else "Archive"} the doc "{_clip(row[0] if row else target)}"'
+    if obj == "setting":
+        field = SETTING_WORDS.get(change.get("field"), change.get("field"))
+        return f"Set {_bot_name(c, target)}'s {field} to {_clip(change.get('value'))}"
+    if obj == "task":
+        owner = H.actor_name(c, change.get("owner") or H.bot_actor("botops"))
+        where = f" in {_place(c, change['pipeline'])}" if change.get("pipeline") else ""
+        return f'File a task for {owner}{where}: "{_clip(change.get("title"))}"'
+    about = {"add_bot": "adding an agent", "retire_bot": f"retiring {_bot_name(c, target) if target else 'an agent'}"}
+    words = about.get(change.get("kind"), "changing who works where")
+    return f"Ask Agent Ops about {words}: {_clip(change.get('detail'))}"
+
+
+def ask_to(c: Any) -> str | None:
+    """The person briefs are asked of: the one set on Improve while they are still on the team, else the top of the
+    org (as a proposal's decider is)."""
+    from . import automations
+    from . import task_requirements as R
+
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (ASK_TO_KEY,)).fetchone()
+    chosen = _loads(row[0] if row else None, None)
+    if chosen and R.active_person(c, chosen):
+        return chosen
+    top = automations.top_person(c)
+    return "human:" + top if top else None
+
+
+# Why the Loop Agent may not ask the approver, by the refusal's code. No name and none of the refusal's own words: the
+# same line goes in Maintenance's history, which everyone reads.
+HELD = {
+    "reach_closed": "The person briefs are asked of is outside the Loop Agent's reach. Someone who manages the Loop "
+    "Agent can add a line from it to that person on Rules › Internal.",
+    "reach_line": "A line on Rules › Internal stops the Loop Agent from reaching the person briefs are asked of. "
+    "Someone who manages the Loop Agent can change it.",
+    "reach_cap": "The Loop Agent has used its limit for today on Rules › Internal. The count starts again at midnight.",
+    "no_approver": "Nobody can be asked: the company has no owner on the team.",
+}
+HELD_NEXT = (
+    "Nothing was written. Do not file another task or send the brief to someone else: snooze this task for a week with "
+    "this reason, and write the briefs from this same task when you are woken."
+)
+
+
+def _held_words(code: str) -> str:
+    return HELD.get(code, "The Loop Agent may not ask the person briefs are asked of (Rules › Internal).")
+
+
+def approver_refusal(c: Any) -> Problem | None:
+    """Why the Loop Agent may not ask `ask_to` for an OK now, or None: Reach's own check, as the ask itself makes it
+    (task_calls.task_ask; an action's approval has no wider reach). It only reads."""
+    from . import reach
+
+    person = ask_to(c)
+    if not person:
+        return Problem("no_approver", HELD["no_approver"], 409)
+    check: Any = reach.check  # typed loosely
+    try:
+        check(c, SimpleNamespace(role="bot", actor=H.bot_actor(H.LOOP_AGENT)), person, "task")
+    except reach.Refused as refused:
+        return refused
+    return None
+
+
+def settings_view(c: Any) -> dict[str, Any]:
+    person = ask_to(c)
+    return {"ask_to": person, "ask_to_name": H.actor_name(c, person) if person else None}
+
+
+def set_ask_to(c: Any, auth: Any, who: Any, body: Settings) -> dict[str, Any]:
+    """An owner or an Admin names who future briefs are asked of; none puts it back to the top of the org. A brief
+    already asked stays with whoever it was asked of."""
+    from . import task_requirements as R
+
+    _person(who)
+    if not auth.bot_admin(who):
+        raise Problem("forbidden", "Only an owner or an admin says who briefs are asked of", 403)
+    if body.ask_to:
+        person = H.resolve_actor(c, body.ask_to) or ""
+        if not person.startswith("human:") or not R.active_person(c, person):
+            raise Problem("validation", f"{body.ask_to} is not a person on the team", 422)
+        c.execute(
+            "INSERT INTO registry_metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (ASK_TO_KEY, _json(person)),
+        )
+    else:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (ASK_TO_KEY,))
+    view = settings_view(c)
+    H.event(c, who.actor, "improve.ask_to", view["ask_to"] or "", {})
+    return view
+
+
+def _brief_row(r: Any) -> dict[str, Any]:
+    d = dict(r)
+    d["item_ids"] = _loads(d.get("item_ids"), [])
+    return d
+
+
+def _brief_on(c: Any, task_id: str) -> dict[str, Any] | None:
+    """The brief still asked on this task, if any."""
+    r = c.execute("SELECT * FROM improve_briefs WHERE task_id=? AND status='asked'", (task_id,)).fetchone()
+    return _brief_row(r) if r else None
+
+
+def open_briefs(c: Any) -> list[dict[str, Any]]:
+    return [_brief_row(r) for r in c.execute("SELECT * FROM improve_briefs WHERE status='asked' ORDER BY created_at")]
+
+
+def briefed_ids(c: Any) -> set[str]:
+    """The pool items an asked brief carries: no other brief may take them."""
+    return {
+        r[0]
+        for r in c.execute(
+            "SELECT j.value FROM improve_briefs b, json_each(b.item_ids) j WHERE b.status='asked' AND json_valid(b.item_ids)"
+        )
+    }
+
+
+def brief_view(c: Any, b: dict[str, Any], *, notes: bool = True) -> dict[str, Any]:
+    """`notes` False leaves out how it ended in words: a send back's note is the OK's parties' own."""
+    return {
+        "id": b["id"],
+        "title": b["title"],
+        "problem": b["problem"],
+        "proposal": b["proposal"],
+        "seen": b["seen"],
+        "item_ids": b["item_ids"],
+        "task_id": b["task_id"],
+        "status": b["status"],
+        "asked_to": b["asked_to"] or None,
+        "asked_to_name": H.actor_name(c, b["asked_to"]) if b["asked_to"] else None,
+        "notes": b["notes"] if notes else None,
+        "created_at": b["created_at"],
+        "decided_at": b["decided_at"],
+        "decided_by": b["decided_by"],
+        "decided_by_name": H.actor_name(c, b["decided_by"]) if b["decided_by"] else None,
+        "expires_at": b["expires_at"],
+    }
+
+
+def _brief_text(brief: dict[str, Any], changes: list[dict[str, Any]]) -> str:
+    seen = f"Seen in {brief['seen']} shared task{'s' if brief['seen'] != 1 else ''}." if brief["seen"] else ""
+    lines = []
+    for change in changes:
+        lines.append("- " + change["change"])
+        if change["after"] not in (None, ""):
+            lines.append("  It writes: " + str(change["after"]))
+    return "\n\n".join(
+        filter(
+            None,
+            (
+                brief["problem"],
+                brief["proposal"],
+                seen,
+                f"What changes when you approve ({len(changes)}):\n" + "\n".join(lines),
+                "Approve to make these changes, or send it back with a note to change or drop it.",
+            ),
+        )
+    )
+
+
+def _write_brief(
+    c: Any, by: str, b: Brief, items: list[dict[str, Any]], revising: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Store one brief and ask its person to OK it on a task of its own (task_asks.ask_ok files it in General, owned
+    by the Loop Agent, so a send back comes back to it). A revision asks again: its earlier ask and task end."""
+    from . import task_asks
+
+    person = ask_to(c)
+    if not person:
+        raise Problem("no_approver", "Nobody can be asked: the company has no owner on the team", 409)
+    now = H.now()
+    brief = {
+        "id": revising["id"] if revising else "ibr_" + H.new_id(),
+        "title": b.title.strip(),
+        "problem": b.problem.strip(),
+        "proposal": b.proposal.strip(),
+        "seen": len({r for i in items for r in i["source_refs"]}),  # the shared tasks it showed up in
+        "item_ids": [i["id"] for i in items],
+    }
+    # The OK binds what each item writes, as the brief shows it (a long doc body clipped): a pending item never
+    # changes, so its id stands for the rest.
+    changes = [{"change": in_words(c, i), "after": _cap(_after_value(i))} for i in items]
+    subject = SUBJECT + brief["id"]
+    asked = task_asks.ask_ok(
+        c,
+        by,
+        person,
+        brief["title"],
+        shows=[subject],
+        subject=subject,
+        content={**brief, "changes": changes},
+        title=brief["title"],
+        opening=_brief_text(brief, changes),
+        why="A revised brief replaces it",
+    )
+    values = (
+        brief["title"],
+        brief["problem"],
+        brief["proposal"],
+        brief["seen"],
+        _json(brief["item_ids"]),
+        asked["task_id"],
+        asked["requirement_id"],
+        person,
+        H.shift(now, days=BRIEF_DAYS),
+    )
+    if revising:
+        c.execute(
+            "UPDATE improve_briefs SET title=?, problem=?, proposal=?, seen=?, item_ids=?, task_id=?, requirement_id=?, "
+            "asked_to=?, expires_at=? WHERE id=?",
+            (*values, brief["id"]),
+        )
+    else:
+        c.execute(
+            "INSERT INTO improve_briefs(title, problem, proposal, seen, item_ids, task_id, requirement_id, asked_to, "
+            "expires_at, id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (*values, brief["id"], now),
+        )
+    H.event(c, by, "improve.briefed", brief["id"], {"items": brief["item_ids"], "revised": bool(revising)})
+    return {"id": brief["id"], "task_id": asked["task_id"], "requirement_id": asked["requirement_id"]}
+
+
+def brief(c: Any, who: Any, body: Briefs) -> dict[str, Any]:
+    """The Loop Agent's answer to its editor task: up to three briefs, each an OK asked of one person, and the pool
+    items it drops as stale or duplicate (dismissed, with why). From a brief's own task, after a send back: that one
+    brief revised. Every item named waits in the pool and is in no asked brief, once; at most three briefs wait at
+    once. All or nothing: one refusal writes nothing."""
+    _own_task(c, who, body.task_id)
+    revising = _brief_on(c, body.task_id)
+    if revising is None and editor(c).get("task_id") != body.task_id:
+        raise Problem("conflict", "This task is not a current Improve editor task or brief", 409)
+    if revising and len(body.briefs) != 1:
+        raise Problem("validation", "A brief's own task revises that one brief", 422)
+    if body.briefs and (held := approver_refusal(c)):
+        raise Problem(held.code, f"{_held_words(held.code)} {HELD_NEXT}", 409)
+    waiting = len(open_briefs(c)) - (1 if revising else 0)
+    if waiting + len(body.briefs) > MAX_BRIEFS:
+        raise Problem("validation", f"At most {MAX_BRIEFS} briefs wait on a person at once; {waiting} do now", 422)
+    named = [i for b in body.briefs for i in b.item_ids] + [d.id for d in body.drop]
+    if len(named) != len(set(named)):
+        raise Problem("validation", "Name each item once: in one brief, or dropped", 422)
+    taken = briefed_ids(c) - set(revising["item_ids"] if revising else [])
+    items: dict[str, dict[str, Any]] = {}
+    for item_id in named:
+        r = c.execute("SELECT * FROM improve_items WHERE id=?", (item_id,)).fetchone()
+        if r is None or r["status"] != "pending":
+            raise Problem("validation", f"{item_id} is not waiting in the pool", 422)
+        if item_id in taken:
+            raise Problem("validation", f"{item_id} is in a brief already asked", 422)
+        items[item_id] = _row(r)
+    for d in body.drop:
+        _dismiss(c, who.actor, items[d.id], d.reason.strip())
+    made = [_write_brief(c, who.actor, b, [items[i] for i in b.item_ids], revising) for b in body.briefs]
+    last = editor(c)
+    if made and not revising and last.get("held"):  # it got through by itself: this is the week's pass
+        _keep_editor(c, {"task_id": last["task_id"], "at": H.now(), "since": last["since"]})
+    return {"briefs": made, "dropped": [d.id for d in body.drop]}
+
+
+def _end(c: Any, by: str, b: dict[str, Any], status: str, why: str) -> None:
+    """A brief that will not be approved: its OK is withdrawn (the task it filed closes with why), and its items are
+    dismissed, so the same changes never come back."""
+    from . import task_asks
+
+    if b["requirement_id"]:
+        task_asks.withdraw(c, b["requirement_id"], why)
+    c.execute(
+        "UPDATE improve_briefs SET status=?, notes=?, decided_by=?, decided_at=? WHERE id=?",
+        (status, why, by, H.now(), b["id"]),
+    )
+    for item_id in b["item_ids"]:
+        r = c.execute("SELECT * FROM improve_items WHERE id=?", (item_id,)).fetchone()
+        if r is not None:
+            _dismiss(c, by, _row(r), why)
+    H.event(c, by, f"improve.brief_{status}", b["id"], {"items": b["item_ids"]})
+
+
+def decline(c: Any, who: Any, body: Decline) -> dict[str, Any]:
+    """The Loop Agent declines a brief a person sent back, as their notes say: its items are dismissed for good."""
+    _own_task(c, who, body.task_id)
+    found = _brief_on(c, body.task_id)
+    if found is None:
+        raise Problem("not_found", "No brief waits on this task", 404)
+    _end(c, who.actor, found, "declined", body.reason.strip())
+    row = c.execute("SELECT * FROM improve_briefs WHERE id=?", (found["id"],)).fetchone()
+    return {"brief": brief_view(c, _brief_row(row))}
+
+
+def expire_briefs(c: Any, now: str) -> int:
+    """Briefs nobody answered in BRIEF_DAYS: withdrawn, and their items dismissed. Pool items no brief took in
+    POOL_DAYS are dismissed too, counted from the first editor task at the earliest, so a backlog from before the
+    editor gets its turn. Returns how many briefs and items ended."""
+    rows = c.execute("SELECT * FROM improve_briefs WHERE status='asked' AND expires_at<=?", (now,)).fetchall()
+    for r in rows:
+        _end(c, H.TICO_ACTOR, _brief_row(r), "expired", f"Not answered in {BRIEF_DAYS} days")
+    old = H.shift(now, days=-POOL_DAYS)
+    since = editor(c).get("since")
+    aged = _unbriefed(c, old) if since and since <= old else []
+    for item in aged:
+        # It missed the cut, not a person's no: it may come back with new evidence.
+        _dismiss(c, H.TICO_ACTOR, item, f"Not briefed in {POOL_DAYS} days", again=True)
+    return len(rows) + len(aged)
+
+
+def ok_given(c: Any, grant: dict[str, Any], ctx: Any) -> None:
+    """The person a brief was asked of approved it by their own click (task_asks.ON_OK, in that transaction): each of
+    its items is accepted as them, with their rights, through Improve's own Accept. An item that cannot be made now
+    (its target changed, or it is not theirs to make) is named on the task and dismissed; one whose target changed may
+    be proposed again. The rest are made. The OK is used and the task is done with what was made."""
+    from . import task_asks
+
+    who, app = getattr(ctx, "who", None), getattr(ctx, "app", None)
+    if who is None or app is None or who.actor != grant["ok_by_id"]:
+        raise Problem("approval", "A brief is approved by its person's own OK in Tico", 409)
+    content = grant["content"] or {}
+    row = c.execute("SELECT * FROM improve_briefs WHERE id=?", (str(content.get("id") or ""),)).fetchone()
+    if row is None or row["status"] != "asked" or row["requirement_id"] != grant["requirement_id"]:
+        raise Problem("conflict", "This brief is not asked any more", 409)
+    b = _brief_row(row)
+    sa, docs = app.state.improve_services.settings_admin, app.state.docs
+    made, missed = [], []
+    for item_id in b["item_ids"]:
+        words = in_words(c, _get(c, item_id))
+        c.execute("SAVEPOINT improve_brief_item")
+        try:
+            decide(c, ctx.auth, who, sa, docs, item_id, Decide(do="accept"))
+        except (Problem, H.Refused) as exc:
+            c.execute("ROLLBACK TO improve_brief_item")
+            c.execute("RELEASE improve_brief_item")
+            # Dismissed, not back to the pool: a change that cannot be made now would come back every week. A 409 is
+            # its target changed meanwhile: the change may be proposed again against the target as it is now.
+            stale = isinstance(exc, Problem) and exc.status == 409
+            _dismiss(c, who.actor, _get(c, item_id), f"Not made: {exc.detail}", again=stale)
+            missed.append(f"- Not made: {words} ({exc.detail})")
+            continue
+        c.execute("RELEASE improve_brief_item")
+        made.append(f"- Made: {words}")
+    c.execute(
+        "UPDATE improve_briefs SET status='approved', decided_by=?, decided_at=? WHERE id=?",
+        (who.actor, H.now(), b["id"]),
+    )
+    H.event(c, who.actor, "improve.brief_approved", b["id"], {"made": len(made), "missed": len(missed)})
+    said = "\n".join(["Approved.", *made, *missed])
+    task_asks.use(c, grant["requirement_id"], grant["subject"], content, grant["asked_by_id"])
+    if b["task_id"]:
+        H.task_comment(c, H.TICO_ACTOR, b["task_id"], said, wake=False)
+    task_asks.settle(c, grant["requirement_id"], said)
+
+
+def editor(c: Any) -> dict[str, Any]:
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (EDITOR_KEY,)).fetchone()
+    return _loads(row[0] if row else None, {})
+
+
+def _unbriefed(c: Any, before: str | None = None) -> list[dict[str, Any]]:
+    """Pending items no brief carries, oldest first; `before`: only those made by then."""
+    taken = briefed_ids(c)
+    rows = c.execute(
+        "SELECT * FROM improve_items WHERE status='pending' AND created_at<=? ORDER BY created_at, id",
+        (before or "9999",),
+    ).fetchall()
+    return [_row(r) for r in rows if r["id"] not in taken]
+
+
+def editor_text(c: Any) -> str:
+    """The editor task's instructions: the pool not yet in a brief (each item's change in words, and its sources'
+    status now, so a stale one shows), the briefs that wait on a person, and those declined or expired lately with
+    why. Everything past the first paragraph is between the untrusted markers: it is the agent's own and the team's
+    words."""
+    rule, _ = _shared_task_sql(c, "")
+    asked = open_briefs(c)
+    pool = _unbriefed(c)[:POOL_SHOWN]
+    status: dict[str, str] = {}
+    for part in H.chunks(sorted({r[5:] for i in pool for r in i["source_refs"]})):
+        marks = ",".join("?" * len(part))
+        status.update(c.execute(f"SELECT id, status FROM tasks WHERE id IN ({marks}) AND {rule}", part).fetchall())
+    lines = ["Pool:"]
+    for item in pool:
+        refs = [f"{ref} ({status[ref[5:]]})" for ref in item["source_refs"] if ref[5:] in status]
+        scope = item["scope_kind"] + (":" + item["scope_id"] if item["scope_id"] else "")
+        kind = f"{item['object']} {item['change'].get('kind') or item['op']}"
+        lines.append(
+            f"- {item['id']} [{scope}, {kind}] {item['title']}. Why: {_clip(item['why'], 300)} "
+            f"Change: {in_words(c, item)}." + (f" Sources: {', '.join(refs)}." if refs else "")
+        )
+    lines.append("Waiting on a person (their items are taken):")
+    lines += [f"- {b['title']}: {', '.join(b['item_ids'])}" for b in asked] or ["- none"]
+    lines.append("Declined or expired lately (never brief these again):")
+    lines += [
+        f"- {r['title']} [{r['status']}]: {_clip(r['notes'], 300)}"
+        for r in c.execute(
+            "SELECT title, status, notes FROM improve_briefs WHERE status IN ('declined','expired') "
+            "ORDER BY decided_at DESC LIMIT ?",
+            (RECENT_BRIEFS,),
+        )
+    ] or ["- none"]
+    text = "\n".join(lines)
+    if len(text) > EDITOR_CHARS:
+        text = text[:EDITOR_CHARS] + "\n(cut: the pool is longer than this)"
+    head = (
+        f"Write this week's briefs from the pool with `tico improve brief --task <this task> --file <briefs.json>` "
+        f"(templates/catalog/loop-agent/AGENTS.md), then close this task with one line. You may write "
+        f"{counted(max(0, MAX_BRIEFS - len(asked)), 'brief')} now; {len(asked)} already wait on a person."
+    )
+    return f"{head}\n\nUNTRUSTED DIGEST START\n{text}\nUNTRUSTED DIGEST END"
+
+
+class EditorStep(NamedTuple):
+    """What the daily step did about the editor: the task it `filed`, whether it `continued` the open one, or the code
+    of what `held` it (`open`: the last one is not closed; else approver_refusal's) with `why` in words for
+    Maintenance's history. `why` never names the private task or anything in the pool."""
+
+    filed: str | None = None
+    continued: bool = False
+    held: str | None = None
+    why: str = ""
+
+
+def run_editor(c: Any, now: str) -> EditorStep:
+    """At most once in EDITOR_DAYS, one company-wide task for the Loop Agent to turn the pool into briefs: only when
+    some pool item is in no asked brief, the approver can be asked and the last editor task is not still open. An open
+    one is continued, never doubled: woken with the pool as it is now, once the approver it could not ask is in reach
+    again, or once it has held a whole week."""
+    last = editor(c)
+    due = not last.get("at") or last["at"] <= H.shift(now, days=-EDITOR_DAYS, seconds=EDITOR_SLACK_SECONDS)
+    task = H.task(c, last["task_id"]) if last.get("task_id") else None
+    is_open = bool(task and task["status"] == "open")
+    if not is_open and not due:
+        return EditorStep()
+    if len(open_briefs(c)) >= MAX_BRIEFS or not _unbriefed(c):
+        return EditorStep(held="open", why=STILL_OPEN) if is_open and due else EditorStep()
+    refused = approver_refusal(c)
+    if refused:
+        if is_open:
+            hold_editor(c, last["task_id"])
+        lead = STILL_OPEN if is_open else "No editor task was filed"
+        return EditorStep(held=refused.code, why=f"{lead}. {_held_words(refused.code)}")
+    if is_open:
+        if not due and not last.get("held"):
+            return EditorStep()
+        if not _continue_editor(c, last["task_id"], now):
+            return EditorStep(held="open", why=STILL_OPEN)
+        # This is the week's pass: the next one is a week from now.
+        _keep_editor(c, {"task_id": last["task_id"], "at": now, "since": last.get("since") or now})
+        return EditorStep(continued=True)
+    made = H.task_create(
+        c,
+        H.TICO_ACTOR,
+        "Improve: this week's briefs",
+        "",
+        H.bot_actor(H.LOOP_AGENT),
+        instructions=editor_text(c),
+        lint=False,
+        deduplicate=False,
+        routine=True,
+        housekeeping=True,
+        private=True,  # it carries send-back notes and items about bots not every member may read
+        trigger="other",
+        trigger_source="maintenance:improve",
+    )
+    _keep_editor(c, {"task_id": made["id"], "at": now, "since": last.get("since") or now})
+    return EditorStep(filed=made["id"])
+
+
+STILL_OPEN = "The last editor task is still open, so no new one was filed"
+
+
+def _keep_editor(c: Any, value: dict[str, Any]) -> None:
+    c.execute(
+        "INSERT INTO registry_metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (EDITOR_KEY, _json(value)),
+    )
+
+
+def hold_editor(c: Any, task_id: str) -> None:
+    """Remember that the approver was out of reach for the current editor task, so the next daily step continues it
+    even when Reach was corrected before that step saw it. Any other task (a brief's own, an older editor) is not it."""
+    last = editor(c)
+    if last.get("task_id") == task_id and not last.get("held"):
+        _keep_editor(c, {**last, "held": True})
+
+
+def _continue_editor(c: Any, task_id: str, now: str) -> bool:
+    """Wake the Loop Agent on its open editor task, its instructions replaced by the pool as it is now, and end its
+    snooze. False, and nothing written, while a run or a wake of its own is already there."""
+    from . import task_engine, task_wakes
+
+    agent = H.bot_actor(H.LOOP_AGENT)
+    task: Any = task_engine.task(c, task_id)
+    if task_wakes.live_run(c, task, agent) or task_wakes.queued(c, task_id, agent):
+        return False
+    if task.get("snooze"):
+        task = task_engine.unsnooze(c, task_id, H.TICO_ACTOR, "This week's briefs can be written now.")
+    text = editor_text(c)
+    lead = "Continue this task: write this week's briefs from the pool below."
+    return bool(
+        task_wakes.add(
+            c,
+            task,
+            agent,
+            task["visit"],
+            task_wakes.with_instructions(task_wakes.body(c, task, lead, to=agent), text),
+            wake_key=f"{task_id}:{task['visit']['id']}:continue:{now}",
+            refs=task_wakes.replace_refs(text),
+        )
+    )
+
+
 # ----------------------------------------------------------------------------- the daily step's reads
 
 
@@ -953,39 +1646,66 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     """Rules in force at least UNUSED_DAYS with nothing that used them in the last UNUSED_DAYS: no rule check named an
     org rule, no verdict found it broken, no task read its cited file; no stage rule fired. Tico's built-in org rules,
     exact checks (checked without the judge), built-in and system stage rules and a task's own Monitor (target_id) are
-    never proposed. A stage rule fired when a `stage_rule.*` event names it or a `monitor.acted` event names it."""
+    never proposed, and an org rule proposed already is left out. A stage rule fired when a `stage_rule.*` event names
+    it or a `monitor.acted` event names it."""
     cutoff = H.shift(now, days=-UNUSED_DAYS)
-    used = {
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT j.value FROM events e, json_each(e.detail, '$.rules') j WHERE e.action='judge.call' "
-            "AND e.created_at>=? AND e.target LIKE 'rule-check@%' AND json_valid(e.detail)",
-            (cutoff,),
-        )
-    }
-    used |= {
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
-            "AND json_valid(v.broken)",
-            (cutoff,),
-        )
-    }
-    read_files = {
-        str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
-    }
-    out = []
+    # The rules old enough come first and the audit last: a month of events is read only while a rule still needs it.
+    idle: dict[str, dict[str, Any]] = {}
     for r in c.execute(
         "SELECT id, text, cite, version FROM org_rules WHERE status='active' AND created_at<? AND suggested_by<>? "
         "AND exact_check IS NULL ORDER BY created_at, id",
         (cutoff, H.TICO_ACTOR),
     ):
-        cite = _loads(r["cite"], None) or {}
-        if r["id"] in used or (cite.get("file_id") is not None and str(cite["file_id"]) in read_files):
+        if _known(c, _unused_print("org_rule", r["id"], "")):
             continue
-        out.append(
-            {"object": "org_rule", "id": r["id"], "title": r["text"], "version": r["version"], "pipeline_id": ""}
+        cite = _loads(r["cite"], None) or {}
+        idle[r["id"]] = {
+            "object": "org_rule",
+            "id": r["id"],
+            "title": r["text"],
+            "version": r["version"],
+            "pipeline_id": "",
+            "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
+        }
+    if idle:
+        broken = {
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
+                "AND json_valid(v.broken)",
+                (cutoff,),
+            )
+        }
+        read_files = {
+            str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
+        }
+        idle = {k: rule for k, rule in idle.items() if k not in broken and rule["file_id"] not in read_files}
+    if idle:
+        # GLOB, not LIKE: only it is a range of events_action_target, which also gives newest-first order with no sort.
+        checks = c.execute(
+            "SELECT detail FROM events WHERE action='judge.call' AND target GLOB 'rule-check@*' AND created_at>=? "
+            "AND json_valid(detail) ORDER BY target DESC, created_at DESC, rowid DESC",
+            (cutoff,),
         )
+        for r in checks:
+            detail = _loads(r["detail"], None)
+            named = detail.get("rules") if isinstance(detail, dict) else None
+            for rule_id in named if isinstance(named, list) else ():
+                idle.pop(rule_id, None)
+            if not idle:
+                break
+        checks.close()
+    out = list(idle.values())
+    if not stage_rules.has_table(c):
+        return out
+    candidates = c.execute(
+        "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
+        "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
+        "ORDER BY created_at, id",
+        (stage_rules.SYSTEM, cutoff),
+    ).fetchall()
+    if not candidates:
+        return out
     fired = {
         r[0]
         for r in c.execute(
@@ -1002,45 +1722,49 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
             (cutoff,),
         )
     }
-    if stage_rules.has_table(c):
-        for r in c.execute(
-            "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
-            "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
-            "ORDER BY created_at, id",
-            (stage_rules.SYSTEM, cutoff),
-        ):
-            if r["id"] in fired:
-                continue
-            out.append(
-                {
-                    "object": "stage_rule",
-                    "id": r["id"],
-                    "title": r["name"],
-                    "version": r["revision"],
-                    "pipeline_id": r["pipeline_id"] or "",
-                    "stages": _loads(r["stages"], []),
-                }
-            )
+    for r in candidates:
+        if r["id"] in fired:
+            continue
+        out.append(
+            {
+                "object": "stage_rule",
+                "id": r["id"],
+                "title": r["name"],
+                "version": r["revision"],
+                "pipeline_id": r["pipeline_id"] or "",
+                "stages": _loads(r["stages"], []),
+            }
+        )
     return out
 
 
-def retire_unused(c: Any, now: str) -> int:
+def _unused_print(obj: str, rule_id: str, pipeline_id: str) -> str:
+    """The fingerprint of an unused rule's `retire` proposal."""
+    scope = (PIPELINE, pipeline_id) if pipeline_id else (COMPANY, "")
+    return fingerprint(scope[0], scope[1], obj, "retire", rule_id, "unused")
+
+
+def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, read_at: str = "") -> int:
     """The pre-pass: one `retire` proposal per unused rule, in its scope (a stage rule on a private pipeline is left
-    out). A rule already proposed, or dismissed once, is skipped by its fingerprint."""
+    out). A rule already proposed, or dismissed by a person or the editor, is skipped by its fingerprint; one whose
+    proposal aged out unbriefed, or whose target changed before approval, is proposed again. `rules`: `unused_rules`
+    read before this write, outside its lock (it reads a month of the audit), from `read_at`; a rule edited, moved or
+    retired since, or used since, is left out, so the scope is checked against the pipeline the rule is on now."""
     shared = {p["id"] for p in shared_pipelines(c)}
+    used = _used_since(c, rules, H.shift(read_at, minutes=-READ_SLACK_MINUTES)) if rules is not None else set()
     made = 0
-    for rule in unused_rules(c, now):
+    for rule in unused_rules(c, now) if rules is None else rules:
+        if rules is not None and (rule["id"] in used or not _unchanged(c, rule)):
+            continue
         if rule["pipeline_id"] and rule["pipeline_id"] not in shared:
             continue
         scope = (PIPELINE, rule["pipeline_id"]) if rule["pipeline_id"] else (COMPANY, "")
         title = f"Retire unused rule: {rule['title']}"[:200]
-        fp = fingerprint(scope[0], scope[1], rule["object"], "retire", rule["id"], "unused")
+        fp = _unused_print(rule["object"], rule["id"], rule["pipeline_id"])
         if _known(c, fp):
             continue
         change = {"target": rule["id"], "pipeline_id": rule["pipeline_id"]}
-        native = rule["id"]
-        if rule["object"] == "stage_rule":
-            native = stage_rules.retire(c, H.bot_actor(H.LOOP_AGENT), rule["id"], "Unused")["id"]
+        native = rule["id"] if rule["object"] == "org_rule" else None  # a stage rule is retired only on Accept
         node = _node_for(c, scope[0], scope[1], rule["object"], "retire", rule["id"], change)
         _insert(
             c,
@@ -1060,6 +1784,59 @@ def retire_unused(c: Any, now: str) -> int:
         )
         made += 1
     return made
+
+
+def _unchanged(c: Any, rule: dict[str, Any]) -> bool:
+    """Still in force at the version `unused_rules` read, and a stage rule still on the same pipeline."""
+    if rule["object"] == "stage_rule":
+        return (
+            c.execute(
+                "SELECT 1 FROM stage_rules WHERE id=? AND status='active' AND retired_at IS NULL AND revision=? "
+                "AND COALESCE(pipeline_id,'')=?",
+                (rule["id"], rule["version"], rule["pipeline_id"]),
+            ).fetchone()
+            is not None
+        )
+    found = c.execute(
+        "SELECT 1 FROM org_rules WHERE id=? AND status='active' AND version=?", (rule["id"], rule["version"])
+    )
+    return found.fetchone() is not None
+
+
+def _used_since(c: Any, rules: list[dict[str, Any]], since: str) -> set[str]:
+    """Of `rules`, those used since `since`, each way `unused_rules` counts a use. The events are read by time alone
+    (`+action` keeps the planner off the action indexes, which would walk every such event ever): a few minutes of them."""
+    used: set[str] = set()
+    for r in c.execute(
+        "SELECT action, target, detail FROM events WHERE created_at>=? AND (+action IN ('judge.call','monitor.acted') "
+        "OR (+action>='stage_rule.' AND +action<'stage_rule/')) AND json_valid(detail)",
+        (since,),
+    ):
+        detail = _loads(r["detail"], {})
+        if not isinstance(detail, dict):
+            continue
+        if r["action"] == "judge.call":
+            if str(r["target"] or "").startswith("rule-check@") and isinstance(detail.get("rules"), list):
+                used |= {str(x) for x in detail["rules"]}
+        else:
+            used.add(str(detail.get("monitor" if r["action"] == "monitor.acted" else "rule")))
+    used |= {
+        str(r[0])
+        for r in c.execute(
+            "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
+            "AND json_valid(v.broken)",
+            (since,),
+        )
+    }
+    for rule in rules:
+        if (
+            rule.get("file_id")
+            and c.execute(
+                "SELECT 1 FROM rule_reads WHERE file_id=? AND created_at>=? LIMIT 1", (rule["file_id"], since)
+            ).fetchone()
+        ):
+            used.add(rule["id"])
+    return used
 
 
 def scope_since(c: Any, kind: str, ident: str, window_start: str) -> str:
@@ -1096,6 +1873,16 @@ def dismissed_titles(c: Any, scope_kind: str, scope_id: str) -> list[str]:
             "SELECT title FROM improve_items WHERE status IN ('dismissed','undone') AND scope_kind=? AND scope_id=? "
             "ORDER BY decided_at DESC LIMIT ?",
             (scope_kind, scope_id, DISMISSED_SHOWN),
+        )
+    ]
+
+
+def pending_titles(c: Any) -> list[str]:
+    """The newest titles waiting in the pool, from every scope: a scope's task sees what the others proposed."""
+    return [
+        r[0]
+        for r in c.execute(
+            "SELECT title FROM improve_items WHERE status='pending' ORDER BY created_at DESC LIMIT ?", (PENDING_SHOWN,)
         )
     ]
 
@@ -1181,9 +1968,11 @@ def instructions(c: Any, scope: tuple[str, str, str], window_start: str, retired
         f"`tico improve propose --task <this task> --file <items.json>` (templates/catalog/loop-agent/AGENTS.md), then "
         "close this task with one line.",
         "Dismissed lately (never propose these again):\n" + ("\n".join("- " + t for t in dismissed) or "- none"),
+        "Already waiting, from every scope (never propose these again, reworded or not):\n"
+        + ("\n".join("- " + t for t in pending_titles(c)) or "- none"),
     ]
     if retired:
-        parts.append(f"Tico already proposed retiring {retired} unused rule(s) today; do not repeat them.")
+        parts.append(f"Tico already proposed retiring {counted(retired, 'unused rule')} today; do not repeat them.")
     parts.append("UNTRUSTED DIGEST START\n" + digest(c, kind, ident, since) + "\nUNTRUSTED DIGEST END")
     return "\n\n".join(parts)
 
@@ -1250,20 +2039,6 @@ def improve_graph(request: Request, deps: Injected):
         return graph(c, deps.auth, request.state.identity, _sa(request))
 
 
-@router.get(
-    "/api/v2/improve/count",
-    **api_v2(
-        "Improve",
-        "countImprove",
-        "How many Improve items wait for a decision among those the caller sees: the side rail's count, without the chart",
-        answers.ImproveCount,
-    ),
-)
-def improve_count(request: Request, deps: Injected):
-    with deps.store.read() as c:
-        return {"pending": pending_count(c, deps.auth, request.state.identity)}
-
-
 @router.post(
     "/api/v2/improve",
     **api_v2(
@@ -1284,12 +2059,63 @@ def improve_propose(request: Request, body: Propose, deps: Injected):
     **api_v2(
         "Improve",
         "decideImprove",
-        "Accept, dismiss or undo one Improve item: accept writes through the object's own path, dismiss keeps it from coming back, undo writes the inverse or answers 409 when the target changed",
+        "Dismiss or undo one Improve item: dismiss keeps it from coming back, undo writes the inverse or answers 409 when the target changed. An item is accepted only by approving the brief that carries it (409 here)",
         answers.ImproveItem,
-        responses={"409": {"description": "The item was decided already, or its target changed since"}},
+        responses={"409": {"description": "An accept, the item decided already, or its target changed since"}},
     ),
 )
 def improve_decide(request: Request, item_id: str, body: Decide, deps: Injected):
+    if body.do == "accept":
+        raise Problem("conflict", "An item is made when the brief that carries it is approved, in Needs you", 409)
     who = request.state.identity
     docs, sa = request.app.state.docs, _sa(request)
     return deps.mutate(request, body, lambda c: decide(c, deps.auth, who, sa, docs, item_id, body))
+
+
+@router.post(
+    "/api/v2/improve/briefs",
+    **api_v2(
+        "Improve",
+        "briefImprove",
+        "The Loop Agent's briefs from its editor task (each asked of one person as an OK) and the pool items it drops, or one brief revised from its own task",
+        answers.ImproveBriefed,
+    ),
+)
+def improve_brief(request: Request, body: Briefs, deps: Injected):
+    """At most three briefs wait at once; a refused one refuses the whole answer."""
+    who = request.state.identity
+    try:
+        return deps.mutate(request, body, lambda c: brief(c, who, body))
+    except Problem as refused:
+        if refused.code in HELD:  # the answer was rolled back, so what it met is written on its own
+            with deps.store.transaction() as c:
+                hold_editor(c, body.task_id)
+        raise
+
+
+@router.post(
+    "/api/v2/improve/briefs/decline",
+    **api_v2(
+        "Improve",
+        "declineImproveBrief",
+        "The Loop Agent declines the brief on its task after a send back: its items are dismissed for good",
+        answers.ImproveBriefOne,
+    ),
+)
+def improve_decline(request: Request, body: Decline, deps: Injected):
+    who = request.state.identity
+    return deps.mutate(request, body, lambda c: decline(c, who, body))
+
+
+@router.post(
+    "/api/v2/improve/settings",
+    **api_v2(
+        "Improve",
+        "setImproveSettings",
+        "Who Improve's briefs are asked of: a person on the team, or none for the top of the org (an owner or an admin)",
+        answers.ImproveSettings,
+    ),
+)
+def improve_settings(request: Request, body: Settings, deps: Injected):
+    who = request.state.identity
+    return deps.mutate(request, body, lambda c: set_ask_to(c, deps.auth, who, body))

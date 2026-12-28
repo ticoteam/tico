@@ -29,7 +29,7 @@ def test_resolution_order_bot_then_company_then_first_provider_then_error():
     }
     with pytest.raises(P.NoProvider) as refused:
         P.resolve(none, {})
-    assert "Settings > Computers" in refused.value.detail and refused.value.status == 409
+    assert "Settings > Providers" in refused.value.detail and refused.value.status == 409
 
 
 def test_recommended_is_worked_out_once_and_answers_as_the_catalog_does(monkeypatch):
@@ -165,6 +165,7 @@ def test_each_codex_model_names_the_oldest_codex_that_runs_it(api):
     floors = {row["id"]: row.get("codex_min_version") for row in P.MODEL_CATALOG if row.get("runtime") == "codex"}
     assert floors == {
         "gpt-6.2-sol": "0.166.0",
+        "gpt-6.3-astra": "0.177.0",
         "gpt-6.2-astra": "0.166.0",
         "gpt-6.1-sol": "0.153.0",
         "gpt-6.1-terra": "0.153.0",
@@ -188,6 +189,33 @@ def test_the_newest_fable_and_sol_are_offered_and_their_predecessors_retired():
     assert P.price_of("gpt-6.2-astra") == (8.0, 0.40, 40.0)
     assert P.complete_choice(["openai"], model="gpt-6.2-sol") == ("codex", "gpt-6.2-sol")
     assert P.complete_choice(["anthropic"], model="claude-fable-5-2") == ("claude", "claude-fable-5-2")
+
+
+def test_astra_6_3_and_gemini_helium_are_offered_beside_their_predecessors():
+    """Astra 6.3 (Codex, 2026-12-18) and Gemini Helium (Antigravity, 2026-12-18) are offered and priced; the harnesses
+    still list Astra 6.2 and Hydrogen, so those stay offered too."""
+    for new, old, runtime, price in (
+        ("gpt-6.3-astra", "gpt-6.2-astra", "codex", (8.0, 0.40, 40.0)),
+        ("gemini-helium", "gemini-4-hydrogen", "antigravity", (1.5, 0.075, 7.5)),
+    ):
+        row = P.MODEL_BY_ID[new]
+        assert row["runtime"] == runtime and not row.get("deprecated") and not P.MODEL_BY_ID[old].get("deprecated")
+        assert new in [r["id"] for r in P.provider_models(row["provider"])]
+        assert P.price_of(new) == price
+        assert P.complete_choice([row["provider"]], model=new) == (runtime, new)
+
+
+def test_opus_5_6_and_sonnet_5_6_are_offered_beside_their_predecessors():
+    """Opus 5.6 and Sonnet 5.6 (Claude Code, 2026-12-21) are offered and priced beside 5.5."""
+    for new, old, price in (
+        ("claude-opus-5-6", "claude-opus-5-5", (4.0, 0.20, 20.0)),
+        ("claude-sonnet-5-6", "claude-sonnet-5-5", (2.0, 0.10, 10.0)),
+    ):
+        row = P.MODEL_BY_ID[new]
+        assert row["runtime"] == "claude" and not row.get("deprecated") and not P.MODEL_BY_ID[old].get("deprecated")
+        assert new in [r["id"] for r in P.provider_models("anthropic")]
+        assert P.price_of(new) == price
+        assert P.complete_choice(["anthropic"], model=new) == ("claude", new)
 
 
 def test_the_gateway_still_holds_terra_so_a_live_hq_tier_for_it_stays_hidden(monkeypatch):
@@ -382,8 +410,8 @@ def test_antigravity_runs_neon_and_hydrogen_on_its_own_runtime_and_claims_with_x
     listed = {
         m["id"]: m for m in api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
     }
-    neon, hydrogen = listed["gemini-4-neon"], listed["gemini-4-hydrogen"]
-    for row in (neon, hydrogen):
+    neon, hydrogen, helium = listed["gemini-4-neon"], listed["gemini-4-hydrogen"], listed["gemini-helium"]
+    for row in (neon, hydrogen, helium):
         assert row["runtime"] == "antigravity" and row["harnesses"] == ["antigravity"]
         assert row["efforts"] == ["low", "medium", "high", "xhigh"] and row["default_effort"] == "high"
     assert neon.get("recommended") is True and "gemini-3.8-flash" not in listed
@@ -452,7 +480,7 @@ def test_a_paid_by_bot_on_an_older_runner_keeps_its_fallbacks_off_once_its_antig
 
 def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current_ones_for_new_picks():
     # The runner's Claude table (runner-rs/src/hosts/claude.rs MODELS, from T3 Code's manifest) and the catalog
-    # Settings > Models reads are one list; T3's legacy models stay for bots already on them, never a new pick.
+    # Settings > Providers reads are one list; T3's legacy models stay for bots already on them, never a new pick.
     source = (Path(__file__).resolve().parents[2] / "runner-rs/src/hosts/claude.rs").read_text()
     table = source[source.index("pub const MODELS") :]
     runner = re.findall(r'\("(claude-[a-z0-9-]+)",', table[: table.index("];")])
@@ -462,7 +490,9 @@ def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current
         "claude-fable-5-2",
         "claude-haiku-5-5",
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
     ]
 
 

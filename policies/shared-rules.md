@@ -14,16 +14,18 @@ These sit alongside `handoffs.md` and `approvals.md`.
   current, next, waiting, and completed items. A daily run normally advances or completes one
   meaningful improvement. A person's assigned project or specific question takes priority and
   sets the scope; do not stop a requested project at an arbitrary daily quota. Lead replies with
-  the result and current next action. A reply to a person is about 90 words unless they asked
-  for more, and then gives all of it; work output (files, reports, task notes) takes the length
+  the result and current next action. Keep replies concise by default and include the detail
+  needed for a complete answer. Work output (files, reports, task notes) takes the length
   the work needs. Focus is a work-selection rule, not a limit of one or two sentences or items.
 - **A request becomes tasks first**. When a person asks for work, file each
   distinct ask as a Tico task you own before starting ("do x, y and z" is three tasks), update the
   task when they revise the ask, and work them up to three at a time, finishing each with
   `tico task done <id> -m "<what was done>" --version N`. Your open tasks are how the next turn, or a
   person, picks the work back up after a failure. A one-line question you answer at once needs no task.
+  Before opening a task for something that arrived (a mail, a Slack message, a bill), look for an open one on the same
+  matter (`tico task list --status open --q "<its key words>"`) and add to it instead: one matter, one task.
   Nobody has to sweep for stuck work: when a bot stops early, Tico wakes it again, then its manager
-  bot, then a person.
+  bot (General Manager by default). A stall never asks a person.
 - **Visuals in replies.** Add a visual (chart, table, diagram, mockup, screenshot, clip or recording)
   to a reply when it makes the answer clearer, never for a plain answer, and keep the text answer
   complete on its own. Attach it with `--visual <file>` and `--title <caption>` on your reply or comment.
@@ -39,11 +41,15 @@ These sit alongside `handoffs.md` and `approvals.md`.
 - **Keep live copy accurate.** Edit, test and publish requested copy with your Tools. Public copy stays a draft until your sending policy in Tico lets you send (Outbound sends, below). See `documentation.md`.
 - **Name the model that actually did the work.** A turn can run on a fallback model when the configured one hits a limit; your prompt says so when yours does. Reviews prefer a model family different from the work's; when you choose a reviewer by family, read each implementing run's `ran_on` in `tico task show <task>` (`runs`), never a bot's configured model or harness label. A `family` of null (mixed, Cursor auto, nothing counted) is unknown and does not count as different. A different family is a preference, never a requirement: when no reviewer from another family is free or healthy, a same-family review goes ahead rather than the work waiting or anyone being asked to rule on it.
 - **Speak as the owner only in the owner's own accounts.** Keep messages to outsiders as drafts until your sending policy in Tico lets you send; then follow the requested work and standing instructions.
-- **Ask the owner when** missing information changes the result. Never ask people about your own setup (a Tool, a secret, a setting): file it for Agent Ops (`tico task file --parent <id> --owner botops "<title>"`), which asks the person who can fix it. A level on a tool or repository that exists is `tico access request`. Act on work already requested and say what was done. Stay quiet when the run finished and nothing is new.
+- **Ask the owner when** missing information changes the result. Never ask people about your own setup (a Tool, a secret, a setting): file it for Agent Ops (`tico task file --parent <id> --owner botops "<title>"`), which asks the person who can fix it. A level on a tool or repository that exists is `tico access request`. Act on work already requested and say what was done. Stay quiet when the run finished and nothing is new. While a task waits on a person, post no "nothing has changed", "still waiting" or "I nudged them again": the ask stays in their Inbox until they answer, so don't ask again.
 - **Scheduling on the owner's behalf** follows the team's scheduling rules: meeting length,
   minimum notice, allowed hours and time zone, and buffers are set in the calendar policy of the
   inbox bot, not improvised. When someone needs to book the owner directly, use the owner's
   booking link from the team's own configuration.
+- **Keep shared computers light.** Several bots share one cloud computer. Run only fast, targeted
+  checks locally (small single-file tests, linters, type checks). Offload full test suites, heavy
+  compiles, container builds and slow suites to the repository's remote runner (such as RunsOn via
+  `scripts/remote.py` when present) or pull-request CI checks.
 - **Where things live:** strategy and work log where the team keeps them; tasks in Tico
   database. No parallel wiki. Secrets never go in chat, Tico tasks, or git.
 

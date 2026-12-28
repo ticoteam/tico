@@ -1,12 +1,12 @@
-import { useQuery, type QueryKey } from '@tanstack/react-query';
+import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { queryClient } from '@/data';
+import { inTime, queryClient } from '@/data';
 import { hearPlaces, heldRow, holdRow, keptOrder, type ListRow } from '@/lib';
 import { flowCountQuery, flowCountStatusQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
-   list, the list beside an open task, Roadmap, Tags, a task's own status line, a teammate's tasks, the Company floor's
+   list, the list beside an open task, Tags, a task's own status line, a teammate's tasks, the Company floor's
    stage and the status dots in a chat's head. The Inbox counts what waits on the person (inboxCountQuery). */
 
 /** Every task Needs you names: each row's task, and each task a grouped row names (a paused agent's `task_ids`). An
@@ -65,6 +65,11 @@ export const yoursFirst = <T extends { id: string }>(list: readonly T[], needs: 
   ...list.filter((t) => waitsOnMe(t, needs)),
   ...list.filter((t) => !waitsOnMe(t, needs)),
 ];
+
+/** For a loader of a page that draws yoursFirst: what waits on the person, read with the tasks, so the rows open in
+    their own order instead of moving when it lands. */
+export const needsReady = (qc: QueryClient): Promise<void> =>
+  qc.getQueryData(flowQuery.queryKey) ? Promise.resolve() : inTime(qc.ensureQueryData(flowCountStatusQuery));
 
 /** One row of Needs you: a request's card, or a task with every item that waits on the person there (`entries`, in
     order; `entry` the first, which places the row). `key` is that first item's own id; `id` is the row's place in
@@ -184,8 +189,6 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
   const row = read?.items.some((w) => w.id === task) ?? true;
   const apply = (f: Flow): Flow => {
     const approvals = f.approvals?.filter((a) => !(a.id === task && (wait === null || a.ask.requirement === wait)));
-    // the Agent bar's line to it goes with it
-    const asks = f.asks?.filter((a) => !(a.task === task && (wait === null || a.wait === wait)));
     if (!leaves) {
       const next = approvals?.find((a) => a.id === task);
       const items = f.items.map((w) => {
@@ -195,7 +198,7 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
         const base = w.ask?.requirement === wait ? (next ?? { ...w, ask: undefined, about: undefined }) : w;
         return { ...base, ...(w.entries && { entries: w.entries.filter((e) => e.wait !== wait) }) };
       });
-      return { ...f, items, ...(approvals && { approvals }), ...(asks && { asks }), ...(f.waits && { waits: { ...f.waits, [task]: left } }) };
+      return { ...f, items, ...(approvals && { approvals }), ...(f.waits && { waits: { ...f.waits, [task]: left } }) };
     }
     const items = f.items.filter((w) => w.id !== task);
     const waits = f.waits && Object.fromEntries(Object.entries(f.waits).filter(([t]) => t !== task));
@@ -208,7 +211,6 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
       ...(f.order && { order: f.order.filter((t) => t !== task) }),
       ...(waits && { waits }),
       ...(approvals && { approvals }),
-      ...(asks && { asks }),
     };
   };
   return (cur) => {

@@ -26,7 +26,8 @@ The run guard stops spending, never work. An automation whose runs keep coming o
 RUN_GUARD_SPAN minutes spread over at least RUN_GUARD_SPREAD of those minutes) or flood in (RUN_GUARD_BURST runs in
 RUN_GUARD_MINUTES) is put on hold (a `runaway` hold on the automation, backend/holds.py): its queued runs and every new one are kept as `held`, which
 the drain never claims, up to RUN_GUARD_BURST of them (past that each is counted as dropped, on the hold too). No rate
-tells a slow catch-up from a loop, so a person decides: release the held runs to the queue, or drop them (skipped).
+tells a slow catch-up from a loop. A sustained hold releases to the queue after one hour. The owner can release
+or drop held runs sooner, and decides when a flood hold ends.
 Turning the automation off or deleting it skips them too. A burst of distinct events inside a minute or two is a
 backlog and simply queues.
 
@@ -69,7 +70,7 @@ from . import task_run_models as task_run_models
 from .migrations import renames as renames
 from .models import Contract
 from . import audit_log, cloud_access, holds as holds, listening, outbox
-from .store import H, Problem
+from .store import H, Problem, SWEEP_BATCH
 from . import sources as SRC
 from . import api_routing
 from .deps import Deps, Injected
@@ -84,6 +85,8 @@ from .automation_access import (
     _may_end_intake_hold as _may_end_intake_hold,
     readable_intake_ids as readable_intake_ids,
     may_see as may_see,
+    may_see_run_details as may_see_run_details,
+    readable_owners as readable_owners,
     may_reference as may_reference,
     _seen_if_builtin as _seen_if_builtin,
     deletable as deletable,
@@ -115,20 +118,13 @@ from .automation_access import (
 from .automation_builtins import (
     BUILTINS as BUILTINS,
     LIBRARIAN as LIBRARIAN,
-    BRIEFING_KEY as BRIEFING_KEY,
-    BRIEFING_PROMPT as BRIEFING_PROMPT,
     LISTENING_NAME as LISTENING_NAME,
     LISTENING_MADE as LISTENING_MADE,
-    LISTENING_PROMPT as LISTENING_PROMPT,
-    briefing_flow as briefing_flow,
-    is_briefing_routine as is_briefing_routine,
-    _market_builtins as _market_builtins,
     listening_flow as listening_flow,
     ensure_listening as ensure_listening,
-    _posts_market as _posts_market,
-    _stands_down as _stands_down,
     top_person as top_person,
     _catalog as _catalog,
+    builtins_needed as builtins_needed,
     ensure_builtins as ensure_builtins,
     MIRROR_VIA as MIRROR_VIA,
     MIRRORS_SQL as MIRRORS_SQL,
@@ -137,6 +133,7 @@ from .automation_builtins import (
     _mirror_failed as _mirror_failed,
     _monotonic as _monotonic,
     _health_mirror as _health_mirror,
+    system_mirrors_needed as system_mirrors_needed,
     sync_system_mirrors as sync_system_mirrors,
 )
 from .automation_triggers import (
@@ -155,7 +152,6 @@ from .automation_triggers import (
     _unhold as _unhold,
     _absorbed as _absorbed,
     _bot_away as _bot_away,
-    _no_input as _no_input,
     _stored_ref as _stored_ref,
     queue as queue,
     queue_sweep as queue_sweep,
@@ -272,11 +268,37 @@ def flow_of(row):
     return json.loads(row["flow"])
 
 
-def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
+def _preload_views(c, pairs):
+    """What `view` reads of each automation, read together for a page of (row, flow) pairs: {last, guards, listening}
+    by automation id. Their holds go in the snapshot's read cache, where `hold_of` finds them."""
+    ids = [row["id"] for row, _ in pairs]
+    off = [row["id"] for row, flow in pairs if flow.get("enabled") is False]
+    holds.prime(c, holds.RUNAWAY, "automation", ids)
+    # One index step per automation: a window over its runs would read its whole history for the newest.
+    last = c.execute(
+        "SELECT r.automation_id, r.id, r.status, r.started_at, r.finished_at FROM json_each(?) p "
+        "CROSS JOIN automation_runs r ON r.rowid=(SELECT rowid FROM automation_runs WHERE automation_id=p.value "
+        "ORDER BY started_at DESC LIMIT 1)",
+        (json.dumps(ids),),
+    )
+    guards = c.execute(
+        "SELECT target, max(created_at) FROM events WHERE action='automation.run_guard' "
+        "AND target IN (SELECT value FROM json_each(?)) GROUP BY target",
+        (json.dumps(off),),
+    )
+    return {
+        "last": {r["automation_id"]: {k: r[k] for k in ("id", "status", "started_at", "finished_at")} for r in last},
+        "guards": {r[0]: r[1] for r in guards},
+        "listening": listening.summaries(c, [p for p in pairs if p[1]["trigger"]["type"] == "listening"]),
+    }
+
+
+def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None, preloaded=None):
     """An automation as its readers get it: `can_edit` for `who`, and with `detail` each Decide step that names a set
     carries that set's questions (read-only: a write sends `set` or `questions`, never both). `kind` is the trigger as
     the overview groups it (`system` for Tico's own jobs); a system job's mirror takes its last and next run from the
-    job (`jobs`, AO.system_jobs, read once for a list). `flow` is the row's flow already decoded, which it keeps."""
+    job (`jobs`, AO.system_jobs, read once for a list). `flow` is the row's flow already decoded, which it keeps;
+    `preloaded` is what a list read for all its rows at once (`_preload_views`)."""
     from . import automation_overview as AO
 
     flow = flow_of(row) if flow is None else flow
@@ -284,11 +306,14 @@ def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
         flow["steps"] = _with_questions(flow["steps"])
         if isinstance(flow.get("sweep"), dict):
             flow["sweep"] = {**flow["sweep"], "steps": _with_questions(flow["sweep"].get("steps") or [])}
-    last = c.execute(
-        "SELECT id, status, started_at, finished_at FROM automation_runs WHERE automation_id=? "
-        "ORDER BY started_at DESC LIMIT 1",
-        (row["id"],),
-    ).fetchone()
+    if preloaded is not None:
+        last = preloaded["last"].get(row["id"])
+    else:
+        last = c.execute(
+            "SELECT id, status, started_at, finished_at FROM automation_runs WHERE automation_id=? "
+            "ORDER BY started_at DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
     from . import redesign_migration
 
     out = {
@@ -317,17 +342,22 @@ def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
             if not day
             else (day.isoformat(), _iso(D.fire_at(day, D.open_days_of(flow["trigger"]), D.zone_of(flow["trigger"]))))
         )
-    if flow["trigger"]["type"] == "listening" and (heard := listening.summary(c, row, flow)) is not None:
-        out["listening"] = heard
-        out["next_run"] = heard["next_send_at"]
+    if flow["trigger"]["type"] == "listening":
+        heard = listening.summary(c, row, flow) if preloaded is None else preloaded["listening"].get(row["id"])
+        if heard is not None:
+            out["listening"] = heard
+            out["next_run"] = heard["next_send_at"]
     if F.ended(flow, H.now()):
         out["ended"] = True
         out["next_run"] = None
     if flow.get("enabled") is False:
         # Paused, not just off: the run guard turned it off and nobody has changed it since.
-        guard = c.execute(
-            "SELECT max(created_at) FROM events WHERE target=? AND action='automation.run_guard'", (row["id"],)
-        ).fetchone()[0]
+        if preloaded is not None:
+            guard = preloaded["guards"].get(row["id"])
+        else:
+            guard = c.execute(
+                "SELECT max(created_at) FROM events WHERE target=? AND action='automation.run_guard'", (row["id"],)
+            ).fetchone()[0]
         out["paused"] = bool(guard and guard >= row["updated_at"])
     if hold := hold_of(c, row["id"]):
         out["hold"] = hold
@@ -402,87 +432,6 @@ def _sweep_find(flow):
         return None
     step = next((s for s in sweep.get("steps") or [] if isinstance(s, dict) and s.get("type") == "find"), None)
     return (step.get("source"), step.get("query") or "") if step else None
-
-
-# A week (or leap year, for calendar-restricted crons) of a schedule's fires: two crons compare by how often they wake.
-_WEEK_FROM = datetime(2026, 1, 5, tzinfo=timezone.utc)
-_WEEK_FIRES_CAP = 7 * 24 * 60 + 1
-_YEAR_FROM = datetime(2028, 1, 1, tzinfo=timezone.utc)
-_YEAR_FIRES_CAP = 2000
-
-
-def _cron_fires(cron, start, days, cap):
-    from croniter import croniter
-
-    it, end, n = croniter(cron, start, day_or=False), start + timedelta(days=days), 0
-    while n < cap and it.get_next(datetime) <= end:
-        n += 1
-    return n
-
-
-def _weekly_cron(cron):
-    parts = str(cron or "").split()
-    return len(parts) == 5 and parts[2] == "*" and parts[3] == "*"
-
-
-def _schedule_grew(old_cron, new_cron):
-    if _weekly_cron(old_cron) and _weekly_cron(new_cron):
-        return _cron_fires(new_cron, _WEEK_FROM, 7, _WEEK_FIRES_CAP) > _cron_fires(
-            old_cron, _WEEK_FROM, 7, _WEEK_FIRES_CAP
-        )
-    old_n = _cron_fires(old_cron, _YEAR_FROM, 366, _YEAR_FIRES_CAP)
-    new_n = _cron_fires(new_cron, _YEAR_FROM, 366, _YEAR_FIRES_CAP)
-    return new_n >= _YEAR_FIRES_CAP or new_n > old_n
-
-
-def _sweep_times(flow):
-    sweep = flow.get("sweep") or {}
-    return len(sweep.get("times") or []), len(sweep.get("weekend_times") or [])
-
-
-def _cost_rise(before, flow):
-    """What about this save schedules more paid work, in words, or "": a new automation that is on, turning one on,
-    restarting/extending one with an end date, a trigger that wakes it more often (any change but a schedule proved not
-    to fire more), more sweep or batch times, or a higher or no spend cap. Anything that only pauses, renames or slows
-    it raises nothing."""
-    if not flow.get("enabled"):
-        return ""
-    name = f'"{flow.get("name") or "an automation"}"'
-    if not before:
-        return f"schedule new work: make the automation {name}, turned on"
-    if not before.get("enabled"):
-        return f"schedule work: turn on the automation {name}"
-    if before.get("ends_at") and (not flow.get("ends_at") or str(flow["ends_at"]) > str(before["ends_at"])):
-        return f"extend or restart the automation {name}"
-    old, new = before.get("trigger") or {}, flow.get("trigger") or {}
-    if new != old:
-        same_schedule = old.get("type") == new.get("type") == "schedule"
-        if not same_schedule or _schedule_grew(old.get("cron"), new.get("cron")):
-            return f"run the automation {name} more often"
-    old_wk, old_we = _sweep_times(before)
-    new_wk, new_we = _sweep_times(flow)
-    if new_wk > old_wk or new_we > old_we:
-        return f"run the automation {name} more often"
-    times = lambda f: len((f.get("batch") or {}).get("times") or [])
-    if before.get("batch") and (not flow.get("batch") or times(flow) > times(before)):
-        return f"run the automation {name} more often"
-    cap = lambda f: float((f.get("spend_cap") or {}).get("per_30m") or 0)
-    if before.get("spend_cap") and (not flow.get("spend_cap") or cap(flow) > cap(before)):
-        return f"raise the automation {name}'s spend cap"
-    return ""
-
-
-def _gate_cost(c, who, before, flow, restore=False):
-    """The Strategy Owner never schedules paid work through an automation (backend/person_only.py `cost`): making one
-    that is on, turning one on, waking it more often, or restoring a version of one that stays on. Anyone else
-    passes."""
-    from . import person_only
-
-    rise = _cost_rise(before, flow)
-    if restore and flow.get("enabled") and not rise:
-        rise = f'restore a version of the automation "{flow.get("name") or "an automation"}", which stays on'
-    if rise:
-        person_only.gate(c, who.actor, "cost", rise)
 
 
 def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_version=False, via=None, audit=True):
@@ -1786,6 +1735,156 @@ def _intake_step(c, rid, work, *args, **kwargs):
         c.execute("RELEASE intake_step")
 
 
+def _listening_due(c, now):
+    """Whether `listening.run_pass` has any source, active item, or due send clock to work on."""
+    if not (H._has_table(c, "listening_items") and H._has_table(c, "listening_sources")):
+        return False
+    rows = c.execute(
+        "SELECT id, enabled, flow, next_due_at FROM automations WHERE deleted_at IS NULL AND trigger_type='listening'"
+    ).fetchall()
+    if not rows:
+        return False
+    if c.execute("SELECT 1 FROM listening_items WHERE status IN ('new','kept','sending') LIMIT 1").fetchone():
+        return True
+    ids = [r["id"] for r in rows]
+    if c.execute(
+        f"SELECT 1 FROM listening_sources WHERE deleted_at IS NULL AND automation_id IN ({','.join('?' * len(ids))}) "
+        "LIMIT 1",
+        ids,
+    ).fetchone():
+        return True
+    clock = max(now, H.now())
+    for row in rows:
+        if not row["enabled"]:
+            continue
+        flow = flow_of(row)
+        if F.ended(flow, clock):
+            continue
+        if (flow.get("trigger") or {}).get("sources"):
+            return True
+        if not row["next_due_at"] or row["next_due_at"] <= now:
+            return True
+    return False
+
+
+def _due_needs_write(c, row, at, now):
+    """Whether `_due_pass` would initialize a cursor, fire/retry a due day, or record a deferral."""
+    flow = flow_of(row)
+    if F.ended(flow, now):
+        return False
+    if row["next_due_at"] is None:
+        return True
+    trigger = flow["trigger"]
+    cursor = _next_due_day(row, trigger, at)
+    zone, open_days = D.zone_of(trigger), D.open_days_of(trigger)
+    owed = _owed(c, row, trigger)
+    if why := (cloud_access.routines_paused(c) or _bot_away(c, row)):
+        waiting = [date.fromisoformat(ref[4:]) for ref, _ in owed]
+        if cursor and D.fire_at(cursor, open_days, zone) <= at:
+            waiting.append(cursor)
+        if not waiting:
+            return False
+        last = c.execute(
+            "SELECT detail FROM events WHERE action='automation.deferred' AND target=? ORDER BY rowid DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        return not (last and json.loads(last[0] or "{}") == {"due_on": min(waiting).isoformat(), "reason": why})
+    cutoff = _iso(at - DUE_RETRY)
+    if any(not last or last <= cutoff for _, last in owed) and not _held_by_find(c, row):
+        return True
+    if cursor and D.fire_at(cursor, open_days, zone) <= at and not _held_by_find(c, row):
+        return True
+    return False
+
+
+def _tick_needs_write(c, at, now, settings):
+    """Read-first check for `tick`: True if any housekeeping, schedule, due pass, or mirror sync has work."""
+    from . import channel_hooks, outside_intake
+
+    if c.execute(
+        "SELECT 1 FROM holds INDEXED BY holds_open WHERE kind='runaway' AND holdable_type='automation' "
+        "AND reason='sustained' AND released_at IS NULL AND created_at<=? LIMIT 1",
+        (H.shift(now, hours=-1),),
+    ).fetchone():
+        return True
+    if builtins_needed(c, settings=settings):
+        return True
+    try:
+        if system_mirrors_needed(c):
+            return True
+    except Exception:  # noqa: BLE001 - fall through to the write path's warning handler
+        return True
+    for row in c.execute(
+        "SELECT flow, next_due_at FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='schedule' "
+        "AND (next_due_at IS NULL OR next_due_at<=?)",
+        (now,),
+    ).fetchall():
+        if not F.ended(flow_of(row), now):
+            return True
+    for row in c.execute(
+        "SELECT * FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='due'"
+    ).fetchall():
+        if _due_needs_write(c, row, at, now):
+            return True
+    for row in c.execute(
+        "SELECT flow, next_due_at FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='message' "
+        "AND (next_due_at IS NULL OR next_due_at<=?) AND json_extract(flow, '$.sweep') IS NOT NULL",
+        (now,),
+    ).fetchall():
+        flow = flow_of(row)
+        sweep = flow.get("sweep")
+        if not isinstance(sweep, dict) or F.ended(flow, now):
+            continue
+        if not row["next_due_at"]:
+            if _next_sweep(sweep, at):
+                return True
+            continue
+        if row["next_due_at"] <= now:
+            return True
+    if c.execute("SELECT 1 FROM automation_runs WHERE status='waiting' AND wake_at<=? LIMIT 1", (now,)).fetchone():
+        return True
+    deadline = H.shift(now, hours=-outside_intake.DEADLINE_HOURS)
+    due_intake = (
+        "trigger_ref LIKE 'intake:%' "
+        f"AND ((status='held' AND (started_at<=? OR ({RUNNABLE})='queued')) "
+        "OR (status='failed' AND wake_at<=?))"
+    )
+    for (aid,) in c.execute(
+        f"SELECT DISTINCT automation_id FROM automation_runs WHERE automation_id GLOB ? AND {due_intake}",
+        (INTAKE_AUTOMATION + "*", deadline, now),
+    ).fetchall():
+        box = channel_hooks.mail().row_by_id(c, aid.removeprefix(INTAKE_AUTOMATION))
+        if outside_intake.eligible_owner(c, box):
+            return True
+    stale = H.shift(now, minutes=-STALE_MINUTES)
+    if c.execute("SELECT 1 FROM automation_runs WHERE status='running' AND claimed_at<? LIMIT 1", (stale,)).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM automation_runs WHERE status='skipped' AND claimed_at IS NOT NULL AND claimed_at<? LIMIT 1",
+        (stale,),
+    ).fetchone():
+        return True
+    cutoff = H.shift(now, days=-TURN_WAIT_DAYS)
+    for run in c.execute(
+        "SELECT started_at, saved_state FROM automation_runs WHERE status='waiting' AND wake_at IS NULL AND started_at<?",
+        (cutoff,),
+    ).fetchall():
+        state = json.loads(run["saved_state"] or "{}")
+        if (state.get("waiting_since") or run["started_at"]) < cutoff:
+            return True
+    if c.execute(
+        "SELECT 1 FROM automation_mail_actions WHERE state='claimed' AND claimed_at<=? LIMIT 1",
+        (H.shift(now, minutes=-MAIL_LEASE_MINUTES),),
+    ).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM automation_holds WHERE created_at<? LIMIT 1",
+        (H.shift(now, hours=-HOLD_STALE_HOURS),),
+    ).fetchone():
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------------------------------- the tick and due dates
 def tick(store, at=None, drain=True):
     """The scheduler's pass: due schedules fire, batch waits whose time came and answered turns go back in the
@@ -1794,17 +1893,33 @@ def tick(store, at=None, drain=True):
     hub = getattr(store, "automations", None)
     at = at or datetime.now(timezone.utc)
     now = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    try:
-        # The listenings' pass, before and outside this tick's transaction: it asks the decision model and compares
-        # texts between short transactions of its own. What it sends is queued here and drained below.
-        state = getattr(getattr(hub, "app", None), "state", None)
-        listening.run_pass(store, at, getattr(state, "judge", None), getattr(state, "github_app", None))
-    except Exception:  # the automations go on without it
-        log.exception("listening pass failed")
-    with store.transaction() as c:
-        ensure_builtins(c, settings=getattr(store, "settings", None))
+    settings = getattr(store, "settings", None)
+    with store.read() as c:
+        run_listening = _listening_due(c, now)
+        needs_write = _tick_needs_write(c, at, now, settings)
+    if run_listening:
         try:
-            sync_system_mirrors(c)  # the system jobs' read-only mirrors, in step with JOBS
+            # The listenings' pass, before and outside this tick's transaction: it asks the decision model and compares
+            # texts between short transactions of its own. What it sends is queued here and drained below.
+            state = getattr(getattr(hub, "app", None), "state", None)
+            listening.run_pass(store, at, getattr(state, "judge", None), getattr(state, "github_app", None))
+        except Exception:  # the automations go on without it
+            log.exception("listening pass failed")
+    if not needs_write:
+        return hub.drain() if hub and drain else 0
+    with store.transaction() as c:
+        # Legacy sustained holds started their hour at created_at.
+        for (aid,) in c.execute(
+            "SELECT holdable_id FROM holds INDEXED BY holds_open WHERE kind='runaway' AND holdable_type='automation' "
+            "AND reason='sustained' AND released_at IS NULL AND created_at<=?",
+            (H.shift(now, hours=-1),),
+        ).fetchall():
+            _unhold(c, aid, H.TICO_ACTOR, "release")
+        if builtins_needed(c, settings=settings):
+            ensure_builtins(c, settings=settings)
+        try:
+            if system_mirrors_needed(c):
+                sync_system_mirrors(c)  # the system jobs' read-only mirrors, in step with JOBS
         except Exception as exc:  # noqa: BLE001 - the mirrors wait for the next tick; the automations go on
             log.warning("System mirror sync failed: %s", type(exc).__name__)
         from .scheduler import next_due
@@ -1827,12 +1942,7 @@ def tick(store, at=None, drain=True):
             if row["next_due_at"] > now:
                 continue
             # A Tico Cloud company out of credit or locked passes its schedules over (backend/cloud_access.py).
-            if why := (
-                cloud_access.routines_paused(c)
-                or _bot_away(c, row)
-                or _no_input(c, row, getattr(store, "settings", None), at, zone)
-            ):
-                # A converted built-in routine with nothing to work on is passed over, as the routine was.
+            if why := (cloud_access.routines_paused(c) or _bot_away(c, row)):
                 _count(c, row["id"], "dropped")
                 H.event(c, H.TICO_ACTOR, "automation.skipped", row["id"], {"at": row["next_due_at"], "reason": why})
             else:
@@ -2252,17 +2362,37 @@ def _iso(at):
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
-def prune(c, now):
+def _drain_batches(target, sql, params, batch):
+    """Run a bounded `LIMIT ?` write until fewer than `batch` rows change, yielding the writer between batches when
+    `target` is a Store."""
+    while True:
+        if hasattr(target, "transaction"):
+            with target.transaction() as tx:
+                took = tx.execute(sql, (*params, batch)).rowcount
+        else:
+            took = target.execute(sql, (*params, batch)).rowcount
+        if took < batch:
+            return
+
+
+def prune(c, now, batch=SWEEP_BATCH):
     """Step detail keeps KEEP_DAYS: older finished runs keep their status, cost and times."""
     old = H.shift(now, days=-KEEP_DAYS)
-    c.execute(
-        "UPDATE automation_runs SET saved_state=NULL WHERE saved_state IS NOT NULL AND finished_at IS NOT NULL "
-        "AND finished_at<? AND wake_at IS NULL",
-        (old,),
-    )
-    c.execute("DELETE FROM automation_effects WHERE created_at<?", (old,))
-    c.execute("DELETE FROM automation_turn_answers WHERE created_at<?", (old,))
-    listening.prune(c, now)  # a listening's items: sent ones keep 90 days, the rest 30
+    for sql in (
+        "UPDATE automation_runs SET saved_state=NULL WHERE rowid IN "
+        "(SELECT rowid FROM automation_runs WHERE saved_state IS NOT NULL AND finished_at IS NOT NULL "
+        "AND finished_at<? AND wake_at IS NULL LIMIT ?)",
+        "DELETE FROM automation_effects WHERE rowid IN "
+        "(SELECT rowid FROM automation_effects WHERE created_at<? LIMIT ?)",
+        "DELETE FROM automation_turn_answers WHERE rowid IN "
+        "(SELECT rowid FROM automation_turn_answers WHERE created_at<? LIMIT ?)",
+    ):
+        _drain_batches(c, sql, (old,), batch)
+    if hasattr(c, "transaction"):
+        with c.transaction() as tx:
+            listening.prune(tx, now)  # a listening's items: sent ones keep 90 days, the rest 30
+    else:
+        listening.prune(c, now)  # a listening's items: sent ones keep 90 days, the rest 30
 
 
 # ---------------------------------------------------------------------------------------------------- routes
@@ -2371,12 +2501,12 @@ def _summary(state):
 
 
 def run_view(run, detail=True):
-    state = json.loads(run["saved_state"]) if run["saved_state"] else None
+    state = json.loads(run["saved_state"]) if detail and run["saved_state"] else None
     out = {
         "id": run["id"],
         "automation_id": run["automation_id"],
         "version": run["version"],
-        "trigger_ref": run["trigger_ref"],
+        "trigger_ref": run["trigger_ref"] if detail else "",
         "started_at": run["started_at"],
         "finished_at": run["finished_at"],
         "status": run["status"],
@@ -2452,16 +2582,34 @@ def wire(app: FastAPI, store: "Store") -> None:
     store.automations = hub  # pyright: ignore[reportAttributeAccessIssue] - read by drains.Drains, as before
     app.state.automations_services = Services(hub=hub)
 
-    @app.middleware("http")
-    async def automation_doorbell(request, call_next):
-        response = await call_next(request)
-        if store.automation_bell.is_set():
-            store.automation_bell.clear()
-            if hub.worker is not None:
-                hub.worker.wake()  # off the response: the worker's next pass takes it (backend/drains.py)
-            else:
-                await asyncio.to_thread(hub.drain)
-        return response
+    app.add_middleware(Doorbell, store=store, hub=hub)
+
+
+class Doorbell:
+    """Pure ASGI middleware: as a request's answer starts, what the request queued for the automations is handed to the
+    worker's next pass, or drained here before the answer goes out when there is no worker (backend/drains.py)."""
+
+    def __init__(self, app, *, store: "Store", hub: Hub) -> None:
+        self.app = app
+        self.store = store
+        self.hub = hub
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def ring(message) -> None:
+            if message["type"] == "http.response.start" and self.store.automation_bell.is_set():
+                self.store.automation_bell.clear()
+                if self.hub.worker is not None:
+                    self.hub.worker.wake()
+                else:
+                    # A fresh context: the drain acts for no one, never as the request's caller, token or run.
+                    await asyncio.to_thread(contextvars.Context().run, self.hub.drain)
+            await send(message)
+
+        await self.app(scope, receive, ring)
 
 
 router = api_routing.router()
@@ -2492,11 +2640,15 @@ def _found(auth: "Auth", c, who, aid, what="see this automation", rule=None):
 def _owner_filter(c, owner: str) -> str:
     """Resolve an `owner` query value the same way save stores it (`_bot_ids`): `human:<id>` -> `person:<id>` and
     `bot:<slug>` -> `bot:<uuid>` (an unknown slug stays as-is so the query matches nothing without leaking existence)."""
+    found = _owner_bot(c, owner)
+    return "bot:" + found["id"] if found else F.owner_ref(owner)
+
+
+def _owner_bot(c, owner: str):
+    """The bot an `owner` query value names: `bot:<id or slug>`, or a bare slug as `tico automation list --owner ops`
+    sends it. None for anything else."""
     ref = F.owner_ref(owner)
-    if ref.startswith("bot:"):
-        found = H.resolve_bot(c, ref)
-        return "bot:" + found["id"] if found else ref
-    return ref
+    return H.resolve_bot(c, ref) if ref.startswith("bot:") or ":" not in ref else None
 
 
 @router.get(
@@ -2511,14 +2663,14 @@ def _owner_filter(c, owner: str) -> str:
 def automations_list(
     request: Request, deps: Injected, owner: str = "", trigger: str = "", limit: int = 50, cursor: int = 0
 ):
-    """The automations the caller may change (the same rule decides what they see), newest first; up to 500 a page,
+    """The automations the caller may see, newest first; up to 500 a page,
     and `next` is the `cursor` for the page after. `trigger` keeps one trigger type (`listening`: the Listening
     list)."""
     store, auth = deps.store, deps.auth
     from . import automation_overview as AO
 
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         auth.domain(who)
         rows = c.execute(
             "SELECT * FROM automations WHERE deleted_at IS NULL"
@@ -2537,18 +2689,41 @@ def automations_list(
         jobs = AO.system_jobs(c, store.settings)
         hidden = AO.hidden_jobs(c, store.settings)  # a system job that cannot run here is not listed
         start = max(cursor, 0)
-        # Each row's flow decoded once, for the visibility rule; only the rows the page takes are built (`view`
-        # reads each one's last run, hold and more), and one past them, which tells the pager there is more.
+        size, offset = max(1, min(limit, 500)), min(start, len(rows))
+        # Each row's flow decoded once, for the visibility rule; only the rows the page takes are read further (their
+        # last runs, holds and more, together), and one past them, which tells the pager there is more.
         flows = ((r, flow_of(r)) for r in rows)
+        readable = readable_owners(c, who, (r["owner_id"] for r in rows))
         visible = (
-            (r, flow) for r, flow in flows if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"])
+            (r, flow)
+            for r, flow in flows
+            if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"], readable=readable)
         )
+        taken = list(itertools.islice(visible, offset, offset + size + 1))
+        ready = _preload_views(c, taken) if taken else None
         built = (
-            {**view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow), "pending": pending.get(r["id"], 0)}
-            for r, flow in itertools.islice(visible, min(start, len(rows)), None)
+            {
+                **view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow, preloaded=ready),
+                "pending": pending.get(r["id"], 0),
+            }
+            for r, flow in taken
         )
-        shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+        shown, more = page(built, size, start, LIST_BYTES)
+        if owner and not shown and not start:
+            _hidden_owner(auth, c, who, owner, chart)
     return {"automations": shown, "next": more}
+
+
+def _hidden_owner(auth: "Auth", c, who, owner: str, chart):
+    """A person or bot asked for one bot's automations and got none. When it sees that bot but may neither read it nor
+    change its automations, say they are hidden (403) rather than answer an empty list. A bot it cannot see answers
+    empty, as an unknown one does, so the answer never says it exists. Access is keyed by the bot's id, not its slug."""
+    found = _owner_bot(c, owner) if who.role in ("bot", "human") else None
+    if not found or may_see(c, who, {"owner": "bot:" + found["id"], "readonly": False}, chart):
+        return
+    access = auth.bot_access(c, who, found["id"])
+    if access["see"] and not access["read"]:
+        raise Problem("forbidden", f"You can't read {found['slug']}'s activity, so its automations are hidden", 403)
 
 
 @router.get(
@@ -2672,7 +2847,6 @@ def automations_create(request: Request, deps: Injected, body: AutomationIn):
         ):
             return _bot_draft(c, who, flow)
         _require(c, who, flow, "make an automation for " + flow["owner"])
-        _gate_cost(c, who, None, flow)
         row = _save(c, who.actor, "auto_" + H.new_id(), flow, None, via=_via(who))
         return {**view(c, row, who, detail=True), **_push_addresses(store, c, row["id"])}
 
@@ -2793,7 +2967,6 @@ def automations_update(request: Request, deps: Injected, aid: str, body: Automat
             if who.role != "owner":
                 raise Problem("forbidden", "Only the top of the org pauses a built-in automation", 403)
             warning = "This is a built-in automation: the work it does stops until it is turned back on."
-        _gate_cost(c, who, before, flow)
         if flow != before:
             # Turning a draft on is its approval, as restoring its version is: that version is active from now on.
             approve = turns_on and not approved and _versioned(flow) == _versioned(before)
@@ -2966,12 +3139,15 @@ def automations_runs(request: Request, deps: Injected, aid: str, limit: int = 25
     with store.read() as c:
         from . import automation_overview as AO
 
-        row = _found(auth, c, request.state.identity, aid, rule=may_see)
-        job = AO.system_key(flow_of(row))
+        who = request.state.identity
+        row = _found(auth, c, who, aid, rule=may_see)
+        flow = flow_of(row)
+        job = AO.system_key(flow)
         if job:
             rows, more = AO.system_runs_of(c, job, limit, before)
             runs = [AO.system_run_view(r, aid) for r in rows]
             return {"runs": runs, "next": runs[-1]["id"] if more and runs else None, "daily": []}
+        detail = may_see_run_details(c, who, flow, aid=aid)
         at = (
             c.execute(
                 "SELECT started_at, id FROM automation_runs WHERE id=? AND automation_id=?", (before, aid)
@@ -2994,7 +3170,7 @@ def automations_runs(request: Request, deps: Injected, aid: str, limit: int = 25
                 (aid,),
             )
         ]
-    runs, cut = page([run_view(r) for r in rows], limit, 0, RUN_BYTES)
+    runs, cut = page([run_view(r, detail=detail) for r in rows], limit, 0, RUN_BYTES)
     return {"runs": runs, "next": runs[-1]["id"] if cut is not None and runs else None, "daily": days}
 
 
@@ -3086,7 +3262,6 @@ def automations_restore(request: Request, deps: Injected, aid: str, n: int, body
                 f"Only whoever may change {blocked}'s model may restore a version that sets the model its tasks run on",
                 403,
             )
-        _gate_cost(c, who, before, flow, restore=True)
         saved = _save(
             c, who.actor, aid, flow, before, current=n if pending else None, new_version=not pending, via=_via(who)
         )

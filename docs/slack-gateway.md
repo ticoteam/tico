@@ -27,7 +27,7 @@ and the decision model deciding who a DM or a mention is for. The code is
 A DM is a front door to whichever bot the message is for, never a human's private Tico
 thread (`docs/threads.md`); those threads are untouched. The human's profile in Tico
 (`#/person/<id>/slack`) shows those DMs, including their replies. A bot that messages a
-human in Tico (Legal saying something to Thomaz) is posted through the same Tico Slack
+human in Tico (Legal saying something to Ben) is posted through the same Tico Slack
 app into their DM, so it shows up there too.
 
 ## How a message is routed
@@ -37,7 +37,7 @@ Every accepted message is one decision, through the same primitive every bot has
 `questions/slack-route.json` and the call is labelled `slack-route@1`. The state the decision model reads:
 
 - the message, the sender (roster human, group, `primary_for`) and the channel or DM with its
-  note from the Slack channel list (Tools > Slack);
+  note from the Slack channel list (`tico slack channel list`);
 - the last twelve exchanges in this Slack thread, each with the bot it went to;
 - the thread's previous routing: bots, confidences, reason, and whether each bot is still waiting
   on a reply (the last line in its conversation is the bot's own `ask`, or ends with a question;
@@ -61,12 +61,13 @@ The decision model reading the previous routing and the open ask in its state, n
 | a chosen bot paused or quarantined since the roster was read | keeps the message for it (it runs when the bot is back) and tells the person in the thread that it waits |
 | a chosen bot the write layer refuses (archived, planned or gone since the roster was read) | drops it with the reason; the assistant (or Agent Ops) if that empties the set |
 
-Without a decision model (no gateway key and no TypeSafe key of your own) every message goes to the assistant (or Agent Ops) and the message says so
+Without a decision model (no gateway key, no TypeSafe key and no model of your own) every message goes to the assistant (or Agent Ops) and the message says so
 (`routed_by: default`). When the decision model is unreachable, the message stays pending and retries after a minute, for up to
 ten minutes. A refused call, or one still failing after that, ends the message as `failed` with the
 reason on it, and Tico tells the human in the thread; nothing retries a failed message. Each try asks the providers in
 order, one short HTTP attempt each with no client-side retries on top of the gateway's own: Jev on the Tico AI Gateway
-(`tico-decide-low`), then Jev on your own TypeSafe key if you set one; no other model is asked. A failure moves on to
+(`tico-decide-low`), then Jev on your own TypeSafe key if you set one; with neither, only your own model
+([`TICO_DECIDE_PROVIDER`](configuration.md)). A failure moves on to
 the next, so an outage costs at most eleven attempts per provider per question batch for a message.
 
 Routing a message is a decision call on the server's key, so it counts against the sender's sliding 24-hour
@@ -132,36 +133,36 @@ realtime: `@Tico` for a faster response, otherwise within the hour, if there are
   the author's kind and name. An edit (`message_changed`) replaces the stored text and marks the
   row edited; a deletion marks it deleted. Message automations on the channel hear these rows,
   and bots' `history` reads are answered from Slack.
-- **Read-only thread.** A channel bots read is linked to a Tico thread that only takes Slack in
-  (`slack_thread_links.read_only`, see [threads.md](threads.md)): a members thread named for the
-  channel, owned by the person who listed it, with the readers as members. Each message goes in as
-  its roster author through screening and the org rule check, like a two-way link's, and nothing
-  goes back to Slack: no copies of the thread, and no private note when a message is held. The
-  channel's members are not mapped, so someone who is not on the roster suspends nothing; their
-  messages are skipped. Only a definite answer from `users.info` (`user_not_found`, `user_not_visible`,
-  `account_inactive`) counts as not on the roster: a rate limit or no answer keeps the message queued and tries
-  again, up to five times with a growing wait, each logged as `slack.inbound.sender` with the link and event.
-  Another app's post (an alert, a deploy) is carried in by Tico under the app's name, a plain line that reaches
-  the readers; Tico's own posts never are. A two-way link still carries no app's post. Slack Connect is still
-  refused.
-- **Catch-up.** A read-only link remembers the newest Slack message it has read (`read_ts`). Once an hour, and
+- **Linked channel thread (two-way by default).** A connected channel is linked to a Tico thread
+  (`slack_thread_links`, see [threads.md](threads.md))—two-way (`read_only=0`) by default unless created with
+  `read_only=true`. Public channels become company threads so teammates can subscribe in Inbox Sources and reply
+  back to Slack (including in Slack threads / Tico sub-threads); private channels stay members threads with mapped
+  channel members and bot readers. Each roster member's message goes in as that person through screening and the org
+  rule check; other Slack apps' posts (alerts, deploys) and non-roster internal teammates' posts are carried in by
+  Tico under their Slack name; Tico's own posts are never echoed back. Slack Connect channels, guests, and users from
+  another workspace are still refused or suspended. Only a definite answer from `users.info` (`user_not_found`,
+  `user_not_visible`, `account_inactive`) skips an unknown sender: a rate limit or no answer keeps the message queued
+  and tries again, up to five times with a growing wait, each logged as `slack.inbound.sender` with the link and event.
+- **Catch-up.** Every active link remembers the newest Slack message it has read (`read_ts`). Once an hour, and
   right after the gateway reconnects, it reads the channel's history (replies included) from there and carries
   what the socket missed through the same queue; a message the thread already has is not carried twice. A
   failed read is logged (`slack.catch_up`) and starts from the same place next time.
-- **Replies.** A Slack thread reply goes into a sub-thread of the message it answers; the readers follow the
-  sub-thread at `digest` before the reply is written, so it is in their digest too.
+- **Replies.** A Slack thread reply goes into a sub-thread of the message it answers; replies in that sub-thread go
+  back to the matching Slack thread, and any bot readers follow the sub-thread at `digest` before the reply is
+  written, so it is in their digest too.
 - **Readers.** Each reader follows the thread at `digest`. The hourly bot digest
   (`thread_bot_digest`) wakes an active reader once with every thread it follows that has news,
   so an engineering bot's twenty alert channels are one run an hour, not twenty. A paused bot
   waits until it is back.
 
-Readers are named per channel in the Slack channel list, which lives in the database and is managed
-in the app (Tools > Slack channels, `tico slack channel add '#name' --reader cto`, or Agent Ops
-as the person who asked). Only an owner or an admin changes it, like turning posting off. Adding a reader to a
-channel with no link makes the read-only link; a channel already linked both ways keeps its link, and the reader
-follows that thread. Taking the last reader off, or the channel off the list, ends a read-only link. A channel may be
-listed by name alone: the gateway asks Slack for its id. Reading grants no posting right: a reader that wants to say
-something in the channel is bound by `post:` and the solicited-reply rule exactly as before.
+Connected channels and their readers live in the database and are managed with
+`tico slack channel add '#name' --reader cto`, or by Agent Ops as the person who asked. Only an owner or an admin
+changes it, like turning posting off or passing `--read-only`. Connecting a channel with no link makes a two-way
+channel thread by default; a channel already linked both ways keeps its link, and any added readers follow that
+thread. Removing the channel from the list ends a channel-managed link (a manually linked thread keeps its link);
+removing the last bot reader keeps a two-way channel active for humans (and ends an explicit read-only link). A
+channel may be listed by name alone: the gateway asks Slack for its id. Reading grants no posting right: a reader
+that wants to say something in the channel is bound by `post:` and the solicited-reply rule exactly as before.
 
 The gateway used to read these channels itself, once an hour, into a digest message per reader. The upgrade
 moves each channel's readers to a read-only link and follows (`20261117104315_slack_readers_to_links`). The link
@@ -220,12 +221,15 @@ the task's number and title linked to the pasted URL, the start of its first mes
 status), owner and due date, and an open button. The links that get one, on the server's own host
 and any in `TICO_SLACK_UNFURL_HOSTS`:
 
-- `/task/<id>` and `/ticket/<number>`, each optionally with a readable slug after it
+- `/tasks/<board>/<task>` and `/flow/<task>`, a task open in the web app;
+- `/task/<task>` and `/ticket/<number>`, each optionally with a readable slug after it
   (`/ticket/42/fix-the-login-page`) and optionally under `/open/`; the slug is never read, so a
   renamed task keeps its old links;
-- `/#/task/<id>`, the web app's task page.
+- `/#/task/<task>`, the old web app's task page.
 
-The host must be in the app's `unfurl_domains` (the manifest Settings > Slack hands out lists them).
+`<task>` is the task's id or its number.
+
+The host must be in the app's `unfurl_domains` (the manifest from `tico api GET slack/manifest` lists them).
 Slack sends `link_shared` over the same socket; the gateway answers with `chat.unfurl` at once and
 stores nothing. A preview is shown only when the person who pasted the link passes the same sender
 checks as a message (workspace member, not a guest, admitted, on the roster) and may read the task,
@@ -250,17 +254,17 @@ the preview is sent again with the same link as text.
 | `slack_requests` | bot's history read or file download waiting on the gateway; deleted once read, or after 10 minutes | `pending`, `running`, `done`, `failed` |
 | `slack_digests` | digest the old hourly pass wrote (read-only; nothing writes it) | |
 
-The owner can read safe columns of Slack outbound actions through `tico sql` for messages they can read. See
-[Hub SQL](hub-sql.md).
+The owner can read safe columns of Slack outbound actions through internal guarded views backing `GET /api/v2/history`. See
+[Guarded SQL views](dev/hub-sql.md).
 
 ## Running it
 
-In the Docker install, see [slack.md](slack.md): the `slack` compose profile runs `backend.slack_gateway` from the server image, and the tokens are pasted in Settings and stored encrypted. The settings below are environment variables of that container, in `.env`.
+In the Docker install, see [slack.md](slack.md): the `slack` compose profile runs `backend.slack_gateway` from the server image, and the tokens are saved with the `tico` CLI and stored encrypted. The settings below are environment variables of that container, in `.env`.
 
 Settings: `TICO_SLACK_GATEWAY_ENABLED` (the kill switch), `SLACK_TEAM_ID`
 (the one workspace whose events are accepted), `SLACK_APP_ID` (optional; the app `bots.info`
 must name), `TICO_SLACK_SECRET_ARN` (the JSON credential `{"bot_token","app_token","team_id","app_id"}`;
-unset, the tokens come from Tools > Slack), and the
+unset, the tokens are the ones saved in Tico), and the
 three thresholds above, and `TICO_SLACK_UNFURL_HOSTS`, `TICO_SLACK_OPEN_LABEL` and `TICO_SLACK_OPEN_URL` (Link previews,
 above). Only the gateway process reads it; the API never holds a Slack token. Change them in `.env` and run `docker compose up -d`, which restarts only the gateway.
 
@@ -284,7 +288,7 @@ interactivity on, the `app_mention`, `message.im`, `message.channels`, `message.
 1. On <https://api.slack.com/apps>, open the Tico app, **App Manifest**, paste the manifest over
    the old one, save.
 2. **Install App**, reinstall to the Acme workspace (Slack shows the reinstall banner).
-3. If the Bot User OAuth Token changed, paste it in Tools > Slack (or, with `TICO_SLACK_SECRET_ARN` set,
+3. If the Bot User OAuth Token changed, save it again ([Slack](slack.md#set-it-up-about-five-minutes), step 5; or, with `TICO_SLACK_SECRET_ARN` set,
    update `bot_token` in that secret), and in the `SLACK_BOT_TOKEN` credential granted to bots if any computer
    is still on v0.6.0-rc.1 (older computers only). The app-level token
    (`xapp-`, `connections:write`, **Basic Information → App-Level Tokens**) is unchanged by a
@@ -294,7 +298,7 @@ interactivity on, the `app_mention`, `message.im`, `message.channels`, `message.
 
 ## Recovery
 
-Read the queue with `tico sql` or SQLite against the live database, read-only:
+Read the queue with SQLite against the live database, read-only:
 
 ```sql
 SELECT event_id, channel, thread_ts, state, reason, processed_at
@@ -303,11 +307,11 @@ FROM slack_events WHERE state NOT IN ('routed', 'recorded', 'denied') ORDER BY r
 SELECT id, state, attempts, next_attempt_at
 FROM outbound_actions WHERE channel='slack' AND state<>'done' ORDER BY created_at;
 
--- each read channel's link and readers
-SELECT l.channel_ref, l.channel_id, l.state, l.reason, f.actor
+-- each connected channel's link and readers
+SELECT l.channel_ref, l.channel_id, l.read_only, l.state, l.reason, f.actor
 FROM slack_thread_links l LEFT JOIN thread_followers f
   ON f.thread_id=l.thread_id AND f.following=1 AND f.notify='digest' AND f.actor LIKE 'bot:%'
-WHERE l.read_only=1 AND l.state<>'unlinked' ORDER BY l.channel_ref, f.actor;
+WHERE l.state<>'unlinked' ORDER BY l.channel_ref, f.actor;
 ```
 
 A read-only link that stays `requested` or is `refused` names why in `reason`; invite Tico to the channel, then

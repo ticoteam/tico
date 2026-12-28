@@ -65,7 +65,7 @@ H.task_done(conn, actor, task_id, note="", ver)
     # Otherwise (the stage does not ask for it, or it is met): a forward move with no reason, which is refused with
     # what is missing while anything is. To go on anyway is task_move(NEXT, why=...), said as such.
 H.task_move(conn, actor, task_id, to, why=None, ver)
-    # `to` is a stage id or name, or task_engine.NEXT, DONE, CLOSED, REOPEN. A bot does not reopen what a person closed.
+    # `to` is a stage id or name, or task_engine.NEXT, DONE, CLOSED, REOPEN.
 H.task_close(conn, actor, task_id, note="", ver)                  # task_move(CLOSED, why=note)
 H.task_reassign(conn, actor, task_id, owner, why=None, ver)
 H.task_update(conn, actor, task_id, *, title, body, due, labels, rank, private, goal, note, ..., ver)
@@ -146,7 +146,7 @@ not ready (`worktree_waits`, for that task only). Each stops the tries and shows
 | `POST /api/v2/tasks/{id}/owner` | `owner, why?, version` | reassign |
 | `POST /api/v2/tasks/{id}/snooze` | `until?, why?, version` | |
 | `POST /api/v2/tasks/{id}/unsnooze` | `why?` | |
-| `POST /api/v2/tasks/{id}/try-again` | `why?` | a person hands a task back to its owner, in their own session: the Assistant, Agent Ops and tokens get `task_needs_person` |
+| `POST /api/v2/tasks/{id}/try-again` | `why?` | a person or Agent Ops acting for them hands a task back to its owner |
 | `POST /api/v2/tasks/{id}/asks` | `to, line, kind?, show?, version` | ask a person (C19) |
 | `DELETE /api/v2/tasks/{id}/asks/{requirement_id}` | `why?` | withdraw |
 | `POST /api/v2/tasks/{id}/asks/{requirement_id}/answer` | `value, note?, version` | OK or send back (`no` with a note) |
@@ -244,7 +244,7 @@ tico task create, list, comment, label, link, follow        (kept; no --status, 
 
 - `--version` is the version the bot was last shown: `show`, a list row and every wake print it ("version 12"). The
   tools and MCP are stateless: the bot passes it. A tool never fetches a version just before it posts. Without one:
-  "Add --version N: the version you were last shown (`tico task show <id>` prints it, as do a list row and your wake)."
+  "Add --version N (`version` in a tool call): the version you were last shown (`tico task show <id>` prints it, as do a list row and your wake)."
   The one exception is `label`: it only adds or takes off the labels named, so it reads the labels and, given no
   version, writes at the version it read (a change in between is refused, never lost).
 - `show` prints: version; pipeline · stage · owner; Turn; To leave (each requirement, met or not); Next; Filed by.
@@ -333,7 +333,7 @@ something, or deleted.
 Anything that asked a person through an approval object uses a task and adds a requirement:
 
 - Approval of something that leaves the company or spends (send this email, publish this edition, spend this, raise
-  this cap): an OK that is bound to exactly what was shown. `backend/task_asks.py` (new, `# pyright: strict`):
+  this cap): an OK that is bound to exact content. `backend/task_asks.py` (new, `# pyright: strict`):
 
 ```
 ask_ok(conn, by, person, line, *, shows, subject, content, task_id=None, title=None) -> {"task_id", "requirement_id"}
@@ -341,11 +341,11 @@ ask_ok(conn, by, person, line, *, shows, subject, content, task_id=None, title=N
     # the requirement, who asked, `subject` (what will be done, e.g. "email_send:<id>") and the hash of `content`.
     # `by` is a bot, a person or SYSTEM. With no task it files one in General first, asked for by `by`: owned by `by`
     # when that is a bot or a person (an edition's author), by `person` when it is SYSTEM (a payment run).
-give_ok(conn, person, requirement_id, shown_hash, *, own_click) -> None
-    # The only way a bound OK is given. Passes when `person` is the one named, may still OK this (today's `can_ok`),
-    # saw exactly this content (`shown_hash` is the hash of the preview they were shown) and clicked it themselves in
-    # their own session: an Assistant or a token acting for them does not count. It then answers the requirement
-    # `ok`. A plain task_answer of `ok` on a bound requirement is refused: "OK this from its preview."
+give_ok(conn, person, requirement_id, shown_hash, *, own_click, ctx=None) -> str | None
+    # The named person approves using their own session or a personal API token the company allows for approvals.
+    # An Assistant or an agent-issued credential cannot give an OK. The route checks a preview hash if supplied.
+    # Both task answer and the preview's OK route call give_ok to answer the requirement, record the grant, and run
+    # the subject's approval step in the same transaction.
 standing(conn, requirement_id) -> "waiting" | "ok" | "sent_back" | "withdrawn" | "used"
 use(conn, requirement_id, subject, content, by) -> None
     # The one gate before the act. Passes once, and only when the OK was given through give_ok, `by` is who asked,

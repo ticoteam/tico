@@ -19,8 +19,10 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 
+from . import comment_lend
 from . import api_routing
 from . import approval_asks
+from . import flight as _flight
 from . import models as M
 from . import org_rule_check as _org_rule_check
 from . import person_asks
@@ -35,7 +37,8 @@ from . import task_privacy as _task_privacy
 from . import task_text_keys as _task_text_keys
 from . import thread_api as _thread_api
 from .store import H as _H
-from .store import Problem
+from .store import Problem, reject_probe
+from .models_base import is_probe_text
 from . import store as _store_module
 from .api_contract import ASK_REFUSED, ASK_RULE_REFUSED, api_v2, error
 from .auth import delegated_unconfirmed
@@ -45,6 +48,7 @@ from .task_rule_gate import Row, TaskRules
 
 # Untyped modules, reached through Any in this strict module.
 H: Any = _H
+flight: Any = _flight
 org_rule_check: Any = _org_rule_check
 reach: Any = _reach
 setup_live: Any = _setup_live
@@ -192,10 +196,43 @@ def _answer(m: _Moves, c: Any, who: Any, task_id: str, **more: Any) -> dict[str,
     return {"task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who), **more}  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
 
 
+def _acting_for_read(m: _Moves, c: Any, caller: Any, body: Any) -> Any:
+    """Resolve `on_behalf_of` on a read connection without mutating delegation contextvars."""
+    ref = getattr(body, "on_behalf_of", None)
+    if not ref:
+        return caller
+    probe = H.CLOSE_PROBE.set(True)
+    lent = H.DELEGATION.get()
+    via = H.VIA.get()
+    try:
+        return m.services.delegated_identity(c, caller, ref)
+    except Problem:
+        return caller
+    finally:
+        H.DELEGATION.set(lent)
+        H.VIA.set(via)
+        H.CLOSE_PROBE.reset(probe)
+
+
+def _hydrate_result(m: _Moves, caller: Any, body: Any, result: Any) -> Any:
+    """Read the current task for an older receipt that stored only its id."""
+    if not isinstance(result, dict) or not isinstance(result.get("task"), str):
+        return result
+    task_id = result["task"]
+    auth = m.deps.auth
+    task_view = m.services.task_view
+    with cast("AbstractContextManager[sqlite3.Connection]", m.deps.store.read_transaction()) as c:
+        view_who = _acting_for_read(m, c, caller, body)
+        # Authorize in the same snapshot used to build the legacy receipt's response.
+        row = auth.task(c, caller, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        hydrated = task_view(row, c, visible_sql=auth.task_sql(c, view_who), who=view_who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
+        return privacy.require_payload(c, caller, {**result, "task": hydrated})
+
+
 def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any, Any, str], Any]) -> Any:
     """One task call on the task `tid` names, as the caller (or the person they act for), in the store's write.
     `call(c, who, task_id)` makes it and returns what the answer carries besides the task (or None); the answer is
-    the task as it is after."""
+    captured with the write so a retry sees the same task even after later edits."""
     auth = m.deps.auth
     mutate = m.deps.mutate
     caller: Any = request.state.identity
@@ -203,11 +240,24 @@ def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any,
     def write(c: Any) -> dict[str, Any]:
         who = _acting(m, c, caller, body)
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-        more: Any = call(c, who, task_id) or {}
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        # A person's comment lent through a bot: checked again under the write's lock (backend/comment_lend.py).
+        comment_lend.recheck(
+            c,
+            who,
+            task_id,
+            closes=str(getattr(body, "to", "") or "").strip().lower() == "closed",
+            refiles=bool(getattr(body, "to_pipeline", None)),
+        )
+        listed = getattr(body, "closes_too", None)
+        only = task_engine.CLOSES_TOO.set(None if listed is None else frozenset(listed))
+        try:
+            more: Any = call(c, who, task_id) or {}
+        finally:
+            task_engine.CLOSES_TOO.reset(only)
         return _answer(m, c, who, task_id, **more)
 
-    return mutate(request, body, write)
+    return _hydrate_result(m, caller, body, mutate(request, body, write))
 
 
 def _requirement_on(c: Any, task_id: str, requirement_id: str) -> str:
@@ -347,7 +397,10 @@ def _checked(m: _Moves, request: Request, tid: str, body: Any, operation: str, p
         # `ends_own_task`). Without it, neither this write nor its Send anyway, if a rule holds it, lends again.
         body = body.model_copy(update={"on_behalf_of": None})
     skip = bool(spec["unchecked"] and spec["unchecked"](m, caller, params))
-    rc = None if skip else _check(m, caller, tid, body, operation, params)
+    rc = None
+    if not skip:
+        with flight.part("rule_check"):
+            rc = _check(m, caller, tid, body, operation, params)
     return _work(
         m,
         request,
@@ -370,22 +423,25 @@ def _replays(m: _Moves) -> None:
             body = spec["model"].model_validate(data["body"])
             who = _acting(m, c, bot, body)
             task_id = cast(str, auth.resolve_task(c, who, data["task"]))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-            row = H.task(c, task_id)
-            if row and getattr(body, "version", None) is not None:
+            row = cast(Row, auth.task(c, who, task_id, tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            if getattr(body, "version", None) is not None:
                 body = body.model_copy(update={"version": row["version"]})
             decided = org_rule_check.decided(gate)
+            listed = getattr(body, "closes_too", None)  # a held close keeps its card's list (as `_work` does)
+            only = task_engine.CLOSES_TOO.set(None if listed is None else frozenset(listed))
             try:
                 done = _gated(
                     m, c, who, task_id, body, decided, operation, data.get("params"), ingest=ingest, replaying=True
                 )
             except task_creation_rule.StaleVerdict:
                 raise Problem("rule_changed", "Task creation rules changed while sending; try again.", 409) from None
+            finally:
+                task_engine.CLOSES_TOO.reset(only)
             return _answer(m, c, who, task_id, **done)
 
         def audience(c: Any, bot: Any, data: Any) -> Any:
             body = spec["model"].model_validate(data["body"])
-            row = cast(Row, auth.task(c, bot, auth.resolve_task(c, bot, data["task"])))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
+            row = cast(Row, auth.task(c, bot, auth.resolve_task(c, bot, data["task"]), tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
             also = _reached(spec, data.get("params"))
             return task_rules.audience(c, bot, row, spec["to"](body), also)
 
@@ -435,6 +491,8 @@ _says("task_done", M.TaskDone, lambda body: [("Done", body.note)], _done_call)
 def task_done(request: Request, tid: str, body: M.TaskDone, deps: Injected):
     """The work of this stage is finished. It never pushes past anything: while something else is missing it is
     refused with what is missing and the commands allowed next. In the last stage the task is Done."""
+    reject_probe(request.state.identity, body.note)
+    request.state.write_preview = body.dry_run
     return _checked(_moves(request, deps), request, tid, body, "task_done")
 
 
@@ -448,19 +506,34 @@ def _move_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, 
 
 
 def _version(c: Any, task_id: str) -> int:
-    row: Row = H.task(c, task_id) or {}
+    row: Row = H.task_untagged(c, task_id) or {}
     return int(row.get("version") or 0)
+
+
+def _undo_alone(body: Any) -> None:
+    beside = body.to_pipeline or getattr(body, "let_see", None)
+    if body.undo and (beside or str(body.to or "").strip().lower() != "reopen"):
+        raise Problem("bad_request", "Undo takes back a close or a Done: to is reopen, alone", 422)
 
 
 def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> None:
     mover = m.services.mover
-    if body.undo and (body.to_pipeline or body.let_see or str(body.to or "").strip().lower() != "reopen"):
-        raise Problem("bad_request", "Undo takes back a close or a Done: to is reopen, alone", 422)
+    _undo_alone(body)
     if body.to_pipeline:
         if body.let_see:
             raise Problem("bad_request", "Letting someone see a task moves it to the next stage: no to_pipeline", 422)
         why, version = _carry(m, c, who, task_id, gate, body.why, body.version)
-        H.task_move_to(c, who.actor, task_id, body.to_pipeline, body.to, why, version, mover=mover(c, who) or None)
+        H.task_move_to(
+            c,
+            who.actor,
+            task_id,
+            body.to_pipeline,
+            body.to,
+            why,
+            version,
+            mover=mover(c, who) or None,
+            reason_is_probe=is_probe_text(body.why),
+        )
         return
     if not body.to:
         raise Problem("bad_request", "Say where it goes: to (a stage, next, done, closed or reopen)", 422)
@@ -479,7 +552,17 @@ def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> No
 
         H.task_let_see(c, who.actor, task_id, body.let_see, version, mover=mover(c, who) or None, check=check)
         return
-    H.task_move(c, who.actor, task_id, body.to, why, version, mover=mover(c, who) or None, undo_close=bool(body.undo))
+    H.task_move(
+        c,
+        who.actor,
+        task_id,
+        body.to,
+        why,
+        version,
+        mover=mover(c, who) or None,
+        undo_close=bool(body.undo),
+        reason_is_probe=is_probe_text(body.why),
+    )
 
 
 _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
@@ -490,7 +573,7 @@ _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
     **api_v2(
         "Tasks",
         "moveTask",
-        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, to the stage to names (its first when left out), keeping its number, label and history; a Done or Closed task lands in that pipeline's Done or Closed. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running while a bot's turn on it runs)",
+        "Move a task: to is next (with a why, past what is not met), done, closed, reopen, or a stage's id or name. With to_pipeline (another pipeline's id or name) it moves there, keeping its number, label and history. A Done or Closed task keeps its status unless the caller names a work stage and can reopen it. A move that changed the task answers moved true with its new version; a company rule's hold answers held and changes nothing. A refusal is 409 with error, detail, missing, next and version (task_turn_running for a bot moving another bot's active task)",
         TaskMoved,
         description="Within a pipeline, moves between a side stage and another work stage or Done need no why and count no requirements as skipped. Next from a side stage goes to the next main stage, or to Done when there is none.",
     ),
@@ -498,6 +581,7 @@ _says("task_move", M.TaskMove, lambda body: [("Why", body.why)], _move_call)
 def task_move(request: Request, tid: str, body: M.TaskMove, deps: Injected):
     """Forward (`next`; with a why, past what is not met), back to an earlier stage, `done`, `closed` or `reopen`;
     with `to_pipeline`, to a stage of another pipeline (`to`, its first when left out)."""
+    request.state.write_preview = body.dry_run
     return _checked(_moves(request, deps), request, tid, body, "task_move")
 
 
@@ -511,14 +595,11 @@ def _many_ids(m: _Moves, c: Any, who: Any, body: Any) -> tuple[list[str], list[d
     if body.from_ is not None:
         place = body.from_
         pipe = task_engine.pipeline_named(c, who.actor, place.pipeline)
+        pipe_stages = task_engine.stages(c, pipe["id"])
         stage = next(
-            (
-                s
-                for s in task_engine.stages(c, pipe["id"])
-                if s["id"] == place.stage or str(s["name"]).lower() == place.stage.lower()
-            ),
+            (s for s in pipe_stages if s["id"] == place.stage or str(s["name"]).lower() == place.stage.lower()),
             None,
-        )
+        ) or task_engine.unique_stage_by_key(pipe_stages, place.stage)
         if not stage:
             raise Problem("task_no_such_stage", f"No stage {place.stage} in {pipe['name']}", 409)
         ids = [
@@ -554,15 +635,15 @@ def _many(m: _Moves, c: Any, who: Any, body: Any, batch: str, one: Callable[[str
     try:
         for task_id in ids:
             try:
-                auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+                # Read here, after the tasks before it are written: one of them may have changed this one.
+                current = cast(Row, auth.task(c, who, task_id, tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             except Problem as exc:
                 skipped.append({"code": exc.code, "reason": exc.detail})  # not named: not theirs to read
                 continue
             c.execute("SAVEPOINT tasks_many_one")
             before = len(c.after_commit)
             try:
-                current: Any = H.task(c, task_id)
-                done = one(task_id, current["version"] if current else None)
+                done = one(task_id, current["version"])
             except H.Refused as exc:
                 del c.after_commit[before:]
                 problem = store_module.refused(c, who, exc, savepoint="tasks_many_one")
@@ -628,34 +709,30 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
     auth.domain(caller)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
     if H.is_bot(caller.actor) and not (body.why or "").strip():
         raise Problem("task_why", "Say why you move them", 422)
+    _undo_alone(body)
     batch = H.new_id()
     said = [("Why", body.why or "")]
 
-    def readable(c: Any, who: Any) -> list[str]:
+    def readable(c: Any, who: Any) -> list[Row]:
         """The named tasks `who` reads: one they don't is skipped by the move, so it names no rule audience and
         gets no refusal record."""
         ids, _ = _many_ids(m, c, who, body)
-        out: list[str] = []
+        out: list[Row] = []
         for task_id in ids:
             try:
-                auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+                out.append(cast(Row, auth.task(c, who, task_id, tags=False)))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             except Problem:
                 continue
-            out.append(task_id)
         return out
 
     if body.why and task_text_keys.found(body.why):
         with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-            selected = readable(c, _acting(m, c, caller, body))
+            selected = [row["id"] for row in readable(c, _acting(m, c, caller, body))]
         task_text_keys.refuse_text(store, str(caller.actor), selected, {"why": body.why})
 
     def reached(c: Any) -> list[tuple[Any, list[str]]]:
-        out: list[tuple[Any, list[str]]] = []
-        for task_id in readable(c, _acting(m, c, caller, body)):
-            row: Any = H.task(c, task_id)
-            if row:
-                out.append((row, [a for a in (row["owner_id"], row["requester_id"]) if a]))
-        return out
+        rows = readable(c, _acting(m, c, caller, body))
+        return [(row, [a for a in (row["owner_id"], row["requester_id"]) if a]) for row in rows]
 
     def reach(c: Any) -> list[str]:
         return list(dict.fromkeys(a for _, people in reached(c) for a in people))
@@ -676,14 +753,36 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
             return {"batch_id": batch, "moved": [], "moved_unseen": 0, "skipped": [], **org_rule_check.answer(gate)}
         why = task_rule_gate.warn_on(gate, body.why or "") if gate and gate.get("warn") else body.why
         moves = mover(c, who) or None
+        reason_is_probe = is_probe_text(body.why)
 
         def one(task_id: str, version: Any) -> bool:
             if body.to_pipeline:
-                H.task_move_to(c, who.actor, task_id, body.to_pipeline, body.to, why, version, mover=moves, batch=batch)
+                H.task_move_to(
+                    c,
+                    who.actor,
+                    task_id,
+                    body.to_pipeline,
+                    body.to,
+                    why,
+                    version,
+                    mover=moves,
+                    batch=batch,
+                    reason_is_probe=reason_is_probe,
+                )
                 return True
             if str(body.to).strip().lower() == "done":
                 _setup_finished(m, c, who, task_id)
-            after: Any = H.task_move(c, who.actor, task_id, body.to, why, version, mover=moves)
+            after: Any = H.task_move(
+                c,
+                who.actor,
+                task_id,
+                body.to,
+                why,
+                version,
+                mover=moves,
+                undo_close=bool(body.undo),
+                reason_is_probe=reason_is_probe,
+            )
             # A move to where the task already is changes nothing (the engine leaves it as it is).
             return not after or after.get("version") != version
 
@@ -699,14 +798,10 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
     return mutate(request, body, write)
 
 
-def _people_many(
+def _write_many(
     m: _Moves, request: Request, body: Any, operation: str, said: Any, new_owner: Any, one: Callable[..., bool]
 ):
-    """A write to many tasks that only a person makes, or a bot for a person (`on_behalf_of`): a bot acting alone
-    reassigns or snoozes one task at a time, through the checks that single write has. What it says (`said`) is
-    checked once against the company's rules for all the people it reaches (each task's owner and requester, and
-    `new_owner`), outside the write, as `POST /api/v2/task-bulk` checks it; held, nothing changes, and warned,
-    each task's why carries the line. `one(c, who, task_id, version, why)` is the single write."""
+    """Run the single write for each selected task. Check company rules once for everyone the batch reaches."""
     auth = m.deps.auth
     mutate = m.deps.mutate
     task_rules = m.services.task_rules
@@ -719,17 +814,17 @@ def _people_many(
         ids, _ = _many_ids(m, c, who, body)
         people = [task_rules.rule_target(c, caller, new_owner)] if new_owner else []
         for task_id in ids:
-            row: Any = H.task(c, task_id)
-            if row:
-                people += [row["owner_id"], row["requester_id"]]
+            try:
+                row = cast(Row, auth.task(c, who, task_id, tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            except Problem:
+                continue
+            people += [row["owner_id"], row["requester_id"]]
         return list(dict.fromkeys(a for a in people if a))
 
     verdict = task_rules.check_words(caller, operation, said, reach)
 
     def write(c: Any) -> dict[str, Any]:
         who = _acting(m, c, caller, body)
-        if not H.is_human(who.actor):
-            raise Problem("forbidden", "A bot changes these one task at a time; a person changes many at once", 403)
         gate = task_rules.apply_words(c, caller, verdict, said, reach)
         if task_rule_gate.held(gate):
             return org_rule_check.answer(gate)
@@ -747,20 +842,34 @@ def _people_many(
         "reassignTasks",
         "Give many tasks to one owner for their stage: ids, or from {pipeline, stage} for every open task there; "
         "owner and why. Each is given as one reassign is; one that can't be is skipped with its code and the rest "
-        "still change. A person's, or a bot's for a person (on_behalf_of). At most 500 tasks",
+        "still change. At most 500 tasks",
         TaskManyResult,
     ),
 )
 def tasks_owner(request: Request, body: M.TaskOwnerMany, deps: Injected):
     m = _moves(request, deps)
 
-    def one(c: Any, who: Any, task_id: str, version: Any, why: Any) -> bool:
-        before: Any = H.task(c, task_id)
-        _reassign(m, c, who, task_id, M.TaskOwner(owner=body.owner, why=why, version=version))
-        after: Any = H.task(c, task_id)
-        return bool(after and before and after["owner_id"] != before["owner_id"])
+    caller = request.state.identity
+    owner = M.TaskOwner(owner=body.owner, why=body.why)
+    verdicts: dict[str, Any] = {}
+    who = _acting_now(m, caller, body)
+    if person_asks.gated(who, str(m.deps.auth.settings.assistant_bot)):  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
+        with cast("AbstractContextManager[sqlite3.Connection]", m.deps.store.read()) as c:
+            ids, _ = _many_ids(m, c, who, body)
+        verdicts = {tid: _owner_verdict(m, who, tid, owner) for tid in ids}
 
-    return _people_many(m, request, body, "task_owner", [("Why", body.why)], body.owner, one)
+    def one(c: Any, who: Any, task_id: str, version: Any, why: Any) -> bool:
+        before: Any = H.task_untagged(c, task_id)
+        try:
+            _reassign(
+                m, c, who, task_id, M.TaskOwner(owner=body.owner, why=why, version=version), verdicts.get(task_id)
+            )
+        except task_creation_rule.StaleVerdict:
+            raise Problem("rule_changed", "Task creation rules changed while handing over; try again.", 409) from None
+        after: Any = H.task_untagged(c, task_id)
+        return bool(after and before and after["version"] != before["version"])
+
+    return _write_many(m, request, body, "task_owner", [("Why", body.why)], body.owner, one)
 
 
 @many_router.post(
@@ -770,7 +879,7 @@ def tasks_owner(request: Request, body: M.TaskOwnerMany, deps: Injected):
         "snoozeTasks",
         "Snooze many tasks in their stages: ids, or from {pipeline, stage} for every open task there; until (a date "
         "to come; none is On ice) and why. Each is snoozed as one snooze is; one that can't be is skipped with its "
-        "code and the rest still change. A person's, or a bot's for a person (on_behalf_of). At most 500 tasks",
+        "code and the rest still change. At most 500 tasks",
         TaskManyResult,
     ),
 )
@@ -784,7 +893,7 @@ def tasks_snooze(request: Request, body: M.TaskSnoozeMany, deps: Injected):
         H.task_snooze(c, who.actor, task_id, why, until, version, mover=mover(c, who) or None)
         return True
 
-    return _people_many(m, request, body, "task_snooze", [("Why", body.why)], None, one)
+    return _write_many(m, request, body, "task_snooze", [("Why", body.why)], None, one)
 
 
 def place_many(app: FastAPI) -> None:
@@ -813,11 +922,11 @@ def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, verdict: Any
     charged to the person's `task.for_person` limit as a task the bot files for them is."""
     auth = m.deps.auth
     mover = m.services.mover
-    row = H.task(c, task_id)
+    row = H.task_untagged(c, task_id)
     if not row:
         raise Problem("not_found", "No such task", 404)
     target = auth.target(c, who, body.owner, need="write")  # pyright: ignore[reportUnknownMemberType] - untyped Auth.target
-    if target == row["owner_id"]:
+    if target == row["owner_id"] and not task_engine.replaces_rejected_assignee(c, row, target):
         return None
     reach.check(c, who, target, "task", task_id=task_id)
     task_caps.check(c, who.actor, target)
@@ -855,7 +964,7 @@ def _owner_verdict(m: _Moves, who: Any, tid: str, body: Any, owner: Any = None) 
         return None
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         try:
-            row = cast(Row, auth.task(c, who, auth.resolve_task(c, who, tid)))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
+            row = cast(Row, auth.task(c, who, auth.resolve_task(c, who, tid), tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
         except Problem:
             return None
     if row["owner_id"] != who.actor:
@@ -937,7 +1046,7 @@ def _customer_wait(m: _Moves, c: Any, who: Any, task_id: str, body: M.TaskSnooze
     missing = Problem("not_found", "Outbound message not found in that thread", 404)
     bot = H.is_bot(who.actor)
     if bot:
-        task = H.task(c, task_id)
+        task = H.task_untagged(c, task_id)
         if not task or not H.task_can_work(c, who.actor, task):
             raise missing
         try:
@@ -1012,6 +1121,7 @@ _says("task_snooze", M.TaskSnooze, lambda body: [("Why", body.why)], _snooze_cal
 def task_snooze(request: Request, tid: str, body: M.TaskSnooze, deps: Injected):
     """Set a task aside in its stage until a date, or with none."""
     m = _moves(request, deps)
+    request.state.write_preview = body.dry_run
     parse_until(body.until)  # a bad date is refused before anything is checked
     _snooze_over_refused(m, request, tid, body)
     return _checked(m, request, tid, body, "task_snooze")
@@ -1030,7 +1140,7 @@ def _snooze_over_refused(m: _Moves, request: Request, tid: str, body: M.TaskSnoo
         with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
             who = _acting(m, c, request.state.identity, body)
             task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             over = task_engine.snooze_over(c, task_id, who.actor, until)
     except (Problem, H.Refused):
         return  # the write itself says why
@@ -1078,9 +1188,6 @@ _says("task_try_again", M.TaskWhy, lambda body: [("Why", body.why)], _try_again_
 )
 def task_try_again(request: Request, tid: str, body: M.TaskWhy, deps: Injected):
     """A person hands a task that reached them back to its owner, with the count at zero."""
-    who = request.state.identity
-    if who.role == "bot" or who.task_actor:
-        raise Problem("forbidden", "A person hands a task back to its owner", 403)
     return _checked(_moves(request, deps), request, tid, body, "task_try_again")
 
 
@@ -1091,10 +1198,9 @@ def _ask_said(body: Any) -> list[tuple[str, Any]]:
 
 
 def _ask_words_refused(m: _Moves, request: Request, tid: str, body: M.TaskAsk | M.TaskOkAsk) -> None:
-    """A bot's ask to a person whose line carries what only the bot can read (hubdb_text.plain_ask_refusal) is refused
-    before the rule check's call, and nothing is written but the refusal (rule `lint`: fixed by rewriting, never
-    counted toward quarantine). Whether it is clear is the rule check's to judge; what an OK shows is the engine's
-    (task_engine.shows_a_file)."""
+    """An empty or oversized ask from a bot to a person, or one containing a credential or internal storage link,
+    is refused before the rule check's call, and nothing is written but the refusal (rule `lint`: fixed by rewriting, never
+    counted toward quarantine). The rule check judges whether it is clear."""
     store = m.deps.store
     caller: Any = request.state.identity
     if caller.role != "bot":
@@ -1144,7 +1250,7 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
     **api_v2(
         "Tasks",
         "askOnTask",
-        "Ask a person on the task for an OK of what it shows, in one sentence. The task stays in its stage until they "
+        "Ask a person on the task for an OK in one sentence. The task stays in its stage until they "
         "answer; carries requirement_id. A question to a person is a comment that @mentions them "
         "(POST /api/v2/tasks/{tid}/comments)",
         TaskResult,
@@ -1153,9 +1259,8 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
 )
 def task_ask(request: Request, tid: str, body: M.TaskAsk, deps: Injected):
     """Ask a person on the task for an OK of what it shows, in one sentence (C19). A bot's ask a company rule covers
-    is refused with the rule's words (docs/dev/pipelines-v3.md, "How a rule stops the next one"). A bot's ask to a
-    person carries nothing only the bot can read (hubdb_text.plain_ask_refusal): refused before any check otherwise. A
-    question (`answer`, what an older client sends) is refused with how to ask it: a comment that @mentions them."""
+    is refused with the rule's words (docs/dev/pipelines-v3.md, "How a rule stops the next one"). The ask's line passes the size and
+    leak checks before the rule check. A question (`answer`, what an older client sends) is refused with how to ask it: a comment that @mentions them."""
     if body.kind == "answer":
         from .task_engine import QUESTION_INSTEAD
 
@@ -1196,17 +1301,22 @@ def _answer_first(
     """An OK, or any answer on a page several people approve, is the person's own click: refused before the rule
     check could hold it as a write to send later. A page several people approve is settled by its first answer,
     in this write: an approver's own click is a direct human action, which no rule gates (True: the write skips
-    the rule gate), and Send anyway never replays a person's answer to one."""
+    the rule gate). Send anyway cannot replay a bound OK or a person's answer on a shared page."""
     asked = _requirement_on(c, task_id, params["requirement_id"])
     refused = task_asks.refuses_ok_by(c, who, asked, body.value)
     if refused:
         raise Problem("ok_not_yours", refused, 403)
+    from . import answers
+
+    value = answers.normalize_for_requirement(c, asked, body.value)
+    if replaying and value == "ok" and task_asks.bound(c, asked):
+        raise Problem("ok_not_yours", "A bound OK needs your direct answer", 403)
     if not task_asks.shared_page(c, asked):
         return False
     if replaying and str(getattr(who, "actor", "")).startswith("human:"):
         # A person's decision is settled in its own write; an agent's read of new commits goes the rule path.
         raise Problem("task_requirement", task_asks.SHARED_NOT_HELD, 409)
-    return task_asks.own_click(who)
+    return task_asks.own_click(who, c)
 
 
 def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, ingest: Any) -> Any:
@@ -1220,15 +1330,27 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
     # A warned answer carries the line in its own notes, with or without a note of its own: answering never needs
     # the right to edit the task.
     note = task_rule_gate.warn_on(gate, body.note) if body.note else org_rule_check.warn_line(gate) or body.note
+    from . import answers
+
+    value = answers.normalize_for_requirement(c, asked, body.value)
+    own_click = task_asks.own_click(who, c)
+    if value == "ok" and own_click and task_asks.bound(c, asked):
+        ctx = task_asks.Context(auth, auth.settings, who, m.app)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
+        answer_id = task_asks.give_ok(
+            c, who.actor, asked, body.shown_hash, own_click=own_click, ctx=ctx, note=note, seen_version=body.version
+        )
+        H.durable_commit(c)
+        c.after_commit.extend(ctx.after)
+        return {"answer_id": answer_id}
     done = H.task_answer(
         c,
         who.actor,
         task_id,
         asked,
-        body.value,
+        value,
         note,
         body.version,
-        own_click=task_asks.own_click(who),
+        own_click=own_click,
         page_version=body.page_version,
         visit_id=body.visit_id,
         keyed=True,
@@ -1248,10 +1370,8 @@ def _asker(c: Any, params: dict[str, Any]) -> list[str]:
 def _answer_unchecked(m: _Moves, who: Any, params: Any) -> bool:
     """A person's own click on a page several people approve: never gated (`answer_first`), so never checked."""
     store = m.deps.store
-    if not task_asks.own_click(who):
-        return False
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-        return task_asks.shared_page(c, params["requirement_id"])
+        return task_asks.own_click(who, c) and task_asks.shared_page(c, params["requirement_id"])
 
 
 _says(
@@ -1345,7 +1465,7 @@ def task_page_rounds(request: Request, tid: str, requirement_id: str, deps: Inje
     who = request.state.identity
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         return {
             "rounds": page_rounds.rounds(c, task_id, requirement_id),
             "notices": page_rounds.notices(c, task_id, requirement_id),
@@ -1386,7 +1506,7 @@ def _ok_task(m: _Moves, c: Any, who: Any, requirement_id: str) -> str:
     if not task_id:
         raise Problem("not_found", "No such OK", 404)
     try:
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
     except Problem:
         raise Problem("not_found", "No such OK", 404) from None
     return task_id
@@ -1413,7 +1533,7 @@ def ok_preview(request: Request, requirement_id: str, deps: Injected):
         if not task_asks.may_see(c, auth, who, requirement_id):
             # The subject's own reader check: reading the task an OK is on never widens who sees what it is for.
             raise Problem("not_found", "No such OK", 404)
-        shown = task_asks.preview(c, who.actor, requirement_id, own_click=task_asks.own_click(who))
+        shown = task_asks.preview(c, who.actor, requirement_id, own_click=task_asks.own_click(who, c))
         return {**shown, "task_id": task_id}
 
 
@@ -1422,13 +1542,12 @@ def ok_preview(request: Request, requirement_id: str, deps: Injected):
     **api_v2(
         "Tasks",
         "giveOk",
-        "OK exactly what you were shown, by your own click: only the person asked, never a bot or anyone acting for them",
+        "Give your own OK to exactly what you were shown, subject to the company approval rule",
         TaskResult,
     ),
 )
 def task_give_ok(request: Request, tid: str, requirement_id: str, body: M.TaskOkGive, deps: Injected):
-    """The person it is asked of OKs exactly what they were shown, by their own click. Never a bot, a token, the
-    Assistant or anyone acting for them; never content that changed since they opened it."""
+    """The person it is asked of OKs exactly what they were shown under the company's approval rule."""
     m = _moves(request, deps)
     auth = deps.auth
     mutate = deps.mutate
@@ -1438,18 +1557,18 @@ def task_give_ok(request: Request, tid: str, requirement_id: str, body: M.TaskOk
 
     def write(c: Any) -> dict[str, Any]:
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         if task_asks.task_of(c, requirement_id) != task_id or not task_asks.grant(c, requirement_id):
             raise Problem("not_found", "No such OK on this task", 404)
         answer_id = task_asks.give_ok(
-            c, who.actor, requirement_id, body.shown_hash, own_click=task_asks.own_click(who), ctx=ctx
+            c, who.actor, requirement_id, body.shown_hash, own_click=task_asks.own_click(who, c), ctx=ctx
         )
         return _answer(m, c, who, task_id, requirement_id=requirement_id, answer_id=answer_id)
 
     out = mutate(request, body, write, durable=True)
     for after in ctx.after:
         after()
-    return out
+    return _hydrate_result(m, who, body, out)
 
 
 def _ok_ask_said(body: Any) -> list[tuple[str, Any]]:
@@ -1464,7 +1583,7 @@ def _ok_ask_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
 
     lifecycle: Any = _lifecycle
     lifecycle.refuse_send(c, who, H.resolve_actor(c, body.to) or body.to, what="an ask for an OK")
-    row = H.task(c, task_id)
+    row = H.task_untagged(c, task_id)
     if not row:
         raise Problem("not_found", "No such task", 404)
     task_engine.check_version(c, who.actor, row, body.version)
@@ -1544,7 +1663,7 @@ def ok_use(request: Request, requirement_id: str, body: M.OkUse, deps: Injected)
         task_id = _ok_task(m, c, who, requirement_id)
         return _answer(m, c, who, task_id, **_gated(m, c, who, task_id, body, rc, "task_ok_use", params))
 
-    return mutate(request, body, write, durable=True)
+    return _hydrate_result(m, who, body, mutate(request, body, write, durable=True))
 
 
 @late_router.post(
@@ -1563,19 +1682,20 @@ def answer_undo(request: Request, answer_id: str, body: M.Empty, deps: Injected)
         ).fetchone()
         if not found:
             raise Problem("not_found", "No such answer", 404)
-        auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-        # An undo that touches a bound OK (the OK or its send back) is the person's own click: never the
-        # Assistant's, Agent Ops' or a token's.
+        auth.task(c, who, found[0], tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        # Undoing a bound or shared OK uses the same identity check as giving it.
+        own = task_asks.own_click(who, c)
         bound = c.execute(
             "SELECT 1 FROM answers a JOIN ok_grants g ON g.requirement_id=a.requirement_id WHERE a.id=?",
             (answer_id,),
         ).fetchone()
-        if bound and not task_asks.own_click(who):
+        if bound and not own:
             raise Problem("ok_not_yours", task_asks.NOT_YOURS, 403)
-        H.task_answer_undo(c, who.actor, answer_id, own_click=task_asks.own_click(who))
+        H.task_answer_undo(c, who.actor, answer_id, own_click=own)
         return _answer(m, c, who, found[0])
 
-    return mutate(request, body, write)
+    who = request.state.identity
+    return _hydrate_result(m, who, body, mutate(request, body, write))
 
 
 @late_router.post(
@@ -1598,11 +1718,12 @@ def approval_undo(request: Request, message_id: str, body: M.Empty, deps: Inject
         found = c.execute("SELECT task_id FROM approval_replies WHERE message_id=?", (message_id,)).fetchone()
         if not found:
             raise Problem("not_found", approval_asks.NOT_COUNTED_REPLY, 404)
-        auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, found[0], tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         approval_asks.undo(c, who.actor, str(found[0]), message_id)
-        return _answer(m, c, who, str(found[0]))
+        return _answer(m, c, who, found[0])
 
-    return mutate(request, body, write)
+    who = request.state.identity
+    return _hydrate_result(m, who, body, mutate(request, body, write))
 
 
 # ------------------------------------------------------------------ the merge queue

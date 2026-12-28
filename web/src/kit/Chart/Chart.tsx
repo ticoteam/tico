@@ -62,10 +62,13 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
   const y = (v: number) => T + (1 - v / safeMax) * (H - T - B);
   const cx = (i: number) => L + i * step + step / 2;
   const endLabel = (i: number) => !each && i === n - 1;
-  // An unnamed run ends in one label: lift it clear of the bars it overhangs.
+  // A date sits under the middle of its bar; only one wider than its bar's share of the chart ends with the last bar.
+  const endDate = (i: number, text: string) => endLabel(i) && text.length * 6.5 > step;
+  // An unnamed run ends in one label, flush with its bar's right edge: lift it clear of the bars it reaches back over,
+  // and of none when it does not.
   const labelY = (v: number) => {
     if (each) return y(Math.max(0, v));
-    const span = step > 0 ? Math.ceil((fmt(v).length * 7.5) / step) + 1 : n;
+    const span = step > 0 ? Math.ceil((fmt(v).length * 7.5) / step) : n;
     return y(Math.max(0, ...points.slice(-span).map(total)));
   };
   return (
@@ -116,8 +119,8 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
           key={i}
           x={f1(cx(i))}
           y={H - 5}
-          textAnchor={endLabel(i) ? 'end' : 'middle'}
-          dx={endLabel(i) ? f1(bw / 2) : undefined}
+          textAnchor={endDate(i, text) ? 'end' : 'middle'}
+          dx={endDate(i, text) ? f1(bw / 2) : undefined}
         >
           {text}
         </text>
@@ -142,7 +145,7 @@ export type LineChartProps = {
   points: readonly number[];
   width?: number;
   height?: number;
-  /** A dashed line at this value, named at the right: a KPI's target. */
+  /** A dashed line at this value, named at the right: a target. */
   target?: number | null;
   /** Writes a value: the last point's name and the target's. */
   fmt: (v: number) => string;

@@ -74,7 +74,7 @@ def test_a_real_pass_starts_the_due_sync_and_records_its_run(api):
     assert any(path == "/mcp" for path, _ in provider.calls[calls_before:]), "the sync called Granola"
     with api.app.state.store.read() as c:
         rows = [tuple(r) for r in c.execute("SELECT ok,result FROM system_runs WHERE job='meeting_sync'")]
-    assert rows == [(1, "1 sync started")], "Settings > Routines records the pass"
+    assert rows == [(1, "1 sync started")], "Automations > Routines records the pass"
     assert service.jobs == {}
 
 

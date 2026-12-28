@@ -20,6 +20,7 @@ from backend.tests.helpers.finance_fixtures import (
 )
 from backend.modules.finance.finance import closing as CL
 from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import banking as SK
 from pathlib import Path
 from backend.modules.finance.finance.core.errors import CONFLICT
 from backend.tests.helpers.finance_fixtures import MERCURY, FakeMercury, connect, sync_once
@@ -604,6 +605,74 @@ def test_a_settled_row_waiting_for_a_category_blocks_the_close_until_it_is_categ
         assert "waiting for a category" in refused.reason, refused.reason
         assert act(c, OWNER, "categorize", {"feed_id": fid, "account_id": account(c, "4000")}).status == "committed"
         assert act(c, OWNER, "close_period", {"month": "2026-09"}).status == "committed"
+
+
+def test_only_a_reconciled_month_has_its_rows_read_to_see_if_it_is_ready(books, monkeypatch):
+    """A reconciled month is ready once none of its rows waits for a category. With an account behind it is not ready
+    whatever its rows say, so they are not read."""
+    read = []
+    suspense = FR._uncategorized
+
+    def noted(s, first, last, *rest):
+        read.append(first.isoformat()[:7])
+        return suspense(s, first, last, *rest)
+
+    def ready(c):
+        read.clear()
+        months = FR.ready_months(c, LATER)
+        assert [i["id"] for i in FR.inbox(c, OWNER, kind="period_ready", at=LATER)["items"]] == months
+        return months
+
+    monkeypatch.setattr(FR, "_uncategorized", noted)
+    fake = FakeMercury()
+    connect(books, fake)
+    sync_once(books, fake)
+    with books.transaction() as c:
+        _reconciled_through_september(c)
+    _arrives(fake, "txn-one", 40.0, "2026-09-05")
+    sync_once(books, fake, LATER)
+    with books.transaction() as c:
+        assert "2026-09" not in ready(c) and "2026-09" in read
+        fid = str(c.execute("SELECT id FROM fin_feed_txns WHERE provider_id='txn-one'").fetchone()[0])
+        done = act(c, OWNER, "categorize", {"feed_id": fid, "account_id": account(c, "4000")})
+        assert done.status == "committed", done
+        assert "2026-09" in ready(c)
+        asked: list[object] = []
+        reconciling = FR._reconciling
+        with monkeypatch.context() as m:
+            m.setattr(FR, "_reconciling", lambda s, last: asked.append(last) or reconciling(s, last))
+            FR.ready_months(c, LATER)
+        assert asked and len(asked) == len(set(asked))  # each month's accounts are worked out once
+        c.execute("UPDATE fin_reconciliations SET undone_at=?", (LATER,))
+        assert ready(c) == [] and read == []
+
+
+def test_feed_rows_are_counted_from_indexes_with_every_status_in_place(books):
+    """Sources counts the feed without reading a row's provider body, and says what counting every row says."""
+    fake = FakeMercury()
+    connect(books, fake)
+    sync_once(books, fake)
+    _arrives(fake, "txn-one", 40.0, "2026-09-05")
+    _arrives(fake, "txn-two", 60.0, "2026-09-10")
+    sync_once(books, fake, LATER)
+    with books.transaction() as c:
+        ids = [str(r[0]) for r in c.execute("SELECT id FROM fin_feed_txns ORDER BY id")]
+        assert len(ids) == 2
+        for status in ("matched", "ignored", "covered", "posted", "new"):
+            c.execute("UPDATE fin_feed_txns SET status=? WHERE id=?", (status, ids[0]))
+            whole: dict[str, dict[str, int]] = {}
+            for account_id, state, n in c.execute(
+                "SELECT money_account_id, status, count(*) FROM fin_feed_txns GROUP BY 1, 2"
+            ):
+                whole.setdefault(account_id, {})[state] = n
+            asked: list[str] = []
+            c.set_trace_callback(asked.append)
+            found = SK.feed_counts(c)
+            c.set_trace_callback(None)
+            assert found == whole, status
+            assert len(asked) == 1  # one statement, one snapshot: its counts and totals cannot disagree
+        plans = [r[3] for sql in asked for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
+        assert not [p for p in plans if p.startswith("SCAN fin_feed_txns") and "COVERING" not in p], plans
 
 
 def test_a_suspense_row_past_the_first_page_still_blocks_the_close(books, monkeypatch):

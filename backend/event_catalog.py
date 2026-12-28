@@ -224,30 +224,6 @@ def _build():
         aliases=("recording.ready",),
     )
     add(
-        "strategy.published",
-        "The strategy changed: every save is a new version, live at once.",
-        "Strategy published",
-        {"version": 3, "note": "Focus on Acme's renewals.", "published_by": "human:ana"},
-    )
-    add(
-        "brand.published",
-        "A new version of the brand page was published.",
-        "Brand published",
-        {"version": 2, "note": "Warmer voice for Acme's home visits.", "published_by": "human:ana"},
-    )
-    add(
-        "market.insight.urgent",
-        "An urgent market insight was reported.",
-        "Urgent insight",
-        {"id": "i1", "about": "Rival Co", "reported_by": "bot:market-analyst"},
-    )
-    add(
-        "market.briefing",
-        "The weekly market briefing is ready.",
-        "Market briefing",
-        {"week": "2026-W10", "bets": ["Renewals", "Self-serve onboarding"]},
-    )
-    add(
         "inbound.received",
         "New mail arrived for a person's inbox bot.",
         "Mail received",
@@ -293,6 +269,45 @@ def _build():
         calendar,
         outbound=False,
     )
+    # Bookings made through an availability endpoint (backend/modules/channels/calendar/availability.py). `context` is
+    # what the caller sent with the booking, handed back unread.
+    booking = {
+        "id": "bk_3f9a1c7e5b2d4860",
+        "endpoint": "acme-demo",
+        "status": "confirmed",
+        "start": "2026-03-02T17:00:00Z",
+        "end": "2026-03-02T17:15:00Z",
+        "host_name": "Ana",
+        "booker": {"email": "sam@shop.example", "name": "Sam"},
+        "answers": {"company": "Example Shop"},
+        "context": {"campaign": "spring"},
+        "meet_url": "https://meet.google.com/abc-defg-hij",
+    }
+    add(
+        "booking.created",
+        "A time was booked on an availability endpoint, confirmed or held for its owner.",
+        "Booking made",
+        booking,
+    )
+    add("booking.confirmed", "A held booking was approved and is on the calendar.", "Booking approved", booking)
+    add(
+        "booking.cancelled",
+        "A booking was cancelled, in Tico or in Google Calendar.",
+        "Booking cancelled",
+        {**booking, "status": "cancelled"},
+    )
+    add(
+        "booking.rescheduled",
+        "A booking moved to another time; `replaces` is the booking it took the place of.",
+        "Booking moved",
+        {**booking, "replaces": "bk_91d0c4be7a3f5526"},
+    )
+    add(
+        "booking.declined",
+        "A booking was declined, by its endpoint's owner or by the booking check.",
+        "Booking declined",
+        {**{k: v for k, v in booking.items() if k != "meet_url"}, "status": "declined"},
+    )
     # Rules take these two as they happen (backend/triggers.py, backend/tico_notices.py); no endpoint hears them.
     add(
         "webhook.received",
@@ -318,16 +333,6 @@ def _build():
             "body": "Version 1.4.1 fixes a mail sync bug.",
             "url": "https://tico.team/notices/1",
         },
-        sourceless=True,
-        outbound=False,
-    )
-    # A Growth channel crossed a line the team set (backend/modules/growth/growth_brief.py): its KPI went red or came back, its
-    # guardrail went over or back under, or its source started or stopped failing. Ids only, as Finance's.
-    add(
-        "growth.channel.crossed",
-        "A Growth channel crossed a line: its KPI went red or back, its guardrail over its max, or its source failed.",
-        "Growth channel crossed a line",
-        {"channel_id": "ch1", "kind": "kpi", "kpi_id": "k1", "source_id": None, "crossing_id": "x1"},
         sourceless=True,
         outbound=False,
     )

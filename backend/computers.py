@@ -9,6 +9,8 @@ def mark_revoked(c, runner_id, at=None, *, execution=None):
     from .compute_pool import REVOKING, changed, return_guests
     from .plan_exits import replace_retired
 
+    # Its next heartbeat is refused, so it never says that what its finished turns left running has ended.
+    c.execute("DELETE FROM kept_sessions WHERE runner_id=?", (runner_id,))
     if execution is not None:
         first = c.execute(
             "UPDATE burst_guests SET return_pending='revoke' WHERE runner_id=? AND return_pending<>'revoke' RETURNING bot",
@@ -31,18 +33,28 @@ def mark_revoked(c, runner_id, at=None, *, execution=None):
     if c.execute(
         "UPDATE runners SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (at or H.now(), runner_id)
     ).rowcount:
+        # Its Pool finishes it (pool_scheduler.clear_gone, clear_replaced). A machine that still names this runner keeps
+        # its row as it is: draining that one would delete the machine.
+        c.execute(
+            "UPDATE compute_pool_members SET draining=1 WHERE runner_id=? AND (tier=0 OR NOT EXISTS "
+            "(SELECT 1 FROM cloud_machines m WHERE m.runner_id=compute_pool_members.runner_id))",
+            (runner_id,),
+        )
         replace_retired(c, runner_id)
     return True
 
 
 def revoke(c, actor, runner_id, *, reason=None, at=None, execution=None):
     """Keep the audit record and remove the registration."""
+    from . import execution_machines
+
     revoked = mark_revoked(c, runner_id, at, execution=execution)
     c.execute(
         "DELETE FROM registry_metadata WHERE key IN (?,?)",
         ("computer-repositories:" + runner_id, "computer-enrolled-as:" + runner_id),
     )
     c.execute("DELETE FROM registry_metadata WHERE key='browser-host' AND value=?", (runner_id,))
+    execution_machines.forget_closed(c, runner_id=runner_id)
     H.event(
         c,
         actor,

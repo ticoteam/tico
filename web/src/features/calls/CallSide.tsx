@@ -11,6 +11,7 @@ import { Empty } from '@/kit/Empty';
 import { IconButton } from '@/kit/IconButton';
 import { Tabs } from '@/kit/Tabs';
 import { toast } from '@/kit/Toast';
+import { faultHides, ReadFault } from '@/pagekinds';
 import { running } from './model';
 import { Face, press, useNameOf, useSmallWindow } from './parts';
 import { callQuery, followTranscript, transcriptQuery } from './queries';
@@ -137,6 +138,7 @@ export function Transcript({ meeting, room, live }: { meeting: string; room: str
   const nameOf = useNameOf();
   const chunks = t.data?.chunks ?? [];
   const ids = useDirectory((d) => chunks.map((c) => (c.speaker ? speakerId(d, c.speaker) : null)));
+  if (faultHides(t)) return <ReadFault what="The transcript" reads={[t]} />;
   if (!chunks.length) return t.isPending ? null : <Empty title="Nothing said yet" />;
   return (
     <div className="chat-body cw-ts">

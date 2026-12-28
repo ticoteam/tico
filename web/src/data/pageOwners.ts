@@ -20,8 +20,8 @@ export interface PageOwners {
   canChange: boolean;
 }
 
-/** Each company page's owner (backend/page_owners.py): the agent in the shell's Agent bar. Settings and an agent's
-    page read it too, and whether the reader may change one. */
+/** Each company page's owner (backend/page_owners.py): the agent that answers for it. Settings and an agent's
+    page read it, and whether the reader may change one. */
 export const pageOwnersQuery = queryOptions({
   queryKey: ['settings', 'page-owners'],
   queryFn: async ({ signal }): Promise<PageOwners> => {

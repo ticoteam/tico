@@ -39,29 +39,27 @@ def stamp(at):
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _fixed_hour_cron(expr):
+    parts = str(expr or "").strip().split()
+    if len(parts) < 5:
+        return parts[:1] != ["@hourly"]
+    hour = parts[1]
+    return "*" not in hour and "/" not in hour
+
+
 def next_due(expr, at, zone):
     # Preserve the existing Tico's AND semantics for day-of-month and day-of-week.
-    return croniter(expr, at.astimezone(ZoneInfo(zone)), day_or=False).get_next(datetime)
+    it = croniter(expr, at.astimezone(ZoneInfo(zone)), day_or=False)
+    nxt = it.get_next(datetime)
+    if _fixed_hour_cron(expr):
+        # Skip the repeated fall-back wall-clock hour so daily/fixed-hour routines fire once per day.
+        while nxt.fold == 1:
+            nxt = it.get_next(datetime)
+    return nxt
 
 
 # The controlled system routines' blocks (backend/system_routines.py CONTROLS), shared by the scheduler and Run now: a
 # manual run goes through the same code, so the same limits.
-def run_kpi_asks(store, auth, at, failures=None):
-    # The goal decisions that wait on a person are asked here, and settled ones closed (backend/goal_asks.py). Its own
-    # transaction: a failure here never undoes the goal colours.
-    with SR.recording(store, "kpi_asks", failures, "goal_asks") as run:
-        from . import goal_asks
-
-        with store.transaction() as c:
-            found = goal_asks.sync(c, auth.owner_id(c), at, goal_asks.readers(c, auth))
-        run.did(
-            SR.words_of(
-                {"asked": (found or {}).get("created") or [], "closed": (found or {}).get("closed") or []},
-                none="Nothing to ask",
-            )
-        )
-
-
 def run_invariants(store, auth, at, failures=None):
     # Plain SQL over the hub (backend/invariants.py): no model. Reads take no write lock; a run is recorded only when a
     # check changed, inside the one write transaction that changes it. A quiet sweep writes nothing.
@@ -90,8 +88,7 @@ def run_bookkeeper_check(store, auth, at, failures=None):
     with SR.recording(store, "bookkeeper_check", failures, "bookkeeper") as run:
         from . import area_hooks
 
-        with store.transaction() as c:
-            made = area_hooks.finance().books_check(c, auth, stamp(at))
+        made = area_hooks.finance().books_check(store, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
@@ -101,8 +98,7 @@ def run_bookkeeper_watch(store, auth, at, failures=None):
     with SR.recording(store, "bookkeeper_watch", failures, "bookkeeper") as run:
         from . import area_hooks
 
-        with store.transaction() as c:
-            made = area_hooks.finance().books_watch(c, auth, stamp(at))
+        made = area_hooks.finance().books_watch(store, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
@@ -146,7 +142,6 @@ def run_skill_usage_rollup(store, auth, at, failures=None):
 
 # The two thread digests are Heartbeat steps (backend/heartbeat.py STEPS), timed from their last start.
 QUICK = {
-    "kpi_asks": run_kpi_asks,
     "bookkeeper_check": run_bookkeeper_check,
 }
 
@@ -160,7 +155,7 @@ FIXED = {
 
 
 def run_now(store, auth, key, actor):
-    """Run now (Settings > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
+    """Run now (Automations > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
     row when this returns (a failure is recorded, not raised). Returns whether
     background work started."""
     from .store import Problem
@@ -188,19 +183,200 @@ def run_now(store, auth, key, actor):
 def step_stall_marks(ctx):
     # Stall marks and the server's run cap first, in their own short write, every minute: a slow step below must not
     # keep a silent run unmarked, and a run past its limit lapses here, before plain expiry looks at it.
-    with ctx.locked("stall_marks") as c:
-        from . import run_diagnostics
+    from . import run_diagnostics
 
-        run_diagnostics.sweep(c, stamp(ctx.at), listening_since=ctx.scheduler.listening_since)
+    at, listening_since = stamp(ctx.at), ctx.scheduler.listening_since
+    # Read first: most minutes no run is silent and nothing is old enough to clear, so they take no write lock.
+    with ctx.store.read() as c:
+        if not run_diagnostics.sweep_due(c, at, listening_since=listening_since):
+            return "Checked", True
+    with ctx.locked("stall_marks") as c:
+        run_diagnostics.sweep(c, at, listening_since=listening_since)
     return "Checked", True
+
+
+def _org_turns_due(c):
+    from . import org_turns
+
+    adm = org_turns.admission(c)
+    return bool(
+        org_turns.needs_observation(c, adm)
+        or adm["at_warning"]
+        or adm["at_stop"]
+        or c.execute("SELECT 1 FROM org_turn_waits LIMIT 1").fetchone()
+    )
+
+
+def _source_outages_due(c, settings=None):
+    from . import execution, login_holds, performance, source_outages
+
+    if c.execute(login_holds.OPEN_SQL + " LIMIT 1").fetchone():
+        return True
+    now_ts = H.parse_ts(H.now()).timestamp()
+    for (runner_id,) in c.execute("SELECT id FROM runners").fetchall():
+        if performance.load_status(c, runner_id, now=now_ts)["overloaded"]:
+            return True
+    for (raw,) in c.execute(
+        "SELECT value FROM registry_metadata WHERE key LIKE ?", (source_outages.PREFIX + "%",)
+    ).fetchall():
+        if (H._json(raw, {}) or {}).get("active"):
+            return True
+    # Queued work alone is no outage: only a held-back bot's notices that one wake can carry need the write lock.
+    for bot in source_outages.batchable_bots(c):
+        if (settings is None or execution.cooling_off(c, settings, bot)) and source_outages._batch_groups(c, bot):
+            return True
+    return False
+
+
+def _placement_due(c, execution):
+    from .agents import external_harness
+    from . import cloud_machines, pool_scheduler
+
+    rows = c.execute(
+        "SELECT b.id FROM bots b JOIN bot_config bc ON bc.bot=b.id LEFT JOIN assignments a ON a.bot=b.id "
+        "WHERE b.state='active' AND a.bot IS NULL ORDER BY b.slug LIMIT ?",
+        (placement.SWEEP_LIMIT,),
+    ).fetchall()
+    if not rows:
+        return False
+    offered = cloud_machines.hosted_offered(c, execution.store.settings)
+    for row in rows:
+        bot = row["id"]
+        if external_harness(c, bot):
+            continue
+        pool = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
+        if not pool and offered:
+            return True
+        if pool and pool_scheduler.options(c, pool[0], bot):
+            return True
+        if not pool and placement.candidates(c, bot):
+            return True
+    return False
+
+
+def _housekeeping_due(c, execution):
+    """Strictly conservative read-first check naming the housekeeping sub-steps with candidate rows."""
+    from . import compute_pool, hubdb_quiet_notes, paid_renders
+
+    now = H.now()
+    due = set()
+    if c.execute(
+        "SELECT 1 FROM jobs INDEXED BY jobs_uncertain WHERE state='uncertain' AND attempt_id IS NOT NULL LIMIT 1"
+    ).fetchone() or (
+        H._has_table(c, "burst_guests")
+        and c.execute(
+            "SELECT 1 FROM burst_guests WHERE return_pending NOT IN (?,'revoke','expired','settled') LIMIT 1",
+            (compute_pool.STICKY,),
+        ).fetchone()
+    ):
+        due.add("auto_reconcile")
+    if (
+        c.execute(
+            "SELECT 1 FROM bots b JOIN bot_control ctl ON ctl.bot=b.id WHERE ctl.draining=1 AND b.state='active' LIMIT 1"
+        ).fetchone()
+        or c.execute("SELECT 1 FROM registry_metadata WHERE key LIKE 'deployment-drain:%' LIMIT 1").fetchone()
+    ):
+        due.add("release_deploy_drains")
+    if c.execute("SELECT 1 FROM bot_status WHERE state='limited' LIMIT 1").fetchone():
+        due.add("release_limits")
+    if _source_outages_due(c, execution.store.settings):
+        due.add("source_outages_tick")
+    if _org_turns_due(c):
+        due.add("company_turns_tick")
+    if c.execute(
+        "SELECT 1 FROM events s WHERE s.action=? AND s.created_at>=? AND s.created_at<=? "
+        f"AND {paid_renders._LATER} LIMIT 1",
+        (
+            paid_renders.SENT,
+            H.shift(now, days=-paid_renders.SWEEP_DAYS),
+            H.shift(now, minutes=-paid_renders.STALE_MINUTES),
+            *paid_renders.ACTIONS,
+        ),
+    ).fetchone():
+        due.add("paid_renders_sweep")
+    if (
+        c.execute(
+            "SELECT 1 FROM jobs INDEXED BY jobs_held_queued WHERE held=1 AND state='queued' "
+            "AND (hold_until IS NULL OR hold_until<=?) LIMIT 1",
+            (now,),
+        ).fetchone()
+        or c.execute(
+            "SELECT 1 FROM holds INDEXED BY holds_open WHERE kind='limited' AND released_at IS NULL "
+            "AND until_at<=? LIMIT 1",
+            (now,),
+        ).fetchone()
+    ):
+        due.add("wake_presets_tick")
+    if (
+        c.execute(
+            "SELECT 1 FROM bots b CROSS JOIN jobs j CROSS JOIN messages m "
+            "WHERE NOT EXISTS(SELECT 1 FROM assignments a WHERE a.bot=b.id) "
+            "AND j.bot_id=b.id AND j.state='queued' AND m.id=j.message_id AND m.kind='notice' LIMIT 1"
+        ).fetchone()
+        or c.execute(
+            "SELECT 1 FROM jobs j JOIN bots b ON b.id=j.bot_id WHERE j.state='queued' AND b.state='archived' LIMIT 1"
+        ).fetchone()
+        or c.execute(
+            "SELECT 1 FROM registry_metadata r "
+            "JOIN tasks t ON t.id=substr(r.key,15) "
+            "JOIN task_check_models k ON k.task_id=t.id AND k.created_by=t.owner_id "
+            "CROSS JOIN jobs j "
+            "WHERE r.key>='check-limited:' AND r.key<'check-limited;' "
+            f"AND t.status NOT IN ({','.join('?' * len(H.ACTIVE_STATUSES))}) "
+            "AND t.owner_id LIKE 'bot:%' AND j.bot_id=substr(t.owner_id,5) AND j.state='queued' LIMIT 1",
+            H.ACTIVE_STATUSES,
+        ).fetchone()
+    ):
+        due.add("hold_unrunnable")
+    if _placement_due(c, execution):
+        due.add("placement_sweep")
+    if c.execute(
+        "SELECT 1 FROM holds INDEXED BY holds_open WHERE kind='quarantine' AND released_at IS NULL "
+        "AND (until_at<=? OR (until_at IS NULL AND ((holdable_type='bot' AND created_by_id=? AND reason LIKE 'escape:%') "
+        "OR (holdable_type IN ('task','conversation') AND created_at<=?)))) LIMIT 1",
+        (now, H.TICO_ACTOR, H.shift(now, seconds=-H.QUARANTINE_COOLDOWN_S)),
+    ).fetchone():
+        due.add("lift_cooled_quarantines")
+    if c.execute(
+        "SELECT 1 FROM holds INDEXED BY holds_open WHERE kind='runaway' AND holdable_type='bot' "
+        "AND released_at IS NULL LIMIT 1"
+    ).fetchone():
+        due.add("release_due")
+    if c.execute(
+        "SELECT 1 FROM holds INDEXED BY holds_open WHERE kind='cant_start' AND holdable_type='task' "
+        "AND released_at IS NULL AND (until_at<=? OR (until_at IS NULL AND created_at<=?)) LIMIT 1",
+        (now, H.shift(now, hours=-24)),
+    ).fetchone():
+        due.add("release_cant_start_due")
+    if H.notes_settle_catch_up is not hubdb_quiet_notes.notes_settle_catch_up or (
+        H._has_table(c, "attempts")
+        and c.execute(
+            "SELECT 1 FROM notes n JOIN attempts a ON a.id=n.carried_by "
+            "WHERE n.carried_by IS NOT NULL AND n.settled_at IS NULL AND a.state='completed' LIMIT 1"
+        ).fetchone()
+    ):
+        due.add("notes_catch_up")
+    return due
 
 
 def step_turn_fixer(ctx):
     # The turn fixer first: a start it proves dead is freed with a note on its task before plain expiry takes it.
     # Fleet classification for the Health finding runs on a read connection between two short writes, so claim
     # renewals and events are not parked behind every queued bot's refusal check (TK / #1654 residual).
-    from . import turn_fixer
+    from . import org_turns, turn_fixer
 
+    # Skip both write transactions on idle ticks when nothing is dead and no incident or admission transition is pending.
+    with ctx.store.read() as c:
+        has_dead = bool(turn_fixer.dead(c))
+        incident = org_turns.saved(c, org_turns.INCIDENT)
+        needs_tend = bool(
+            has_dead
+            or _org_turns_due(c)
+            or incident.get("active")
+            or (incident.get("id") and incident.get("task_id") and not incident.get("told_resolved"))
+        )
+    if not needs_tend:
+        return turn_fixer.words(0, incident), True
     freed, incident = turn_fixer.run_split(ctx.execution, ctx.settings, ctx.locked, ctx.store.read)
     return turn_fixer.words(freed, incident), not freed
 
@@ -247,9 +423,16 @@ def step_run_housekeeping(ctx):
             )
         ]
         expired = list(dict.fromkeys([*expired, *start_places.overdue(c)]))
+        # When nothing is expiring, check all sub-steps in this same read snapshot to avoid write-lock churn.
+        due = None if expired else _housekeeping_due(c, execution)
     for aid in expired:
         with locked("expire:" + aid) as c:
             execution.expire(c, attempt_ids=[aid])
+    if due is None:
+        with store.read() as c:
+            due = _housekeeping_due(c, execution)
+    from . import bot_stops, turn_budgets
+
     for step in (
         # Interrupted work that needs no eyes is settled here, so what a person is shown
         # is only the runs that used tools before they stopped.
@@ -263,17 +446,29 @@ def step_run_housekeeping(ctx):
         execution.hold_unrunnable,
         placement_sweep,  # an active bot with no computer gets one
         H.lift_cooled_quarantines,
+        turn_budgets.release_due,
+        bot_stops.release_cant_start_due,
         notes_catch_up,
     ):
-        with locked(getattr(step, "__name__", "step")) as c:
+        name = getattr(step, "__name__", "step")
+        if name not in due:
+            continue
+        with locked(name) as c:
             step(c)
     return (SR.count_words(len(expired), "lapsed run ended", "lapsed runs ended") if expired else "Done"), not expired
 
 
 def step_ship_deployed(ctx):
     # a merged pull request whose push record arrived after the deploy still ships
-    from .github import ship_deployed
+    from .github import DEPLOY_QUERY, ship_deployed
 
+    commit, repo = ctx.settings.release_commit, ctx.settings.release_repo
+    if not commit or not repo:
+        return "Nothing to ship", True
+    pattern = "https://github.com/" + repo.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/pull/%"
+    with ctx.store.read() as c:
+        if not c.execute(DEPLOY_QUERY + " LIMIT 1", (pattern,)).fetchone():
+            return "Nothing to ship", True
     with ctx.locked("ship_deployed") as c:
         shipped = ship_deployed(c, ctx.settings)
     return SR.words_of(shipped, "pull request shipped", "Nothing to ship", "pull requests shipped"), SR.nothing(shipped)
@@ -304,8 +499,24 @@ def step_never_stuck(ctx: "Context") -> tuple[str, bool]:
 def step_deferred(ctx: "Context") -> tuple[str, bool]:
     # Deferred items whose deadline came: one run per session carries them (backend/delivery.py). A snooze's end is the
     # never-stuck check's (backend/never_stuck.py).
+    at_stamp = stamp(ctx.at)
+    with ctx.store.read() as c:
+        has_work = bool(
+            c.execute(
+                "SELECT 1 FROM deferrals WHERE settled_at IS NULL AND fired_job IS NOT NULL AND "
+                "NOT EXISTS(SELECT 1 FROM jobs j WHERE j.id=deferrals.fired_job "
+                "AND j.state IN ('queued','leased','running','input')) LIMIT 1"
+            ).fetchone()
+            or c.execute(
+                "SELECT 1 FROM deferrals d JOIN bots b ON b.id=d.bot WHERE d.settled_at IS NULL "
+                "AND d.fired_job IS NULL AND d.due_at IS NOT NULL AND d.due_at<=? AND b.state='active' LIMIT 1",
+                (at_stamp,),
+            ).fetchone()
+        )
+    if not has_work:
+        return "Nothing due", True
     with ctx.locked("deferred") as c:
-        carried = delivery.due(c, stamp(ctx.at), ctx.failures)
+        carried = delivery.due(c, at_stamp, ctx.failures)
     return SR.words_of(carried, "deferred run started", "Nothing due", "deferred runs started"), SR.nothing(carried)
 
 
@@ -326,12 +537,52 @@ def step_queue_check(ctx):
     return SR.words_of(changed, "bot's queue noted", "Nothing new", "bots' queues noted"), SR.nothing(changed)
 
 
+def _updates_due(c, at, build):
+    from . import updates
+
+    now = H.now()
+    if c.execute(
+        "SELECT 1 FROM suggestions s JOIN jobs j ON j.message_id=s.message_id AND j.bot_id=s.owner_bot_id "
+        "WHERE j.state='completed' AND s.status='sent' AND s.outcome IS NULL LIMIT 1"
+    ).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM suggestions WHERE status='sent' AND outcome IS NULL AND cooldown_until<=? LIMIT 1", (now,)
+    ).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM update_queue WHERE bot LIKE 'human:%' AND state IN ('queued','sent') LIMIT 1"
+    ).fetchone():
+        return True
+    local = updates.local_now(at)
+    day = local.date().isoformat()
+    if build and local.hour >= updates.START_HOUR:
+        due = updates.due_bots(c)
+        if due:
+            open_ = {r[0] for r in c.execute("SELECT DISTINCT bot FROM update_queue WHERE state IN ('queued','sent')")}
+            if any(bot not in open_ for bot in due):
+                return True
+    if c.execute("SELECT 1 FROM update_queue WHERE state='sent' LIMIT 1").fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM update_queue WHERE state='queued' AND (day<=? OR redo=1) LIMIT 1",
+        (day,),
+    ).fetchone():
+        return True
+    return False
+
+
 def step_updates(ctx):
     # Updates (backend/updates.py): queue the bots whose update has gone stale and ask one at a time. Its own short
     # transaction, so a failure here never holds back the routines above. Each bot's cadence is its own clock, so the
     # pump queues them on every tick while Maintenance runs with its Update step on; paused, it only settles.
     from . import maintenance, updates
 
+    with ctx.store.read() as c:
+        step = maintenance.steps_of(c).get("update")
+        build = not maintenance.run_settings(c)["paused"] and bool(step and step["enabled"])
+        if not _updates_due(c, ctx.at, build):
+            return "Nobody due", True
     with ctx.store.transaction() as c:
         step = maintenance.steps_of(c).get("update")
         build = not maintenance.run_settings(c)["paused"] and bool(step and step["enabled"])
@@ -396,8 +647,26 @@ def step_drop_unreadable(ctx: "Context") -> tuple[str, bool]:
     ), not job_ids
 
 
+# Initial offsets (seconds after boot) for non-urgent cadence guards so a server restart does not fire all 12
+# checks at T=0s. Each tuple is (attribute, interval, offset_seconds); the guard is seeded to `at - interval + offset`.
+STARTUP_STAGGER = (
+    ("hosted_checked", timedelta(minutes=1), 60),
+    ("cloud_checked", timedelta(minutes=1), 75),
+    ("tools_checked", timedelta(minutes=5), 90),
+    ("invariants_checked", timedelta(minutes=15), 110),
+    ("swept", timedelta(hours=1), 130),
+    ("never_stuck_read", timedelta(hours=1), 155),
+    ("goals_checked", timedelta(hours=1), 180),
+    ("renewals_swept", timedelta(hours=1), 205),
+    ("access_swept", timedelta(hours=1), 230),
+    ("gateway_checked", timedelta(hours=1), 255),
+    ("billing_checked", timedelta(hours=1), 280),
+    ("planner_checked", timedelta(hours=1), 300),
+)
+
+
 class Scheduler:
-    def __init__(self, store, execution, github_app=None):
+    def __init__(self, store, execution, github_app=None, *, stagger=None):
         self.store, self.execution = store, execution
         self.github_app = github_app
         self.listening_since = H.now()  # when this server began listening; a computer is not silent before it
@@ -413,6 +682,11 @@ class Scheduler:
         self.cloud_checked = None
         self.hosted_checked = None
         self.invariants_checked = None
+        self._stagger = stagger
+        self._staggered = False
+        self._planner_started = False
+        if stagger is True:
+            self.stagger_from(H.parse_ts(self.listening_since))
         self.marks = {}  # a controlled job's last start in this process, if its record could not be written
         self.step_marks = {}  # a Heartbeat step's last start in this process (backend/heartbeat.py `_due`)
         # The server's drain workers (backend/drains.py) while it runs them: the automation queue, its email sends and
@@ -499,8 +773,21 @@ class Scheduler:
         self._last_health_at = ctx.at
         self._last_health_had_error = bool(failures)
 
+    def stagger_from(self, at):
+        """Seed unset non-urgent cadence guards so they fire 60-300 s after `at` instead of all at T=0s."""
+        for attr, interval, offset_s in STARTUP_STAGGER:
+            if getattr(self, attr) is None:
+                setattr(self, attr, at - interval + timedelta(seconds=offset_s))
+        self._staggered = True
+
     def _pass(self, ctx):
         at = ctx.at
+        if not self._staggered:
+            self._staggered = True
+            # In a served process (backend/app.py), drains/outside are attached before the first tick; stagger the
+            # non-urgent guards automatically while leaving direct one-off `Scheduler().tick()` calls immediate.
+            if self._stagger is None and (self.drains is not None or self.outside is not None):
+                self.stagger_from(at)
         fired, failures, locked = [], ctx.failures, ctx.locked
         # A running turn's step the bot status throttle held back is sent now (backend/thread_bot_status.py).
         from . import thread_bot_status
@@ -523,13 +810,6 @@ class Scheduler:
         from . import maintenance
 
         maintenance.tick(self.store, self.execution.auth, at, failures)
-        # Page monitors (backend/modules/market/market_watch.py): once a day the watched competitor pages are read on their own thread.
-        try:
-            from . import area_hooks
-
-            area_hooks.market().watch_tick(self.store, at)
-        except Exception as exc:
-            failures.append({"market_watch": type(exc).__name__})
         try:
             from . import automations
 
@@ -589,10 +869,11 @@ class Scheduler:
                     failures.append({"computer_retirement": type(exc).__name__})
                 for sweep in HOURLY_SWEEPS:
                     sweep(self.store, stamp(at))  # a module's own: a support ticket waits in triage at most an hour
-                from . import org_rule_check
+                from . import bot_stops, org_rule_check
 
                 with self.store.transaction() as c:
                     org_rule_check.expire_unreviewed(c, H.now())  # a held write nobody decided is kept, unsent
+                    bot_stops.close_ended_items(c)  # a held run that ended another way leaves no ask behind
                 from . import screening
 
                 screening.sweep(self.store, stamp(at))  # a screened item waits at most an hour
@@ -600,7 +881,7 @@ class Scheduler:
         if self.planner_checked is None or at - self.planner_checked >= timedelta(hours=1):
             # The planner's statistics (backend/planner_stats.py): hourly the stale tables, and every table once a week,
             # never on the first pass after a start, when the page cache is cold and a release's writes are catching up.
-            start, self.planner_checked = self.planner_checked is None, at
+            start, self._planner_started, self.planner_checked = not self._planner_started, True, at
             try:
                 from . import planner_stats
 
@@ -627,12 +908,12 @@ class Scheduler:
             self.goals_checked = at
             with SR.recording(self.store, "goal_colours", failures, "goals") as run:
                 with self.store.read() as c:
-                    goal_ids = [row["id"] for row in G.goals(c, live_only=True)]
+                    goal_ids = G.outdated(c)
                 for goal_id in goal_ids:
                     with locked("goal_colour:" + goal_id) as c:
                         G.refresh(c, [goal_id])
                 run.did("Done")
-        # The controlled jobs, each on its saved preset (Settings > Routines): goal asks and Books check.
+        # The controlled jobs, each on its saved preset (Automations > Routines): goal asks and Books check.
         for key, run in QUICK.items():
             if cfgs and self.due(key, at, cfgs, last):
                 run(self.store, self.execution.auth, at, failures)

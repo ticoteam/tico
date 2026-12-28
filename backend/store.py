@@ -13,7 +13,6 @@ from collections import deque
 from contextlib import ExitStack, contextmanager
 from typing import cast
 
-import orjson
 import yaml
 
 from . import bot_settings as BS
@@ -25,17 +24,22 @@ from . import sources as SRC
 # A message to a bot queues its job in Python, in the writer's transaction: backend/enqueue.py.
 
 
+def reject_probe(who, text):
+    from .models_base import is_probe_text
+
+    if H.is_bot(who.actor) and is_probe_text(text):
+        raise Problem("probe_text", "Give the actual message or note. Use --dry-run to check a CLI write.", 422)
+
+
+class _PreviewRollback(Exception):
+    """Leave the transaction through its rollback path, including its after-commit hooks."""
+
+
 def refused(c, identity, exc, savepoint="domain_write"):
     """Undo a refused domain write, keep its audit (and rule 8's count), and say what answers it. `savepoint` is the
     write undone: the whole request's, or one task's of a bulk change (app.py task_bulk), which goes on to the next."""
     c.execute("ROLLBACK TO " + savepoint)
     c.execute("RELEASE " + savepoint)
-    from . import person_only
-
-    if isinstance(exc, person_only.Proposed):
-        # Not a mistake to count toward quarantine: what stays the owner's becomes their proposal instead.
-        person_only.settle(c, exc)
-        return Problem(exc.rule, exc.detail, 409)
     # Preserve refusal auditing, but never a partial domain operation.
     token = H.PRIVATE_WRITE.set(getattr(exc, 'private', False))
     try:
@@ -109,6 +113,8 @@ IDEMPOTENCY_RETENTION_HOURS = 48
 # A running turn asks for steering input every few seconds, and almost every answer is empty; an answer that
 # took input stays replayable. Output events replay by their own sequence numbers (execution.events), so a
 # stored receipt for each batch only grew the table: together they were most of its writes.
+# A turn refused a start place asks again under a new key until it gets one, and asking again is safe; a grant stays
+# replayable so a lost reply returns the same start.
 def is_poll(operation, result):
     if operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance"):
         return True
@@ -118,6 +124,8 @@ def is_poll(operation, result):
         return False
     if operation.endswith("/inputs"):
         return isinstance(result, dict) and not result.get("messages")
+    if operation.endswith("/start-place"):
+        return isinstance(result, dict) and not result.get("reserved")
     if operation.endswith("/complete"):
         from .channel_hooks import CLOSED_COMPLETION
 
@@ -146,47 +154,53 @@ def retire_health_rows(c):
         )
 
 
-# Rows the idempotency, delta and token sweeps delete per write transaction, as EVENT_SWEEP_BATCH (below) does for
-# `events`: 5000 held the one writer for seconds on TIDY, and every request queued behind it. Each sweep still counts
-# and caps in its batches of 5000 (`batch`), so a pass deletes the same rows and leaves its mark in the same place, in
-# ten times as many short writes (`_delete_in_writes`).
-SWEEP_BATCH = 500
+SWEEP_BATCH = 500  # rows a clean-up with its own loop takes per write transaction
+# A clean-up's write holds the one writer and every save queues behind it, so it is bounded by time, not by rows: a
+# deletion is 0.2 ms a row on warm pages and 9 ms on cold ones (six indexes on `events`), and no one row count fits both.
+SWEEP_HOLD = 0.03  # seconds after which a write commits and lets the saves already waiting go first
+SWEEP_STEP = 10  # rows deleted between two looks at the clock
+# Then it rests. Back to back, a clean-up's writes keep the backup (Litestream) from checkpointing until the last one is
+# done: about 27,000 pages were waiting by then on TIDY, and one checkpoint wrote them all while holding the writer for
+# 3-5 s, every hour. Resting in proportion keeps that backlog small on a slow disk too.
+SWEEP_REST = 3  # times as long as a write took, commit included
+SWEEP_REST_MAX = 1.0  # seconds
 
 
-def _delete_in_writes(store, sql, args, batch, write=None):
-    """`sql` (a DELETE ending in `LIMIT ?`, `args` without it) for up to `batch` rows, as one write of `batch` rows did,
-    in writes of at most `write` rows; returns how many it deleted. A short write ends it: nothing more matched."""
-    write = write or SWEEP_BATCH
-    removed = 0
-    while removed < batch:
-        step = min(write, batch - removed)
+def delete_rows(store, table, rowids, still="1", args=()):
+    """Delete these rows of `table`, found outside the write lock, where `still` holds, in writes of about SWEEP_HOLD
+    with a rest after each; returns the count."""
+    deleted = at = 0
+    while at < len(rowids):
         with store.transaction() as c:
-            took = c.execute(sql, (*args, step)).rowcount
-        removed += took
-        if took < step:
-            break
-    return removed
+            began = time.perf_counter()
+            until = began + SWEEP_HOLD
+            while True:
+                part = rowids[at : at + SWEEP_STEP]
+                at += len(part)
+                sql = f"DELETE FROM {table} WHERE rowid IN ({','.join('?' * len(part))}) AND {still}"
+                deleted += c.execute(sql, (*part, *args)).rowcount
+                if at >= len(rowids) or time.perf_counter() >= until:
+                    break
+        _sleep(min(SWEEP_REST * (time.perf_counter() - began), SWEEP_REST_MAX))
+    return deleted
 
 
-def sweep_idempotency(store, now=None, batch=5000):
-    """Delete idempotency rows past the retry window in short transactions; returns the count.
-
-    Each batch is its own write transaction so the API's writers only ever wait for a
-    few hundred deletions, never for the whole backlog.
-    """
-    cutoff = H.shift(now or H.now(), hours=-IDEMPOTENCY_RETENTION_HOURS)
+def delete_where(store, table, where, args, batch=5000):
+    """Delete the rows of `table` that `where` holds for, found `batch` at a time; returns the count."""
     deleted = 0
     while True:
-        removed = _delete_in_writes(
-            store,
-            "DELETE FROM idempotency WHERE rowid IN "
-            "(SELECT rowid FROM idempotency WHERE binding IS NULL AND created_at<? LIMIT ?)",
-            (cutoff,),
-            batch,
-        )
-        deleted += removed
-        if removed < batch:
+        with store.read() as c:
+            sql = f"SELECT rowid FROM {table} WHERE {where} LIMIT ?"
+            found = [row[0] for row in c.execute(sql, (*args, batch))]
+        deleted += delete_rows(store, table, found, where, args)
+        if len(found) < batch:
             return deleted
+
+
+def sweep_idempotency(store, now=None):
+    """Delete idempotency rows past the retry window; returns the count."""
+    cutoff = H.shift(now or H.now(), hours=-IDEMPOTENCY_RETENTION_HOURS)
+    return delete_where(store, "idempotency", "binding IS NULL AND created_at<?", (cutoff,))
 
 
 DELTA_RETENTION_DAYS = 1
@@ -200,9 +214,9 @@ SWEEP_RUN_PAGE = 200  # runs read per read transaction
 _UNCERTAIN = "EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain')"
 
 
-def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, batch, most):
-    """Delete `delete`'s rows (attempt_events of the runs it names in `%s`, ending in `LIMIT ?`) of every run that
-    `ready` (SQL over `attempts a`, `:cutoff` bound) holds for, in short writes; returns the count.
+def _sweep_runs(store, key, ready, wait, pieces, created_before, cutoff, at, batch, most):
+    """Delete the attempt_events `pieces` (SQL over that table) holds for, of every run that `ready` (SQL over
+    `attempts a`, `:cutoff` bound) holds for; returns the count.
 
     Runs begun before `created_before` are walked in creation order from the mark kept under `key`, so a pass never
     rescans the table. A run passed while `wait` holds (it may still become ready) is kept under `<key>-waiting` and
@@ -225,9 +239,11 @@ def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, bat
         nonlocal deleted
         while ids and deleted < most:
             limit = min(batch, most - deleted)
-            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), limit)
-            deleted += removed
-            if removed < limit:
+            sql = f"SELECT id FROM attempt_events WHERE attempt_id IN ({','.join('?' * len(ids))}) AND {pieces} LIMIT ?"
+            with store.read() as c:
+                found = [row[0] for row in c.execute(sql, (*ids, limit))]
+            deleted += delete_rows(store, "attempt_events", found)
+            if len(found) < limit:
                 return True
         return not ids
 
@@ -296,9 +312,7 @@ def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
         "delta-sweep-mark",
         f"a.finished_at<:cutoff AND {whole} AND NOT {_UNCERTAIN}",
         f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR {_UNCERTAIN}",
-        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
-        "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
-        "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)",
+        "kind='delta' AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.delta_kind') END IS NOT 'thought'",
         H.shift(at, days=-DELTA_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
         H.shift(at, days=-DELTA_RETENTION_DAYS),
         at,
@@ -326,8 +340,7 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
         "a.finished_at<:cutoff AND a.settled_at IS NOT NULL "
         f"AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL) AND NOT {_UNCERTAIN}",
         f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR a.settled_at IS NULL OR {_UNCERTAIN}",
-        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
-        "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)",
+        "kind='tokens'",
         H.shift(at, days=-TOKEN_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
         H.shift(at, days=-TOKEN_RETENTION_DAYS),
         at,
@@ -339,11 +352,13 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
 # The `events` log keeps every action except these bookkeeping ones, which the hourly sweep drops once they are older
 # than their tier's days. Not swept, because a reader needs old rows of them: `attempt.input.moved` (the privacy
 # and provenance of an old run: live_privacy, read_deps, provenance_clock), `attempt.limited` (login_holds names the
-# runtime of an old limited run that kept no limit_source), `judge.call` (a budget counts its day, decide_readout reads
-# 31 days, and the row repeats the cost), `mcp.call` (tool-call stats up to 90 days, and the weekly SQL view),
-# `github.token` and `inbound.read` (security and read audits, like `mail.read`). `credential.revealed` and
-# `credential.sent_to_computer` are not swept: they are the credential's audit trail, and their repeats are written less
-# often (credentials.record_use). Old rows of them stay; credential_uses keeps each last use, so nothing reads them for it.
+# runtime of an old limited run that kept no limit_source), `judge.call` (a decision's `ref` names it for its outcome,
+# judge.record_outcome, and finance attributes Gateway decision costs from it for months awaiting reconciliation),
+# `mcp.call` (tool-call stats up to 90 days, and the weekly SQL view's totals), `credential.proxied` (each proxied use's
+# attempt and tool; credential_uses keeps only the last), `github.token` and `inbound.read` (security and read audits,
+# like `mail.read`). `credential.revealed` and `credential.sent_to_computer` are not swept: they are the credential's
+# audit trail, and their repeats are written less often (credentials.record_use). Old rows of them stay; credential_uses
+# keeps each last use, so nothing reads them for it.
 # Seven days: writers only, or readers that look back no further than a week (bot.drain: deploy_draining reads the
 # last hour, release_deploy_drains a week at most).
 EVENT_NOISE_ACTIONS = (
@@ -368,28 +383,33 @@ EVENT_NOISE_RETENTION_DAYS = 7
 # every github.pull_request row already on disk.
 EVENT_SWEEP_ACTIONS = ("message.notice", "github.pull_request")
 EVENT_RETENTION_DAYS = 30
-# Rows per write transaction. A delete costs about 2 ms a row on TIDY (six indexes on events, cold pages), so 5000
-# held the one writer for 6-10 s and every request queued behind it; 500 holds it for about one second.
-EVENT_SWEEP_BATCH = 500
+# Tiers added later, each with its own mark for the same reason. `visibility.chain_read` is no longer written (the
+# audit_log row is the record) and nothing reads it: all of it goes. `judge.spend`: sixty-two days, the month the spend
+# cap counts and the one before it (the Decide readout reads 31 days).
+EVENT_LATER_TIERS = (
+    ("events-retired-mark", ("visibility.chain_read",), 0),
+    ("events-judge-spend-mark", ("judge.spend",), 62),
+)
 EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlog drains over later passes
 
 
 EVENT_TIER_SQL = (
-    "SELECT rowid,created_at FROM events INDEXED BY events_action_ts WHERE action=? "
-    "AND created_at>=? AND created_at<? ORDER BY created_at,rowid LIMIT ?"
+    "SELECT rowid,id,created_at FROM events INDEXED BY events_action_created_id WHERE action=? "
+    "AND created_at>=? AND created_at<? ORDER BY created_at,id LIMIT ?"
 )
 
 
-def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX):
+def sweep_events(store, now=None, batch=1000, most=EVENT_SWEEP_MAX):
     """Delete the bookkeeping rows past their tier's days (EVENT_NOISE_ACTIONS after EVENT_NOISE_RETENTION_DAYS,
-    EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS); returns the count. The tiers share no action and keep separate
-    marks, so each one's walk is its own. The noise tier goes first within the one `most` budget, so a large first
-    backlog drains there and the 30-day tier follows."""
+    EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS, then EVENT_LATER_TIERS); returns the count. The tiers share no
+    action and keep separate marks, so each one's walk is its own. The tiers go in that order within the one `most`
+    budget, so a large first backlog drains there and the next ones follow on later passes."""
     at = now or H.now()
     deleted = 0
     for key, actions, days in (
         ("events-noise-mark", EVENT_NOISE_ACTIONS, EVENT_NOISE_RETENTION_DAYS),
         ("events-sweep-30-mark", EVENT_SWEEP_ACTIONS, EVENT_RETENTION_DAYS),
+        *EVENT_LATER_TIERS,
     ):
         deleted += _sweep_event_tier(store, key, actions, H.shift(at, days=-days), batch, most - deleted)
     return deleted
@@ -400,11 +420,11 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
     under `key`; returns the count.
 
     The scan walks the index from the mark, so a pass reads only the time since the last one (and not the kept rows
-    before it again). Each action is read on `events_action_ts(action, created_at)`, which holds all the scan needs
-    (the rowid too), so it never reads the wide audit rows nor steps past the actions it keeps; the first `batch` of
-    each action, merged by (created_at, rowid), are the first `batch` of the tier. The scan runs outside the write lock; each batch's delete is its own short transaction, like
-    `sweep_idempotency`. Events are only ever written with the current time, so once a pass has reached the cutoff,
-    nothing older than it is left behind."""
+    before it again). Each action is read on `events_action_created_id(action, created_at, id)`, in its order, which
+    holds all the scan needs (the rowid too), so it never sorts, reads the wide audit rows nor steps past the actions it
+    keeps; the first `batch` of each action, merged by (created_at, id), are the first `batch` of the tier. Events are
+    only ever written with the current time, so once a pass has reached the cutoff, nothing older than it is left
+    behind."""
     if most <= 0:
         return 0
     with store.read() as c:
@@ -412,21 +432,19 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
     mark = json.loads(saved[0]) if saved else ""
     deleted = 0
     while deleted < most:
+        size = min(batch, most - deleted)  # the pass's budget is a bound, never passed by a last full batch
         with store.read() as c:
             found = []
             for action in actions:
-                found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, batch)).fetchall()
-        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:batch]
+                found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, size)).fetchall()
+        rows = sorted(found, key=lambda row: (row["created_at"], row["id"]))[:size]
         if not rows:
             mark = cutoff
             break
-        with store.transaction() as c:
-            removed = c.execute(
-                f"DELETE FROM events WHERE rowid IN ({','.join('?' * len(rows))})", [row["rowid"] for row in rows]
-            ).rowcount
+        removed = delete_rows(store, "events", [row["rowid"] for row in rows])
         deleted += removed
         mark = rows[-1]["created_at"]
-        if len(rows) < batch:
+        if len(rows) < size:
             mark = cutoff
             break
         if not removed:
@@ -637,7 +655,7 @@ def readiness_document(value):
         value = value.model_dump()
     if isinstance(value, (str, bytes)):
         try:
-            value = orjson.loads(value)
+            value = json.loads(value)
         except (TypeError, ValueError):
             value = {}
     value = value if isinstance(value, dict) else {}
@@ -729,7 +747,7 @@ class Problem(Exception):
 
 # The 40 request threads (anyio's default): a burst reuses warm connections instead of opening ones that parse the whole
 # schema first. Each keeps up to CACHE_MIB of page cache (cache_size below), so this also bounds that memory.
-POOL_IDLE = 40  # read connections kept open between reads
+POOL_IDLE = 64  # read connections kept open between reads
 POOL_WARM = 16  # of those, the ones that keep their page cache
 
 
@@ -842,6 +860,10 @@ def _pooled(base):
 # request's wait for the lock: past that it answers 503 `busy` with Retry-After (app.py storage_handler) instead of
 # holding one of the 40 request threads for a minute while client retries queue behind it.
 WRITE_WAIT = 10
+# Bytes of WAL not yet in the database file before a checkpoint starts (SQLite's own default is 1000 pages, about
+# this), and the seconds between two looks at it.
+WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024
+WAL_LOOK_SECONDS = 1.0
 
 
 class StoreClosed(sqlite3.ProgrammingError):
@@ -913,15 +935,20 @@ def _close_idle(conns):
 
 # Secrets an answer shows once: never kept with the idempotency record, so a replay answers without them.
 SHOWN_ONCE = ("requester_token", "push_addresses", "push_address", "signing_secret")
+# The same for one route's own field, where the name alone is too common to drop everywhere: a new personal API token
+# (backend/personal_tokens.py) is shown once, to the person who made it, and a replay answers without it.
+SHOWN_ONCE_AT = {"/api/v2/me/tokens": ("token",)}
 
 
 class Store:
-    def __init__(self, settings, recorder=None):
+    def __init__(self, settings, recorder=None, *, background_checkpoints=True):
         self.settings = settings
+        self._background_checkpoints = background_checkpoints
         path = getattr(settings, "db_path", None)
         # The server's file reader, set by the app once it has one (backend/media.py); None until then.
         self.blobs = None
         self.credential_vault = None
+        self._replay_auth = None
         # The flight recorder (backend/flight.py) times every statement and write transaction when one is given.
         self.recorder = recorder
         self.factory = sqlite3.Connection
@@ -934,6 +961,9 @@ class Store:
         # which on a large install cost more than most reads themselves.
         self.pooled = _pooled(self.factory)
         self.pool, self.pool_file, self.pool_lock = [], None, threading.Lock()
+        self._fenced_connecting = 0
+        self._fenced_idle = threading.Event()
+        self._fenced_idle.set()
         self.pool_age = 0  # retire_pool's count, part of the pool's identity
         # Which run of the store this is: close() moves it on, so a worker fenced to an earlier run (`fenced`) opens no
         # connection to the store a later start reopened.
@@ -945,6 +975,7 @@ class Store:
         # In-process writers queue before BEGIN instead of competing in SQLite's busy-handler sleeps.
         # Reads still use independent WAL snapshots; other processes remain governed by busy_timeout.
         self.writer = WriterGate()
+        self._checkpoint_lock, self._checkpoint_due, self._checkpointer = threading.Lock(), 0.0, None
         self.plan_exit_policy = (False, 0)
         self.burst_rehome = False
         self.plan_exit_lock = threading.Lock()
@@ -1009,6 +1040,56 @@ class Store:
         c.execute("PRAGMA mmap_size=268435456")
         # The WAL file is cut back to this size after a checkpoint; a large write (a migration) otherwise keeps its peak.
         c.execute(f"PRAGMA journal_size_limit={H.WAL_SIZE_LIMIT}")
+        # Live stores checkpoint outside the writer gate. A deterministic offline replay uses SQLite's default
+        # of 1000 pages to keep maintenance in the caller's commit.
+        c.execute(f"PRAGMA wal_autocheckpoint={0 if self._background_checkpoints else 1000}")
+
+    def _checkpoint_soon(self, run):
+        """After a write of the store's `run` has left the writer gate: start a checkpoint on its own thread when the
+        WAL has grown enough and none is running. A run closed since starts none: close() has already waited for it."""
+        if not self._background_checkpoints or time.monotonic() < self._checkpoint_due:
+            return
+        with self._checkpoint_lock:
+            if run != self.fence():
+                return
+            if time.monotonic() < self._checkpoint_due or (self._checkpointer and self._checkpointer.is_alive()):
+                return
+            self._checkpoint_due = time.monotonic() + WAL_LOOK_SECONDS
+            try:
+                if os.stat(f"{self.settings.db_path}-wal").st_size < WAL_CHECKPOINT_BYTES:
+                    return
+                thread = threading.Thread(target=self._checkpoint, args=(run,), name="wal-checkpoint", daemon=True)
+                thread.start()
+            except (OSError, RuntimeError):  # no file, or no thread to be had: the write is committed all the same
+                return
+            self._checkpointer = thread
+
+    def _checkpoint(self, run):
+        """Copy the WAL into the database file. PASSIVE takes no write lock and waits for no reader, Litestream's
+        included, so writers keep committing beside it."""
+        try:
+            with self.fenced(run), self.read() as c:
+                page = c.execute("PRAGMA page_size").fetchone()[0]
+                # The file keeps its size when SQLite starts the WAL over; NOOP counts the frames in use, copying none.
+                if sqlite3.sqlite_version_info >= (3, 51, 0):  # an older SQLite takes NOOP for PASSIVE
+                    _, frames, copied = c.execute("PRAGMA wal_checkpoint(NOOP)").fetchone()
+                    if (frames - copied) * page < WAL_CHECKPOINT_BYTES:
+                        return
+                _, frames, copied = c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                # SQLite starts the WAL over only when a write finds all of it copied, which steady writes beside each
+                # pass prevent. Past the size limit, one pass over what is left keeps them out, or it would grow forever.
+                # The short one before it syncs the database file, which a pass skips when a write lands beside it.
+                if frames == copied and frames * page > H.WAL_SIZE_LIMIT:
+                    c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    self.writer.acquire()
+                    try:
+                        c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    finally:
+                        self.writer.release()
+        except StoreClosed:
+            pass
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("WAL checkpoint failed; the next write tries again")
 
     @SRC.scoped("system:migration")
     def migrate(self):
@@ -1018,7 +1099,7 @@ class Store:
         Migrations.preflight(self.settings.db_path)
         H.connect(self.settings.db_path).close()
 
-    def initialize(self, *, seed_market=True):
+    def initialize(self):
         self.settings.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Refuses a database this code must not open, before anything writes to it (backend/migrations).
         from . import migrations as Migrations
@@ -1084,19 +1165,12 @@ class Store:
 
                 plan_exits.initialize(c)
                 # Every module fills Core's hooks first (backend/api_routing.py `register_modules`: no database work), so
-                # the steps below reach Market through its hook (backend/area_hooks.py) in the order they always ran.
-                # Every process that initializes registers here, a standalone backup restore or `manage.py init`
-                # included.
-                from . import area_hooks
+                # the steps below reach them through their hooks. Every process that initializes registers here, a
+                # standalone backup restore or `manage.py init` included.
                 from .api_routing import register_modules
 
                 register_modules()
-                # Market's curator step (the Librarian's market routines, the old Market Analyst retired) right after a
-                # goals file is read, before temporary assignments retire below: an assignment from a retired Market
-                # Analyst keeps its open tasks. A restore with no goals file (backend/backup.py, seed_market=False) never
-                # reaches it and leaves the restored bots as they were.
-                if self.seed_goals(c) is not None:
-                    area_hooks.market().ensure_curator(c)
+                self.seed_goals(c)
                 # Notes a completed run carried are settled (hubdb.notes_settle): one pass settles the ones from before the
                 # column, in one UPDATE. Unversioned and idempotent; it reads only the small unsettled-carried index.
                 H.notes_settle_catch_up(c, None)
@@ -1105,10 +1179,6 @@ class Store:
                 from .repositories import release_cleared_overrides
 
                 release_cleared_overrides(c)
-                # The team's strategy: the first start makes the draft from the company profile (backend/strategy.py).
-                from .strategy import ensure as ensure_strategy
-
-                ensure_strategy(c)
                 # The built-in rule "Asks to a person", once per team (org_rules.ensure_builtin).
                 from .org_rules import ensure_builtin as ensure_builtin_rules
 
@@ -1140,11 +1210,8 @@ class Store:
                 custody_hooks.on_init(c)
                 channels_started(c)
                 retire_health_rows(c)
-                if seed_market and not self.settings.test_identities:
-                    area_hooks.market().ensure_curator(c)
-                    area_hooks.market().seed_snapshot(c, self.settings.registry_dir)
-                # The Directory's boot step: flags Market's company/self as self, and the kind of each organization Market
-                # wrote without one (backend/entities/store.py boot). Idempotent.
+                # The Directory's boot step: flags our company/self as self, and the kind of each organization written
+                # without one (backend/entities/store.py boot). Idempotent.
                 from .entities import store as Directory
 
                 Directory.boot(c)
@@ -1153,11 +1220,6 @@ class Store:
                 from . import groups as Groups
 
                 Groups.migrate(c, self.settings)
-                # The Goal Manager becomes the Strategy Owner on every install, once (backend/strategy_bot.py).
-                # Idempotent.
-                from . import strategy_bot as StrategyBot
-
-                StrategyBot.migrate(c)
                 # Every bot gets a profile by its name, once; a bot that has one is left alone (backend/profiles.py).
                 from . import profiles as Profiles
 
@@ -1243,12 +1305,24 @@ class Store:
     def close(self):
         """Closes the store's idle read connections now, as the finalizer does once the store is freed. A connection
         still in use is closed when _give receives it, since the finalizer is no longer alive."""
-        with self.pool_lock:
-            self.epoch += 1
-            self._pool_finalizer()
+        closed = False
+        while True:
+            with self.pool_lock:
+                if not closed:
+                    self.epoch += 1
+                    closed = True
+                if self._fenced_connecting == 0:
+                    self._pool_finalizer()
+                    break
+            self._fenced_idle.wait()
+        with self._checkpoint_lock:
+            checkpointer = self._checkpointer
+        if checkpointer is not None:
+            checkpointer.join()  # it gives its connection back, closed, before it ends
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
             sql_pool.close()
+        self._replay_auth = None
         if getattr(self.settings, "db_path", None) is not None:
             from . import store_hooks
 
@@ -1288,15 +1362,27 @@ class Store:
 
     @contextmanager
     def read_transaction(self):
-        """A consistent SQLite snapshot for multi-query authorization without taking a write lock."""
-        with self.read() as c:
-            c.execute("BEGIN")
-            try:
-                yield c
-                c.commit()
-            except Exception:
-                c.rollback()
-                raise
+        """A consistent SQLite snapshot for multi-query authorization without taking a write lock. The chain reads its
+        checks find are audited together in one write as it ends, even by an error (whose text may name what was read):
+        the rows are committed before the caller can answer, and a failed write raises instead of the answer."""
+        audits = []
+        try:
+            with self.read() as c:
+                c.execute("BEGIN")
+                try:
+                    c._deferred_chain_audits = audits  # pyright: ignore[reportAttributeAccessIssue]
+                    yield c
+                    c.commit()
+                except Exception:
+                    c.rollback()
+                    raise
+                finally:
+                    c._deferred_chain_audits = None  # pyright: ignore[reportAttributeAccessIssue]
+        finally:
+            if audits:
+                from .visibility import commit_chain_reads
+
+                commit_chain_reads(self, audits)
 
     @contextmanager
     def read_plan_upkeep(self):
@@ -1332,21 +1418,66 @@ class Store:
         bound = getattr(_FENCE, "bound", None)
         fence = bound[1] if bound is not None and bound[0] is self.token else None
         while True:
+            to_close = []
+            # Stat the database path outside pool_lock so concurrent readers never serialize behind filesystem calls.
+            current_file = self._file()
             with self.pool_lock:
                 if fence is not None and fence != self.epoch:
                     raise StoreClosed("this worker's run of the store has closed")
-                identity = (self._file(), self.pool_age)
+                seen_pool_file = self.pool_file
+                identity = (current_file, self.pool_age)
                 if identity != self.pool_file:
                     # A restored or replaced database file, or retire_pool: connections opened before are not reused.
-                    _close_idle(self.pool)
+                    to_close = list(self.pool)
+                    self.pool.clear()
+                    c = None
+                else:
+                    c = self.pool.pop(self._warmest()) if self.pool else None
+                if c is not None:
+                    policy, burst = self.plan_exit_policy, self.burst_rehome
+                    prov, roster, rowc = self.provenance_cache, self.roster_rows, self.row_cache
+                    break
+                if fence is not None:
+                    self._fenced_connecting += 1
+                    self._fenced_idle.clear()
+            if to_close:
+                _close_idle(to_close)
+            # Connect outside pool_lock so concurrent readers do not serialize behind SQLite schema parsing.
+            c = None
+            try:
+                c = self.connect(factory=self.pooled, check_same_thread=False)
+                after_file = self._file()
+            except BaseException:
+                if c is not None:
+                    c.close()
+                if fence is not None:
+                    with self.pool_lock:
+                        self._fenced_connecting -= 1
+                        if self._fenced_connecting == 0:
+                            self._fenced_idle.set()
+                raise
+            with self.pool_lock:
+                if fence is not None:
+                    stale = fence != self.epoch
+                    if stale:
+                        c.close()
+                    self._fenced_connecting -= 1
+                    if self._fenced_connecting == 0:
+                        self._fenced_idle.set()
+                    if stale:
+                        raise StoreClosed("this worker's run of the store has closed")
+                if after_file != identity[0] or self.pool_age != identity[1]:
+                    c.close()
+                    continue
+                if identity != self.pool_file:
+                    if self.pool_file != seen_pool_file:
+                        # Another thread updated pool_file while we connected; re-stat outside pool_lock before replacing.
+                        c.close()
+                        continue
                     from . import compute_pool, plan_exits
                     from .provenance_clock import Cache
                     from .row_clock import Cache as RowCache
 
-                    c = self.connect(factory=self.pooled, check_same_thread=False)
-                    if self._file() != identity[0]:
-                        c.close()
-                        continue
                     previous_file = self.pool_file[0] if self.pool_file is not None else None
                     try:
                         with self.plan_exit_lock:
@@ -1360,24 +1491,14 @@ class Store:
                     except BaseException:
                         c.close()
                         raise
-                    self.provenance_cache = Cache()
-                    self.roster_rows = {}
-                    self.row_cache = RowCache()
-                else:
-                    c = self.pool.pop(self._warmest()) if self.pool else None
-                    if c is None and fence is not None:
-                        # A fenced worker opens its connection under the lock close() takes: it is opened before the
-                        # run closes, or refused above, never after.
-                        c = self.connect(factory=self.pooled, check_same_thread=False)
-                        if self._file() != identity[0]:
-                            c.close()
-                            continue
+                    # Only a database file replacement invalidates process caches; retire_pool keeps them warm.
+                    if identity[0] != previous_file:
+                        self.provenance_cache = Cache()
+                        self.roster_rows = {}
+                        self.row_cache = RowCache()
+                        self._replay_auth = None
                 policy, burst = self.plan_exit_policy, self.burst_rehome
-            if c is None:
-                c = self.connect(factory=self.pooled, check_same_thread=False)
-                if self._file() != identity[0]:
-                    c.close()
-                    continue
+                prov, roster, rowc = self.provenance_cache, self.roster_rows, self.row_cache
             break
         c.store_token = self.token  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.pool_file = identity  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
@@ -1391,9 +1512,9 @@ class Store:
         # The vault itself, for what needs more than its cipher (Finance's sealing, backend/modules/finance/finance/store/tico.py).
         c.credential_vault = self.credential_vault  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.read_cache = {}
-        c.provenance_cache = self.provenance_cache
-        c.roster_rows = self.roster_rows
-        c.row_cache = self.row_cache
+        c.provenance_cache = prov
+        c.roster_rows = roster
+        c.row_cache = rowc
         c.write_transaction = False
         c._store_ref = weakref.ref(self)  # pyright: ignore[reportAttributeAccessIssue] - weakref avoids keeping a freed store alive through idle connections
         c.plan_exit_policy = policy  # pyright: ignore[reportAttributeAccessIssue]
@@ -1418,6 +1539,7 @@ class Store:
                 c.row_factory = sqlite3.Row
         except sqlite3.Error:
             c.tainted = True
+        shrink = False
         with self.pool_lock:
             # Once the store is freed, its finalizer has closed the idle connections: one given back after that would
             # wait in a dead pool, open, until the garbage collector frees it (and warns).
@@ -1425,20 +1547,36 @@ class Store:
                 self._pool_finalizer.alive
                 and not c.tainted
                 and not c.installed
+                and c.pool_file is not None
                 and c.pool_file == self.pool_file
+                and c.pool_file[1] == self.pool_age
                 and len(self.pool) < POOL_IDLE
             ):
                 warm = sum(1 for idle in self.pool if getattr(idle, "pool_warm", False))
                 c.pool_warm = warm < POOL_WARM  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
-                if not c.pool_warm:
-                    # Past POOL_WARM warm ones, an idle connection keeps its parsed schema (the costly part of opening
-                    # one) but hands back its page cache, so a burst does not leave POOL_IDLE x CACHE_MIB held.
-                    try:
-                        c.execute("PRAGMA shrink_memory")
-                    except sqlite3.Error:
-                        pass
-                self.pool.append(c)
-                return
+                if c.pool_warm:
+                    self.pool.append(c)
+                    return
+                shrink = True
+        if shrink:
+            # Past POOL_WARM warm ones, an idle connection keeps its parsed schema (the costly part of opening one)
+            # but hands back its page cache outside pool_lock so other readers never wait behind shrink_memory.
+            try:
+                c.execute("PRAGMA shrink_memory")
+            except sqlite3.Error:
+                pass
+            with self.pool_lock:
+                if (
+                    self._pool_finalizer.alive
+                    and not c.tainted
+                    and not c.installed
+                    and c.pool_file is not None
+                    and c.pool_file == self.pool_file
+                    and c.pool_file[1] == self.pool_age
+                    and len(self.pool) < POOL_IDLE
+                ):
+                    self.pool.append(c)
+                    return
         c.close()
 
     def _warmest(self):
@@ -1481,6 +1619,8 @@ class Store:
 
         logged = None
         deferred_hooks = []
+        fence = self.thread_fence()
+        run = self.fence() if fence is None else fence
         # The gate is released once commit/rollback, message-link maintenance, barriers, and writer-serialized hooks finish.
         with ExitStack() as stack:
             c = None
@@ -1548,6 +1688,7 @@ class Store:
                 raise
             finally:
                 done()
+        self._checkpoint_soon(run)
         for after in deferred_hooks:
             try:
                 after()
@@ -1640,12 +1781,7 @@ class Store:
                 from . import turn_budgets
 
                 turn_budgets.seed_declared(c, slug, declared)
-            # A Librarian the roster brings gets its market routines now, not at the next start, when a goals file was
-            # read, as before M-1 (initialize registered Market before any import).
-            if self.seed_goals(c) is not None:
-                from . import area_hooks
-
-                area_hooks.market().ensure_curator(c)
+            self.seed_goals(c)
             from . import groups as Groups
 
             Groups.migrate(c, self.settings)
@@ -1667,12 +1803,27 @@ class Store:
             is not None
         )
 
+    def _replay_authenticator(self):
+        """Cached Auth for idempotency replays so repeated replays do not re-parse YAML from disk."""
+        auth = self._replay_auth
+        if auth is None:
+            from .auth import Auth
+
+            auth = Auth(self)
+            self._replay_auth = auth
+        return auth
+
     def mutate(self, identity, operation, key, body, fn, check=None, durable=False, retry_body=None, receipt=None):
         """`receipt(result)`: who a saved answer is read back as on a retry, when not `identity` (the person a turn of
         their own Assistant filed a private handoff for, task_privacy.as_the_person); `identity` is still validated."""
         if not key or len(key) > 200:
             raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        hashed = digest(encode(body))
+        # Unconditional polls never store new receipts, so defer body hashing until a legacy stored receipt matches.
+        defer_hash = (
+            operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance")
+            or (operation.startswith("/api/v2/attempts/") and operation.endswith(("/renew", "/events")))
+        ) and is_poll(operation, None)
+        hashed = None if defer_hash else digest(encode(body))
         principal = self._principal(identity)
         refusal = logged = None
         # Only a money write asks for the durable commit; every other keyed write keeps the plain call.
@@ -1689,14 +1840,15 @@ class Store:
             ).fetchone()
             if row:
                 result = json.loads(row["response"])
+                if hashed is None:
+                    hashed = digest(encode(body))
                 if row["request_hash"] != hashed:
                     legacy = retry_body(c, result) if retry_body else None
                     if legacy is None or row["request_hash"] != digest(encode(legacy)):
                         raise Problem("idempotency_conflict", "This key was used for different content", 409)
-                from .auth import Auth
                 from . import task_privacy as privacy
 
-                replay_auth = Auth(self)
+                replay_auth = self._replay_authenticator()
                 replay_auth.sync_access(c)
                 aid = saved = None
                 if identity.role == "runner" and isinstance(result, dict):
@@ -1721,7 +1873,7 @@ class Store:
                 # Cached results keep their retry semantics, but access is current on every retry.
                 task_ids = set()
                 for part in operation.split("/"):
-                    if H.task(c, part):
+                    if part not in ("", "api", "v2") and H.task_untagged(c, part):
                         task_ids.add(part)
 
                 def referenced(value):
@@ -1732,7 +1884,7 @@ class Store:
                             if (
                                 name in ("task", "task_id", "parent_id", "blocked_by")
                                 and isinstance(item, str)
-                                and H.task(c, item)
+                                and H.task_untagged(c, item)
                             ):
                                 task_ids.add(item)
                             referenced(item)
@@ -1745,7 +1897,7 @@ class Store:
                     for rows in result.get("tasks", {}).values():
                         task_ids.update(task["id"] for task in rows)
                 for task_id in task_ids:
-                    replay_auth.task(c, replay_principal, task_id)
+                    replay_auth.task(c, replay_principal, task_id, tags=False)
                 # A replayed claim is checked as the first answer was (task_privacy.require_payload): a person's own
                 # Assistant room turn as that person, its room history without what the run no longer reads.
                 reader = privacy.attempt_reader(c, replay_principal, aid)
@@ -1797,9 +1949,18 @@ class Store:
                     }
                 }
             if not is_poll(operation, result):
+                if hashed is None:
+                    hashed = digest(encode(body))
                 cached = (
-                    {k: v for k, v in result.items() if k not in SHOWN_ONCE} if isinstance(result, dict) else result
+                    {k: v for k, v in result.items() if k not in SHOWN_ONCE + SHOWN_ONCE_AT.get(operation, ())}
+                    if isinstance(result, dict)
+                    else result
                 )
+                if identity.attempt_id:
+                    from .credential_cards import scrub_answer
+
+                    # Saving a key cleans the answers kept before it, so a later one is never kept with the key in it.
+                    cached = scrub_answer(identity.attempt_id, cached)
                 c.execute(
                     "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
                     (principal, operation, key, hashed, encode(cached), H.now()),
@@ -1810,6 +1971,33 @@ class Store:
             refusal.extra["idempotency_refused"] = True
             raise refusal
         return result
+
+    @contextmanager
+    def rehearsal(self):
+        """Read prospective state on the writer connection and discard its rows and commit hooks on exit."""
+        try:
+            with self.transaction() as c:
+                yield c
+                raise _PreviewRollback
+        except _PreviewRollback:
+            pass
+
+    def preview(self, identity, check, fn):
+        """Check a database-only write with the real actor and then discard its effects and receipts."""
+        from .auth import validate_identity
+
+        try:
+            with self.rehearsal() as c:
+                validate_identity(c, identity)
+                check(c)
+                result = fn(c)
+                held = result.get("held") if isinstance(result, dict) else None
+                if held:
+                    reason = held.get("reason") or held.get("text") if isinstance(held, dict) else ""
+                    raise Problem("rule_held", reason or "A rule would hold this write", 409)
+        except H.Refused as exc:
+            raise refusal_problem(exc) from None
+        return {"dry_run": True, "allowed": True}
 
     def write(self, identity, fn, *, validate=True):
         """`mutate` without an idempotency record, for a route whose request is its own: the same

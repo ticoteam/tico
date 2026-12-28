@@ -52,7 +52,7 @@ def cli(monkeypatch, api, *argv):
     return code, json.loads(printed[-1]) if printed else None
 
 
-def test_every_computer_tool_is_registered_with_a_command_and_offered_to_people_not_the_assistant():
+def test_every_computer_tool_is_registered_with_a_command_and_offered_to_people_and_the_assistant():
     names = {t["name"] for t in hubtools_computers.MINE}
     from clients.cli_spec import Command
     from clients.commands.computers import COMPUTER
@@ -61,7 +61,7 @@ def test_every_computer_tool_is_registered_with_a_command_and_offered_to_people_
     for name in names:
         entry = hubtools.BY_NAME[name]
         kinds = hubtools.offered_to(entry)
-        assert "owner" in kinds and "assistant" not in kinds and "bot" not in kinds, name
+        assert "owner" in kinds and "assistant" in kinds and "bot" not in kinds, name
     assert "botops" not in hubtools.offered_to(hubtools.BY_NAME["tico_upgrade_start"])
     assert "botops" in hubtools.offered_to(hubtools.BY_NAME["tico_computer_restart"])
 
@@ -98,6 +98,8 @@ def test_computer_restart_finds_the_computer_by_name_and_versions_says_who_runs_
     )
     code, got = cli(monkeypatch, api, "computer", "restart", "ana's mac")
     assert code == 0 and got["id"] == "r2" and got["requested"] and "a turn is running now" in got["detail"]
+    code, got = cli(monkeypatch, api, "computer", "restart", "ana's mac", "--interrupt")
+    assert code == 0 and got["detail"] == "Its running turns stop and its runner restarts on the latest code"
     with pytest.raises(APIError, match="tico computer list"):
         tool("tico_computer_restart", api, computer="nowhere")
 
@@ -187,13 +189,75 @@ def test_cloud_show_names_bots_and_the_computer_and_set_sends_only_what_changed(
     }
     code, got = cli(monkeypatch, api, "cloud", "show")
     assert got["sizes"][1] == {"name": "xlarge", "recommended": False, "note": "Costs more"}
+    assert "summary" not in got  # no shared Base yet: no pool line
+    # The pool's one line, as Settings heads it: overflow only while some runs.
+    pool = {"mode": "auto", "count": 2, "health": "healthy", "problem": "", "working_bots": 3, "overflow_running": 0}
+    api.routes[("GET", "cloud-machines")] = {**CLOUD, "shared": {**CLOUD["shared"], "pool": pool}}
+    summary = cli(monkeypatch, api, "cloud", "show")[1]["summary"]
+    assert summary == "Cloud compute · Automatic — healthy · 3 bots working · 2 Bases"
+    pool.update(mode="fixed", health="attention", problem="Base 2 is nearly out of disk", overflow_running=1)
+    summary = cli(monkeypatch, api, "cloud", "show")[1]["summary"]
+    assert (
+        summary
+        == "Cloud compute · Fixed 2 — Base 2 is nearly out of disk · 3 bots working · 2 Bases, 1 overflow running"
+    )
 
     code, got = cli(monkeypatch, api, "cloud", "set", "--no-always-on", "--pause-minutes", "60")
     assert api.calls[-1] == ("POST", "cloud-machines/shared", {"always_on": False, "pause_minutes": 60})
     with pytest.raises(ValueError, match="Name something to change"):
         tool("tico_cloud_set", api)
+    # An agent over MCP sends a number or the word auto: a number fixes the count, auto hands it to Tico.
+    tool("tico_cloud_set", api, bases=3)
+    assert api.calls[-1] == ("POST", "cloud-machines/shared", {"bases": 3})
+    tool("tico_cloud_set", api, bases="auto", min=2)
+    assert api.calls[-1] == ("POST", "cloud-machines/shared", {"bases_mode": "auto", "bases_min": 2})
+    with pytest.raises(ValueError, match="--bases takes auto or a number"):
+        tool("tico_cloud_set", api, bases="many")
 
     assert tool("tico_cloud_show", Api({("GET", "cloud-machines"): {"offered": False}}))["offered"] is False
+
+
+def test_cloud_show_and_set_the_compute_providers(monkeypatch):
+    provider = lambda pid, label, enabled, available: {  # noqa: E731 - one row of the answer, named
+        "id": pid,
+        "label": label,
+        "enabled": enabled,
+        "available": available,
+    }
+    rows = [
+        provider("boat", "Boat", True, True),
+        provider("agent37", "Agent37", True, True),
+        provider("aws", "AWS", False, False),
+    ]
+    cluster = {
+        "default_provider": "agent37",
+        "providers": rows,
+        "sandboxes": {"provider": "agent37", "awake": 4, "asleep": 82, "total": 86},
+    }
+    api = Api(
+        {
+            ("GET", "cloud-machines"): {**CLOUD, "cluster": cluster},
+            ("GET", "bots"): [],
+            ("GET", "computers"): [],
+            ("POST", "cloud-machines/cluster"): lambda body: {"cluster": body},
+            ("POST", "cloud-machines/shared"): lambda body: {"shared": body},
+        }
+    )
+    got = cli(monkeypatch, api, "cloud", "show")[1]["cluster"]
+    assert got["summary"] == "Providers · Boat, Agent37 · default Agent37 · Agent37 sandboxes: 4 awake, 82 asleep"
+    assert [p["id"] for p in got["providers"]] == ["boat", "agent37"]  # HQ offers no AWS, so there is none to enable
+    code, got = cli(
+        *(monkeypatch, api, "cloud", "set", "--enable-provider", "agent37", "--default-provider", "agent37"),
+        *("--disable-provider", "aws", "--size", "large"),
+    )
+    providers = {"agent37": {"enabled": True}, "aws": {"enabled": False}}
+    assert [call for call in api.calls if call[0] == "POST"] == [
+        ("POST", "cloud-machines/cluster", {"default_provider": "agent37", "providers": providers}),
+        ("POST", "cloud-machines/shared", {"size": "large"}),
+    ]
+    assert code == 0 and set(got) == {"cluster", "shared"}
+    with pytest.raises(ValueError, match="both name aws"):
+        tool("tico_cloud_set", api, enable_provider="aws", disable_provider="aws")
 
 
 def test_cloud_replace_needs_the_machines_exact_name():
@@ -253,6 +317,8 @@ def test_over_mcp_a_required_key_sent_as_null_resets_where_its_schema_allows_nul
     assert not uncapped["isError"] and api.calls[-1][2]["per_day"] is None
     assert not call("tico_computer_turns_at_once", {"computer": "c1", "limit": 1.0})["isError"]
     assert api.calls[-1][2] == {"turns_at_once": 1} and type(api.calls[-1][2]["turns_at_once"]) is int
+    assert not call("tico_computer_turns_at_once", {"computer": "c1", "limit": 0})["isError"]
+    assert api.calls[-1][2] == {"turns_at_once": 0}, "0 pauses the computer; it is not a missing limit"
     assert not call("tico_task_cap_set", {"sender": "bot:seo", "receiver": "person:p1", "per_day": 3.0})["isError"]
     assert type(api.calls[-1][2]["per_day"]) is int
 

@@ -93,9 +93,7 @@ def run_all(api, machine, bot):
 
 
 @pytest.mark.parametrize("held", ["quarantined", "paused"])
-def test_a_persons_new_slack_thread_to_a_held_bot_waits_and_runs_once_it_is_back(api, held):
-    """A person's new Slack DM thread to a bot held while the decision model reads the roster: kept, nothing claims
-    it while held, and after a normal resume or quarantine clear it runs once on the runner, with no resend."""
+def test_a_persons_new_slack_thread_passes_quarantine_and_waits_for_a_manual_pause(api, held):
     machine = runner(api, label="Finance Mac")
     assign(api, machine, "finance")
     ready(api, machine, ["finance"])
@@ -117,15 +115,15 @@ def test_a_persons_new_slack_thread_to_a_held_bot_waits_and_runs_once_it_is_back
     )
     (result,) = gateway.tick()["events"]
     (kept,) = result["decision"]["delivered"]
-    assert kept["bot"] == "finance" and kept["opened"] and "is kept" in kept["held"], result
-    assert [p["text"] for p in gateway.slack.posts] == [kept["held"]]
-    assert claim(api, machine, "finance") is None, "nothing runs while it is held"
-
+    assert kept["bot"] == "finance" and kept["opened"], result
     if held == "quarantined":
-        post(api, "bots/finance/quarantine/clear", {})
+        assert "held" not in kept and not gateway.slack.posts
     else:
+        assert "is kept" in kept["held"]
+        assert [p["text"] for p in gateway.slack.posts] == [kept["held"]]
+        assert claim(api, machine, "finance") is None
         post(api, "bots/finance/control", {"action": "resume", "expected_revision": revision(api, "finance")})
-    assert run_all(api, machine, "finance") == [kept["message_id"]], "it runs once it is back"
+    assert run_all(api, machine, "finance") == [kept["message_id"]]
     assert gateway.tick()["events"] == [] and run_all(api, machine, "finance") == [], "and is not sent again"
     with api.app.state.store.read() as c:
         jobs = [dict(r) for r in c.execute("SELECT bot_id, message_id, state FROM jobs")]

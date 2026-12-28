@@ -3,7 +3,7 @@ import { ApiError, api, operation } from '@/api/client';
 import type { GetConfigResponse, GitHubApp, GitHubAppFinished, GitHubAppSetup } from '@/api/schema';
 import { configQuery, keys, meQuery, queryClient, quietRoot, write } from '@/data';
 import { ticoRoomQuery } from '@/conversation';
-import { addSubscription, subscriptionsQuery } from '@/features/settings/routing';
+import { addSubscription, providersQuery, saveOpenRouter, subscriptionsQuery } from '@/features/settings/routing';
 
 /* ---------------------------------------------------------------- where a person lands */
 
@@ -62,6 +62,19 @@ export interface SetupRecord {
   /** A setup file made the company (an install from before setup files were retired); its owner still goes live here
       (backend/onboarding.py `needed`). */
   live_owed?: boolean;
+  /** The tools the owner named in setup, by name only (no sign-in or key): Tools lists them as not connected. */
+  tools?: { named: NamedTool[]; answered: '' | 'done' | 'skipped' };
+  /** A brief from the site was given (POST /api/v2/setup/brief) and, once the company is live, applied: its goal,
+      owners, plans and first drafts (backend/setup_brief_apply.py). */
+  brief?: { given: boolean; applied: boolean };
+}
+
+export type ToolRow = 'chat' | 'tasks' | 'crm' | 'also' | 'other';
+/** A tool named in setup: a pick's own id, or '' for one typed under Other (the server makes its id). */
+export interface NamedTool {
+  id: string;
+  name: string;
+  row: ToolRow | (string & {});
 }
 
 const SETUP = ['setup'] as const;
@@ -104,11 +117,26 @@ export async function finishSetup(): Promise<void> {
   ]);
 }
 
-export type KeyKind = 'anthropic_key' | 'openai_key';
+/** The answer to "What tools do you use?": the names picked, or skipped. Shown once the server has it (a name that looks
+    like a key is refused, 422 `looks_like_key`, and nothing is kept); its answer is the whole record. */
+export function saveTools(named: { id: string; name: string; row: ToolRow }[], skip: boolean): Promise<SetupRecord> {
+  return write<SetupRecord>({
+    key: SETUP,
+    wait: true,
+    optimistic: (current: SetupRecord | undefined) => current,
+    send: (idem) => api.put<SetupRecord>('/api/v2/setup/tools', { named, skip }, { idempotencyKey: idem }),
+    settle: (_current, answer) => answer,
+  });
+}
 
-/** A pasted API key goes to the same list as a connected plan. */
-export async function saveKey(kind: KeyKind, secret: string): Promise<void> {
-  await addSubscription(kind, secret);
+export type KeyKind = 'anthropic_key' | 'openai_key' | 'openrouter_key';
+
+/** A pasted API key goes to the same list as a connected plan: the company's own (Decide uses it too), or the owner's.
+    An OpenRouter key is Tico's own. */
+export async function saveKey(kind: KeyKind, secret: string, company?: boolean): Promise<void> {
+  if (kind === 'openrouter_key') return saveOpenRouter(secret);
+  await addSubscription(kind, secret, undefined, company ? '' : undefined);
+  void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
   await queryClient.invalidateQueries({ queryKey: subscriptionsQuery.queryKey });
 }
 

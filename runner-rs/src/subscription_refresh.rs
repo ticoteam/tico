@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 
 use crate::client::ApiError;
 use crate::runner::Runner;
@@ -27,7 +27,7 @@ fn now_iso_micros() -> String {
 
 pub(crate) async fn rpc(
     stdin: &mut tokio::process::ChildStdin,
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    lines: &mut crate::lines::Lines<tokio::process::ChildStdout>,
     id: u64,
     method: &str,
     params: Value,
@@ -178,7 +178,7 @@ pub async fn read_codex(profile: &crate::profiles::Profile, canceled: &AtomicBoo
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return json!({"state": "failed"});
     };
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = crate::lines::lines(stdout);
     let mut account = None;
     let result = async {
         rpc(&mut stdin, &mut lines, 1, "initialize", json!({"clientInfo": {"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"}})).await?;
@@ -237,7 +237,11 @@ pub async fn read_claude_plan(token: &str, canceled: &AtomicBool) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let home = std::env::temp_dir().join(format!("tico-plan-usage-{}-{nanos}", std::process::id()));
+    let home = std::env::temp_dir().join(format!(
+        "{}{}-{nanos}",
+        crate::temp_names::PLAN_USAGE,
+        std::process::id()
+    ));
     if std::fs::create_dir_all(&home).is_err() {
         return json!({"state": "failed"});
     }

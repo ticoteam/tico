@@ -2,6 +2,7 @@
 
     can_run(c, bot, runtime, runner=None, harness="", model="") -> dict
     own_harness(c, bot, runtime) -> str       the bot's own harness for `runtime`, to pass as `harness`
+    agents(c, settings, readable) -> list     every active agent's verdict in short (GET /api/v2/health/agents)
 
 `runner` is a computer id (default: the computer the bot is on). The answer is judged from that computer's last
 heartbeat **for this bot** and its Paid by selection for the tool. With Paid by unset, the check uses the bot's
@@ -39,7 +40,15 @@ PLACED_SQL = (
     "SELECT r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
     "JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot=?"
 )
-HELD_SQL = "SELECT id,env FROM credentials WHERE ciphertext IS NOT NULL AND env!=''"
+HELD_SQL = (
+    "SELECT id,env FROM credentials WHERE ciphertext IS NOT NULL AND env!='' AND (tool_id IS NULL OR tool_id NOT IN "
+    "(SELECT id FROM tools WHERE delivery='proxy'))"
+)
+# A stored key whose tool goes through the proxy: a run gets a proxy token under its name, which signs no model in.
+PROXIED_SQL = (
+    "SELECT k.id,k.tool_id FROM credentials k JOIN tools t ON t.id=k.tool_id "
+    "WHERE k.ciphertext IS NOT NULL AND t.delivery='proxy' AND k.env=?"
+)
 
 
 def prime_runners(c, ids):
@@ -64,13 +73,14 @@ def prime_runners(c, ids):
 
 def prime_placed(c, bots):
     """PLACED_SQL for many bots in one read per 500 (read_cache.prime): the computer each bot is on."""
-    from .read_cache import cache, prime
+    from .read_cache import cache, prime, projected
 
     if cache(c) is None:
         return
+    cols = ("id", "label", "last_seen_at", "revoked_at", "readiness", "capabilities")
     for part in H.chunks(sorted(set(bots))):
         found = {
-            r["bot"]: r
+            r["bot"]: projected(r, cols)
             for r in c.execute(
                 "SELECT a.bot,r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
                 f"JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot IN ({','.join('?' * len(part))})",
@@ -142,8 +152,71 @@ def own_harness(c, bot, runtime):
     return harness if runtime and runtime_of(harness) == runtime else ""
 
 
+def _held_back(c, bot, found):
+    """can_run's yes for `bot`, checked against its computer's own report on it, as the claim does (execution_claims):
+    what to change in it when the computer cannot start the bot's turns ({} when it can). can_run answers for a model
+    the bot may move to, so it leaves out what that report says of the bot as it is set now."""
+    label = found["computer"]["label"] or "its computer"
+    if not found["reported"]:
+        return {"can_run": None, "problem": f"{label} has not reported on this agent as it is set now"}
+    if found["bot_ready"]:
+        return {}
+    from . import agent_subscriptions
+
+    row = read_cache.one(c, PLACED_SQL, (bot,))
+    report = read_cache.readiness(c, row["id"], row["readiness"])["bots"][bot]
+    if (
+        report.get("repository_present") is True
+        and report.get("configuration_valid") is True
+        and agent_subscriptions.loaded_picks(c, bot)
+    ):
+        return {}  # The plan chosen for it signs each turn in, so only its checkout and its settings hold it.
+    return {
+        "can_run": False,
+        "problem": "; ".join(map(str, found["bot_problems"])) or f"{label} says it is not ready",
+        "fix": f"See the agent's Computer tab, and check that {label} can reach its repository",
+    }
+
+
+def agents(c, settings, readable):
+    """Whether each active agent `readable` allows has something to run on, for `tico-setup doctor`: can_run on the
+    runtime and model it is set to, and its computer's report that it can start there. An agent with no provider to run
+    on cannot run; one an external agent runs is left out, as no computer check applies to it."""
+    record, out = providers.load(c, settings), []
+    for row in c.execute("SELECT id,display_name,slug FROM bots WHERE state='active' ORDER BY slug").fetchall():
+        bot = row["id"]
+        if not readable(bot):
+            continue
+        config = _config(c, bot)
+        runtime, model = providers.bot_choice(c, settings, config, record)
+        found = can_run(c, bot, runtime, harness=own_harness(c, bot, runtime), model=model)
+        if not found["applicable"]:
+            continue
+        if not runtime and found["computer"]:
+            found |= {
+                "can_run": False,
+                "problem": "No AI provider is chosen yet",
+                "fix": "Connect one in Settings > Providers",
+            }
+        elif found["can_run"] is True:
+            found |= _held_back(c, bot, found)
+        out.append(
+            {
+                "bot": bot,
+                "name": row["display_name"] or row["slug"],
+                "can_run": found["can_run"],
+                "online": bool(found.get("online")),
+                "computer": (found["computer"] or {}).get("label"),
+                "problem": found.get("problem") or "",
+                "fix": found.get("fix") or "",
+            }
+        )
+    return out
+
+
 def _held(c, bot):
-    """The variable names of the stored Credentials granted to `bot` (what its computer is handed)."""
+    """The variable names of the stored Credentials granted to `bot` whose own value its computer is handed: never one
+    of a proxied tool, whose runs get a proxy token under the name."""
     from .credentials import granted
 
     held = granted(c, "bot:" + bot)
@@ -267,7 +340,7 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
             return verdict(
                 False,
                 "The Tico AI Gateway is not connected",
-                "Save the gateway key in Settings > Computers",
+                "Save the gateway key in Settings > Providers",
                 "#/settings",
             )
         # Only a computer that says it runs bots as their own user, or a cloud machine's trust group, runs a Tico turn
@@ -280,7 +353,7 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
             return verdict(
                 False,
                 label + " can't run Tico Gateway work (it needs Tico's Docker runner)",
-                "Sign in to Claude or ChatGPT in Settings > Computers, or add a Docker runner",
+                "Sign in to Claude or ChatGPT in Settings > Providers, or add a Docker runner",
                 "#/settings",
             )
         return verdict(
@@ -294,10 +367,20 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
     name = bot_key({**config, "harness": own if runtime_of(own) == runtime else runtime}, runtime)
     if name:
         if name not in _held(c, bot):
+            from .credentials import granted
+
+            held = granted(c, "bot:" + bot)
+            proxied = next((r["tool_id"] for r in read_cache.rows(c, PROXIED_SQL, (name,)) if r["id"] in held), "")
+            if proxied:
+                return verdict(
+                    False,
+                    f"This bot's {name} goes through Tico's proxy, and its model needs the key itself",
+                    f"Run `tico tool edit {proxied} --delivery computer`, or add the tool again in Library > Apps",
+                )
             return verdict(
                 False,
                 "This bot has no " + name + " Credential",
-                "Give the bot the " + name + " Credential in Tools > Keys",
+                "Give the bot the " + name + " Credential in Library > Apps",
                 "#/tools/keys?show=credentials",
             )
         return verdict(True)

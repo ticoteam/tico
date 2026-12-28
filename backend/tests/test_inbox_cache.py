@@ -12,6 +12,7 @@ section was found with; a thread's input names who wrote it; mail's input is its
 people only: ana, ben, cara."""
 
 import json
+import time
 import threading
 
 import pytest
@@ -23,44 +24,15 @@ from backend import hubdb as H
 from backend import inbox as I
 from backend import inbox_cache as C
 from backend import judge
-from backend.tests.helpers.api import get, put
+from backend.tests.helpers.api import get, put, setup_attempt
+from backend.tests.helpers.inbox_cache import FakeDecide
 from backend.tests.helpers.thread_seed import members_thread, say
+from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401
+
+# Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
+RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
 
 ANA, BEN = "human:ana", "human:ben"
-
-
-class FakeDecide:
-    """Answers each item as the Gateway would: `hide` for an item whose title or subject is in `hidden`, a low priority
-    for one in `low`. `gate`, when set, holds every call until it opens; `fail` raises instead. `calls` has the items of
-    each call."""
-
-    model, provider = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER
-
-    def __init__(self):
-        self.calls, self.hidden, self.low, self.fail, self.gate = [], set(), set(), None, None
-
-    def __call__(self, state, questions, label=None):
-        parts = DG.split(state, questions)
-        items = [(one, mine) for _, one, mine in parts] if parts else [(state, {q: q for q in questions})]
-        self.calls.append([one["item"] for one, _ in items])
-        if self.gate is not None:
-            assert self.gate.wait(10)
-        if self.fail:
-            raise self.fail
-        answers = {}
-        for one, mine in items:
-            names = {one["item"].get("title"), one["item"].get("subject")}
-            hide = bool(names & self.hidden)
-            answers[mine["priority"]] = {"score": 0.0 if hide else 1.0 if names & self.low else 3.0, "confidence": 0.9}
-            answers[mine["needs_me"]] = {"noul": 0.1 if hide else 0.9}
-            answers[mine["hide"]] = {"noul": 0.95 if hide else 0.05}
-        return {
-            "model": self.model,
-            "provider": self.provider,
-            "usage": {"input_tokens": 300},
-            "ms": 5,
-            "answers": answers,
-        }
 
 
 @pytest.fixture
@@ -172,6 +144,29 @@ def test_mail_goes_alone_tasks_share_and_each_provider_attempt_is_reserved_for_t
     assert sorted(len(call) for call in decide.calls) == [1, 1, 3], "each mail alone; the tasks in one call"
     assert "Mail 2" not in json.dumps(decide.calls), "past TOP: never asked"
     assert reserved == [(f"inbox:{BEN}", judge.DECIDE_RANK)] * 6, "the Gateway try and the TypeSafe try, each call"
+
+
+def test_the_top_of_the_list_is_asked_first_whatever_its_lane_and_a_refusal_for_the_hour_is_audited_as_budget(
+    api, decide, monkeypatch
+):
+    """Calls are queued in Stage-3 order of their first item: a run of mail below the tasks never spends the hour's
+    room before them. One worker, so the queue's order is the order the room is spent in."""
+    from backend import limits
+
+    store = api.app.state.store
+    monkeypatch.setitem(limits.CEILINGS, "decide.rank", {"hr": 1})
+    monkeypatch.setattr(C, "WORKERS", 1)
+    tasks = [C.Wanted(f"ask:v:{n}", False, {"lane": "tasks", "title": f"Task {n}"}) for n in range(2)]
+    mail = [C.Wanted(f"mail:box:{n}", True, {"lane": "mail", "subject": f"Mail {n}"}) for n in range(2)]
+    with store.read() as c:
+        engine = C.engine_for(store, c, BEN)
+    found = C.rank(store, BEN, "Hide newsletters.", [tasks[0], mail[0], tasks[1], mail[1]], engine, wait=10)
+    assert C.idle(10)
+    assert sorted(found.verdicts) == ["ask:v:0", "ask:v:1"], "the tasks' one call, first in the list, had the room"
+    assert decide.calls == [[{"lane": "tasks", "title": "Task 0"}, {"lane": "tasks", "title": "Task 1"}]]
+    with store.read() as c:
+        rows = [json.loads(r[0]) for r in c.execute("SELECT detail FROM events WHERE action='judge.call'")]
+    assert sorted(r.get("error", "") for r in rows) == ["", "budget", "budget"], rows
 
 
 def test_one_ask_per_key_and_an_answer_for_an_item_that_moved_on_is_dropped():
@@ -328,8 +323,9 @@ def test_a_cursor_made_before_answers_moved_the_order_starts_the_list_again(api,
 
 def test_which_items_are_asked_about_and_hidden_is_the_whole_inboxs_whatever_lane_is_read(api, decide, monkeypatch):
     ask_ben(api, "Weekly newsletter")
+    setup_attempt(api, "finance")
     tid = members_thread(api, members=(ANA, BEN), title="Lease")
-    say(api, tid, "@ben the lease?")
+    say(api, tid, "@ben the lease?", actor="bot:finance")  # a bot's @, which the rules may hide (a person's never)
     top = inbox(api)["items"][0]  # no rules yet: nothing asked
     other = "threads" if top["lane"] == "tasks" else "tasks"
     put(api, "inbox/rules", {"rules": "Hide newsletters and leases."}, token="ben-test")
@@ -408,3 +404,240 @@ def test_mail_input_is_its_stored_metadata_alone_and_task_text_is_clipped():
     task = {"lane": "tasks", "kind": "ask", "sender": ANA, "title": "Plan", "line": "x" * 1000, "due_at": "soon"}
     got = I.score_input(task, set())
     assert len(got["text"]) <= C.TEXT_CHARS and "due_at" not in json.dumps(got)
+
+
+def test_a_tasks_input_names_who_asked_and_settled_unscored_items_sit_below_scored_ones(api, decide, monkeypatch):
+    """Tasks pass the resolved actor name to Decide, and once rules scoring settles, an unscored item past TOP does
+    not cut ahead of a scored normal item at 0.50."""
+    first = ask_ben(api, "Urgent task")
+    second = ask_ben(api, "Tail task")
+    put(api, "inbox/rules", {"rules": "Prioritize urgent tasks."}, token="ben-test")
+    decide.low = {"Urgent task"}  # priority=1, needs_me=0.9 -> score ~0.6167; still below 0.50 if low enough:
+    monkeypatch.setattr(C, "TOP", 1)
+    inbox(api)
+    assert C.idle(10)
+    with api.app.state.store.read() as c:
+        ana_name = H.actor_name(c, ANA)
+    [asked] = [one for call in decide.calls for one in call]
+    assert asked["from"] == ana_name and ana_name != ANA
+    settled = inbox(api)
+    assert settled["scoring"] is False
+    by_req = {i["requirement_id"]: i for i in settled["items"] if i.get("requirement_id")}
+    assert by_req[first]["score"] > by_req[second]["score"], "scored item stays ahead of unscored tail"
+    assert by_req[second]["score"] <= 0.2001, "unscored tail drops from 0.50 to UNSCORED_SETTLED"
+
+
+def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never_tasks_or_mentions(
+    api, decide, monkeypatch
+):
+    """p_hide >= AUTO_CLEAR_AT (0.90) marks unmentioned threads Done and archives eligible mail in Gmail (reversible),
+    while Tasks stay safely in Hidden and a person's @ stays in main: the rules never hide it."""
+    from backend import gmail_live, gmail_watch, google_tokens
+    from backend.modules.channels.mail import inbox_mail as M, mailbox_access
+
+    monkeypatch.setattr(api.app.state.store.settings, "rehearsal", False, raising=False)
+    M.clear()
+    # 1) Unmentioned thread (should auto-mark Done) and a person's @mention thread (must stay in main).
+    fyi_tid = members_thread(api, members=(ANA, BEN), title="Noisy bot digest")
+    say(api, fyi_tid, "Routine status update.")
+    at_tid = members_thread(api, members=(ANA, BEN), title="Direct question")
+    say(api, at_tid, "@ben please look.")
+    # 2) Task ask (must stay in Hidden, never closed).
+    task_req = ask_ben(api, "Task newsletter")
+    # 3) Personal mail: one plain promo (should auto-archive) and one needs_owner (must stay in Hidden).
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO mailboxes(id, address, person_id, kind, status, created_by, created_at, updated_at) "
+            "VALUES ('box-ben', 'ben@acme.example', 'ben', 'personal', 'active', ?, ?, ?)",
+            (BEN, H.now(), H.now()),
+        )
+    mail_rows = [
+        {
+            "id": "m-spam",
+            "thread_id": "t-spam",
+            "from": "Promo <p@ad.example>",
+            "subject": "Big Sale",
+            "list_id": "",
+            "internal_date": RECENT_MS,
+            "label_ids": ["INBOX", "UNREAD"],
+        },
+        {
+            "id": "m-vip",
+            "thread_id": "t-vip",
+            "from": "Founder <f@vip.example>",
+            "subject": "Owner Mail",
+            "list_id": "",
+            "internal_date": str(int(RECENT_MS) + 100_000),
+            "label_ids": ["INBOX", "UNREAD", "Label_9"],
+        },
+    ]
+    archived = []
+    monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: "token")
+    monkeypatch.setattr(
+        gmail_live, "inbox_unread", lambda c, addr, limit, **k: [m for m in mail_rows if m["id"] not in archived]
+    )
+    monkeypatch.setattr(
+        gmail_live, "labels", lambda c, addr, **k: [{"id": "Label_9", "name": "hub/needs-owner", "type": "user"}]
+    )
+    monkeypatch.setattr(
+        gmail_live,
+        "organize",
+        lambda c, addr, ids, add=(), remove=(): archived.extend(ids) if "INBOX" in remove else None,
+    )
+    monkeypatch.setattr(mailbox_access, "may", lambda *a: {"organize": True})
+    monkeypatch.setattr(google_tokens, "covered", lambda *a: True)
+
+    put(api, "inbox/rules", {"rules": "Hide noisy digests, promos, and newsletters."}, token="ben-test")
+    decide.hidden = {"Noisy bot digest", "Direct question", "Task newsletter", "Big Sale", "Owner Mail"}
+    inbox(api)
+    assert C.idle(10)
+
+    # Unmentioned thread is marked Done (gone from main and hidden); task and needs_owner mail stay in Hidden; a person's
+    # @mention thread stays in main.
+    after_main = {i["item_ref"] for i in inbox(api)["items"]}
+    after_hidden = {i["item_ref"] for i in inbox(api, section="hidden")["items"]}
+    assert f"thread:{fyi_tid}" not in after_main and f"thread:{fyi_tid}" not in after_hidden
+    assert archived == ["m-spam"], "plain high-confidence hidden mail archived; needs_owner mail untouched"
+    assert "mail:box-ben:t-spam" not in after_main and "mail:box-ben:t-spam" not in after_hidden
+    assert f"thread:{at_tid}" in after_main, "a person's @ is never hidden"
+    assert "mail:box-ben:t-vip" in after_hidden, "needs_owner mail stays safely in Hidden"
+    assert any(i.get("requirement_id") == task_req for i in inbox(api, section="hidden")["items"]), (
+        "task stays in Hidden"
+    )
+
+    # A new reply on the auto-cleared thread brings it right back (reversible!).
+    decide.hidden.discard("Noisy bot digest")
+    say(api, fyi_tid, "@ben actually need you here.")
+    inbox(api)
+    assert C.idle(10)
+    assert f"thread:{fyi_tid}" in {i["item_ref"] for i in inbox(api)["items"]}
+    M.clear()
+
+
+def test_superseded_scoring_job_does_not_poison_failed_cache_and_notifies_bell(api, decide):
+    from backend import events
+
+    store = api.app.state.store
+    item = C.Wanted("ask:v:1", False, {"lane": "tasks", "title": "Weekly newsletter"})
+    key = C.key_of(BEN, "Hide newsletters.", item.item_ref, item.state)
+    with store.read() as c:
+        engine = C.engine_for(store, c, BEN)
+    before_gen = events.bell(store).generation
+
+    # check() rejects the key (simulating rules changed before Decide ran): job must cancel, not poison _failed.
+    found = C.rank(store, BEN, "Hide newsletters.", [item], engine, wait=10, check=lambda _keys: set())
+    assert C.idle(10)
+    assert found.verdicts == {} and decide.calls == []
+    assert not C.CACHE.failed(key)
+    assert events.bell(store).generation > before_gen
+
+    # Reverting back to the original rules scores the item immediately instead of waiting NEGATIVE_SECONDS.
+    decide.hidden = {"Weekly newsletter"}
+    reverted = C.rank(store, BEN, "Hide newsletters.", [item], engine, wait=10)
+    assert C.idle(10)
+    assert item.item_ref in reverted.verdicts and len(decide.calls) == 1
+
+
+def kept_rows(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT item_ref, rules_digest, label, item_version FROM inbox_answers").fetchall()
+
+
+def restart():
+    """A deploy or a restart: nothing kept in this process's memory."""
+    assert C.idle(10)
+    C.CACHE.clear()
+
+
+def test_answers_outlive_a_restart_and_the_count_and_list_hide_at_once_without_asking(api, decide):
+    news = ask_ben(api, "Weekly newsletter")
+    launch = ask_ben(api, "Launch plan")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden = {"Weekly newsletter"}
+    inbox(api)
+    assert C.idle(10)
+    assert len(decide.calls) == 1
+    assert len(kept_rows(api)) == 2, "each answer is written with its key as it lands"
+    restart()
+    after = inbox(api)
+    assert (after["ranked_by"], after["scoring"]) == ("rules", False), "nothing left to score"
+    shown = {i.get("requirement_id") for i in after["items"]}
+    assert launch in shown and news not in shown
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+    assert len(decide.calls) == 1, "a restart asks Decide nothing again"
+
+
+def test_a_count_never_reads_a_kept_row_it_cannot_check_against_the_item(api, decide):
+    """A count builds no inputs, so after a restart it applies no kept row (an item's version need not change with what
+    Decide read): the first read loads them, and the count follows."""
+    ask_ben(api, "Weekly newsletter")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden = {"Weekly newsletter"}
+    inbox(api)
+    restart()
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE inbox_answers SET item_version='v1'")
+    assert C.rank_cached(BEN, "Hide newsletters.", {kept_rows(api)[0][0]: "v1"}, object()).verdicts == {}
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+    inbox(api)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+    assert len(decide.calls) == 1
+
+
+def test_a_kept_answer_is_never_read_for_a_changed_item_or_changed_rules_and_old_rows_go(api, decide, monkeypatch):
+    news = ask_ben(api, "Weekly newsletter")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden = {"Weekly newsletter"}
+    inbox(api)
+    restart()
+    # The item changed while no one looked: its row's input is not the item's, so it is asked again, not hidden.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET title='Launch plan' WHERE title='Weekly newsletter'")
+    decide.gate = threading.Event()
+    changed = inbox(api)
+    assert changed["scoring"] is True and ref_of(api, news)["section"] == "main"
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+    assert len(decide.calls) == 2
+    decide.gate.set()
+    assert C.idle(10)
+    # New rules: the rows under the old ones go in the save's own write.
+    before = {r[1] for r in kept_rows(api)}
+    assert before
+    put(api, "inbox/rules", {"rules": "Hide launches."}, token="ben-test")
+    assert kept_rows(api) == []
+    restart()
+    decide.hidden = {"Launch plan"}
+    inbox(api)
+    assert C.idle(10)
+    assert len(decide.calls) == 3
+    after = {r[1] for r in kept_rows(api)}
+    assert after and not (after & before), "only rows under the person's rules now are left"
+    # A row past its week is not read, and goes with the next answer that lands.
+    restart()
+    monkeypatch.setattr(C, "_PRUNED_AT", [0.0])
+    monkeypatch.setattr(C, "_wall", lambda: __import__("time").time() + C.TTL_SECONDS + 60)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+    inbox(api)
+    assert C.idle(10)
+    assert len(decide.calls) == 4, "asked again, as the week in memory would"
+    with api.app.state.store.read() as c:
+        ages = [r[0] for r in c.execute("SELECT answered_at FROM inbox_answers")]
+    assert ages and min(ages) > __import__("time").time(), "only the fresh answer is left"
+
+
+def test_an_answer_for_an_item_that_moved_on_is_not_kept(api, decide):
+    ask_ben(api, "Weekly newsletter")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden, decide.gate = {"Weekly newsletter"}, threading.Event()
+    inbox(api)
+    # While it is asked, the item changes and a read wants its new key: the old answer is neither used nor written.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET title='Launch plan' WHERE title='Weekly newsletter'")
+    inbox(api)
+    decide.gate.set()
+    assert C.idle(10)
+    with api.app.state.store.read() as c:
+        digests = {r[0] for r in c.execute("SELECT input_digest FROM inbox_answers")}
+    wanted = {k[4] for k in C.CACHE._wanted.values()}
+    assert digests and digests <= wanted, "only the answer for the item as it is now is written"

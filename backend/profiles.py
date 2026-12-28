@@ -11,7 +11,7 @@ bot-scope built-in wake rows (rules.PROFILE_RULES) and a few numbers and flags:
     manager    people, work given to it, its timers,   note                 no                yes     any
                its roundup
     responder  people                                  note                 no                no      none
-    monitor    its watcher, people                     note                 yes               no      its watcher's tasks
+    monitor    its watcher, people, given work         note                 yes               no      all
     custom     as set: the rows are in the rules table
 
 A profile has no wake numbers of its own (spec v4, Product #248): a notice a rule batches waits the one built-in wait,
@@ -147,8 +147,7 @@ SPEC = {
         **BASE,
         "label": "Watcher",
         "sweeps": False,
-        "takes": "watcher",
-        "description": "Watches something. Wakes for its watcher and for people; takes its watcher's tasks only.",
+        "description": "Watches something. Wakes for its watcher, for people and for tasks given to it.",
     },
     CUSTOM: {
         **BASE,
@@ -323,37 +322,34 @@ def _is_production_acceptance_run(title):
     return bool(PRODUCTION_ACCEPTANCE_TITLE.search(title) and PRODUCTION_ACCEPTANCE_RUN_TITLE.match(title))
 
 
-def refusal(c, name, config, actor, title=None, parent=None, routine=False, *, owner=None, labels=None, task=None):
-    """(rule, why): the refusal rule and the words saying what to do instead, when the bot's profile means it takes no
-    such task; None when it does. A Responder is refused like a synced bot (`external-bot`).
-    A task its watcher (Tico's own actor) opens or a routine runs is its own work; a Responder takes no task at
-    all. `parent` is the id of the ticket the task is filed under; `labels` a new task's labels, `task` the id of one
-    being given to the bot."""
+def prefers_task(c, config, title=None, parent=None, routine=False, *, owner=None, labels=None, task=None) -> bool:
+    """Whether a bot's profile prefers taking this task during automatic assignment (UI/routing defaults).
+    Explicit assignment is only blocked when `takes == "none"` (`refusal`)."""
     spec = spec_of(config)
     if spec is None or spec["takes"] == "all":
-        return None
+        return True
     takes = spec["takes"]
     if takes == "none":
-        return (
-            "external-bot",
-            f"{name} answers people in chat and takes no tasks (its profile is Responder), so it never "
-            "sees tasks. Write to it in its chat, or give this task to a bot that works tasks.",
-        )
-    if actor == H.TICO_ACTOR or routine:
-        return None
+        return False
+    if routine:
+        return True
     if takes == "review":
-        if is_review_task(c, {"id": task, "title": title, "owner_id": owner}, parent_id=parent, labels=labels):
-            return None
-        return (
-            "profile",
-            f"{name} is a reviewer: it takes review and QA requests only: a task labelled {REVIEW_LABEL}, explicit "
-            "release QA, or review, QA and acceptance subtasks under the ticket they check. File this that way, or give the task to a "
-            f"bot that does the work. If {name} should do ordinary tasks, change its profile.",
-        )
+        return is_review_task(c, {"id": task, "title": title, "owner_id": owner}, parent_id=parent, labels=labels)
+    return False
+
+
+def refusal(name, config):
+    """(rule, why): the refusal rule and the words saying what to do instead, when the bot's profile means it never
+    sees tasks (Responder / `takes == "none"`, refused as `external-bot`); None otherwise. Other profiles (`reviewer`,
+    `monitor`, `custom`) are descriptive defaults for UI, pulling, automatic routing and Health rather than hard
+    assignment blockers."""
+    spec = spec_of(config)
+    if spec is None or spec["takes"] != "none":
+        return None
     return (
-        "profile",
-        f"{name} is a monitor: its watcher files its tasks. Give this task to a bot that does the work, "
-        f"or change {name}'s profile.",
+        "external-bot",
+        f"{name} answers people in chat and takes no tasks (its profile is Responder), so it never "
+        "sees tasks. Write to it in its chat, or give this task to a bot that works tasks.",
     )
 
 
@@ -454,17 +450,14 @@ def drop_materialised(c, bot):
 
 
 def set_profile(admin, c, who, bot, body, undo_change_id=None):
-    """Set the bot's profile (SettingsAdmin's pattern: Strategy Owner gate, manager check, revision check, audit row,
-    undo)."""
-    from . import person_only as CA
+    """Set the bot's profile (SettingsAdmin's pattern: manager check, revision check, audit row, undo)."""
     from .store import Problem, encode
 
     label = (H.bot(c, bot) or {}).get("slug") or bot
-    CA.gate(c, who.actor, "cost", f"change how {label} wakes and what tasks it takes")
     admin._manager(c, who, bot, agent_ops=True)
     config = admin._config(c, bot)
     if config["revision"] != body.expected_revision:
-        raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+        raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
     declared = H._json(config["config"], {}) or {}
     before, prior = snapshot(declared), name_of(declared)
     name, given = body.profile, _given(body)
@@ -617,7 +610,7 @@ def migrate(c, tell=True):
             "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n"
             + "\n".join(lines)
             + more
-            + "\nChange one in Settings > Bots > Edit, or with `tico bot profile <bot> <name>`.",
+            + "\nChange one in the agent's Settings, or with `tico bot profile <bot> <name>`.",
         )
     return sum(len(v) for v in told.values())
 

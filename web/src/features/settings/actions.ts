@@ -2,17 +2,19 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import type { Ctx } from '@/actions';
 import { refused, run } from '@/actions/run';
-import { clearHeld, forgetRecentViews, meQuery } from '@/data';
+import { clearHeld, endPush, forgetRecentViews, meQuery, takePush } from '@/data';
 import { desktopApp, tellDesktopSigningOut } from '@/desktop';
 import { agentsQuery, computersQuery, moveAgentWithFeedback, routeTo } from '@/features/team/routing';
 import { setMotionChoice } from '@/motion';
-import { setThemeChoice, type Theme } from '@/prefs';
+import { choices, setThemeChoice, type Theme } from '@/prefs';
 import { restoredText } from './leaving';
 import {
   addPerson,
   addSubscription,
   cancelSignIn,
+  clearGateway,
   createToken,
+  dismissUsageNotice,
   sendSignInCode,
   enrollComputer,
   labelComputer,
@@ -22,6 +24,7 @@ import {
   removeComputer,
   removePerson,
   removeSubscription,
+  resetInstallId,
   setDefaultLimit,
   setCountPlanRuns,
   setGatewayFallback,
@@ -30,6 +33,7 @@ import {
   startSignIn,
   renamePerson,
   revokeToken,
+  saveMyAssistant,
   sendInvite,
   setMyNotice,
   setPageOwner,
@@ -39,14 +43,28 @@ import {
   changeOwnerEmail,
   editSubscription,
   modelsQuery,
+  providersQuery,
   purgeQueue,
   reconcileRun,
+  removeOpenRouter,
   restoreAgent,
   setBotAccess,
   setBotMail,
+  confirmMailSetup,
+  declineMailSetup,
+  revokeMailSetup,
   setCoOwners,
   setDefaults,
+  setCloudCluster,
+  CLOUD_PROVIDERS,
+  createPool,
+  updatePool,
+  deletePool,
+  addPoolMember,
+  removePoolMember,
   setSleep,
+  setSuggestionPrivacy,
+  setUsageCount,
   startServer,
   transferOwner,
   contactTypeQuery,
@@ -54,7 +72,7 @@ import {
   FIELD_KINDS,
   clearRetiredOverride,
   setRole,
-  setRule,
+  setRules,
   setScreening,
   setSupport,
   setTaskModel,
@@ -63,6 +81,7 @@ import {
   newScimToken,
   previewDirectory,
   saveDirectory,
+  saveOpenRouter,
   syncDirectory,
   saveGateway,
   withDestination,
@@ -133,7 +152,7 @@ export const setTheme = defineAction({
   id: 'settings.setTheme',
   title: 'Change the theme',
   kind: 'change',
-  input: z.strictObject({ theme: z.enum(['system', 'light', 'dark'] as const) }),
+  input: z.strictObject({ theme: z.enum(choices) }),
   run: (_ctx, { theme }: { theme: Theme }) => setThemeChoice(theme),
   did: ({ theme }) => `Theme set to ${theme}`,
   target: () => setting('theme'),
@@ -162,10 +181,28 @@ export const setNotice = defineAction({
   title: 'Change a notification',
   kind: 'change',
   input: z.strictObject({ field: z.enum(['notify_browser', 'email_digest'] as const), on: z.boolean() }),
-  run: (ctx, { field, on }) => setMyNotice(myId(ctx), field, on),
+  run: async (ctx, { field, on }) => {
+    await setMyNotice(myId(ctx), field, on);
+    // The switch is the person's; this browser's part follows it, and one that cannot take push still notifies while open.
+    if (field === 'notify_browser') void (on ? takePush() : endPush()).catch(() => undefined);
+  },
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: ({ field }) => setting(field),
 });
+
+export const setAssistantAskFirst = defineAction({
+  id: 'settings.assistantAskFirst',
+  title: 'Change whether your Assistant asks before acting',
+  kind: 'change',
+  input: z.strictObject({ askFirst: z.boolean() }),
+  tico: false,
+  run: (_ctx, { askFirst }) => saveMyAssistant({ ask_first: askFirst }),
+  did: ({ askFirst }) => (askFirst ? 'Turned on' : 'Turned off'),
+  target: () => setting('assistant_ask_first'),
+});
+
+/** Signing out waits this long at most for the server to stop ringing this browser. */
+const PUSH_END_MS = 1500;
 
 export const signOut = defineAction({
   id: 'settings.signOut',
@@ -176,6 +213,7 @@ export const signOut = defineAction({
   // the desktop app hears first, so it drops the person's count and small call window before the page leaves
   run: async () => {
     await tellDesktopSigningOut();
+    await Promise.race([endPush().catch(() => undefined), new Promise((done) => setTimeout(done, PUSH_END_MS))]);
     clearHeld();
     // nothing of the person's is left on this device: their Recent views go (data/recentViews.ts)
     forgetRecentViews();
@@ -220,8 +258,15 @@ export const invite = defineAction({
   kind: 'change',
   input: z.strictObject({ email: z.string().check(z.minLength(3), z.maxLength(320), z.regex(/^[^\s@]+@[^\s@]+$/), z.describe('an email address')), name: z.optional(z.string().check(z.maxLength(120))) }),
   // Inviting a member is Tico's too, as on Team (people.invite): setup is an agent's work.
-  run: (_ctx, { email, name }) => addPerson(email, name ?? ''),
-  did: ({ email }) => `Invited ${email}`,
+  run: async ({ queryClient }, { email, name }) => {
+    const { invite_email } = await queryClient.ensureQueryData(accessQuery);
+    return addPerson(email, name ?? '', invite_email);
+  },
+  did: ({ email }, out) => {
+    if (out?.invite === 'sent') return `Invited ${email}`;
+    if (out?.invite === 'failed') return `Added ${email}. The invite was not sent`;
+    return `Added ${email}`;
+  },
   target: (_input, out) => (out ? { kind: 'person', id: out.person } : setting('people')),
 });
 
@@ -391,7 +436,8 @@ export const reportsDirect = defineAction({
   input: z.strictObject({ on: z.boolean() }),
   // Sending reports outside the company is the person's own press; turning it off stays Tico's.
   can: (ctx, { on }) => !(on && ctx.via === 'tico'),
-  run: (_ctx, { on }) => setRule('bot_reports_direct', on),
+  // One switch for both senders, so off leaves nothing going out unasked.
+  run: (_ctx, { on }) => setRules({ bot_reports_direct: on, health_monitor_reports: on }),
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: () => setting('reports'),
 });
@@ -469,6 +515,7 @@ export const pastePlan = defineAction({
       ? await replaceSubscriptionSecret(input.subscription, input.secret, input.confirm)
       : await addSubscription(input.kind, input.secret, undefined, input.owner);
     void ctx.queryClient.invalidateQueries({ queryKey: subscriptionsQuery.queryKey });
+    void ctx.queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
     return saved;
   },
   did: () => 'Plan connected',
@@ -500,15 +547,39 @@ export const addKey = defineAction({
   id: 'settings.addKey',
   title: 'Add a model key',
   kind: 'change',
-  input: z.strictObject({ kind: id('a subscription kind'), secret: z.string().check(z.minLength(8), z.maxLength(20000), z.describe('the key')), name: z.optional(subscriptionName), owner: z.optional(id('a person id')) }),
+  input: z.strictObject({ kind: id('a subscription kind'), secret: z.string().check(z.minLength(8), z.maxLength(20000), z.describe('the key')), name: z.optional(subscriptionName), owner: z.optional(id('a person id')), company: z.optional(z.boolean().check(z.describe('the whole company owns the key, not a person'))) }),
   tico: false,
-  run: async (ctx, { kind, secret, name, owner }) => {
-    const added = await addSubscription(kind, secret, name, owner);
+  run: async (ctx, { kind, secret, name, owner, company }) => {
+    const added = await addSubscription(kind, secret, name, company ? '' : owner);
     void ctx.queryClient.invalidateQueries({ queryKey: subscriptionsQuery.queryKey });
+    void ctx.queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
     return added;
   },
   did: () => 'Key added',
   target: (_input, out) => (out ? sub(out.id) : setting('subscriptions')),
+});
+
+export const connectOpenRouter = defineAction({
+  id: 'settings.saveOpenRouter',
+  title: 'Save the OpenRouter key',
+  kind: 'change',
+  input: z.strictObject({ secret: z.string().check(z.minLength(8), z.maxLength(4096), z.describe('the key')) }),
+  tico: false,
+  run: (_ctx, { secret }) => saveOpenRouter(secret),
+  did: () => 'OpenRouter connected',
+  target: () => setting('openrouter'),
+});
+
+export const disconnectOpenRouter = defineAction({
+  id: 'settings.removeOpenRouter',
+  title: 'Remove the OpenRouter key',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The key is gone for every agent given it: the person's own press (the page asks first).
+  tico: false,
+  run: () => removeOpenRouter(),
+  did: () => 'Removed',
+  target: () => setting('subscriptions'),
 });
 
 export const removeSub = defineAction({
@@ -640,6 +711,82 @@ export const sleepComputers = defineAction({
   run: (_ctx, { on }) => setSleep({ runners: on }),
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: () => setting('sleep'),
+});
+
+const pool = id('a Pool id');
+const member = z.strictObject({ pool, computer: id('a computer id') });
+const count = z.int().check(z.minimum(0), z.maximum(8));
+// Membership controls where code runs, and scaling can spend company credit.
+const poolAction = { kind: 'change', tico: false, target: () => setting('computers') } as const;
+
+export const createPoolAction = defineAction({
+  ...poolAction,
+  id: 'settings.createPool',
+  title: 'Create a Pool',
+  input: z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(100)) }),
+  run: (_ctx, { name }) => createPool(name),
+  did: ({ name }) => `Created ${name}`,
+});
+
+export const updatePoolAction = defineAction({
+  ...poolAction,
+  id: 'settings.updatePool',
+  title: 'Change Pool settings',
+  input: z.strictObject({
+    pool,
+    tico_machines_mode: z.optional(z.enum(['off', 'auto', 'fixed'])),
+    tico_machines_min: z.optional(count),
+    tico_machines_count: z.optional(count),
+    always_on: z.optional(z.boolean()),
+    burst_enabled: z.optional(z.boolean()),
+    guidance: z.optional(z.string().check(z.maxLength(1000))),
+  }),
+  run: (_ctx, { pool, ...change }) => updatePool(pool, change),
+  did: () => 'Updated Pool settings',
+});
+
+export const deletePoolAction = defineAction({
+  ...poolAction,
+  id: 'settings.deletePool',
+  title: 'Delete an empty Pool',
+  input: z.strictObject({ pool }),
+  run: (_ctx, { pool }) => deletePool(pool),
+  did: () => 'Deleted the Pool',
+});
+
+export const addPoolMemberAction = defineAction({
+  ...poolAction,
+  id: 'settings.addPoolMember',
+  title: 'Add a computer to a Pool',
+  input: member,
+  run: (_ctx, { pool, computer }) => addPoolMember(pool, computer),
+  did: () => 'Added the computer to the Pool',
+});
+
+export const removePoolMemberAction = defineAction({
+  ...poolAction,
+  id: 'settings.removePoolMember',
+  title: 'Remove a computer from a Pool',
+  input: member,
+  run: (_ctx, { pool, computer }) => removePoolMember(pool, computer),
+  did: (_, result) => result?.draining ? 'Draining the computer' : 'Removed the computer from the Pool',
+});
+
+const providerSwitch = z.optional(z.strictObject({ enabled: z.boolean() }));
+
+export const setCloudClusterAction = defineAction({
+  id: 'settings.setCloudCluster',
+  title: 'Choose where new Tico machines are made',
+  kind: 'change',
+  input: z.strictObject({
+    default_provider: z.optional(z.enum(CLOUD_PROVIDERS)),
+    providers: z.optional(z.strictObject({ agent37: providerSwitch, aws: providerSwitch })),
+  }),
+  // Each provider bills the company's credit at its own price: the person's own press.
+  tico: false,
+  run: (_ctx, change) => setCloudCluster(change),
+  did: ({ default_provider }) => (default_provider ? 'Default provider changed' : 'Providers changed'),
+  target: () => setting('cloud-pool'),
 });
 
 export const startHosted = defineAction({
@@ -816,8 +963,43 @@ export const mail = defineAction({
   // Mail that leaves the company with no one's OK cannot be called back: Tico may only turn it off (asks first).
   can: (ctx, { on }) => !(on && ctx.via === 'tico'),
   run: (_ctx, { agent: bot, on }) => setBotMail(bot, on),
-  did: ({ on }) => (on ? 'Sends on its own' : 'Asks first'),
+  did: ({ on }) => (on ? 'Saved' : 'Sending without asking is off'),
   target: ({ agent: bot }) => agent(bot),
+});
+
+/* A bot's owner-confirmed mail setup (backend/modules/channels/mail/mail_setup.py). Confirm and Decline are the
+   person's own click, signed in: never Tico's, and the server refuses anyone else. Revoke only ever tightens. */
+
+export const confirmMailSetupAction = defineAction({
+  id: 'settings.confirmMailSetup',
+  title: "Confirm an agent's mail setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ setup: id('a mail setup id'), sha: id('the content_sha256 the card showed') }),
+  run: (_ctx, { setup, sha }) => confirmMailSetup(setup, sha),
+  did: (_i, out) => (out?.state === 'active' ? 'Set up' : out?.state === 'failed' ? 'Not applied' : 'Confirmed your part'),
+  target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
+});
+
+export const declineMailSetupAction = defineAction({
+  id: 'settings.declineMailSetup',
+  title: "Decline an agent's mail setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ setup: id('a mail setup id') }),
+  run: (_ctx, { setup }) => declineMailSetup(setup),
+  did: () => 'Declined',
+  target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
+});
+
+export const revokeMailSetupAction = defineAction({
+  id: 'settings.revokeMailSetup',
+  title: "Revoke an agent's mail setup",
+  kind: 'change',
+  input: z.strictObject({ setup: id('a mail setup id') }),
+  run: (_ctx, { setup }) => revokeMailSetup(setup),
+  did: () => 'Revoked',
+  target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
 });
 
 export const settleRun = defineAction({
@@ -975,6 +1157,18 @@ export const gatewaySave = defineAction({
   tico: false,
   run: (_ctx, input) => withDestination((credentials) => saveGateway({ ...input, ...(credentials ? { credentials } : {}) }), askDestination),
   did: () => 'Saved',
+  target: () => setting('gateway'),
+});
+
+export const gatewayClear = defineAction({
+  id: 'settings.clearGateway',
+  title: 'Clear the pasted Tico Gateway key',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The key cannot be read back, and agents on Tico models stop without it.
+  tico: false,
+  run: () => clearGateway(),
+  did: () => 'Key cleared',
   target: () => setting('gateway'),
 });
 
@@ -1299,4 +1493,54 @@ export const companyRename = defineAction({
   run: (_ctx, { name }) => renameCompany(name),
   did: ({ name }) => `Renamed to ${name}`,
   target: () => setting('companyName'),
+});
+
+// ---------------------------------------------------------------- privacy (owner)
+
+export const usageCount = defineAction({
+  id: 'settings.usageCount',
+  title: 'Send the anonymous install count',
+  kind: 'change',
+  input: z.strictObject({ on: z.boolean() }),
+  // Sending anything outside the company is the person's own press; stopping it stays Tico's.
+  can: (ctx, { on }) => !(on && ctx.via === 'tico'),
+  run: (_ctx, { on }) => setUsageCount(on),
+  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
+  target: () => setting('usage-count'),
+});
+
+export const usageNotice = defineAction({
+  id: 'settings.usageNotice',
+  title: 'Accept the install count notice',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The count starts once a person has seen what it sends.
+  tico: false,
+  run: () => dismissUsageNotice(),
+  did: () => 'Saved',
+  target: () => setting('usage-count'),
+});
+
+export const newInstallId = defineAction({
+  id: 'settings.resetInstallId',
+  title: 'Reset the install ID',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The old ID cannot be brought back.
+  tico: false,
+  run: () => resetInstallId(),
+  did: () => 'New install ID',
+  target: () => setting('usage-count'),
+});
+
+export const suggestionPrivacy = defineAction({
+  id: 'settings.suggestionPrivacy',
+  title: 'Change what suggestions may share',
+  kind: 'change',
+  input: z.strictObject({ field: z.enum(['share_stats_for_suggestions', 'report_suggestion_outcomes']), on: z.boolean() }),
+  // Sharing more outside the company is the person's own press; sharing less stays Tico's.
+  can: (ctx, { on }) => !(on && ctx.via === 'tico'),
+  run: (_ctx, { field, on }) => setSuggestionPrivacy(field, on),
+  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
+  target: ({ field }) => setting(field),
 });

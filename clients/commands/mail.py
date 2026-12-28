@@ -562,8 +562,7 @@ def email_discard(api, args):
 
 @tool(
     'tico_email_lint',
-    'Check an email with Tico\'s lint before drafting it: errors (which refuse a bot\'s draft) and warnings, each '
-    'with its fix.',
+    'Check an email for credential patterns and presigned S3 links before drafting it. Each error includes a fix.',
     {
         'mailbox': _s('Mailbox address'),
         'to': {**_ADDRESSES, 'description': 'Recipients'},

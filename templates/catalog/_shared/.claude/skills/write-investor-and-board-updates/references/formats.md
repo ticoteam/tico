@@ -61,7 +61,7 @@ The monthly email's sections, plus:
   `tico finance report budget_vs_actual`. The three largest differences explained.
 - **Trends.** Small charts of cash, revenue and the North Star over the last 12 months.
 - **What we learned.** One short paragraph on what the quarter changed in the team's thinking, tied to a strategy bet
-  (`tico strategy show`).
+  (`tico goal company`).
 - **Next quarter.** The three to five goals, each with its key result.
 - **Runway and funding.** Months of runway on current burn and on plan, and whether and when the company expects to
   raise. No terms.

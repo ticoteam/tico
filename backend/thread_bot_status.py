@@ -7,8 +7,9 @@ reads) and one for its wakes no run took yet (naming the newest), in plain words
 
 - `up_next`: its work here waits behind other work: "Finishing <task title>" or "Finishing #<thread>" when the viewer
   reads that place, else "Busy with other work"; "Starting" while nothing holds it.
-- `cant_reply`: something stops it: its computer is offline, its claim is refused (queue_refusals, the claim's own
-  rule), it is paused, out of budget, or the loop guard holds it. `fix` links to where a person fixes it.
+- `cant_reply`: something stops it: its computer is offline, the claim refuses this wake's own job
+  (queue_refusals.of_job, never the hold of another of the bot's jobs), it is paused, out of budget, or the loop
+  guard holds it. `fix` links to where a person fixes it.
 - `working`: a run took it and is going; `run_id` and `detail` (the run's current step) only when the viewer reads
   the run as the `runs` stream would send it (events._runs: the bot's activity, the run's source thread, the run).
 - `replied`, `no_reply`, `stopped`: how it ended, for ENDED_S after the run ended. `replied` only when the run that took
@@ -50,6 +51,8 @@ CAPPED = "Waiting: too many bot turns this hour"
 BUSY = "Busy with other work"
 STARTING = "Starting"
 THINKING = "Thinking"
+DEFERRED = "Will see this on its next turn"
+DIGEST = "Will see this in its next digest"
 KEYS = (
     "actor",
     "name",
@@ -120,6 +123,35 @@ _WAKES_SQL = (
 )
 # Each post of these runs in the root by the run's own bot (wake_retry.REPLIES_SQL: read from the runs' own posts).
 _REPLIES_SQL = wake_retry.REPLIES_SQL
+# Pending deferred or digest human deliveries in this root, read solely from partial indexes on unsettled/pending rows
+# (never scanning closed history).
+_DEFERRED_SQL = (
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, df.due_at AS until, 'defer' AS kind "
+    "FROM deferrals df INDEXED BY deferrals_waiting "
+    "JOIN message_deliveries md ON md.message_id=df.item AND md.recipient='bot:'||df.bot "
+    "WHERE df.settled_at IS NULL AND md.root_id=?1 AND md.recipient LIKE 'bot:%' "
+    "AND md.cause='human' AND md.mode='defer' AND md.state IN ('pending','delivered') "
+    "UNION ALL "
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, df.due_at AS until, 'defer' AS kind "
+    "FROM deferrals df INDEXED BY deferrals_waiting "
+    "JOIN message_deliveries md INDEXED BY message_deliveries_carrier "
+    "ON md.carrier_id=df.item AND md.recipient='bot:'||df.bot "
+    "WHERE df.settled_at IS NULL AND md.root_id=?1 AND md.recipient LIKE 'bot:%' "
+    "AND md.cause='human' AND md.mode='defer' AND md.state IN ('pending','delivered') "
+    "UNION ALL "
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, NULL AS until, 'defer' AS kind "
+    "FROM notes n INDEXED BY notes_waiting "
+    "JOIN message_deliveries md ON md.message_id=n.message_id AND md.recipient=n.to_actor "
+    "WHERE n.canceled_at IS NULL AND n.settled_at IS NULL AND n.message_id IS NOT NULL "
+    "AND md.root_id=?1 AND md.recipient LIKE 'bot:%' "
+    "AND md.cause='human' AND md.mode='defer' AND md.state IN ('pending','delivered') "
+    "UNION ALL "
+    "SELECT md.recipient, md.id AS wake_id, md.message_id, md.created_at, NULL AS until, 'digest' AS kind "
+    "FROM message_deliveries md INDEXED BY message_deliveries_digest "
+    "WHERE md.mode='digest' AND md.state='pending' "
+    "AND md.root_id=?1 AND md.recipient LIKE 'bot:%' AND md.cause='human' "
+    "ORDER BY created_at"
+)
 # The root's newest `bot_status` change, the newest of its time first (the partial index changes_bot_status walked
 # back one step), its seq the read's version.
 _LAST_STATUS_SQL = (
@@ -496,8 +528,8 @@ def _elsewhere(c, v, bot_id, root_id):
 
 
 def _refusal_seen(c, v, refusal, root_id):
-    """The bot's recorded refusal as far as viewer `v` may read it. The refusal is the bot's oldest queued job, which
-    can be other, restricted work: where its checkout or saved session is and what its Paid by waits for are said only
+    """A refusal of the bot (queue_refusals.of_job) as far as viewer `v` may read it. It can be about its oldest queued
+    job, other, restricted work: where its checkout or saved session is and what its Paid by waits for are said only
     when the viewer reads that job's own message, in its own thread (a message inside a readable root can still be
     restricted, and a sub-thread narrower than its root). Otherwise only the code and its computer remain."""
     from . import task_privacy, threads
@@ -543,7 +575,7 @@ def _blocked(c, bot, location, refusal):
     """(detail, fix, code) when something stops the bot, else None; `refusal` is the claim's latest recorded refusal.
     The claim's refusal is read before "asleep": a stopped cloud machine is not woken for work a refusal holds, so the
     refusal is the cause (#3967). Its words and fix come from backend/wait_reasons.py; a code with none shows itself."""
-    from . import wait_reasons
+    from . import start_places, wait_reasons
     from .cloud_machines import OUT_OF_CREDIT_WAIT, STALE, WAKE_SPENT, resting
     from .models_preset import LOGIN_NAMES
 
@@ -586,6 +618,8 @@ def _blocked(c, bot, location, refusal):
             # Else the refusal below holds the work, and the machine is not woken for it.
         else:
             return OFFLINE, _fix(computer_href or settings_href), "offline"
+    if not reason and start_places.disk_full(c, computer):
+        reason = "disk_full"
     if not reason or reason in BUSY_REASONS:
         return None
     if reason == "draining":
@@ -599,7 +633,11 @@ def _blocked(c, bot, location, refusal):
         words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]
         return words, _fix("#/bot/" + slug + "/model", "Switch model"), reason
     if reason == "runaway":
-        return "Stopped by runaway guard", _fix(f"/limits?scope=bot:{slug}", "Open Limits"), reason
+        return (
+            "Stopped by runaway guard",
+            _fix(f"/permissions?tab=caps&scope=bot:{slug}", "Open Access & Budgets"),
+            reason,
+        )
     if reason in BUDGET_REASONS:
         return OUT_OF_BUDGET, _fix("/company/finance?tab=budgets", "Open Finance"), reason
     label = machine.get("label") or "its computer"
@@ -702,6 +740,66 @@ def own_wait(c, bot, detailed, manages=False):
     }
 
 
+def _deferred(c, v, root_id):
+    """Pending deferred or digest human deliveries in `root_id` that viewer `v` reads, grouped per bot (newest message
+    and earliest wait/deadline). Empty in one indexed query when nothing is deferred."""
+    raw = [dict(r) for r in c.execute(_DEFERRED_SQL, (root_id,))]
+    if not raw:
+        return {}
+    seqs = _readable(c, v, [r["message_id"] for r in raw])
+    rows = sorted(
+        (r for r in raw if r["message_id"] in seqs), key=lambda r: (r["created_at"] or "", seqs[r["message_id"]])
+    )
+    out = {}
+    for r in rows:
+        actor = r["recipient"]
+        prev = out.get(actor)
+        if prev is None:
+            out[actor] = {
+                "actor": actor,
+                "wake_id": r["wake_id"],
+                "message_id": r["message_id"],
+                "since": r["created_at"],
+                "until": r["until"],
+                "kind": r["kind"],
+            }
+        else:
+            prev["wake_id"] = r["wake_id"]
+            prev["message_id"] = r["message_id"]
+            if r["kind"] == "defer":
+                prev["kind"] = "defer"
+            if r["until"] and (not prev["until"] or r["until"] < prev["until"]):
+                prev["until"] = r["until"]
+    return out
+
+
+def left_running(c, v, root):
+    """What finished turns of this root left running on their computer (backend/kept_sessions.py), for viewer `v`: only
+    to a person who may stop the bot and reads the run, as the row is there to offer its Stop."""
+    from . import kept_sessions, threads
+    from .names import lookup
+
+    root_id = _root(c, root)
+    rows = kept_sessions.in_root(c, root_id) if root_id else []
+    if not rows:
+        return []
+    v = threads.viewer(None, v)
+    rows = [r for r in rows if _manages(c, v, H.actor_id(r["recipient"]))]
+    shown = _runs_shown(c, v, rows)
+    names = lookup(c, [r["recipient"] for r in rows])
+    return [
+        {
+            "actor": r["recipient"],
+            "name": names.get(r["recipient"]) or H.actor_name(c, r["recipient"]),
+            "run_id": r["run"],
+            "since": r["since"],
+            "stopping": r["stopping"],
+        }
+        for r in rows
+        if r["run"] in shown
+    ]
+
+
 def status(c, v, root):
     """The bot status rows of this root for viewer `v`, who reads it (the caller checked). Nothing for one who reads
     only a migrated Home's old history: what its bots do now is not theirs to see."""
@@ -717,11 +815,21 @@ def status(c, v, root):
     by_bot = {}
     for wake in candidates(c, v, root_id):
         by_bot.setdefault(wake["recipient"], []).append(wake)
-    order = sorted(by_bot.items(), key=lambda kv: (kv[1][0]["created_at"] or "", kv[0]))[:MAX_BOTS]
-    if not order:
+    deferred = _deferred(c, v, root_id)
+    actors = set(by_bot) | set(deferred)
+    if not actors:
         return []
+    first_at = {
+        actor: min(
+            [w["created_at"] or "" for w in by_bot.get(actor, ())]
+            + ([deferred[actor]["since"] or ""] if actor in deferred else [])
+        )
+        for actor in actors
+    }
+    order = [(actor, by_bot.get(actor, [])) for actor in sorted(actors, key=lambda a: (first_at[a], a))[:MAX_BOTS]]
     shown = _runs_shown(c, v, [w for _, wakes in order for w in wakes if w["kind"] == "working"])
     refusals = queue_refusals.states(c, [H.actor_id(actor) for actor, _ in order])
+    settings = getattr(v.auth, "settings", None)
     from .names import lookup
 
     names = lookup(c, [actor for actor, _ in order])
@@ -750,6 +858,7 @@ def status(c, v, root):
                 waiting = waiting or {**base, "since": w["created_at"], "capped": False}
                 waiting["capped"] = waiting["capped"] or w["kind"] == "capped"
                 at = waiting
+                waiting["job"] = w["own_job"]
             at["message_id"], at["wake_id"] = w["message_id"], w["wake_id"]
             if w["run"] and w["kind"] == "stopped":
                 # The newest wake its run took names the run a Retry claims: its id only to one who may Retry it, as
@@ -764,7 +873,9 @@ def status(c, v, root):
             if waiting["capped"]:
                 waiting.update(state="cant_reply", detail=CAPPED)
             else:
-                refusal = _refusal_seen(c, v, refusals.get(bot), root_id)
+                # The recorded refusal is the bot's oldest held job, often another chat's: this row says its own.
+                own = queue_refusals.of_job(c, settings, bot, waiting["job"], refusals.get(bot))
+                refusal = _refusal_seen(c, v, own, root_id)
                 blocked = _blocked(c, bot, _location(c, bot), refusal)
                 if blocked:
                     waiting.update(state="cant_reply", detail=blocked[0], fix=blocked[1], code=blocked[2])
@@ -777,5 +888,18 @@ def status(c, v, root):
                     busy = BUSY if working else STARTING
                     waiting.update(state="up_next", detail=_elsewhere(c, v, bot, root_id) or busy)
             out.append(waiting)
+        elif not working and actor in deferred:
+            d = deferred[actor]
+            out.append(
+                {
+                    **base,
+                    "state": "deferred",
+                    "detail": DIGEST if d["kind"] == "digest" else DEFERRED,
+                    "since": d["since"],
+                    "until": d["until"],
+                    "message_id": d["message_id"],
+                    "wake_id": d["wake_id"],
+                }
+            )
         out.extend(reversed([r for r in runs.values() if r["state"] in ENDED]))  # the newest ending first
     return [{k: row[k] for k in KEYS} for row in out]

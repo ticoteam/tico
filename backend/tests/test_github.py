@@ -2061,3 +2061,32 @@ def test_a_published_release_tells_automations_once_and_names_no_task(api, monke
     releases = [h for h in heard if h[0] == "release.published"]
     url = f"https://github.com/{repo}/releases/tag/v1.4.0"
     assert releases == [("release.published", f"{repo}@v1.4.0", {"release": "v1.4.0", "repository": repo, "url": url})]
+
+
+def test_comments_and_check_refresh_keep_a_task_edit_current(api):
+    from backend.tests.helpers.api import post as bot_post
+    from backend.tests.helpers.tasks_board import bot_token
+
+    task = post(api, "tasks", {"owner": "cpo", "title": "Check the release draft", "body": "Review it.", "links": [PR]})
+    tid = task["id"]
+    path = f"tasks/{tid}"
+    token = bot_token(api, "cpo")
+    before = get(api, path)["task"]
+    with api.app.state.store.read() as c:
+        cursor = c.execute("SELECT max(seq) FROM changes").fetchone()[0]
+    post(api, f"{path}/comments", {"text": "The release draft is ready to read."})
+    hook(
+        api,
+        "check_run",
+        {
+            "repository": {"full_name": "ticoteam/tico"},
+            "check_run": {"name": "Unit tests", "conclusion": "failure", "pull_requests": [{"number": 412}]},
+        },
+    )
+    refreshed = get(api, path)["task"]
+    assert refreshed["version"] == before["version"] and refreshed["pr_state"] == "failing"
+    with api.app.state.store.read() as c:
+        changes = c.execute("SELECT kind FROM changes WHERE seq>? AND topic='tasks' AND subject_id=?", (cursor, tid))
+        assert {"update", "link"} <= {r[0] for r in changes}
+    updated = bot_post(api, path, {"version": before["version"], "note": "Reviewing the draft."}, token=token)
+    assert updated["note"] == "Reviewing the draft." and updated["version"] == before["version"] + 1

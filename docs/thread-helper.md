@@ -15,7 +15,7 @@ a person are read alike:
 | **Reply** | A person or a bot replied to a message of theirs | They post in that thread after it |
 | **Direct message** | A DM (a one-to-one or a migrated group DM) has a message past their read point that they may read and that is unread for them: from a person, addressed to them, or a bot's post in a group DM they are in. The Inbox lists a DM with one bot the same way; the sidebar counts that one on the bot's row in Team | They read the DM |
 | **Held** | A write held for review (org rules, `org_rule_holds`) that they review, their own held post, or one their bot posted for them (the person its bot reports up to) | The reviewer sends or keeps it; the person withdraws it (keeps it blocked) |
-| **Paused** | A thread's bot replies were held back by the loop guard (`TICO_THREAD_LOOP_GUARD`, 6 an hour by default) | Its held replies resume, when a person posts in the thread or the hour passes |
+| **Paused** | A thread's bot replies were held back by the loop guard (`TICO_THREAD_LOOP_GUARD`, 20 an hour by default for threads without a human post in the previous hour) | Held replies resume when a person posts or the rolling hour has room |
 
 Bot posts that name nobody are activity, not attention. A message addressed to a person without an @ is unread in its
 thread, not attention. A mention or a reply is listed in the sidebar and the Inbox's Threads lane, never in Needs you:

@@ -2,7 +2,7 @@
 (docs/usage.md). Each cap is a budget node (`budget_nodes`): an amount in nanodollars, a period and a scope, `bot`,
 `team` (a group) or `company`; a `company` node with `per_bot` set is the default for each bot with no cap of its own.
 What counts against one is the usage facts of the runs in the period (backend/usage_facts.py, read through
-backend/usage_records.py RUNS).
+backend/usage_records.py RUN_COSTS).
 
 A bot's own limit wins; a bot with none follows the company default; the default is no limit. A pool is a cap on the
 combined spend of several bots: `company` covers every bot, `group:<id>` the bots in that group and in the groups nested
@@ -381,12 +381,12 @@ def by_bot(c, start, end, subscription, default=None):
     memo = default.memo if isinstance(default, Default) else {}
     key = ("spent", start, end, bool(subscription))
     if key not in memo:
-        from .usage_records import RUNS
+        from .usage_records import RUN_COSTS
 
         memo[key] = {
             row[0]: float(row[1] or 0)
             for row in c.execute(
-                f"SELECT bot, coalesce(sum(est_cost_usd), 0) FROM {RUNS} WHERE started_at >= ? AND started_at < ? "
+                f"SELECT bot, coalesce(sum(est_cost_usd), 0) FROM {RUN_COSTS} WHERE started_at >= ? AND started_at < ? "
                 "AND (? OR coalesce(billing, 'api') != 'subscription') GROUP BY bot",
                 (start, end, 1 if subscription else 0),
             )
@@ -403,12 +403,12 @@ def prime_spent(c, windows, subscription, default):
     wanted = [w for w in dict.fromkeys(windows) if ("spent", *w, bool(subscription)) not in memo]
     if len(wanted) < 2:
         return
-    from .usage_records import RUNS
+    from .usage_records import RUN_COSTS
 
     sums = ", ".join("sum(coalesce(est_cost_usd, 0)) FILTER (WHERE started_at >= ? AND started_at < ?)" for _ in wanted)
     found = [{} for _ in wanted]
     for row in c.execute(
-        f"SELECT bot, {sums} FROM {RUNS} WHERE started_at >= ? AND started_at < ? "
+        f"SELECT bot, {sums} FROM {RUN_COSTS} WHERE started_at >= ? AND started_at < ? "
         "AND (? OR coalesce(billing, 'api') != 'subscription') GROUP BY bot",
         (
             *(bound for window in wanted for bound in window),
@@ -428,7 +428,7 @@ def bots_spent(c, bots, windows, subscription):
     """{(start, end): {bot: estimate}} for only `bots`, in each [start, end) window, as by_bot reads every bot's: one
     statement, which reads those bots' runs alone (the bot-and-start indexes of usage facts and attempts), not every
     bot's in the widest window. A bot with no run in a window has no entry there."""
-    from .usage_records import RUNS
+    from .usage_records import RUN_COSTS
 
     bots, wanted = sorted(set(bots)), list(dict.fromkeys(windows))
     found = {window: {} for window in wanted}
@@ -437,7 +437,7 @@ def bots_spent(c, bots, windows, subscription):
     sums = ", ".join("sum(coalesce(est_cost_usd, 0)) FILTER (WHERE started_at >= ? AND started_at < ?)" for _ in wanted)
     for part in H.chunks(bots):
         for row in c.execute(
-            f"SELECT bot, {sums} FROM {RUNS} WHERE bot IN ({','.join('?' * len(part))}) AND started_at >= ? "
+            f"SELECT bot, {sums} FROM {RUN_COSTS} WHERE bot IN ({','.join('?' * len(part))}) AND started_at >= ? "
             "AND started_at < ? AND (? OR coalesce(billing, 'api') != 'subscription') GROUP BY bot",
             (
                 *(bound for window in wanted for bound in window),

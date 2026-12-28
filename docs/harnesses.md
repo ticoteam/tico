@@ -30,16 +30,18 @@ takes an API key. Candidates:
 
 - **pi** (already a Tico host, `runner-rs/src/hosts/pi.rs`): a long-lived process driven over JSON on stdin and stdout
   (`pi --mode rpc`), a JSON event stream Tico already parses, resumable sessions, read/bash/edit/write/grep tools, MCP servers (the bot
-  reaches Tico through the hub MCP server and the `tico` CLI over bash), no permission prompts, an npm package, and keys
+  reaches Tico through the `tico` CLI over bash; the Rules Owner and the Assistant in a person's chat also get the hub MCP server), no permission prompts, an npm package, and keys
   for many providers by environment variable. Tico reaches every model through OpenRouter, so one key covers all of them.
 - **OpenCode**: also capable and widely used, with a large provider list, but it would need a new host adapter and its
   own event format, and ships a per-platform native binary. Nothing in a headless run needs what it adds.
 - **aider**: edits a git repository well, but it is a chat-driven editor, not an agent with a shell; a bot's run
   (read the repo, call Tico, run tests, commit) does not fit.
 
-A pi turn gets the same MCP servers as a Claude Code or Codex turn (the hub, the bot's bot.yaml servers and the
-repository's `.mcp.json`), in the turn's `mcp.json` under its agent folder (`PI_CODING_AGENT_DIR`: `runtime/pi-agent/<bot>`,
-or the turn's own folder for a Tico model). The file is written atomically per turn. pi takes streamable HTTP only, so an
+A pi turn gets the same MCP servers as a Claude Code or Codex turn (the hub unless the claim says `hub_mcp: false`, the
+bot's bot.yaml servers and the repository's `.mcp.json`), in the turn's `mcp.json` under its agent folder (`PI_CODING_AGENT_DIR`: the turn
+user's own folder where the turn runs as a user of its own or on a Tico model, else `runtime/pi-agent/<bot>/` and a digest
+of what the folder holds, one per configuration, so two turns with different servers never read each other's). The file is
+written atomically per turn. pi takes streamable HTTP only, so an
 SSE server is named as not passed. Every server is `exposure: deferred` and the turn's `--tools` names `tool_search`
 and no `mcp__` entry: pi 1.5 declares an MCP tool only when `--tools` names it, and naming every hub tool would add about
 95k tokens to each request. So no MCP tool is declared before the model searches; `tool_search` loads the matches for the
@@ -86,7 +88,24 @@ until the proxy has a token that can be handed over between attempts. Nor is a t
 running: it ends only once that work has, or on its wait with Claude killed, so the keeper's 4-hour hold for background
 work does not apply to Claude. A full Claude login's turn home stays while its process runs and gets each new token, as
 every home of that plan does (`model_subscriptions.rs` `keep_home`). Without the keeper a turn's stdin closes once it is over and
-Claude exits.
+Claude exits. Each turn's start (its `status` event, `active`) says whether it went on in a kept process (`warm`) and,
+when not, why (`warm_miss`): `new_session` (the thread's first turn), `none_kept` (none was kept for the thread, or the
+one kept was started another way, past its time or no longer fit: the runner log names which), `model_exit`,
+`credential_file`, `folder`, `plan`, `command_line`, `no_keeper`, `session_mismatch` (the kept process holds another
+session), `exited` (the host was stopped meanwhile), `host_busy` (the host already had a process or a turn) or
+`not_reused`. An attempt whose process is not kept logs why (`claude[<bot>]: process not kept: <why>`). On Linux a
+process whose `/proc/<pid>/stat` cannot be read (a `hidepid` mount, an LSM) leaves the process table whole only when a
+user other than Claude's owns it: Claude's user is the bot user under two-user isolation, whose processes the
+supervisor reads, else the runner's. A hidden process of Claude's user, or one whose owner cannot be read, may be
+Claude's, so the table is not whole and the process is not kept.
+
+Claude starts with `ENABLE_TOOL_SEARCH=true` unless the turn sets it: MCP tools' schemas stay out of the first request
+until the model searches for them, as the local CLI starts. A call is reported (`tool`, `started`) as the model starts
+writing it, before a large input such as a file's content has streamed, and once more only when its input adds a
+summary or that it runs in the background; a shell, a subagent and a skill wait for their whole input, which their
+label and outside actions are read from. While the model thinks, the turn sends an empty `thought` delta as each
+thinking block starts and at most every 10 seconds after (never the thinking's words), so the chat reads "Thinking"
+instead of the last tool.
 
 A Stop goes as T3 Code's `interruptTurn`: the interrupt request, then Claude's stdin is closed once it answers, so
 nothing the stopped turn left half done, such as queued input or a subagent, reaches the next turn. If the turn has not
@@ -262,11 +281,14 @@ The current OpenAI and Claude choices, reviewed 2026-11-17, are:
 
 | Harness | Model | Model ID | Released |
 |---|---|---|---|
+| Claude Code (Anthropic) | Opus 5.6 | `claude-opus-5-6` | 2026-12-21 |
+| Claude Code (Anthropic) | Sonnet 5.6 | `claude-sonnet-5-6` | 2026-12-21 |
 | Claude Code (Anthropic) | Opus 5.5 | `claude-opus-5-5` | 2026-09-22 |
 | Claude Code (Anthropic) | Sonnet 5.5 | `claude-sonnet-5-5` | 2026-09-28 |
 | Claude Code (Anthropic) | Fable 5.2 | `claude-fable-5-2` | 2026-11-09 |
 | Claude Code (Anthropic) | Haiku 5.5 | `claude-haiku-5-5` | 2026-10-07 |
 | Codex (OpenAI) | Sol 6.2 | `gpt-6.2-sol` | 2026-11-17 |
+| Codex (OpenAI) | Astra 6.3 | `gpt-6.3-astra` | 2026-12-18 |
 | Codex (OpenAI) | Astra 6.2 | `gpt-6.2-astra` | 2026-11-17 |
 | Codex (OpenAI) | Luna 6 | `gpt-6-luna` | 2026-09-22 |
 
@@ -275,7 +297,8 @@ and [OpenAI changelog](https://developers.openai.com/api/docs/changelog).
 The offered effort levels are low, medium, high, xhigh and max, supported by the existing runner
 adapters and documented for [Claude](https://platform.claude.com/docs/en/build-with-claude/effort),
 [Sol 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
-[Astra 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-astra) (Sol 6.2 and Astra 6.2 also take ultra) and
+[Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
+[Astra 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-astra) (Sol 6.2 and both Astras also take ultra) and
 [Luna 6](https://developers.openai.com/api/docs/models/gpt-6-luna).
 Astra 6, Sol 6, Sol 6.1, Fable 5.1 and Opus 5 remain readable for existing configurations but cannot be newly selected.
 Terra 6.1 (`gpt-6.1-terra`) is offered on Codex with your own ChatGPT plan. The Tico AI Gateway does not offer it.
@@ -290,7 +313,7 @@ Use **Task model** for a bot's task sessions. Like every model picker it has **H
 on **Same as bot**, tasks run on the bot's model at that effort, and the picker reads **Same as bot HIGH**. Chat
 keeps the bot's own model, effort and **Compact at**.
 
-1. Open **Settings > Bots** and click **Tasks** beside the bot's model.
+1. Open **Settings > Agents** and click **Tasks** beside the bot's model.
 2. In the row that opens, open **Task model**, choose the harness, model, effort and window, and click **Apply**.
    All of them save together.
 
@@ -566,17 +589,39 @@ another bot's home; all turns use the original login in its own home.
 | `compaction` | The bot's Compact at setting applies | Setting hidden |
 | `compaction_events` | The harness says in its stream when it compacts a session (Claude Code's `compact_boundary`, pi's `compaction_end` with a result), so a resumed turn whose standing instructions and task are unchanged and still in the session gets one line for each instead; after a compaction the next turn gets them in full | Every turn gets the whole prompt |
 | `resume_command` | The local command that resumes a session (the id follows) | `<executable> --resume` |
-| `model_list` | `host`: the host adapter lists the models in readiness; `command`: the CLI lists them (`model_list_args`) | No model list |
+| `model_list` | `host`: the host adapter lists the models in readiness; `command`: the CLI lists them (`model_list_args`) in readiness `listed_models`, read from the sign-in check's output when it runs the same command (Antigravity's `agy models`) | No model list |
+| `model_report` | `initialize`: the runner asks the signed-in CLI's stream-json `initialize` for the account's models (Claude Code; no message, so no model turn, with hooks and MCP servers off) at most hourly per login, and reports them in readiness `listed_models`. Not asked where the computer manages Claude Code (managed or remote settings, managed-mcp.json) or where a key the app gave signs its turns in; a sign-in or account switch asks again | No `listed_models` from it |
 | `readiness` | The runner reports install and sign-in for it | `true`; `false` reports nothing, so checks say unknown |
 | `repo_permission_lint` | Readiness warns about permission rules in the bot's repository | No lint |
 | `repo_commands` | The bot's repository skills and commands, and the company skills staged for it, are offered as chat commands | Built-in commands only |
 
 Goals, chat commands and controls stay probed: the runner reports them per installed version in its heartbeat.
 
-### Company skills on a Claude Code or Codex turn
+The model pickers list what the harnesses report (backend/harness_models.py). A ChatGPT plan's Codex `model/list`
+comes with each usage read, a company Claude plan's Claude Code `initialize` list with its usage read too (asked on the
+reading computer with the plan's access token alone, as the runner itself, at most hourly per plan and Claude Code
+version; an empty list is not sent), so a cloud computer with no Claude login of its own still hears of a new model,
+and a computer's `listed_models` with each heartbeat. Once a runtime has a report, a table
+row it lists takes the listed efforts and default, a listed model with no row gets one (its listed name, no price, so
+no cost estimate), and a row nothing lists reads as retired. Antigravity offers only its own Gemini models: the Claude
+models and orchestrators `agy models` also lists are left out. Claude Code lists each model once by its real id
+(an alias such as `opus` is the model it resolves to, and a dated id is the table's undated row), with the efforts a
+turn can pass and no default, so the table's default stands (`high` for a model the table lacks); a model on its
+overflow list is reported `legacy`, which reads as retired in the pickers and is never added there. Codex's
+`persistent` effort is never offered (`UNDRIVABLE_EFFORTS`). Only a runtime whose manifest says `model_list =
+"command"` or `model_report = "initialize"` is read from readiness, an empty list is not read, and a computer not seen
+for a week no longer counts. A runner sends `listed_models` only to a server whose `/api/v2/config` says
+`readiness_listed_models`, and a list with a `legacy` model only when it also says `readiness_listed_legacy`.
 
-At the start of each Claude Code or Codex turn the runner asks `GET /api/v2/attempts/{aid}/skills` for the skills installed for
-the bot (the latest approved version, or the pinned one). It fetches each bundle once by sha
+Saves and runs check a choice against a wider view (`accepted`): a report adds models and efforts there and never takes
+one away, so a model or effort a harness stops listing still saves and runs, and a `legacy` model the table lacks is
+there too (it is only hidden from the pickers). A bot's or company's saved model and effort, sent again unchanged, always
+save.
+
+### Company skills on a turn
+
+At the start of each turn, on any harness, the runner asks `GET /api/v2/attempts/{aid}/skills` for the skills
+installed for the bot (the latest approved version, or the pinned one). It fetches each bundle once by sha
 (`GET /api/v2/skills/bundles/{sha256}`) into `<state>/skill-bundles/<sha>.json`, checks the sha on every read, and
 writes the files under `<state>/skill-sessions/<bot>-<digest>/.claude/skills/<name>/`, where the digest is of the
 skills' names and shas. The path is the same on every turn of the bot while its skills stay the same, so a resumed
@@ -588,7 +633,7 @@ runner, or the bot's own run of that attempt, may read its installs or post its 
 
 A bundle that fails its sha, a path that leaves the skill folder, a link in the way, or any server error leaves that
 skill (or all of them) out and the turn runs on; the failure is logged without file contents. A server without these
-routes answers 404 and the runner stages nothing. Harnesses other than Claude Code and Codex stage none yet.
+routes answers 404 and the runner stages nothing.
 
 Codex gets the same staged folder: before the thread starts or resumes, the runner gives the turn's own app server
 `<state>/skill-sessions/<bot>-<digest>/.claude/skills` as its only extra skill root (`skills/extraRoots/set`, Codex 0.136
@@ -598,6 +643,11 @@ explicit selection: a `skill` item in the turn's input, which the app server ech
 reported as a `Skill` call. Codex sends no event when it resolves a `$name` typed in the text or when the model reads a
 `SKILL.md`, so neither is counted. The runner sends text only, so Codex bots' uses today come from a person's typed
 `/name` (below).
+
+Antigravity gets the staged folder as one of its session's `additionalDirectories` each time the session opens, and
+finds the skills through the folder's `.agents/skills.json`; nothing is written to its home, and an `agy` that does not
+offer `additionalDirectories` runs the turn without them. pi gets the folder's `.claude/skills` with `--skill`. A kept
+process of either goes on only while the bot's skills stay the same. Neither reports a use.
 
 Each `Skill` tool call the runner reports carries the skill's name (`skill`) and nothing of its arguments. The server
 counts a call to a directory skill once per (attempt, tool id); a person's message to a bot that starts with `/name`

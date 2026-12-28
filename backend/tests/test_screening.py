@@ -432,6 +432,10 @@ def test_owners_and_admins_set_the_modes_and_run_the_test(api):
     assert api.put("/api/v2/screening", json={"webhook": "off"}, headers=headers("cara-test")).status_code == 403
     saved = api.put("/api/v2/screening", json={"webhook": "warn", "mail": "hold"}, headers=headers()).json()
     assert saved["modes"]["webhook"] == "warn" and saved["modes"]["mail"] == "warn"  # mail is never held
+    for door in S.SOURCES:  # Settings sets every door it reads
+        answer = api.put("/api/v2/screening", json={door: "warn"}, headers=headers())
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["modes"][door] == "warn"
     assert api.put("/api/v2/screening", json={"webhook": "block"}, headers=headers()).status_code == 422
     assert view["layers"] == {"patterns": True, "model": True}
     off = api.put("/api/v2/screening", json={"patterns": False}, headers=headers()).json()
@@ -523,3 +527,25 @@ def test_a_failing_model_check_still_applies_a_watchers_event(api, quiet, monkey
     event = WatcherEvent(op="task", key="gh:10", title="Issue 10", body=PLAIN)
     with api.app.state.store.transaction() as c:
         assert S.watcher_check(c, "ops", event) is event
+
+
+def test_sweep_deletes_old_verdicts_in_batches(api):
+    """screening.sweep trims old screening_verdicts across short write batches and leaves recent ones."""
+    store = api.app.state.store
+    now = H.now()
+    old = H.shift(now, days=-(S.KEEP_DAYS + 2))
+    fresh = H.shift(now, days=-1)
+    with store.transaction() as c:
+        for i in range(5):
+            c.execute(
+                "INSERT INTO screening_verdicts(source,key,score,kind,label,created_at) VALUES('mail',?,0.1,'','ok',?)",
+                (f"old-{i}", old),
+            )
+        c.execute(
+            "INSERT INTO screening_verdicts(source,key,score,kind,label,created_at) VALUES('mail','fresh',0.1,'','ok',?)",
+            (fresh,),
+        )
+
+    S.sweep(store, now)
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT key FROM screening_verdicts")] == ["fresh"]

@@ -3,20 +3,29 @@ the model that ran it, never the bot's configured one, and a maker Tico cannot k
 
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
 
+from backend.tests.helpers.login_holds import CLAUDE as CLAUDE_QUOTA, events
+
 CLAUDE = {"model": "claude-sonnet-5-5", "runtime": "claude", "harness": "claude", "billing": "subscription"}
 CODEX = {"model": "gpt-6.2-sol", "runtime": "codex", "harness": "codex", "billing": "subscription"}
 CURSOR = {"model": "cursor-auto", "runtime": "cursor", "harness": "cursor-agent", "billing": "subscription"}
 
 
-def work(api, machine, title, segments, **extra):
+def work(api, machine, title, segments, *, turn_events=(), **extra):
     task = post(api, "tasks", {"owner": "ops", "title": title, "body": "Build it."})
     attempt = claim(api, machine)
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": title}, machine["token"])
+    last_seq = events(api, machine, attempt, turn_events) if turn_events else 0
     parts = [{**s, "input_tokens": tokens, "output_tokens": tokens} for s, tokens in segments]
     post(
         api,
         f"attempts/{attempt['id']}/complete",
-        {"outcome": "completed", "last_seq": 0, "text": "Built.", "usage": {**parts[-1], "segments": parts}, **extra},
+        {
+            "outcome": "completed",
+            "last_seq": last_seq,
+            "text": "Built.",
+            "usage": {**parts[-1], "segments": parts},
+            **extra,
+        },
         machine["token"],
     )
     return task["id"], attempt["id"]
@@ -34,7 +43,15 @@ def test_a_claude_bot_that_fell_back_to_codex_shows_codex_and_unknown_stays_unkn
     ready(api, machine, ["ops"])
 
     # Claude hit its limit before spending a token (the runner drops that segment); Codex did the work.
-    fell, aid = work(api, machine, "fell back", [(CLAUDE, 0), (CODEX, 50)], fallback="codex", primary_limited=True)
+    fell, aid = work(
+        api,
+        machine,
+        "fell back",
+        [(CLAUDE, 0), (CODEX, 50)],
+        turn_events=[("error", CLAUDE_QUOTA)],
+        fallback="codex",
+        primary_limited=True,
+    )
     made = ran_on(api, fell)
     assert made["family"] == "openai" and made["fallback"] == "codex"
     assert [s["model"] for s in made["segments"]] == ["gpt-6.2-sol"]

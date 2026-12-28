@@ -83,6 +83,9 @@ export function PanelRead({ q, what }: { q: FailedRead & { isPending: boolean; i
   return q.isPending ? <SkeletonRows rows={4} /> : null;
 }
 
+/** Last runs, before there is one. */
+export const NoRuns = () => <p className="row-sub">Not run yet</p>;
+
 /** A section's rows; past 100 only what is on screen is drawn, in a scroller of its own, brought to the row `at` names. */
 export function Rows<T>({ items, getKey, draw, label, at }: { items: readonly T[]; getKey: (x: T) => string; draw: (x: T) => ReactNode; label: string; at?: string }) {
   const long = useRef<VirtualListHandle>(null);
@@ -276,7 +279,7 @@ export function useConfirmRemove() {
       alert
       actions={
         <>
-          <Button variant="quiet" onClick={() => setAsk(null)}>
+          <Button onClick={() => setAsk(null)}>
             Cancel
           </Button>
           <Button
@@ -310,6 +313,12 @@ export function Find({ label, value, onFind }: { label: string; value: string | 
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([id, a]) => [id, a.name]));
 
 /** A party's name: Everyone, a team, or whoever the directory knows by that id or slug. */
+/** A person's or agent's name by any id form (`bot:qa`, `human:ana`), or undefined when nobody has it. */
+export function useWhoName(): (id: string) => string | undefined {
+  const names = useDirectory(namesOf);
+  return (id) => names?.[actorKey(id) ?? id];
+}
+
 export function useNamer() {
   const names = useDirectory(namesOf);
   const teams = useQuery(teamsQuery).data ?? [];

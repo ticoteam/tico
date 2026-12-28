@@ -63,7 +63,7 @@ describe('a read that failed', () => {
     FakeEventSource.last.feed(opening(900));
     render(<Read error={starting()} retry={retry} />);
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     FakeEventSource.last.feed(opening(905, 900));
     await vi.waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
     // joining a read already on its way (the stream's own read of quiet areas), never cancelling it for another
@@ -93,10 +93,11 @@ describe('a read that failed', () => {
 
   it('meanwhile is read again every 5 minutes only while the stream is live', () => {
     const retry = vi.fn();
-    startLive();
     render(<Read error={starting()} retry={retry} />);
+    // Start the transport after the disconnected tick so its reconnect timers cannot close the source we feed.
     vi.advanceTimersByTime(FIVE_MIN);
     expect(retry).not.toHaveBeenCalled();
+    startLive();
     FakeEventSource.last.feed(opening(900));
     expect(retry).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(FIVE_MIN);
@@ -134,7 +135,7 @@ describe('a read that failed', () => {
     expect(retry).not.toHaveBeenCalled();
     // then a real drop and return, which does read again: once, so the reconnect before it did not
     FakeEventSource.last.fail();
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(1_750);
     FakeEventSource.last.feed(opening(910, 905));
     await vi.waitFor(() => expect(retry).toHaveBeenCalled());
     expect(retry).toHaveBeenCalledTimes(1);
@@ -212,6 +213,26 @@ describe('a read whose rows stay on screen through a failure', () => {
     } finally {
       stop();
       refused.stop();
+    }
+  });
+
+  it('defers failed-read retries while the tab is hidden and reads once the tab shows again', async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visible });
+    const restart = await shown('restart-hidden', starting());
+    const stop = readAgainFailed();
+    try {
+      visible = 'hidden';
+      startLive();
+      FakeEventSource.last.feed(opening(900));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(restart.read).not.toHaveBeenCalled();
+
+      visible = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(restart.read).toHaveBeenCalledTimes(1));
+    } finally {
+      stop();
+      restart.stop();
     }
   });
 });

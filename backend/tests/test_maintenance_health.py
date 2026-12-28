@@ -38,11 +38,43 @@ from backend.modules.support import support
 from backend.enqueue import enqueue_stored
 from backend.maintenance_steps import check_health
 from backend.store import H, Problem
-from backend.tests.helpers.api import get  # noqa: F401  (fixture)
+from backend.tests.helpers.api import get, headers  # noqa: F401  (fixture)
 from backend.tests.helpers.goal_manager import BASE
 from backend.tests.helpers.onboarding import draft, environment, machine, signed_in  # noqa: F401
 from backend.tests.helpers.support import FakeHQ
 from backend.tests.helpers.maintenance_health import turn
+
+
+def test_team_health_is_readable_by_ops_bots_and_reports_by_admins(api, monkeypatch):
+    from backend.tests.helpers.automation_api import as_bot
+
+    monitor, botops, peer = (as_bot(api, slug) for slug in ("health-monitor", "botops", "ops"))
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO service_health(service,last_error) VALUES('Acme service','Needs attention')")
+    for token in (monitor, botops, "ben-test"):
+        page = get(api, "health", token)
+        assert page["audience"] == "admin"
+        assert any(row["service"] == "Acme service" for row in page["services"])
+        assert any(row["service"] == "Acme service" for row in get(api, "health/issues", token)["services"])
+        assert "findings" in get(api, "health/findings", token)
+    assert get(api, "health", peer)["services"] == []
+    assert get(api, "health/issues", peer)["services"] == []
+    for token in (peer, "cara-test"):
+        get(api, "health/findings", token, expected=403)
+
+    # Exercise report authorization without sending a ticket to HQ.
+    class Support:
+        def require_on(self, settings):
+            pass
+
+    monkeypatch.setattr(api.app.state, "support", Support())
+    monkeypatch.setattr(MH, "report", lambda store, support, auth, settings, who, key: {"actor": who.actor})
+    path = "/api/v2/health/findings/acme/report"
+    for token, actor in ((monitor, "bot:health-monitor"), (botops, "bot:botops"), ("ben-test", "human:ben")):
+        response = api.post(path, headers=headers(token), json={})
+        assert response.status_code == 200 and response.json()["actor"] == actor
+    assert api.post(path, headers=headers(peer), json={}).status_code == 403
+
 
 HM_SLUG = "health-monitor"  # the retired Health Monitor's slug
 CANARY = "Acme Payroll Mac"  # a computer's label: local, never in a report
@@ -327,7 +359,7 @@ def test_a_silent_computer_with_queued_work_is_one_agent_ops_task(environment):
     assert WAITING not in titles and COMPUTERS not in titles
     (silent,) = [t for t in agent_ops_tasks(api) if t["title"] == SILENT]
     with api.app.state.store.read() as c:
-        assert f"{CANARY} has not checked in for 15 minutes" in H.task_words(c, silent["id"])
+        assert f"{CANARY} has not checked in for 15 min" in H.task_words(c, silent["id"])
 
 
 def fake_check(check_id, hits, label="Runs past their lease"):
@@ -483,6 +515,24 @@ def _part_repeat(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     assert registry(api, "event_stream")["count"] == 3 and len(agent_ops_tasks(api)) == 1
 
 
+def _part_places(api, runner, monkeypatch, hq=None, comments=None, clock=None):
+    # Places that share a title (a Health page check has one on every computer) are told apart by what each detail says.
+    def disk(computer, free):
+        said = f"{computer}: disk is 96% full ({free} GB free). Its own clean-up freed 0.0 GB."
+        return item("event_stream", key=f"event_stream:{computer}", title="Disk space") | {"detail": said}
+
+    code_findings = _code_findings(monkeypatch)
+    code_findings[:] = [disk("Mac One", 5.2)]
+    run(api)
+    (task,) = agent_ops_tasks(api)
+    with api.app.state.store.read() as c:
+        assert "Seen: 1 time on 1 place, first at " in H.task_words(c, task["id"])
+    code_findings[:] = [disk("Mac One", 5.2), disk("Mac Two", 1.0)]
+    run(api)
+    (also,) = said(api, task["id"], "Also on 2 places (last seen ")
+    assert "Places now:\n- Mac One: disk is 96% full (5.2 GB free)\n- Mac Two: disk is 96% full (1.0 GB free)\n" in also
+
+
 def agent_ops_jobs(api):
     with api.app.state.store.read() as c:
         return c.execute("SELECT count(*) FROM jobs WHERE bot_id=?", (check_health.AGENT_OPS,)).fetchone()[0]
@@ -498,11 +548,11 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     code_findings[:] = []
     cleared = run(api)
     assert cleared["details"]["cleared"] == ["push_stuck:A"] and cleared["woke"] == 0
-    (cleared_note,) = said(api, task["id"], "Cleared at")
+    (cleared_note,) = said(api, task["id"], "Cleared on")
     assert "the check passes now. " + MH.MEANING["push_stuck"] in cleared_note
     assert agent_ops_tasks(api)[0]["status"] == "closed" and registry(api, "push_stuck")["cleared"] is True
     assert agent_ops_jobs(api) == jobs
-    assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1  # cleared once
+    assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared on")) == 1  # cleared once
     # The problem coming back opens a new task, the next day (one a signature a day): the closed one stays closed.
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
@@ -514,15 +564,18 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
 
 
 def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # A task Agent Ops finished while the problem still shows: a new one opens once the signature's day has passed.
+    # A completed task still covers the same persistent fingerprint. A new affected place can open another.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (first,) = agent_ops_tasks(api)
     with api.app.state.store.transaction() as c:
         TE.move(c, first["id"], TE.DONE, H.TICO_ACTOR, "fixed")
-    assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
+    assert run(api)["woke"] == 0
     a_day_on(api)
+    assert run(api)["woke"] == 0
+    assert [t["id"] for t in agent_ops_tasks(api)] == [first["id"]]
+    code_findings.append(item("push_stuck", key="push_stuck:B", title="Another push is stuck"))
     run(api)
     tasks = agent_ops_tasks(api)
     assert len(tasks) == 2 and tasks[0]["id"] == first["id"]
@@ -547,10 +600,10 @@ def _part_clear_fails(api, runner, monkeypatch, hq=None, comments=None, clock=No
     code_findings[:] = []
     first = run(api)
     assert len(failures) == 1 and first["woke"] == 0
-    assert registry(api, "push_stuck")["cleared"] is False and said(api, task["id"], "Cleared at") == []
+    assert registry(api, "push_stuck")["cleared"] is False and said(api, task["id"], "Cleared on") == []
     assert agent_ops_tasks(api)[0]["status"] == "open"  # the close went with the comment
     second = run(api)
-    assert second["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1
+    assert second["woke"] == 0 and len(said(api, task["id"], "Cleared on")) == 1
     assert registry(api, "push_stuck")["cleared"] is True and agent_ops_tasks(api)[0]["status"] == "closed"
 
 
@@ -755,8 +808,9 @@ def _part_readers_write_nothing(api, runner, monkeypatch, hq=None, comments=None
             _, found, notes = check_health.gather(r, ctx)
         finally:
             r.execute("PRAGMA query_only=0")
-    # No reader failed. The page's offline record is a success, not a failure note.
-    assert {key: value for key, value in notes.items() if key != "offline"} == {}, notes
+    # No reader failed. The page's offline record is a success, not a failure note, and so are its Can't tell rows (a
+    # bare install has no backup state, models or never-stuck reading): the page read them.
+    assert {key: value for key, value in notes.items() if key not in ("offline", "cant_tell")} == {}, notes
     assert any(row["key"].startswith("event_stream:") for row in found)
 
 
@@ -940,6 +994,7 @@ def test_a_findings_agent_ops_task_lifecycle_file_repeat_clear_return_reopen(env
         [
             _part_urgent,
             _part_repeat,
+            _part_places,
             _part_clears,
             _part_reopens,
             _part_clear_fails,
@@ -961,12 +1016,29 @@ def test_a_tico_bug_reaches_hq_ticket_repeat_comment_support_off_and_daily_caps(
     )
 
 
+def test_a_fresh_self_hosted_install_files_no_health_report_without_a_persons_yes(
+    environment, code_findings, hq, monkeypatch
+):
+    """Nobody has touched the switch: a self-hosted install asks its owner and sends nothing, one the Tico team runs
+    files the ticket."""
+    for name in ("TICO_HOSTED", "TICO_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    api, _ = built(environment)
+    code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
+    asked = file_due(api, run(api))[MH.signature("push_stuck")]
+    assert [a["id"] for a in open_approvals(api, "support")] == [asked["approval"]] and hq.seen == []
+    monkeypatch.setenv("TICO_HOSTED", "own")
+    code_findings[:] = [item("worktree_error", key="worktree_error:A", kind=MH.BUG, title="A worktree failed")]
+    assert file_due(api, run(api))[MH.signature("worktree_error")]["ticket"] and len(hq.tickets) == 1
+
+
 def test_a_copy_run_from_source_files_no_automatic_report_until_it_names_an_hq(
     environment, code_findings, hq, monkeypatch
 ):
     # The factory simulation ("Tico: dev", the same seeded install id every run) filed a ticket to production HQ each run.
     monkeypatch.setenv("TICO_VERSION", "dev")
     api, _ = built(environment)
+    set_rule(api, True)
     app, store, sig = api.app, api.app.state.store, MH.signature("push_stuck")
     code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
     assert file_due(api, run(api))[sig] == {"signature": sig, "deferred": "source_copy"}
@@ -1193,3 +1265,52 @@ def test_the_live_health_step_skips_rehearsal_and_demo_copies(environment, reade
     assert step["status"] == "skipped" and step["reason"] == "rehearsal or demo copy"
     with store.read() as c:
         assert c.execute("SELECT cursor_at FROM maintenance_steps WHERE key='check_health'").fetchone()[0] is None
+
+
+def test_a_check_that_cannot_tell_neither_files_nor_clears_its_finding(environment, readers, monkeypatch):
+    """Slack's finding is open; Slack then turns Can't tell (its service stopped reporting). The finding stays open and
+    no second task is filed: an unread check says nothing about whether the problem went away."""
+    api, _ = built(environment)
+    slack = {"id": "slack", "label": "Slack", "status": "bad", "summary": "Slack is disconnected.", "fixes": []}
+    page = {"checks": [slack]}
+    monkeypatch.setattr(health, "view", lambda c, *a, **k: page)
+    run(api)
+    run(api)  # a noisy check files on its second run
+    assert finding(api, "page:slack")["present"] == 1
+    tasks = task_count(api)
+    assert tasks > 0
+    page["checks"] = [dict(slack, status="unknown", summary="The Slack service has not reported since 14:02 UTC.")]
+    result = run(api)
+    assert finding(api, "page:slack")["present"] == 1
+    assert "page:slack" not in result["details"]["cleared"] and task_count(api) == tasks
+
+
+def test_bots_whose_tools_cannot_be_read_hold_the_harness_permissions_finding(environment, readers, monkeypatch):
+    """Harness permissions filed a deny; then the bot's tools cannot be read, so the denies row is gone and a Can't tell
+    row stands in. The denies finding stays open and is not cleared: an unread tool list is no fix."""
+    api, _ = built(environment)
+    denies = {
+        "id": "harness_denies",
+        "label": "Harness permissions",
+        "status": "warn",
+        "summary": "Scout cannot push.",
+        "fixes": [],
+    }
+    page = {"checks": [denies]}
+    monkeypatch.setattr(health, "view", lambda c, *a, **k: page)
+    run(api)
+    run(api)
+    assert finding(api, "page:harness_denies")["present"] == 1
+    tasks = task_count(api)
+    page["checks"] = [
+        {
+            "id": "harness_unread",
+            "label": "Harness permissions",
+            "status": "unknown",
+            "summary": "Could not read the tools of Scout.",
+            "fixes": [],
+        }
+    ]
+    result = run(api)
+    assert finding(api, "page:harness_denies")["present"] == 1
+    assert "page:harness_denies" not in result["details"]["cleared"] and task_count(api) == tasks

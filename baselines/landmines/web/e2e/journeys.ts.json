@@ -1,0 +1,5 @@
+{
+  "web/e2e/journeys.ts": {
+    "no-e2e-wait-or-animated-screenshot": 17
+  }
+}

@@ -436,7 +436,7 @@ def test_the_code_route_gives_a_person_who_uses_it_the_code_logs_it_without_the_
     with api.app.state.store.read() as c:
         logged = c.execute("SELECT method,path,detail,result FROM tool_calls WHERE tool_id=?", (tid,)).fetchall()
     assert [tuple(r) for r in logged] == [("code", SITE, "own", "use")]
-    # The 20 an hour count the reveal and the code alike.
+    # The hourly limit counts the reveal and the code alike.
     post(api, f"credentials/{aid}/reveal", {}, "cara-test")
     for _ in range(W.SECRET_RATE - 2):
         get(api, f"website-tools/{tid}/accounts/{aid}/code", "cara-test")
@@ -750,3 +750,27 @@ def test_a_bot_run_or_a_computer_never_reads_an_accounts_username(api):
         assert "ops@acme.example" not in listed.text, token
         answer = api.get(f"/api/v2/website-tools/{tid}", headers=headers(token))
         assert "ops@acme.example" not in answer.text, token
+
+
+def test_secret_spend_drops_empty_deques_and_never_evicts_active_windows(monkeypatch):
+    from backend.store import Problem
+
+    monkeypatch.setattr(W, "_SPENT_MAX", 2)
+    W._spent.clear()
+    try:
+        t0 = 1000.0
+        reserved = W.spend("acc-1", now=t0)
+        W.finish_spend("acc-1", reserved, success=False)
+        assert "acc-1" not in W._spent
+        W.spend("acc-1", now=t0)
+        W.spend("acc-2", now=t0 + 1)
+        # Active windows are never evicted: a third account past _SPENT_MAX fails closed until an entry expires.
+        with pytest.raises(Problem) as exc:
+            W.spend("acc-3", now=t0 + 2)
+        assert exc.value.status == 429 and exc.value.code == "slow_down"
+        assert list(W._spent) == ["acc-1", "acc-2"]
+        # Once acc-1 and acc-2 expire past SECRET_WINDOW, pruning removes them before inserting acc-4.
+        W.spend("acc-4", now=t0 + W.SECRET_WINDOW + 10)
+        assert list(W._spent) == ["acc-4"]
+    finally:
+        W._spent.clear()

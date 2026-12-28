@@ -15,6 +15,7 @@ describe('health fixes', () => {
     expect(fixHref({ label: 'Docs', href: 'https://example.test/docs' })).toBe('https://example.test/docs');
     expect(fixHref({ label: 'Open Runs', href: '#/settings', tab: 'runs' })).toBe('/settings/history');
     expect(fixHref({ label: 'Open Billing', href: '#/settings', tab: 'billing' })).toBe('/settings/billing');
+    expect(fixHref({ label: 'Open Social', href: '#/settings/social' })).toBe('/settings/social');
     expect(fixHref({ label: 'Open Cloud', href: '#/settings', tab: 'cloud' })).toBe('/library/tools');
     expect(fixHref({ label: 'Open History', href: '#/settings/history?who=bot:qa' })).toBe('/settings/history?who=agents');
     expect(fixHref({ label: 'Open Meetings', href: '#/meetings' })).toBe('/calendar?view=list');

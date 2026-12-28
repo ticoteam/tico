@@ -9,6 +9,7 @@ stored here: they live in `secrets/<file>` on the computer (docs/meetings.md).
 import json
 from typing import Literal
 
+import anyio.to_thread
 from fastapi import Request
 from pydantic import Field
 
@@ -17,6 +18,7 @@ from backend import models as M
 from backend import runner_online
 from backend.api_contract import api_v2, error
 from backend.deps import Injected
+from backend.fast_json import answering_json
 from backend.store import H, Problem, encode
 
 IMPORTERS = {
@@ -219,7 +221,13 @@ def configure(request: Request, source: str, body: ImporterConfig, deps: Injecte
 
 
 @router.get("/api/v2/runners/importers")
-def assigned(request: Request, deps: Injected):
+async def assigned(request: Request, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_assigned), request, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _assigned(request: Request, deps: Injected):
     store = deps.store
     importer = request.app.state.meeting_importer
     with store.read() as c:

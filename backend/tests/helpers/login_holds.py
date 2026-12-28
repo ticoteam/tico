@@ -5,6 +5,7 @@ from backend.tests.helpers.api import assign, get, headers, post, runner
 
 
 CLAUDE = "You've hit your session limit · resets 2:40am (UTC)"
+RATE_LIMIT = {"kind": "usage_limit", "code": "api_error_429"}
 # Claude Code's refusal of a plan for its billing (login_holds.payment), as a Tico Team plan met it on Nov 21.
 PAST_DUE = (
     "Model error: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or "
@@ -15,14 +16,16 @@ PAST_DUE = (
 
 def limit(api, machine, attempt, errors=(CLAUDE,), **extra):
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "limit-" + attempt["id"]}, machine["token"])
+    code = (extra.get("failure", RATE_LIMIT) or {}).get("code")
     events = [
-        {"seq": n, "kind": "error", "payload": {"error": text, "limit": True}} for n, text in enumerate(errors, 1)
+        {"seq": n, "kind": "error", "payload": {"error": text, "limit": True, "code": code}}
+        for n, text in enumerate(errors, 1)
     ]
     post(api, f"attempts/{attempt['id']}/events", {"events": events}, machine["token"])
     return post(
         api,
         f"attempts/{attempt['id']}/complete",
-        {"outcome": "failed", "last_seq": len(events), "limited": True, "text": "", **extra},
+        {"outcome": "failed", "last_seq": len(events), "limited": True, "failure": RATE_LIMIT, "text": "", **extra},
         machine["token"],
     )
 
@@ -83,7 +86,7 @@ def two_bots(api, monkeypatch, runtimes=("codex",)):
     return machine
 
 
-def events(api, machine, attempt, rows):
+def events(api, machine, attempt, rows, *, error_code=RATE_LIMIT["code"]):
     post(
         api,
         f"attempts/{attempt['id']}/events",
@@ -92,7 +95,9 @@ def events(api, machine, attempt, rows):
                 {
                     "seq": n,
                     "kind": kind,
-                    "payload": {"error": text, "limit": True} if kind == "error" else {"text": text},
+                    "payload": {"error": text, "limit": True, "code": error_code}
+                    if kind == "error"
+                    else {"text": text},
                 }
                 for n, (kind, text) in enumerate(rows, 1)
             ]

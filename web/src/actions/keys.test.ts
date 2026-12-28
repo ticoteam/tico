@@ -115,6 +115,37 @@ describe('shortcuts', () => {
     press(card, 'j', { metaKey: true });
     expect(fired.map((f) => f.id)).toEqual(['shell.fold']);
     card.remove();
+
+    // A toast (.kit-toast[role="dialog"]) is not a modal blocker
+    fired.length = 0;
+    const toast = document.body.appendChild(document.createElement('div'));
+    toast.className = 'toast kit-toast';
+    toast.setAttribute('role', 'dialog');
+    press(document.body, '[');
+    press(document.body, 'j', { metaKey: true });
+    expect(fired.map((f) => f.id)).toEqual(['shell.fold', 'shell.fold']);
+    toast.remove();
+
+    // A dialog already closed, still fading out, is not a modal blocker
+    fired.length = 0;
+    const leaving = document.body.appendChild(document.createElement('div'));
+    leaving.setAttribute('role', 'dialog');
+    press(document.body, '[');
+    expect(fired).toEqual([]);
+    leaving.setAttribute('data-ending-style', '');
+    press(document.body, '[');
+    expect(fired.map((f) => f.id)).toEqual(['shell.fold']);
+    leaving.remove();
+
+    // An incoming call card (.ring[role="alertdialog"]) is not a modal blocker
+    fired.length = 0;
+    const ring = document.body.appendChild(document.createElement('aside'));
+    ring.className = 'ring';
+    ring.setAttribute('role', 'alertdialog');
+    press(document.body, '[');
+    press(document.body, 'j', { metaKey: true });
+    expect(fired.map((f) => f.id)).toEqual(['shell.fold', 'shell.fold']);
+    ring.remove();
   });
 });
 

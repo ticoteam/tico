@@ -20,10 +20,10 @@ const OLD: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string | null
   [/^#\/tasks\/?$/, () => '/tasks'],
   [/^#\/tasks\/([^/?#]+)$/, (m) => `/task/${m[1]}`],
   [/^#\/usage$/, () => '/company/usage'],
-  [/^#\/listening$/, () => '/company/market'],
+  [/^#\/listening$/, () => '/company/listening'],
   [/^#\/changelog$/, () => '/settings/changelog'],
   // Settings › General's Repositories card, landed on (SettingsPage `open`): Health's "Choose a repository".
-  [/^#\/settings\/general\/set-repos$/, () => '/settings/general?open=set-repos'],
+  [/^#\/settings\/general\/set-repos$/, () => '/settings/general?open=setting:repositories'],
   [/^#\/tools\/webhooks(\/.*)?$/, (m) => newAddressFor(m[0])],
   [/^#\/tools(\/.*)?$/, () => '/library/tools'],
   [/^#\/settings\/(?:models|providers|subscriptions)(\/.*)?$/, () => '/settings/providers'],
@@ -35,7 +35,7 @@ const OLD: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string | null
 
 /** Where a fix goes in this app, an outside page, or null for words only. */
 export function fixHref(f: Partial<HealthFix>): string | null {
-  if (f.click === '#new-version') return '/settings/general?open=tico-version';
+  if (f.click === '#new-version') return '/settings/general?open=setting:version';
   const href = f.href ?? '';
   if (/^https:\/\//.test(href)) return href;
   if (href === '#/settings') return (f.tab && SETTINGS_TAB[f.tab]) || null;

@@ -8,12 +8,14 @@ import time
 import uuid
 
 from backend import events as E
+from backend import holds
 from backend import hubdb_reads
 from backend.auth import Identity
 from backend import hubdb as H
 from backend import task_reads
+from backend import task_relations as TR
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
+from backend.tests.helpers.api import assign, get, headers, post, restrict, runner  # noqa: F401
 from backend.tests.helpers.status_reads import page as status_page
 
 ACTIVE = "status=open"
@@ -194,6 +196,42 @@ def test_one_change_to_many_tasks_is_one_bulk_change_and_resets_lists(api):
     assert [data for _, _, data in sent if data.get("bulk")] and len(sent) == 1
 
 
+def test_a_stopped_agent_sends_only_the_tasks_that_say_so_and_never_every_list_again(api, monkeypatch):
+    """An agent stopped or let go changes only the cards that say whether it can run. Its other open tasks, however many
+    of them sit in a stage left by hand, are not sent, so no list is read in full."""
+    monkeypatch.setattr(E, "FAN_CAP", 3)
+    assign(api, runner(api), "ops")
+    stages = [{"name": "Ideas", "owner": "assignee", "by_hand": True}, {"name": "Build"}]
+    post(api, "pipelines/ideas", {"name": "Ideas", "stages": stages})
+
+    def made(title, owner="ops", **more):
+        return post(api, "tasks", {"owner": owner, "title": title, "body": "Please.", **more})["id"]
+
+    turn, asking, blocked = made("Check the backups"), made("Rename the bucket"), made("Move the backups")
+    blocker = made("Pick a provider", owner="ben")
+    for title in ("Weekly digest", "Dark mode"):
+        made(title, pipeline="ideas")
+    store = api.app.state.store
+    with store.transaction() as c:
+        assert TR.relate(c, "human:ana", blocked, blocker, "depends_on")
+        X.ok_ask(c, asking, "bot:ops", "ben", "Is the new name fine?")
+
+    def rows():
+        return {t["id"]: t for t in tasks(api, ACTIVE + "&brief=1")["tasks"]}
+
+    for step in ("stopped", "let go"):
+        before, cursor = rows(), tasks(api, ACTIVE)["cursor"]
+        with store.transaction() as c:
+            if step == "stopped":
+                holds.put(c, holds.RUNAWAY, "bot", "ops", actor=H.TICO_ACTOR)
+            else:
+                holds.release(c, holds.RUNAWAY, "bot", "ops", actor=H.TICO_ACTOR, how="expired")
+        after, seen = rows(), delta(api, ACTIVE, cursor)
+        assert "reset" not in seen, step
+        assert {tid for tid in after if after[tid] != before[tid]} == {turn, asking}, step
+        assert {t["id"] for t in seen["tasks"]} == {turn, asking}, step
+
+
 def test_a_bot_list_stays_304_when_only_other_tasks_change(api):
     mine = post(api, "tasks", {"owner": "ops", "title": "Check the backups", "body": "Please."})
     other = post(api, "tasks", {"owner": "assistant", "title": "Plan the offsite", "body": "Soon."})
@@ -316,6 +354,20 @@ def test_a_deleted_task_with_no_trash_row_is_reported_gone_to_its_reader(api):
     assert made["id"] in delta(api, ACTIVE, cursor)["gone"]
 
 
+def test_delta_reports_gone_after_page_link_and_privacy_change(api):
+    # Linking a page logs topic='tasks', kind='files', ref='<page_id>' before the update/delete snapshot row.
+    # Task delta reads must ignore non-snapshot refs so the real _WAS snapshot still puts the task in `gone`.
+    made = post(api, "tasks", {"owner": "ana", "title": "Shared before link", "body": "Please."})
+    assert made["id"] in {t["id"] for t in tasks(api, ACTIVE, token="cara-test")["tasks"]}
+    cursor = tasks(api, ACTIVE, token="cara-test")["cursor"]
+    page = post(api, "pages", {"name": "notes.html", "text": "<p>Hello</p>"})["page"]
+    post(api, f"pages/{page['file_id']}/links", {"target": "task:" + made["id"], "role": "related"})
+    post(api, f"tasks/{made['id']}", {"private": True})
+    diff = delta(api, ACTIVE, cursor, token="cara-test")
+    assert made["id"] in diff["gone"]
+    assert made["id"] not in {t["id"] for t in diff["tasks"]}
+
+
 def test_an_unknown_filter_is_refused_not_ignored(api):
     """A filter the list does not take answers 422 naming it, never the list without it (#150: `assignee=` read as
     no filter and answered every open task). An assignee that names nobody is refused the same way."""
@@ -411,6 +463,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "exact": "true",
         "link": "github:pr:acme/app%231",
         "link_url": "https%3A%2F%2Facme.example%2Fcards%2F1",
+        "links": "false",
         "entity": "acme.example",
         "claimable": "true",
         "rank": "search&search=agenda",
@@ -421,6 +474,32 @@ def test_every_filter_the_list_takes_still_answers(api):
     for name, value in values.items():
         r = api.get(f"/api/v2/tasks?{name}={value}", headers=headers())
         assert r.status_code == 200, (name, r.text)
+
+
+def test_links_false_leaves_out_each_rows_links_and_nothing_else(api):
+    """The web's boards and lists show no links, and on a busy board they are nearly half of the answer. Whoever does
+    not ask (an agent's own list) still gets them."""
+    row = post(api, "tasks", {"owner": "ana", "title": "Review the agenda", "body": "Please review."})
+    cursor = tasks(api, ACTIVE)["cursor"]
+    post(api, f"tasks/{row['id']}/links", {"url": "https://docs.acme.example/agenda", "title": "Agenda"})
+    for query in (ACTIVE, ACTIVE + "&brief=true", f"{ACTIVE}&brief=true&changed_after={cursor}"):
+        whole, lean = tasks(api, query), tasks(api, query + "&links=false")
+        assert [link["title"] for t in whole["tasks"] if t["id"] == row["id"] for link in t["links"]] == ["Agenda"]
+        assert lean["tasks"] == [{k: v for k, v in t.items() if k != "links"} for t in whole["tasks"]]
+        assert {k: v for k, v in lean.items() if k != "tasks"} == {k: v for k, v in whole.items() if k != "tasks"}
+
+
+def test_a_list_says_how_many_files_a_task_has_and_the_task_itself_names_them(api):
+    """Their names, up to hundreds a task, were half of every list answer, and no list shows them."""
+    row = post(api, "tasks", {"owner": "ana", "title": "Review the agenda", "body": "Please review."})
+    cursor = tasks(api, ACTIVE)["cursor"]
+    for name in ("agenda.txt", "notes.txt"):
+        post(api, f"tasks/{row['id']}/files", {"name": name, "text": "Notes"})
+    for query in (ACTIVE, f"{ACTIVE}&changed_after={cursor}", f"{ACTIVE}&ids={row['id']}"):
+        [listed] = [t for t in tasks(api, query)["tasks"] if t["id"] == row["id"]]
+        assert listed["files"] == 2 and "attachments" not in listed
+    named = get(api, f"tasks/{row['id']}")["task"]["attachments"]
+    assert sorted(file["name"] for file in named) == ["agenda.txt", "notes.txt"]
 
 
 def test_the_filter_list_is_what_the_route_declares(api):
@@ -500,14 +579,12 @@ def test_claimable_pages_include_team_and_unstaffed_support_only(api):
 
 def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
     from backend import task_list_routes
-    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
 
     store, auth = api.app.state.store, api.app.state.auth
     with store.transaction() as c:
         entity = entities.upsert(c, "human:ana", "organization", match={"name": "Acme Shop"})["id"]
-        box = mailbox_access.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by="human:ana")
-        entities.add_source(c, "human:ana", entity, "mailbox", box["id"], visibility="restricted")
+        entities.add_source(c, "human:ana", entity, "note_me", "human:ana", visibility="restricted")
     post(api, "groups", {"name": "Sales", "add": {"people": ["ben", "cara"]}})
     made = post(api, "tasks", {"title": "Confirm the order", "body": "Please.", "owner": "ben", "entity": entity})
     task_id = made.get("task", made)["id"]
@@ -533,7 +610,6 @@ def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
 
 
 def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
-    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
     from backend.tests.helpers.mcp import call
 
@@ -543,11 +619,10 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
             entities.upsert(c, "human:ana", "organization", match={"name": label})["id"]
             for label in ("Acme Shop", "Acme Services", "Acme Supply", "Acme Partners")
         )
-        box = mailbox_access.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by="human:ana")
-        entities.add_source(c, "human:ana", private, "mailbox", box["id"], visibility="restricted")
+        entities.add_source(c, "human:ana", private, "note_me", "human:ana", visibility="restricted")
+        entities.add_source(c, "human:ana", private, "note_me", "human:ben", visibility="restricted")
         c.execute("UPDATE entities SET status='merged', merged_into_id=? WHERE id=?", (visible, merged))
         c.execute("UPDATE entities SET deleted_at=? WHERE id=?", (H.now(), deleted))
-        grant = mailbox_access.grant(c, "human:ana", box["id"], "person", "ben", "read")
 
     def lookup(ids):
         return api.post("/api/v2/entities/names", json={"ids": ids}, headers={"Authorization": "Bearer ben-test"})
@@ -557,7 +632,10 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     assert response.json() == {"names": {visible: "Acme Shop", private: "Acme Services"}}
     with store.transaction() as c:
-        mailbox_access.revoke(c, "human:ana", box["id"], grant["id"])
+        c.execute(
+            "DELETE FROM entity_sources WHERE entity_id=? AND source_type='note_me' AND source_id='human:ben'",
+            (private,),
+        )
     assert lookup(ids).json() == {"names": {visible: "Acme Shop"}}
     assert call(api, "tico_contacts_names", {"ids": ids}, token="ben-test") == (
         False,
@@ -568,13 +646,15 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
     assert lookup([*page, private]).status_code == 422
 
 
-def test_contacts_names_rechecks_an_expiring_finance_grant(api, time_machine):
+def test_contacts_names_rechecks_an_expiring_finance_grant(api, monkeypatch):
     from backend.modules.finance.finance import actions as finance
+    from backend.modules.finance.finance import context as finance_context
     from backend.modules.finance.finance.store import contacts, ledger
     from backend.tests.helpers.finance_fixtures import AT, OWNER, act, spend
 
-    time_machine.move_to(AT, tick=False)
+    at = AT
     until = "2026-10-15T13:00:00.000000Z"
+    monkeypatch.setattr(finance_context, "now", lambda: at)
     with api.app.state.store.transaction() as c:
         finance.setup(c, OWNER, AT)
         vendor = contacts.create(c, ledger.book(c).id, {"name": "Acme Vendor", "kind": "vendor"}, AT, OWNER)
@@ -588,7 +668,7 @@ def test_contacts_names_rechecks_an_expiring_finance_grant(api, time_machine):
         return post(api, "entities/names", {"ids": [vendor]}, token="cara-test")["names"]
 
     assert names() == {vendor: "Acme Vendor"}
-    time_machine.move_to(until, tick=False)
+    at = until
     assert names() == {}
 
 
@@ -1004,3 +1084,10 @@ def statements_of(api, monkeypatch, path):
         with measuring(seen):
             assert api.get(path, headers=headers("ana-test")).status_code == 200
     return [" ".join(sql.split()) for sql in seen]
+
+
+def test_an_etag_is_of_the_values_never_their_key_order_and_takes_any_key_or_number():
+    assert task_reads.etag("tasks", {"b": 1, "a": [2]}) == task_reads.etag("tasks", {"a": [2], "b": 1})
+    assert task_reads.etag("tasks", {"a": 1}) != task_reads.etag("tasks", {"a": 2})
+    assert task_reads.etag({7: "int key", "s": 2**70}) != task_reads.etag({7: "int key", "s": 2**70 + 1})
+    assert task_reads.etag({"a": 1}).startswith('W/"')

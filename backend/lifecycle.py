@@ -52,11 +52,14 @@ def is_onboarding(c, slug):
     return stage(onboarding_state(c, slug)) == ONBOARDING
 
 
-def claim_message_sql(bot="j.bot_id", message="m"):
+def claim_message_sql(bot="j.bot_id", message="m", *, retry=None):
     """The bot states from which claim takes this message, including onboarding's sender exceptions."""
+    from . import task_quarantine
+
     return (
         f"EXISTS(SELECT 1 FROM bots claim_bot LEFT JOIN bot_config claim_config ON claim_config.bot=claim_bot.id "
-        f"WHERE claim_bot.id={bot} AND claim_bot.state='active' AND ("
+        f"WHERE claim_bot.id={bot} AND (claim_bot.state='active' OR (claim_bot.state='quarantined' AND "
+        f"{task_quarantine.human_claim_sql(bot, message, retry)})) AND ("
         + H.in_person_name_sql(message)
         + f" OR coalesce(claim_config.onboarding_state,'') NOT IN {statuses.PARKED_SQL} "
         f"OR {message}.sender_id='bot:'||coalesce(claim_config.reports_to,'')))"
@@ -217,12 +220,12 @@ def _reports_to(c, value, seat_id=""):
     slug = _bot_slug(value) or value
     bot = H.resolve_bot(c, slug) if slug else None
     if not bot or bot.get("state") == "archived":
-        raise Problem("not_found", "Reports-to bot was not found", 404)
+        raise Problem("not_found", "Reports-to agent was not found", 404)
     from . import bot_access as BA
 
     parent_access = c.execute("SELECT access FROM bot_config WHERE bot=?", (bot["id"],)).fetchone()
     if parent_access and BA.is_private_raw(parent_access["access"]):
-        raise Problem("private_manager", "A private bot cannot have direct reports", 422)
+        raise Problem("private_manager", "A private agent cannot have direct reports", 422)
     return bot["id"]
 
 

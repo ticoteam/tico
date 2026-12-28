@@ -1,4 +1,4 @@
-"""What the Tico Gateway card on Settings > Models shows and what an agent reads about the Tico AI Gateway's lineup.
+"""What the Tico Gateway card on Settings > Providers shows and what an agent reads about the Tico AI Gateway's lineup.
 
 The catalog is backend/gateway_tiers.py's (HQ's, refreshed while the Gateway is connected, else this release's). The
 picks in use are counted from the bots' own settings: a bot counts once for each pick it uses, as its model, its
@@ -106,7 +106,7 @@ def models(cat):
 
 
 def overview(c, settings=None, *, owner=False):
-    """The Tico Gateway card on Settings > Models: the connection with this month's spend against its cap, the picks in use, the models
+    """The Tico Gateway card on Settings > Providers: the connection with this month's spend against its cap, the picks in use, the models
     and the services."""
     cat = catalog(c, settings)
     rows = picks(c, settings)

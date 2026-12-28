@@ -8,9 +8,11 @@ import json
 import threading
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 
 from backend import bot_settings as BS
+from backend import mcp
 from backend.mcp import ApiProblem, InProcessApi
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import (  # noqa: F401
@@ -209,12 +211,10 @@ def test_tools_write_through_the_same_rules_as_http(api):
     err, out = call(api, "tico_message_send", {"to": "ops", "text": "Talking to myself"}, token=token)
     assert err and out["error"] == "self"
 
-    # A person's task opens with an ask a person can read: one with a file path in it is refused in plain code.
-    shorthand = "Approve the fix in reports/q3-close.md? If yes, I'll ship it."
-    err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": shorthand}, token=token)
-    assert err and "file path" in json.dumps(out) and "reports/q3-close.md" in json.dumps(out)
-    # Its length or wording is never refused or warned about here: the org rule check judges that once.
-    wordy = "Approve the thing? If yes, I'll ship it.\n\n" + " ".join(["word"] * 150)
+    leak = "Approve the draft at s3://acme-bucket/draft?"
+    err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": leak}, token=token)
+    assert err and "s3:// link" in json.dumps(out) and "acme-bucket" not in json.dumps(out)
+    wordy = "Approve the fix in reports/q3-close.md? If yes, I'll ship it.\n\n" + " ".join(["word"] * 150)
     err, out = call(
         api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": wordy, "dry_run": True}, token=token
     )
@@ -343,9 +343,8 @@ def test_malformed_mcp_params_are_json_rpc_errors(api, method, params):
 
 
 def test_a_bot_asks_a_person_on_its_own_task_and_the_ask_is_in_their_needs_you(api):
-    """One OK, on the task: no second task just to ask. It carries the version the bot was shown; a stale one is
-    refused with the version the task has now; the ask is one line in the person's Needs you, and the bot takes it
-    back with --withdraw."""
+    """One OK, on the task: no second task just to ask. Asking on an open task does not fail on a stale task version;
+    the ask is one line in the person's Needs you, and the bot takes it back with --withdraw."""
     r = runner(api, "ana")
     assign(api, r, "ops")
     ready(api, r, ["ops"])
@@ -361,9 +360,7 @@ def test_a_bot_asks_a_person_on_its_own_task_and_the_ask_is_in_their_needs_you(a
         "kind": "ok",
         "show": X.shown_on(api),
     }
-    err, refused = call(api, "tico_task_ask", {**ask, "version": version - 1}, token=attempt["token"])
-    assert err and refused["error"] == "task_changed" and refused["version"] == version, refused
-    err, asked = call(api, "tico_task_ask", {**ask, "version": version}, token=attempt["token"])
+    err, asked = call(api, "tico_task_ask", {**ask, "version": version - 1}, token=attempt["token"])
     assert not err, asked
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1, "an ask is not a task"
@@ -593,6 +590,36 @@ def door(api):
     loop.call_soon_threadsafe(loop.stop)
     thread.join()
     loop.close()
+
+
+def test_the_mcp_door_uses_a_300_second_default_budget(api, door, monkeypatch):
+    budgets = []
+
+    def track_timeout(method, path, body, default, *, query):
+        budgets.append(default)
+        return default
+
+    monkeypatch.setattr(mcp, "inbound_wait_timeout", track_timeout)
+    assert door("ana-test").get("calendar/settings")
+    assert budgets == [300]
+
+
+def test_mcp_keeps_the_first_ten_mib_of_tool_content():
+    cap = 10 * 1024 * 1024
+    response = httpx.Response(200, text="x" * cap + "tail")
+    content = mcp.response_content(response)
+    assert content["bytes"] == len(content["text"]) == cap
+    assert content["truncated"]
+
+
+def test_a_bot_can_publish_an_empty_placeholder(api, door, monkeypatch, tmp_path):
+    _, _, attempt = setup_attempt(api)
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    (tmp_path / "__init__.py").touch()
+    token = attempt["token"]
+    made = hubtools.files_publish_path(door(token), {"path": "__init__.py", "operation_id": "empty"})
+    downloaded = api.get("/api/v2/files/" + made["file"]["id"], headers=headers(token))
+    assert downloaded.status_code == 200 and downloaded.content == b""
 
 
 def test_a_bot_sends_raw_bodies_through_the_door_and_they_arrive_as_sent(api, door, monkeypatch, tmp_path):
@@ -1021,12 +1048,12 @@ def test_live_stats_and_mcp_call_weekly_count_door_rows_without_skewing_perf_met
         "errors": 0,
     }
 
-    sql = post(
-        api,
-        "sql",
-        {"sql": "SELECT tool, calls, errors, error_pct, avg_ms, max_ms FROM mcp_call_weekly ORDER BY tool"},
+    weekly = get(api, "stats/weekly?metric=mcp_calls")["rows"]
+    rows = sorted(
+        ([r["tool"], r["calls"], r["errors"], r["error_pct"], r["avg_ms"], r["max_ms"]] for r in weekly),
+        key=lambda r: r[0],
     )
-    assert sql["rows"] == [
+    assert rows == [
         ["tico_task_show", 5, 1, 50.0, 200, 300],
         ["tico_whoami", 2, 0, 0.0, 0, 0],
     ]

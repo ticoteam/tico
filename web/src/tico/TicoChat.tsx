@@ -1,9 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { Composer, Conversation, sendMessage, type ConversationProps } from '@/conversation';
+import { Icon } from '@/kit/Icon';
+import { Link } from '@/kit/Link';
+import { Dot } from '@/tico/dot';
 import { meQuery } from '@/data';
+import { ChatApprovals, usePinnedBy } from '@/features/task/exports';
 import { toast } from '@/kit/Toast';
 import { TicoChips } from './Chips';
-import { okCard } from './OkCard';
+import { okCard, okCardBeside } from './OkCard';
+import { ticoPowerQuery } from './queries';
 import { startThread, useBusy, useStarting } from './threads';
 
 /* Tico's chat as its sheet draws it once opened: the chat with its Markdown, the asks over its box and the card under a
@@ -13,11 +18,40 @@ import { startThread, useBusy, useStarting } from './threads';
 
 export { AskStrip } from './AskStrip';
 
-export type TicoChatProps = Pick<ConversationProps, 'from' | 'extra' | 'feed'> & { room: string; main: boolean };
+function Welcome() {
+  return (
+    <div className="fleet-welcome">
+      <Dot size={48} />
+      <h2>What should we work on?</h2>
+      <Link href="/fleet">
+        Open Home <Icon name="arrow" />
+      </Link>
+    </div>
+  );
+}
 
-export function TicoChat({ room, main, from, extra, feed }: TicoChatProps) {
+export type TicoChatProps = Pick<ConversationProps, 'from' | 'extra' | 'feed'> & { room: string; main: boolean; shown: boolean };
+
+export function TicoChat({ room, main, shown, from, extra, feed }: TicoChatProps) {
   const archiving = useBusy(room);
-  return <Conversation id={room} variant="tico" from={from} foot={main ? <TicoChips room={room} /> : undefined} below={okCard} extra={extra} feed={feed} canSend={!archiving} />;
+  // An email Tico queued for the person waits on their own OK, which names Tico as `via` (backend/task_calls.py): its
+  // send card is pinned over the box in every Tico thread, and Review & send shows the frozen email and sends it there.
+  // A thread being archived offers it no more than its box takes a message; a message linking its task keeps the link
+  // and no second card.
+  const bot = useQuery({ ...ticoPowerQuery, enabled: false }).data?.bot;
+  const agent = bot ? `bot:${bot}` : '';
+  const pinned = usePinnedBy(agent);
+  const sends = agent ? <ChatApprovals agent={agent} canPost={!archiving} /> : null;
+  const foot = main ? (
+    <>
+      {sends}
+      <TicoChips room={room} />
+    </>
+  ) : (
+    sends
+  );
+  const welcome = main && shown ? <Welcome /> : undefined;
+  return <Conversation welcome={welcome} id={room} variant="tico" from={from} foot={foot ?? undefined} below={agent ? okCardBeside(pinned) : okCard} extra={extra} feed={feed} canSend={!archiving} />;
 }
 
 const DRAFT = 'tico:new';
@@ -30,7 +64,7 @@ export function NewThread({ from }: Pick<ConversationProps, 'from'>) {
   const starting = useStarting(DRAFT);
   const send = async (text: string, files: File[]) => {
     if (!me) return false;
-    const ok = await startThread(DRAFT, text, (id) => void sendMessage({ id, variant: 'tico', text, files, me, from: from ?? null }));
+    const ok = await startThread(DRAFT, text, (id) => void sendMessage({ id, variant: 'tico', text, files, me, box: id, from: from ?? null }));
     if (!ok) toast({ text: "Couldn't start a thread", kind: 'failed' });
     return ok;
   };
@@ -38,7 +72,7 @@ export function NewThread({ from }: Pick<ConversationProps, 'from'>) {
     <>
       <div className="chat-body" />
       <footer className="chat-foot" data-dock>
-        {me && <Composer id={DRAFT} me={me} to="Tico" needsText mentions={false} canSend={!starting} onSend={send} />}
+        {me && <Composer id={DRAFT} me={me} to="Tico" mentions={false} canSend={!starting} onSend={send} />}
       </footer>
     </>
   );

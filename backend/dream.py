@@ -44,7 +44,8 @@ AUTO_MARK = "dream.auto"  # the event an auto dream's start writes; its actor is
 STALE_HOURS = 72  # an open auto dream with no turn this long (queued, reopened or last run) is closed
 STALE_NOTE = "Closed by Tico: this dream got no turn for three days, and auto dreams are retired. Nobody waits on it."
 # Open auto dreams with no turn since a time: queued and last changed before it (a reopen is a change), with no run
-# under way and none started since. Their `dream.auto` event names them (events_action_ts); attempts_task finds runs.
+# under way and none started since. Their `dream.auto` event names them (events_action_created_id);
+# attempts_task finds runs.
 _STALE_SQL = (
     "SELECT t.id FROM events e JOIN tasks t ON t.id = e.target WHERE e.action = 'dream.auto' AND e.created_at < ?1 "
     "AND t.status = 'open' AND t.updated_at < ?1 AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id "
@@ -58,9 +59,9 @@ MARKED = (
 
 INSTRUCTIONS = """Dream: tidy your own instructions and memory. {waiting}
 They watch this task's note while you work: at the start of each step below, and whenever you begin something that
-takes a while, set it with `tico_task_update` (the note only) to one short line saying what you are doing now, e.g.
+takes a while, set it with `tico task update <id> --note "<line>"` to one short line saying what you are doing now, e.g.
 "2/7 Gathering: reading chats since Oct 20" or "5/7 Applying: rewriting the merge rules in AGENTS.md". Read the task
-with `tico_task_show` first, and pass the version the last call on it printed with every call.
+with `tico task show <id>` first, and pass the version the last call on it printed with every call.
 
 1. Orient. Read your instructions and memory: AGENTS.md (or CLAUDE.md if present), `memory/` (memory/learnings.md,
    memory/decisions.md and any index) and `knowledge/`.
@@ -91,7 +92,7 @@ with `tico_task_show` first, and pass the version the last call on it printed wi
 
 7. Finish. Make one commit of every file you changed, instructions and memory alike, with the subject
    `Dream: <what changed, in a few words>`, ending with the usual `Tico-Run:` line. Then finish this task with
-   `tico_task_done` and a 2-4 line summary of what changed.
+   `tico task done <id>` and a 2-4 line summary of what changed.
 
 If nothing needed changing, say so and finish."""
 
@@ -240,7 +241,7 @@ def view(c, who, row):
     questions, summary, doing = None, None, None
     if ended:
         state = "done" if row["status"] == "done" else "stopped"
-        # The summary is the note the bot finished with (`tico_task_done`): the notes of its `done` answer.
+        # The summary is the note the bot finished with (`tico task done`): the notes of its `done` answer.
         done = c.execute(
             "SELECT a.notes FROM answers a JOIN visits v ON v.id=a.visit_id WHERE v.task_id=? AND a.answer='done' "
             "AND coalesce(a.notes,'')<>'' ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",

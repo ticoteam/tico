@@ -51,6 +51,10 @@ final class SessionRevoker: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish() }
 
+    func cancel() {
+        finish()
+    }
+
     private func finish() {
         timeout?.cancel()
         timeout = nil

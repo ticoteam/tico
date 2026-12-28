@@ -4,6 +4,7 @@ import type { CallRinging, NeedsYou, NeedsYouItem } from '@/api/schema';
 import { onConnectionStatus } from '@/data/held';
 import { needsWaits } from '@/data/needs';
 import { keys } from '@/data/keys';
+import { canPush, clearPushed, pushed, takePush } from '@/data/push';
 import { queryClient } from '@/data/query-client';
 import type { Directory } from '@/data/directory';
 import { mayNotify, notify } from '@/desktop/notify';
@@ -70,6 +71,22 @@ let resetAt = 0;
     again (what waited while no tab was open is then remembered too). */
 const SEED_FRESH_MS = 30 * 60_000;
 const seedKey = (who: string) => 'tico.notified.seed.' + who.slice(who.indexOf(':') + 1);
+const versionKey = (who: string) => 'tico.notified.ver.' + who.slice(who.indexOf(':') + 1);
+
+function seenVersion(who: string): string | null {
+  try {
+    return localStorage.getItem(versionKey(who));
+  } catch {
+    return null;
+  }
+}
+function markVersion(who: string, version: string): void {
+  try {
+    localStorage.setItem(versionKey(who), version);
+  } catch {
+    /* a private window: each tab checks for itself */
+  }
+}
 
 /** Whether a seeded tab of this browser remembered what moved lately: its memory (shared, `recall`) already holds what
     waited, so this tab reads no list of its own. */
@@ -132,10 +149,11 @@ async function seed(who: string, changed: readonly string[], g: number): Promise
 }
 
 /** `g` is the generation the batch came in under: a reset (sign-out) since then drops it, queued or running. */
-async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promise<void> {
+async function onNeeds(batch: { changed?: string[] | null; version?: string | null }[], g: number): Promise<void> {
   if (g !== noticeGen) return;
   const who = myId();
   const changed = [...new Set(batch.flatMap((e) => e.changed ?? []))];
+  const version = [...batch].reverse().find((e) => typeof e.version === 'string' && e.version)?.version ?? null;
   if (!who || !changed.length) return;
   // In front of the person, or not allowed: what moved is seen, never notified later.
   if (!mayNotify() || !(await turnedOn(who))) {
@@ -149,16 +167,32 @@ async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promi
     if (g !== noticeGen) return;
     seeded = true;
   } else markSeed(who);
+  let fresh: NeedsYouItem[];
   if (!items) {
-    const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${changed.map(encodeURIComponent).join(',')}`);
-    if (g !== noticeGen) return;
-    items = ('items' in got ? got.items : []).flatMap(needsWaits);
+    // Serialize the /needs-you?ids= fetch across hidden tabs so only the first tab hits the server for a given event.
+    fresh =
+      (await oneTab(who, async () => {
+        if (g !== noticeGen) return [];
+        if (version && seenVersion(who) === version) return [];
+        const known = new Set(recall(who));
+        const want = version ? changed : changed.filter((id) => !known.has(id));
+        if (!want.length) return [];
+        const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${want.map(encodeURIComponent).join(',')}`);
+        if (g !== noticeGen) return [];
+        const fetched = ('items' in got ? got.items : []).flatMap(needsWaits);
+        remember(who, [...changed, ...fetched.map((it) => it.id)]);
+        if (version) markVersion(who, version);
+        return fetched.filter((it) => !known.has(it.id));
+      })) ?? [];
+  } else {
+    const known = new Set(recall(who));
+    remember(who, [...changed, ...items.map((it) => it.id)]);
+    if (version) markVersion(who, version);
+    fresh = items.filter((it) => !known.has(it.id));
   }
-  const known = new Set(recall(who));
-  remember(who, [...changed, ...items.map((it) => it.id)]);
-  for (const it of items) {
+  for (const it of fresh) {
     if (g !== noticeGen) return;
-    if (!ASKS.has(it.kind) || known.has(it.id) || ownAsk(it, who)) continue;
+    if (!ASKS.has(it.kind) || ownAsk(it, who)) continue;
     await notify({ title: 'Waiting on you', body: it.line, tag: `need-${it.id}`, url: askAddress(it) }, () => g === noticeGen);
   }
 }
@@ -177,6 +211,7 @@ function onRinging(data: CallRinging | undefined): void {
     now.add(c.id);
     if (rung.has(c.id)) continue;
     rung.set(c.id, null);
+    if (pushed()) continue; // the push shows it, closed or open
     const g = noticeGen;
     // Asked again after the desktop lookup: a sign-out or a ring that stopped meanwhile shows nothing.
     const wanted = () => g === noticeGen && rung.has(c.id);
@@ -189,6 +224,7 @@ function onRinging(data: CallRinging | undefined): void {
   for (const [id, n] of rung)
     if (!now.has(id)) {
       n?.close();
+      void clearPushed(`call-${id}`).catch(() => undefined);
       rung.delete(id);
     }
 }
@@ -196,14 +232,23 @@ function onRinging(data: CallRinging | undefined): void {
 // ---------------------------------------------------------------- install
 
 let installed = false;
+/** This browser goes on taking push while the person's switch is on: looked at once a page load, after the page is up. */
+const PUSH_AFTER_MS = 5000;
+async function keepPush(): Promise<void> {
+  const who = myId();
+  const g = noticeGen;
+  if (who && (await turnedOn(who)) && g === noticeGen) await takePush();
+}
+
 /** Once, as the stream starts. */
 export function installNotices(): void {
   if (installed) return;
   installed = true;
-  onTopic<{ changed?: string[] | null }>('needs', (batch) => {
+  onTopic<{ changed?: string[] | null; version?: string | null }>('needs', (batch) => {
     const g = noticeGen;
     queue = queue.then(() => onNeeds(batch, g)).catch(() => undefined);
   });
+  if (canPush()) setTimeout(() => void keepPush().catch(() => undefined), PUSH_AFTER_MS);
   queryClient.getQueryCache().subscribe((e) => {
     if (e.type === 'updated' && e.action.type === 'success' && e.query.queryHash === RINGING) onRinging(e.query.state.data as CallRinging | undefined);
   });

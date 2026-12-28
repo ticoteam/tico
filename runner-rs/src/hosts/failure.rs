@@ -114,6 +114,46 @@ pub(super) fn credit_refusal(text: &str) -> bool {
     .is_match(text)
 }
 
+/// Codex refused the approval policy or sandbox Tico starts it with, because a managed `requirements.toml` or the
+/// ChatGPT workspace's policy does not allow it (codex_config's ConstraintError::InvalidValue, "is not in the allowed
+/// set"; as T3 Code reads it at 8c8a8fc65d, MIT, NOTICE). Every try asks for the same thing, so it is never retried.
+/// The reason names the setting and its kind only: the text inside a sandbox's braces can hold paths.
+pub fn codex_requirement(text: &str) -> Option<(Failure, String)> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let c = R
+        .get_or_init(|| {
+            Regex::new(r"invalid value for `(approval_policy|sandbox_mode)`: `([A-Za-z]{1,32})(?:\([^`]{0,512}\)| \{[^`]{0,512}\})?` is not in the allowed set ").unwrap()
+        })
+        .captures(text)?;
+    let setting = if &c[1] == "approval_policy" {
+        "approval policy"
+    } else {
+        "sandbox mode"
+    };
+    let why = format!(
+        "Codex's managed requirements on this computer do not allow the {setting} `{}`, which Tico runs Codex with. \
+         Ask whoever manages Codex here to allow it (requirements.toml, or the ChatGPT workspace's Codex policy), or \
+         run this bot on another computer or model.",
+        &c[2]
+    );
+    let failure = Failure {
+        class: VALIDATION_ERROR,
+        code: Some("codex_requirements".into()),
+        retryable: Some(false),
+        ..Default::default()
+    };
+    Some((failure, why))
+}
+
+/// Codex's own words for a 401 while it looks up a ChatGPT login's workspace (codex-cli 0.180
+/// `WorkspaceRoutingError::DiscoveryUnauthorized`). Codex passes it on as an I/O error, so no field carries the status:
+/// this one fixed phrase is the only place it says the sign-in was refused.
+pub const CODEX_ROUTING_REFUSED: &str = "workspace routing discovery unauthorized (401)";
+
+pub fn codex_routing_refused(text: &str) -> bool {
+    text.contains(CODEX_ROUTING_REFUSED)
+}
+
 /// The class an error's words alone show, for a harness that set no field.
 pub fn from_text(runtime: &str, text: &str) -> Failure {
     if too_large(text) {
@@ -153,8 +193,14 @@ pub fn from_text(runtime: &str, text: &str) -> Failure {
 
 /// Claude's failed turn, from its `result` and whether an assistant message of the turn said
 /// `error: "authentication_failed"` (Claude's own sign-in failure, in any words); `error` is the text the turn fails with and `now` is when the result came.
-/// Structured fields decide, the text rules fill in what they leave unsaid.
-pub fn claude(result: Option<&Value>, auth_failed: bool, error: &str, now: f64) -> Failure {
+/// A rejected `rate_limit_info` also supplies quota evidence when no result reports a status.
+pub fn claude(
+    result: Option<&Value>,
+    auth_failed: bool,
+    rate_limit_rejected: bool,
+    error: &str,
+    now: f64,
+) -> Failure {
     // An empty `result` leaves the words to `error` (error_text reads `errors` then): the cooldown may be there.
     let text = result
         .and_then(|r| r["result"].as_str())
@@ -195,7 +241,7 @@ pub fn claude(result: Option<&Value>, auth_failed: bool, error: &str, now: f64) 
         && terminal == Some("api_error")
         && text.contains("[429]")
         && text.contains("\"rate_limit_error\"");
-    if status == Some(429) || gateway_429 {
+    if status == Some(429) || gateway_429 || (status.is_none() && rate_limit_rejected) {
         return Failure {
             class: USAGE_LIMIT,
             code: Some("api_error_429".into()),
@@ -248,7 +294,7 @@ mod tests {
             (402, "Payment Required"),
             (400, "Credit balance is too low"),
         ] {
-            let f = claude(Some(&result(status, text)), false, "", NOW);
+            let f = claude(Some(&result(status, text)), false, false, "", NOW);
             assert!(f.is_limit() && !f.capacity, "{f:?}");
             assert_eq!(f.retryable, Some(true));
         }
@@ -263,14 +309,14 @@ mod tests {
     #[test]
     fn a_gateway_cooldown_names_its_reset() {
         let text = "API Error: Request rejected (429) · All credentials for model claude-opus-4-5 are cooling down (reset after 1h30m)";
-        let f = claude(Some(&result(429, text)), false, text, NOW);
+        let f = claude(Some(&result(429, text)), false, false, text, NOW);
         assert_eq!(
             (f.class, f.retryable, f.resets_at.as_deref()),
             (USAGE_LIMIT, Some(true), Some("2027-01-01T01:30:00+00:00"))
         );
         // A 503 that wraps an upstream 429 rate limit is the same limit, with the gateway's cooldown.
         let wrapped = r#"API Error: 503 [proxy] [429]: {"type":"error","error":{"type":"rate_limit_error","message":"slow down"}} (reset after 45s)"#;
-        let f = claude(Some(&result(503, wrapped)), false, wrapped, NOW);
+        let f = claude(Some(&result(503, wrapped)), false, false, wrapped, NOW);
         assert_eq!(
             (f.class, f.resets_at.as_deref()),
             (USAGE_LIMIT, Some("2027-01-01T00:00:45+00:00"))
@@ -283,6 +329,7 @@ mod tests {
         let f = claude(
             Some(&result(429, "API Error: Request rejected")),
             false,
+            false,
             "API Error: Request rejected",
             NOW,
         );
@@ -290,6 +337,7 @@ mod tests {
         assert!(!super::super::is_limit("API Error: Request rejected"));
         let busy = claude(
             Some(&result(529, "API Error: Repeated server errors")),
+            false,
             false,
             "API Error: Repeated server errors",
             NOW,
@@ -304,7 +352,7 @@ mod tests {
             "HTTP 413",
             "<html><title>413 Request Entity Too Large</title></html>",
         ] {
-            let f = claude(Some(&result(413, text)), false, text, NOW);
+            let f = claude(Some(&result(413, text)), false, false, text, NOW);
             assert_eq!((f.class, f.retryable), (VALIDATION_ERROR, Some(false)), "{text}");
             assert!(!f.is_limit());
             assert_eq!(from_text("codex", text).retryable, Some(false), "{text}");
@@ -315,7 +363,7 @@ mod tests {
     #[test]
     fn an_empty_result_leaves_the_reset_to_the_error_text() {
         let error = "API Error: Request rejected (429) · All credentials for model claude-opus-4-5 are cooling down (reset after 10m)";
-        let f = claude(Some(&result(429, "")), false, error, NOW);
+        let f = claude(Some(&result(429, "")), false, false, error, NOW);
         assert_eq!(
             f.resets_at.as_deref(),
             Some("2027-01-01T00:10:00+00:00"),
@@ -326,7 +374,7 @@ mod tests {
     #[test]
     fn a_429_finds_its_reset_in_any_wording_and_in_either_text() {
         let text = "Request rejected (429) (reset after 1h30m)";
-        let f = claude(Some(&result(429, text)), false, text, NOW);
+        let f = claude(Some(&result(429, text)), false, false, text, NOW);
         assert_eq!(
             f.resets_at.as_deref(),
             Some("2027-01-01T01:30:00+00:00"),
@@ -335,6 +383,7 @@ mod tests {
         // The result names no reset; the `errors` text (the turn's error) does.
         let f = claude(
             Some(&result(429, "API Error: Request rejected (429)")),
+            false,
             false,
             "Rate limited (reset after 5m)",
             NOW,
@@ -360,6 +409,7 @@ mod tests {
         let f = claude(
             Some(&json!({"is_error": true, "result": text})),
             true,
+            false,
             text,
             NOW,
         );
@@ -373,7 +423,7 @@ mod tests {
     #[test]
     fn an_unsupported_claude_version_is_not_retried() {
         let text = "API Error: 400 Claude Code 2.0.1 does not support this model; version 2.1.0 or newer is required.";
-        let f = claude(Some(&result(400, text)), false, text, NOW);
+        let f = claude(Some(&result(400, text)), false, false, text, NOW);
         assert_eq!(
             (f.class, f.code.as_deref(), f.retryable),
             (VALIDATION_ERROR, Some("unsupported_version"), Some(false))
@@ -382,12 +432,14 @@ mod tests {
 
     #[test]
     fn with_no_field_the_words_decide_as_before() {
-        let f = claude(None, false, "You've hit your usage limit", NOW);
+        let f = claude(None, false, false, "You've hit your usage limit", NOW);
         assert!(f.is_limit());
+        assert!(f.code.is_none());
         let f = claude(
             Some(
                 &json!({"is_error": true, "terminal_reason": "budget_exhausted", "result": "stopped"}),
             ),
+            false,
             false,
             "stopped",
             NOW,
@@ -404,6 +456,33 @@ mod tests {
             from_text("claude", super::super::tests::CLOUDFLARE_502).class,
             TRANSPORT_ERROR
         );
+    }
+
+    #[test]
+    fn a_codex_managed_requirement_fails_once_and_names_the_setting() {
+        for (text, setting, value) in [
+            ("turn/start: invalid thread settings override: invalid value for `approval_policy`: `Granular(GranularApprovalConfig { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true })` is not in the allowed set [Never, OnRequest, UnlessTrusted]", "approval policy", "Granular"),
+            ("thread/start: invalid value for `approval_policy`: `Never` is not in the allowed set [OnRequest, UnlessTrusted]", "approval policy", "Never"),
+            ("turn/start: invalid value for `sandbox_mode`: `WorkspaceWrite { writable_roots: [\"/private/secret\"] }` is not in the allowed set [ReadOnly]", "sandbox mode", "WorkspaceWrite"),
+            ("turn/start: invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite]", "sandbox mode", "DangerFullAccess"),
+        ] {
+            let (f, why) = codex_requirement(text).expect(text);
+            assert_eq!(
+                (f.class, f.code.as_deref(), f.retryable),
+                (VALIDATION_ERROR, Some("codex_requirements"), Some(false)),
+                "{text}"
+            );
+            assert!(why.contains(&format!("{setting} `{value}`")), "{why}");
+            assert!(why.contains("requirements.toml"), "{why}");
+            assert!(!why.contains("/private/secret"), "{why}");
+        }
+        for text in [
+            "turn/start: unrelated internal codex error with secret=xyz",
+            "invalid value for `model`: `gpt-x` is not in the allowed set [gpt-5]",
+            "turn/start: app server busy",
+        ] {
+            assert!(codex_requirement(text).is_none(), "{text}");
+        }
     }
 
     #[test]

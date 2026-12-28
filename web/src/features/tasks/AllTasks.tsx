@@ -7,11 +7,12 @@ import { useCards } from '@/kit/Popover';
 import { faultHides, List, ReadFault, Section } from '@/pagekinds';
 import { FilterItems } from './FilterMenu';
 import { useNeedsYou, yoursFirst } from './needs';
-import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
+import { AllRows, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { allTasksParams, allTasksQuery, isFiltered, loadMoreOf, pipelinesQuery, type Pipeline, type TaskItem } from './queries';
 import { ALL_TASKS, filtersOf, type TasksSearch } from './search';
 import { Chips, TaskFind } from './TaskFind';
-import { ListRow, PipelinePick } from './TasksPage';
+import { PipelinePick } from './PipelinePick';
+import { ListRow } from './TasksPage';
 import './tasks.css';
 
 /** Each pipeline's open tasks, in the pipelines' order; a task on a pipeline the person cannot see is left out. */
@@ -33,7 +34,8 @@ export function AllTasksPage({ search }: { search: TasksSearch }) {
 
   const hidden = faultHides(read);
   const groups = hidden ? [] : byPipeline(pipes, read.data.tasks);
-  const more = !hidden && read.data.next_after ? () => void loadMoreOf(allTasksParams(filters)) : undefined;
+  const params = allTasksParams(filters);
+  const more = !hidden && read.data.next_after ? () => loadMoreOf(params) : undefined;
   const page = {
     path: '/tasks/all',
     className: 'tasks-page tasks-all',
@@ -41,7 +43,7 @@ export function AllTasksPage({ search }: { search: TasksSearch }) {
     crumb: <PipelinePick pipelines={pipes} current={ALL_TASKS} />,
     search: finding || search.q ? <TaskFind search={search} focus={finding || cards} /> : undefined,
     more: (
-      <Menu trigger={<IconButton icon="more" label="More" data-target="tasks:more" />}>
+      <Menu searchable={false} trigger={<IconButton icon="more" label="More" data-target="tasks:more" />}>
         <FilterItems filters={filters} />
       </Menu>
     ),
@@ -54,21 +56,22 @@ export function AllTasksPage({ search }: { search: TasksSearch }) {
   return (
     <List
       {...page}
-      sections={groups.map(({ p, rows }, i) => (
-        <Section key={p.id} name={p.name} count={rows.length} target={`pipeline:${p.id}`}>
-          <Capped
-            list={yoursFirst(rows, needs)}
-            cap={LIST_CAP}
-            show={LIST_SHOW}
-            // the server pages every pipeline together: the last group reads the next page
-            more={i === groups.length - 1 ? more : undefined}
-            height={cards ? PHONE_ROW_H : ROW_H}
-            measure={cards}
-            draw={(t) => <ListRow key={t.id} t={t} p={p} needs={needs} picking={null} toggle={undefined} />}
-            moreRow={(n, open) => <RowMore key="more" n={n} cut={!!more} onClick={open} />}
-          />
-        </Section>
-      ))}
+      sections={
+        <>
+          {groups.map(({ p, rows }) => (
+            <Section key={p.id} name={p.name} count={rows.length} target={`pipeline:${p.id}`}>
+              <AllRows
+                list={yoursFirst(rows, needs)}
+                height={cards ? PHONE_ROW_H : ROW_H}
+                measure={cards}
+                draw={(t) => <ListRow key={t.id} t={t} p={p} needs={needs} picking={null} toggle={undefined} />}
+              />
+            </Section>
+          ))}
+          {/* the server pages every pipeline together: where the last group ends, the next page comes in */}
+          <ReadOn of={params} more={more} />
+        </>
+      }
     />
   );
 }

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Outline, StatusDots, VisibilityChip, visibilityText } from '@/conversation';
+import { chatGone, Outline, StatusDots, VisibilityChip, visibilityText } from '@/conversation';
 import { ThreadCallHead } from '@/features/calls/exports';
 import { taskDetailQuery } from '@/features/task/exports';
 import { Count } from '@/kit/Count';
@@ -20,9 +20,9 @@ const FACES = 6;
 
 /** The open thread's head: its name (renamed in place), who is in it, and "⋯". */
 export function ThreadHead({ id }: { id: string }) {
-  const { data: t } = useQuery(threadQuery(id));
+  const { data: t, isPending, error } = useQuery(threadQuery(id));
   const me = useMe();
-  const title = useTitle(t) || 'Thread';
+  const title = useTitle(t) || (isPending ? '' : 'Thread');
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState<'people' | 'add' | 'settings' | 'outline' | 'browse' | null>(null);
   const close = () => setOpen(null);
@@ -47,6 +47,7 @@ export function ThreadHead({ id }: { id: string }) {
   return (
     <>
       <ItemHead
+        page
         title={title}
         target={`thread:${id}`}
         lead={other ? <Face actor={other} /> : undefined}
@@ -61,23 +62,27 @@ export function ThreadHead({ id }: { id: string }) {
             </>
           )
         }
-        more={more}
+        // nothing in the menu works on a thread that is gone
+        more={chatGone(error) ? undefined : more}
         onRename={manage ? (next) => void press('threads.rename', { thread: id, title: next }) : undefined}
         renaming={editing}
         onRenamingChange={setEditing}
         renameLabel="Thread name"
       />
-      {t && (
+      {/* its place is kept while the thread is read, so the messages do not drop as it comes */}
+      {(t || isPending) && (
         <div className="conv-about">
           <div className="ab-row">
-            <button type="button" className="faces ab-people" aria-label="People" title="People" onClick={() => setOpen('people')}>
-              {people.slice(0, FACES).map((a) => (
-                <Face key={a} actor={a} />
-              ))}
-              {people.length > FACES && <Count n={people.length - FACES} className="ab-n" label={`${people.length - FACES} more`} />}
-            </button>
-            {t.task_id && <TaskChip task={String(t.task_id)} />}
-            {visibility && <VisibilityChip label={visibility} tainted={Boolean(t.personal_tainted)} />}
+            {people.length > 0 && (
+              <button type="button" className="faces ab-people" aria-label="People" title="People" onClick={() => setOpen('people')}>
+                {people.slice(0, FACES).map((a) => (
+                  <Face key={a} actor={a} />
+                ))}
+                {people.length > FACES && <Count n={people.length - FACES} className="ab-n" label={`${people.length - FACES} more`} />}
+              </button>
+            )}
+            {t?.task_id && <TaskChip task={String(t.task_id)} />}
+            {visibility && <VisibilityChip label={visibility} tainted={Boolean(t?.personal_tainted)} />}
           </div>
         </div>
       )}
@@ -92,7 +97,8 @@ export function ThreadHead({ id }: { id: string }) {
 
 /** The task the thread belongs to: its code and stage ("E604 Build"), from the task's own read. */
 function TaskChip({ task }: { task: string }) {
-  const { data } = useQuery(taskDetailQuery(task));
+  const { data, isPending } = useQuery(taskDetailQuery(task));
+  if (isPending) return null;
   const code = data?.label || (data?.number != null ? `#${data.number}` : 'Task');
   return (
     <Link className="ab-chip" to="/task/$task" params={{ task }} data-target={`task:${task}`}>

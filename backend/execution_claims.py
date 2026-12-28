@@ -7,6 +7,7 @@ bot_claimable, CLAIMED_BUSY, time) still reaches it.
 """
 
 import json
+import threading
 from typing import Any, cast
 
 
@@ -41,6 +42,7 @@ __all__ = [
     "held_before_start",
     "queued_task_sql",
     "claim_refusal",
+    "people_only",
     "relationship_readiness",
     "_claim_refusal",
     "unfenced_sql",
@@ -51,6 +53,7 @@ __all__ = [
     "live_tasks",
     "live_lanes",
     "PRIME_QUEUED",
+    "prime_samples",
     "OPEN_SNOOZE_SQL",
     "task_snoozed",
     "job_message_readable",
@@ -108,6 +111,12 @@ def turns_here(c: Any, runner_id: Any):
 CLAIMED_BUSY = {}
 
 
+CLAIMED_BUSY_MAX = 1024  # cap tracked runner claim entries in memory
+_CLAIMED_BUSY_LOCK = threading.Lock()
+_claimed_last_prune: float = 0.0
+_CLAIMED_PRUNE_INTERVAL = 60.0  # seconds between periodic stale sweeps when under CLAIMED_BUSY_MAX
+
+
 CLAIMED_FRESH = 120  # seconds a runner's busy lists are believed; a runner claims several times a second
 
 
@@ -117,38 +126,73 @@ CLAIMED_FRESH = 120  # seconds a runner's busy lists are believed; a runner clai
 CLAIMED_WAITING_FRESH = 360
 
 
+def _prune_claimed_busy_locked(busy: dict[Any, Any], now: float) -> None:
+    """Drop stale runner busy entries past CLAIMED_WAITING_FRESH and cap total size. Caller holds _CLAIMED_BUSY_LOCK."""
+    global _claimed_last_prune
+    if len(busy) <= CLAIMED_BUSY_MAX and 0 <= now - _claimed_last_prune < _CLAIMED_PRUNE_INTERVAL:
+        return
+    _claimed_last_prune = now
+    stale = [rid for rid, entry in list(busy.items()) if now - entry[2] > CLAIMED_WAITING_FRESH]
+    for rid in stale:
+        busy.pop(rid, None)
+    while len(busy) > CLAIMED_BUSY_MAX:
+        busy.pop(next(iter(busy)), None)
+
+
 def note_claim(runner_id: Any, body: Any):
     """Keep the busy lists of every claim, before any early answer: Health and the company's stop-level waiter
     order read them, and a claim answered early (at the stop level, say) still says what the runner is running."""
     E = _E()
-    E.CLAIMED_BUSY[runner_id] = (
+    now = E.time.monotonic()
+    entry = (
         frozenset(body.busy_bots or ()),
         frozenset(body.busy_lanes or ()),
-        E.time.monotonic(),
+        now,
         E.H.now(),
     )
+    with _CLAIMED_BUSY_LOCK:
+        busy = E.CLAIMED_BUSY
+        busy.pop(runner_id, None)
+        busy[runner_id] = entry
+        _prune_claimed_busy_locked(busy, now)
 
 
 def claiming(runner_id: Any, fresh: Any = CLAIMED_FRESH):
     """Whether the runner has claimed lately, so its busy lists are known. One that has stopped claiming (its own
     places are full, perhaps with a worker whose lease lapsed) takes nothing, however free the server thinks it is."""
     E = _E()
-    seen = E.CLAIMED_BUSY.get(runner_id)
-    return bool(seen) and E.time.monotonic() - seen[2] <= fresh
+    now = E.time.monotonic()
+    with _CLAIMED_BUSY_LOCK:
+        seen = E.CLAIMED_BUSY.get(runner_id)
+        if not seen:
+            return False
+        age = now - seen[2]
+        if age > max(fresh, CLAIMED_WAITING_FRESH):
+            E.CLAIMED_BUSY.pop(runner_id, None)
+            return False
+        return age <= fresh
 
 
 def claimed_busy(runner_id: Any, fresh: Any = CLAIMED_FRESH) -> Any:
     """(bots, {(bot, lane)}) the runner said were busy on its latest claim; empty when it has not claimed lately."""
     E = _E()
-    seen = E.CLAIMED_BUSY.get(runner_id)
-    if not seen or E.time.monotonic() - seen[2] > fresh:
-        return frozenset(), frozenset()
+    now = E.time.monotonic()
+    with _CLAIMED_BUSY_LOCK:
+        seen = E.CLAIMED_BUSY.get(runner_id)
+        if not seen:
+            return frozenset(), frozenset()
+        age = now - seen[2]
+        if age > fresh:
+            if age > CLAIMED_WAITING_FRESH:
+                E.CLAIMED_BUSY.pop(runner_id, None)
+            return frozenset(), frozenset()
     return seen[0], frozenset(tuple(entry.split("|", 1)) for entry in seen[1] if "|" in entry)
 
 
 def source_idle(c: Any, runner_id: Any, bot: Any):
     E = _E()
-    seen = E.CLAIMED_BUSY.get(runner_id)
+    with _CLAIMED_BUSY_LOCK:
+        seen = E.CLAIMED_BUSY.get(runner_id)
     expired = c.execute(
         "SELECT max(finished_at) FROM attempts WHERE bot_id=? AND runner_id=? AND state='expired' "
         "AND (started_at IS NOT NULL OR writes>0) AND json_extract(result,'$.outcome') IS NULL",
@@ -210,7 +254,7 @@ def run_session_key(c: Any, bot: Any, config: Any, run: Any):
     task_id = E.work_task_id(msg, conv) if msg else run["task_id"]
     if not conv and not task_id:
         return None
-    task = E.H.task(c, task_id) if task_id else None
+    task = E.H.task_untagged(c, task_id) if task_id else None
     root = E.session_task_id(c, bot, config, task_id)
     if not conv:
         return E.sessions.session_key(config, bot, root, None, task_private=bool(task and task.get("private")))
@@ -284,6 +328,17 @@ def queued_task_sql():
     return "coalesce(" + ",".join(refs) + f",nullif(trim(cv.task_id,{whitespace}),''))"
 
 
+def _job_message_id(c: Any, row: Any) -> Any:
+    """The id of the message an attempt's job answers: joined on the row `Execution.attempt` gives, else read once a
+    snapshot."""
+    if "job_message_id" in row.keys():
+        return row["job_message_id"]
+    from .read_cache import one
+
+    job = one(c, "SELECT message_id FROM jobs WHERE id=?", (row["job_id"],))
+    return job[0] if job else None
+
+
 def finished_before_start(c: Any, row: Any):
     """Whether a turn that has not started (it waits before it starts: start_places) is for a task
     that was marked done or closed after the message that started it: it is skipped rather than run. A person's own
@@ -291,13 +346,11 @@ def finished_before_start(c: Any, row: Any):
     E = _E()
     if row["state"] != "leased":
         return False
-    msg = E.H.message(
-        c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0], include_deleted=True
-    )
+    msg = E.H.message(c, _job_message_id(c, row), include_deleted=True)
     if msg and E.H.in_person_name(msg):
         return False
     task_id = E.H.message_task_id(msg, E.H.conversation(c, msg["conversation_id"])) if msg else None
-    task = E.H.task(c, task_id) if task_id else None
+    task = E.H.task_untagged(c, task_id) if task_id else None
     ended = task and task["status"] in ("done", "closed") and (task.get("closed_at") or task.get("done_at"))
     return bool(ended and ended >= msg["created_at"])
 
@@ -347,8 +400,8 @@ def held_before_start(c: Any, row: Any):
         return True
     from . import task_wakes
 
-    message = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-    return bool(message) and not task_wakes.may_start(c, message[0], attempt=row["id"])
+    message = _job_message_id(c, row)
+    return bool(message) and not task_wakes.may_start(c, message, attempt=row["id"])
 
 
 def claim_refusal(
@@ -367,7 +420,9 @@ def claim_refusal(
     ignore_refusals: Any = (),
 ):
     """Why `runner`'s claim passes over all of `bot`'s queued work, or (None, config) when it may look at the bot's
-    jobs. A bot at its own "Turns at once" holds its work on every computer ("bot_limit") once nothing else holds it.
+    jobs. A bot at its own "Turns at once" holds its work on every computer ("bot_limit") once nothing else holds it:
+    ("bot_limit", config) while its person lane is open (start_places.PERSON_LANE), when a person's message may still
+    start (people_only), and ("bot_limit", None) when nothing may. A caller that only reads the reason holds it all.
     `loads` is the rows the checks read for the runner's bots (claim_loads.read), when the caller has them; without
     them each check reads its own rows as before.
     `ignore_refusals`: diagnostics skip last-boot predicates but still check later holds; admission never uses it."""
@@ -386,13 +441,19 @@ def claim_refusal(
         loads=loads,
         ignore_refusals=ignore_refusals,
     )
-    if (
-        why is None
-        and (limit := E.start_places.bot_limit(config)) is not None
-        and (loads.held_of(c, bot) if loads is not None else E.start_places.bot_held(c, bot)) >= limit
-    ):
-        return "bot_limit", None
+    if why is None and (limit := E.start_places.bot_limit(config)) is not None:
+        held = loads.held_of(c, bot) if loads is not None else E.start_places.bot_held(c, bot)
+        if E.start_places.bot_full(c, bot, limit, held):
+            persons = loads.persons_of(c, bot) if loads is not None else None
+            lane = not E.start_places.bot_full(c, bot, limit, held, person=True, persons=persons)
+            return "bot_limit", (config if lane else None)
     return why, config
+
+
+def people_only(why: Any, config: Any):
+    """Whether claim_refusal holds only the bot's work that answers no person: at its limit with its person lane open,
+    the claim passes over every other job (as "bot_limit") and may hand out a person's message."""
+    return why == "bot_limit" and config is not None
 
 
 def relationship_readiness(ready: Any):
@@ -433,6 +494,10 @@ def _claim_refusal(
     ready = E.runner_readiness.local_sign_ins(ready)
     if draining:
         return ("moving" if draining == 2 else "draining"), None
+    from .execution_machines import can_run
+
+    if not can_run(c, bot, runner, placed=True):
+        return "computer_closed", None  # its delivery leaves the bot out for the same reason
     # The company pause, a locked Tico Cloud company, and the bot's failed runs: held, or waiting out a back-off that a
     # person's waiting message goes past (backend/holds.py).
     if why := E.holds.why(c, bot, kinds=E.holds.CLAIM_BOT, claim=True, loads=loads):
@@ -531,9 +596,10 @@ def _claim_refusal(
     # A hold on the login the turn would sign in with decides (login_refusal), so a ready fallback can take the turn.
     if E.login_refusal(c, settings, runner["id"], bot, config, ctx=subscription_context, loads=loads):
         # Already-started fallback work continues its own login even if new fallbacks have since been disabled.
-        pending = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,))
+        pending = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,)).fetchall()
+        E.prime_job_continuations(c, pending, loads)
         if not any(
-            E.source_continuation(c, j['id'])
+            E.source_continuation(c, j['id'], loads=loads)
             and not E.login_refusal(c, settings, runner['id'], bot, config, j['id'], loads=loads)
             for j in pending
         ):
@@ -669,7 +735,25 @@ def task_snoozed(c: Any, task_id: Any):
 def job_message_readable(c: Any, bot: Any, message: Any):
     # Claiming the person's page request does not grant the shared bot later access to its private task.
     E = _E()
-    return E.privacy.message_readable(c, E.privacy.make_page_actor(c, "bot:" + bot, message), message)
+    actor = "bot:" + bot
+    refs = E.H._json((message or {}).get("refs"), {}) or {}
+    if (
+        isinstance(refs, dict)
+        and actor == E.H.assistant_actor(c)
+        and (message or {}).get("sender_id") == E.H.TICO_ACTOR
+        and refs.get("wake") == "assistant_follow_up"
+    ):
+        from . import rooms
+
+        room = rooms.assistant_root(c, (message or {}).get("conversation_id"))
+        owner = str((room or {}).get("owner_id") or "")
+        if owner and (reply_id := refs.get("assistant_reply")):
+            from . import task_effects
+
+            if not task_effects.assistant_reply_readable(c, owner, E.H.message(c, reply_id)):
+                return False
+        return bool(owner and rooms.signs_in(c, owner)) and E.privacy.message_readable(c, owner, message)
+    return E.privacy.message_readable(c, E.privacy.make_page_actor(c, actor, message), message)
 
 
 def turn_meeting(msg: Any, bot: Any) -> Any:
@@ -812,7 +896,7 @@ def job_refusal(
     # The bot's budget and back-off are the bot's own state: an error reading them is shared_check's, and the whole
     # bot is passed over. The checks below depend on this job, so an error in them holds this job alone.
     with E.shared_check():
-        if why := E.holds.why(c, job["bot_id"], kinds=E.holds.CLAIM_JOB, message=message, claim=True):
+        if why := E.holds.why(c, job["bot_id"], kinds=E.holds.CLAIM_JOB, message=message, job=job, claim=True):
             return why  # over its run budget or waiting out failed runs: except for a person's message
     conversation = E.H.conversation(c, message["conversation_id"])
     task_id = E.work_task_id(message, conversation)
@@ -825,8 +909,6 @@ def job_refusal(
         # Tico wakes no bot about a snoozed task (docs/dev/pipelines-v3.md, rule 7); a person still can, through the
         # Tico's carrier of their own message too (task_wakes.may_start).
         return "task_wait"
-    if E.reconnects.verify_waits(c, task_id):
-        return "verify_wait"  # a person verifies the account its login signs in with, then writes on the task
     if E.setup_drafts.status(c, task_id, loads) == E.setup_drafts.WAITING:
         return E.setup_drafts.DRAFT_WAIT  # a setup draft runs only after its person's Send, whoever wrote since
     refs = message.get("refs") or cast("dict[Any, Any]", {})
@@ -842,17 +924,22 @@ def job_refusal(
         return (
             E.setup_drafts.DRAFT_NEEDS_PLAN if E.setup_drafts.status(c, task_id, loads) else E.setup_drafts.NEEDS_PLAN
         )
-    if runner is not None and settings is not None:
-        bot = job["bot_id"]
-        choices = (
-            E.agent_subscriptions.loaded_picks(c, bot, loads)
-            if bot != E.relationship_runs.BOT
-            else cast("dict[Any, Any]", {})
+    bot = job["bot_id"]
+    choices = (
+        E.agent_subscriptions.loaded_picks(c, bot, loads)
+        if runner is not None and settings is not None and bot != E.relationship_runs.BOT
+        else cast("dict[Any, Any]", {})
+    )
+    payment = None
+    if choices:
+        config, payment = E.queued_payer(
+            c, settings, runner, job, followed, message, conversation, task_id, wanted, loads
         )
+    payer = payment.subscription if payment else None
+    if E.reconnects.verify_waits(c, task_id, runtime=config.get("runtime", ""), payer=payer):
+        return "verify_wait"
+    if runner is not None and settings is not None:
         if choices:
-            config, payment = E.queued_payer(
-                c, settings, runner, job, followed, message, conversation, task_id, wanted, loads
-            )
             record = loads.record if loads is not None else E.providers.load(c, settings)
             machine = E.bot_readiness(ready, bot)
             runtime = config["runtime"]
@@ -1065,25 +1152,34 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
     None reads every queued job's message: Health walks the whole queue (`queued_reasons`), and the first few are
     only enough for the claim's next job. Outside a snapshot nothing is kept."""
     E = _E()
-    from . import readiness
-    from .read_cache import cache, prime, prime_rows
+    from . import readiness, run_failures
+    from .read_cache import cache, configs as cached_configs, prime, prime_rows
 
     if cast(Any, cache)(c) is None:
         return
     bots = set(bots)
+    all_configs = {r["bot"]: r for r in cast(Any, cached_configs)(c)}
     all_jobs: list[Any] = []
     for part in E.H.chunks(sorted(bots)):
+        cast(Any, run_failures).prime_person_waiting(c, part)
         marks = ",".join("?" * len(part))
-        found = {
-            r["bot"]: r
+        draining = {
+            r["bot"]: r["draining"]
             for r in c.execute(
-                f"SELECT bc.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL.replace('a.bot', 'bc.bot')} draining FROM bot_config bc {E.BS.JOIN} "
+                f"SELECT bc.bot,{E.DRAINING_SQL.replace('a.bot', 'bc.bot')} draining FROM bot_config bc "
                 f"WHERE bc.bot IN ({marks})",
                 part,
             )
         }
+        found = {
+            s: {"config": all_configs[s]["config"], "draining": draining.get(s, 0)} for s in part if s in all_configs
+        }
         cast(Any, prime)(c, E.CLAIM_CONFIG_SQL, {(s,): found.get(s) for s in part})
-        cast(Any, prime)(c, cast(Any, readiness).CONFIG_SQL, {(s,): found.get(s) for s in part})
+        cast(Any, prime)(
+            c,
+            cast(Any, readiness).CONFIG_SQL,
+            {(s,): E.BS.OneRow((all_configs[s]["config"],)) if s in all_configs else None for s in part},
+        )
         jobs = {s: cast("list[Any]", []) for s in part}
         for row in c.execute(E.queued_jobs_sql(part), part):
             jobs[row["bot_id"]].append(row)
@@ -1102,11 +1198,12 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
 def prime_job_continuations(c: Any, jobs: Any, loads: Any):
     """Read exact continuations together, including whether their computer is still registered."""
     E = _E()
-    from .read_cache import prime
+    from .read_cache import prime, projected
 
     if not jobs:
         return
     ids = [job["id"] for job in jobs]
+    cols = ("runner_id", "thread_id", "source", "retired")
     found = dict.fromkeys(ids)
     for row in c.execute(
         f"SELECT {E.CONTINUATION_FIELDS},job_id {E.CONTINUATION_FROM} "
@@ -1114,7 +1211,7 @@ def prime_job_continuations(c: Any, jobs: Any, loads: Any):
         (json.dumps(ids),),
     ):
         if found[row["job_id"]] is None:
-            found[row["job_id"]] = row
+            found[row["job_id"]] = projected(row, cols)
     if loads is not None:
         loads.continuations.update(found)
     cast(Any, prime)(c, E.CONTINUATION_SQL, {(job_id,): row for job_id, row in found.items()})
@@ -1151,6 +1248,32 @@ def prime_job_checks(c: Any, jobs: Any, loads: Any):
             snoozed.setdefault(row["task_id"], row)
     cast(Any, prime)(c, E.OPEN_SNOOZE_SQL, {(task_id,): snoozed.get(task_id) for task_id in tasks})
     E.reconnects.prime_verify(c, tasks)
+
+
+def prime_samples(c: Any, settings: Any, runners: Any, samples: Any):
+    """Before `queued_reasons` is asked about these bots' sampled jobs, {bot: job ids}: what each ask reads, one table
+    at a time for all of them. Returns the shared claim_loads for the asks, None when there is nothing to share."""
+    E = _E()
+    from .read_cache import cache, prime_rows
+
+    samples = {bot: ids for bot, ids in samples.items() if ids}
+    if not samples or cast(Any, cache)(c) is None:
+        return None
+    loads = E.claim_loads.read(c, settings, dict(runners), list(samples))
+    for part in E.H.chunks(sorted(samples)):
+        jobs = {bot: cast("list[Any]", []) for bot in part}
+        for row in c.execute(
+            E.queued_jobs_sql(part, sampled=True), (*part, json.dumps([i for bot in part for i in samples[bot]]))
+        ):
+            jobs[row["bot_id"]].append(row)
+        cast(Any, prime_rows)(
+            c, E.queued_jobs_sql(sampled=True), {(bot, json.dumps(samples[bot])): jobs[bot] for bot in part}
+        )
+        found = [job for bot in part for job in jobs[bot]]
+        messages = E.H.prime_messages(c, [job["message_id"] for job in found])
+        E.H.prime_conversations(c, [row["conversation_id"] for row in messages.values()])
+        E.prime_job_checks(c, found, loads)
+    return loads
 
 
 def bot_claimable(
@@ -1205,7 +1328,8 @@ def bot_claimable(
         loads=loads,
         ignore_refusals=ignore_refusals,
     )
-    if why:
+    lane = E.people_only(why, config)
+    if why and not lane:
         if oldest:
             first = min(
                 cast(Any, rows)(c, E.queued_jobs_sql(), (bot,)), key=lambda j: (j["created_at"], j["id"]), default=None
@@ -1218,7 +1342,11 @@ def bot_claimable(
     queue = cast(Any, rows)(c, E.queued_jobs_sql(), (bot,))
     for job in sorted(queue, key=lambda j: (j["created_at"], j["id"])) if oldest else queue:
         person = bool(job["person_sent"])
-        why = E.job_reason(c, settings, runner, job, followed, ready, busy, live, loads)
+        why = (
+            "bot_limit"
+            if lane and not person
+            else E.job_reason(c, settings, runner, job, followed, ready, busy, live, loads)
+        )
         if why is None or why in ignore_refusals or (oldest and why != "lane_held"):
             return result(None if why in ignore_refusals else why, job["created_at"], person, job["id"])
         if refused is None or job["created_at"] < refused[0]:
@@ -1274,11 +1402,12 @@ def queued_reasons(
     queue = (
         cast(Any, rows)(c, E.queued_jobs_sql(), (bot,))
         if sample is None
-        else c.execute(E.queued_jobs_sql(sampled=True), (bot, json.dumps(sample)))
+        else cast(Any, rows)(c, E.queued_jobs_sql(sampled=True), (bot, json.dumps(sample)))
     )
     if oldest:
         queue = sorted(queue, key=lambda j: (j["created_at"], j["id"]))
-    if why:
+    lane = E.people_only(why, config)
+    if why and not lane:
         for job in queue:
             yield job, why
         return
@@ -1286,6 +1415,9 @@ def queued_reasons(
     followed = cast(Any, follow)(c, bot, config)
     live = E.live_tasks(c)
     for job in queue:
+        if lane and not job["person_sent"]:
+            yield job, "bot_limit"
+            continue
         why = E.job_reason(c, settings, runner, job, followed, ready, busy, live, loads, worktree_waits=worktree_waits)
         yield job, None if why in ignore_refusals else why
 

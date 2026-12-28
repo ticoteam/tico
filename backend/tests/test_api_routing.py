@@ -49,7 +49,7 @@ def test_a_router_makes_tico_routes_and_refuses_any_other_route_class():
 
 
 def test_a_router_route_answers_like_any_app_route_on_any_app():
-    """orjson, `route.endpoint` the handler itself, and storage's `attempt_id` named `run_id` on the wire."""
+    """Compact JSON (NaN as null), `route.endpoint` the handler itself, and storage's `attempt_id` named `run_id` on the wire."""
     from fastapi.testclient import TestClient
 
     made = api_routing.router()
@@ -323,7 +323,6 @@ MOVED = (
     "app_view",
     "audit_log",
     "brand_icons",
-    "documents",
     "fleet_runner_routes",
     "flight",
     "outcome_stats",
@@ -365,18 +364,6 @@ MOVED += (
     "modules.channels.slack.slack_channels",
     "modules.channels.slack.slack_threads",
     "modules.feedback.feedback",
-    "modules.growth.growth_computed",
-    "modules.growth.growth_core",
-    "modules.growth.growth_customers",
-    "modules.growth.growth_finance",
-    "modules.growth.growth_numbers",
-    "modules.growth.growth",
-    "modules.growth.growth_segments",
-    "modules.market.market",
-    "modules.market.market_briefing",
-    "modules.market.market_spend",
-    "modules.market.market_strategy",
-    "modules.market.market_watch",
     "modules.support.support_access",
     "modules.support.support",
 )
@@ -394,8 +381,7 @@ MOVED += (
     "bot_status_routes",
     "bot_task_tabs",
     "bot_tools",
-    "brand",
-    "cards",
+    "pins",
     "chat_goals",
     "ci_runs",
     "cloud_agents",
@@ -498,7 +484,7 @@ MOVED += (
     "release_schedule_routes",
     "repositories",
     "risk",
-    "roadmaps",
+    "task_publication",
     "rule_links",
     "rules",
     "run_view",
@@ -516,11 +502,8 @@ MOVED += (
     "skill_usage",
     "skills",
     "sleep_idle",
-    "sql",
     "stage_order",
     "stage_rules_api",
-    "strategy",
-    "strategy_setup",
     "subscription_identity",
     "subscription_refresh",
     "subscriptions",
@@ -727,8 +710,10 @@ def test_what_a_handler_declares_for_the_guard_rides_include_and_stays_out_of_th
     with pytest.raises(ValueError):
         api_routing.guarded()
     limit = api_routing.BodyLimit(1024)
-    with pytest.raises(ValueError):
-        api_routing.guarded(public_auth="all", body_limit=limit)  # answered before the limit is read
+    api_routing.guarded(public_auth="all", body_limit=limit)  # read whole before the route, at its limit
+    for open_limit in (api_routing.BodyLimit(1024, roles=("bot",)), api_routing.BodyLimit(1024, streamed=bool)):
+        with pytest.raises(ValueError):
+            api_routing.guarded(public_auth="all", body_limit=open_limit)  # no role, and no streaming, with no sign-in
     made = api_routing.router()
 
     @made.post("/api/v2/doors")

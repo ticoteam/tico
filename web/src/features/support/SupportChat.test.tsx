@@ -1,12 +1,13 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, actionsCatalog, loadAllActions } from '@/actions';
 import { run } from '@/actions/run';
 import { queryClient } from '@/data';
 import { Diagnostics } from './Diagnostics';
 import { browserFailures, noteFailure } from './failures';
+import { setSupportOpen, supportOpen } from './open';
 import type * as Failures from './failures';
 import { sendToSupport, ticketsQuery, type SupportList } from './queries';
 import { SupportChat } from './SupportChat';
@@ -69,7 +70,7 @@ function show() {
       </>
     ),
   });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks?chat=support'] }) });
+  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -117,6 +118,35 @@ describe('Tico support', () => {
     expect(screen.getByText('Labels fail since this morning')).toBeTruthy();
     expect(calls.some((c) => c.method === 'GET' && c.url === '/api/v2/support/tickets')).toBe(true);
     await waitFor(() => expect(posts().map((c) => c.url)).toContain('/api/v2/support/tickets/t1/read'));
+  });
+
+  it('names who wrote each reply: Tico AI, a person on the team, or the team when support did not say', async () => {
+    list = {
+      ...OPEN,
+      tickets: [{ ...OPEN.tickets[0]!, messages: [
+        { id: 1, from: 'staff', by: 'ai', body: 'An answer from the AI', created_at: at(2) },
+        { id: 2, from: 'staff', by: 'human', body: 'Chris here, looking now', created_at: at(3) },
+        { id: 3, from: 'staff', body: 'An older reply', created_at: at(4) },
+      ] }],
+    };
+    show();
+    const said = async (body: string) => {
+      const row = (await screen.findByText(body)).closest('.msg');
+      expect(row).toBeTruthy();
+      return row!;
+    };
+    expect((await said('An answer from the AI')).textContent).toContain('Tico AI');
+    expect((await said('Chris here, looking now')).textContent).toContain('Tico team');
+    const older = await said('An older reply');
+    expect(older.textContent).toContain('Tico support');
+    expect(older.textContent).not.toContain('Tico team');
+  });
+
+  it('its × closes the popover', async () => {
+    setSupportOpen(true);
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(supportOpen()).toBe(false));
   });
 
   it('sends to the open ticket @s1123', async () => {
@@ -196,6 +226,214 @@ describe('Tico support', () => {
     queryClient.setQueryData(['support', 'tickets'], { enabled: false, unread: 0, tickets: [] });
     expect(await screen.findByText('Tico support is off on this server')).toBeTruthy();
   });
+
+  it('offers setup help on a server the company runs, and the bill on one Tico hosts', async () => {
+    list = { enabled: true, unread: 0, tickets: [] };
+    queryClient.setQueryData(['config'], { company_name: 'Acme', hosted: '' });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Help me set up my server' }));
+    expect(((await screen.findByRole('textbox', { name: 'Message Tico support' })) as HTMLTextAreaElement).value).toBe('Help me set up my server');
+    expect(screen.queryByRole('button', { name: 'A question about my bill' })).toBeNull();
+    act(() => {
+      queryClient.setQueryData(['config'], { company_name: 'Acme', hosted: 'invited' });
+    });
+    expect(await screen.findByRole('button', { name: 'A question about my bill' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Help me set up my server' })).toBeNull();
+  });
+});
+
+describe('Tico support › images', () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+  const attach = async (...files: File[]) => {
+    await screen.findByRole('textbox', { name: 'Message Tico support' });
+    const input = document.querySelector<HTMLInputElement>('.chat-foot input[type="file"]')!;
+    expect(input.accept).toBe('image/png,image/jpeg,image/webp,image/gif');
+    fireEvent.change(input, { target: { files } });
+  };
+
+  it('an image goes with the message to the open ticket, as base64, its name cut to 200', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], `${'a'.repeat(240)}.png`, { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts().find((c) => c.url.endsWith('/messages'))).toBeTruthy());
+    expect(posts().find((c) => c.url.endsWith('/messages'))!.body).toEqual({
+      message: '',
+      diagnostics: '',
+      images: [{ name: 'a'.repeat(200), type: 'image/png', data: base64(PNG) }],
+    });
+  });
+
+  it('a new conversation goes in words first, its images after as a message of their own', async () => {
+    list = CLOSED;
+    reply = (url, method) =>
+      url === '/api/v2/support/tickets' && method === 'POST'
+        ? { status: 200, body: { id: 't2', status: 'open', message: 'Image attached', created_at: at(5), unread: 0, messages: [] } }
+        : undefined;
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v2/support/compose')).toBe(true));
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts().find((c) => c.url.endsWith('/t2/messages'))).toBeTruthy());
+    const made = posts().find((c) => c.url === '/api/v2/support/tickets')!;
+    const images = posts().find((c) => c.url.endsWith('/t2/messages'))!;
+    expect(made.body).toEqual({ message: 'Image attached', email: 'ana@example.test', include_ids: true, diagnostics: '' });
+    expect(images.body).toEqual({ message: '', diagnostics: '', images: [{ name: 'shot.png', type: 'image/png', data: base64(PNG) }] });
+    expect(images.key).toBe(`${made.key}-images`);
+  });
+
+  it('images that fail after their ticket was filed wait as not sent, and Retry sends only them', async () => {
+    list = CLOSED;
+    let busy = true;
+    reply = (url, method) =>
+      url === '/api/v2/support/tickets' && method === 'POST'
+        ? { status: 200, body: { id: 't2', status: 'open', message: 'Image attached', created_at: at(5), unread: 0, messages: [] } }
+        : url.endsWith('/t2/messages') && busy
+          ? { status: 429, body: { error: { code: 'support_busy', detail: 'Too many requests just now. Try again later.', retryable: true } } }
+          : undefined;
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Images not sent. Too many requests just now.')).toBeTruthy();
+    // the box is clear: the images wait in the chat, a bubble of their own
+    expect(screen.queryByRole('button', { name: 'Remove shot.png' })).toBeNull();
+    expect(document.querySelector('.bubble.sup-only img')).toBeTruthy();
+    busy = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts().filter((c) => c.url.endsWith('/t2/messages'))).toHaveLength(2));
+    const [first, again] = posts().filter((c) => c.url.endsWith('/t2/messages'));
+    expect(again!.key).toBe(first!.key);
+    expect(again!.body).toEqual(first!.body);
+    expect(posts().filter((c) => c.url === '/api/v2/support/tickets')).toHaveLength(1);
+  });
+
+  it('a send with images that fails keeps its words and images in the box, with the reason', async () => {
+    reply = (url) =>
+      url.endsWith('/messages') ? { status: 422, body: { error: { code: 'images_rejected', detail: 'Tico support could not take those images.' } } } : undefined;
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    const box = screen.getByRole('textbox', { name: 'Message Tico support' });
+    fireEvent.change(box, { target: { value: 'The label' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Not sent. Tico support could not take those images.')).toBeTruthy();
+    await waitFor(() => expect((box as HTMLTextAreaElement).readOnly).toBe(false));
+    expect((box as HTMLTextAreaElement).value).toBe('The label');
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('an image that cannot be read keeps the box as it was', async () => {
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader) {
+      this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>);
+    });
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Not sent. Could not read the image.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
+    expect(posts().filter((c) => !c.url.endsWith('/read'))).toHaveLength(0);
+    read.mockRestore();
+  });
+
+  it('a file that is not an image is refused with a note, and nothing is sent', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File(['hello'], 'notes.txt', { type: 'text/plain' }));
+    expect(await screen.findByText('Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    // over 5 MB, and a fifth image: left out the same way
+    await attach(new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' }));
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(posts().filter((c) => !c.url.endsWith('/read'))).toHaveLength(0);
+  });
+
+  it('images in messages show as thumbnails from the image route', async () => {
+    const image = (id: string, name: string) => ({ id, name, type: 'image/png', size: 10 });
+    list = {
+      ...OPEN,
+      tickets: [{
+        ...OPEN.tickets[0]!,
+        images: [image('im_open12345678', 'opening.png')],
+        messages: [{ id: 1, from: 'staff', by: 'human', body: 'Is this it?', created_at: at(2), images: [image('im_reply1234567', 'reply.png')] }],
+      }],
+    };
+    show();
+    const reply = (await screen.findByRole('img', { name: 'reply.png' })) as HTMLImageElement;
+    expect(reply.getAttribute('src')).toBe('/api/v2/support/tickets/t1/images/im_reply1234567');
+    expect(screen.getByRole('img', { name: 'opening.png' }).getAttribute('src')).toBe('/api/v2/support/tickets/t1/images/im_open12345678');
+    expect(screen.getByText('Is this it?')).toBeTruthy();
+  });
+});
+
+describe('Tico support › waiting for a reply', () => {
+  const NOTE = 'Sent to Tico support. Replies usually take under 10 minutes and show up here and by email.';
+  const mine = { id: 2, from: 'person' as const, body: 'Still failing after the new key', created_at: at(3) };
+  const waiting = (status = 'open', pending?: 'sending' | 'failed'): SupportList => ({
+    ...OPEN,
+    unread: 0,
+    tickets: [{ ...OPEN.tickets[0]!, status, unread: 0, messages: [...OPEN.tickets[0]!.messages!, { ...mine, ...(pending && { pending }) }] }],
+  });
+  const every = () => queryClient.getQueryCache().find({ queryKey: ['support', 'refresh'] })?.observers[0]?.options.refetchInterval;
+
+  it('says so under a delivered message, asks every 15 seconds, and steps back when Tico support replies', async () => {
+    list = waiting();
+    show();
+    expect(await screen.findByText(NOTE)).toBeTruthy();
+    expect(every()).toBe(15_000);
+    const answered = { ...waiting(), tickets: [{ ...waiting().tickets[0]!, messages: [...waiting().tickets[0]!.messages!, { id: 3, from: 'staff' as const, body: 'Fixed now', created_at: at(4) }] }] };
+    list = answered;
+    act(() => {
+      queryClient.setQueryData(ticketsQuery.queryKey, answered);
+    });
+    await screen.findByText('Fixed now');
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+  });
+
+  it('stays away when Tico support spoke last or the ticket is closed', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+    list = waiting('closed');
+    act(() => {
+      queryClient.setQueryData(ticketsQuery.queryKey, list);
+    });
+    await screen.findByText(mine.body);
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+  });
+
+  it('stays away when the person spoke last on a newer ticket that is closed, though an older one is open', async () => {
+    const older = { ...OPEN.tickets[0]!, unread: 0 };
+    const newer = { ...waiting('closed').tickets[0]!, id: 't2', message: 'A second question', created_at: at(2) };
+    list = { ...OPEN, unread: 0, tickets: [newer, older] };
+    show();
+    await screen.findByText(mine.body);
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(every()).toBe(60_000);
+  });
+
+  it('stays away while the message is sending or was not sent', async () => {
+    for (const pending of ['sending', 'failed'] as const) {
+      calls = [];
+      const held = waiting('open', pending);
+      // the server has not seen it; the read that lands keeps the local row (queries.ts keepPending)
+      queryClient.setQueryData(ticketsQuery.queryKey, held);
+      show();
+      await screen.findByText(mine.body);
+      await waitFor(() => expect(calls.some((c) => c.url === '/api/v2/support/tickets')).toBe(true));
+      expect(screen.queryByText(/^Sent to Tico support/)).toBeNull();
+      expect(every()).toBe(60_000);
+      cleanup();
+      queryClient.clear();
+    }
+  });
 });
 
 describe('Tico support starters @s3597', () => {
@@ -220,10 +458,11 @@ describe('Tico support starters @s3597', () => {
 });
 
 describe('Tico support actions', () => {
-  it('Tico may write to support but never send diagnostics or delete the history', async () => {
+  it('Tico may write to support but never send diagnostics or images or delete the history', async () => {
     const ids = actionsCatalog(await loadAllActions()).map((a) => a.id);
     expect(ids).toEqual(expect.arrayContaining(['support.open', 'support.send', 'support.newTicket', 'support.markRead']));
     expect(ids).not.toContain('support.sendDiagnostics');
+    expect(ids).not.toContain('support.sendImages');
     expect(ids).not.toContain('support.deleteHistory');
     const r = await run('support.sendDiagnostics', { message: 'Hi', diagnostics: 'd'.repeat(64) }, { via: 'tico' });
     expect(r).toEqual({ ok: false, error: 'not_allowed' });

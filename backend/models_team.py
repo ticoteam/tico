@@ -182,7 +182,6 @@ class GroupCreate(Contract):
     name: str = Field(min_length=1, max_length=60)
     parent: ID | None = None
     add: GroupMembers = Field(default_factory=GroupMembers)
-    bet_id: ID | None = None  # the strategy bet the group serves (owner only)
     lead: str | None = Field(default=None, max_length=200)  # `bot:<slug>` or `person:<id>`, a teammate of the group
 
 
@@ -194,7 +193,6 @@ class GroupUpdate(Contract):
     parent: str | None = Field(default=None, max_length=200)
     add: GroupMembers = Field(default_factory=GroupMembers)
     remove: GroupMembers = Field(default_factory=GroupMembers)
-    bet_id: str | None = Field(default=None, max_length=200)  # "" unlinks it from its bet (owner only)
     lead: str | None = Field(default=None, max_length=200)  # `bot:<slug>` or `person:<id>`; "" = no lead
 
 
@@ -469,7 +467,7 @@ class BotVerbosity(Contract):
     expected_revision: int = Field(ge=1)
 
 
-SIDEBAR_ITEMS = 60  # pages and cards on one bot's sidebar (backend/cards.py PLACE_MAX)
+SIDEBAR_ITEMS = 60  # pages on one bot's sidebar (backend/pins.py PLACE_MAX)
 SIDEBAR_WIDGETS = 5 + SIDEBAR_ITEMS  # widgets on one saved sidebar layout, its built-ins with them; a position <= this
 
 
@@ -478,8 +476,8 @@ class BotSidebarWidget(Contract):
     Tasks: 500)."""
 
     id: str = Field(
-        pattern=r"^(tasks|updates|files|tools|routines|(page|card):[A-Za-z0-9_.-]{1,100})$",
-        description="A built-in widget, or a pinned page (page:<file id>) or card (card:<id>)",
+        pattern=r"^(tasks|updates|files|tools|routines|page:[A-Za-z0-9_.-]{1,100})$",
+        description="A built-in widget, or a pinned page (page:<file id>)",
     )
     hidden: bool = False
     height: int | None = Field(default=None, ge=80, le=2000)
@@ -611,15 +609,16 @@ class KeyGrantGrant(Contract):
 
 
 class AccessRules(Contract):
-    """Company permission rules (5 toggles) plus relocated operational shims and legacy aliases (backend/team_rules.py);
+    """Company permission rules (6 toggles) plus relocated operational shims and legacy aliases (backend/team_rules.py);
     only what is sent changes."""
 
-    # The 5 canonical company permission toggles.
+    # The 6 canonical company permission toggles.
     delegated_bots_direct: bool | None = None
     agent_ops_manages_bots: bool | None = None
     managers_manage_reports: bool | None = None
     members_add_bots_and_keys: bool | None = None
     support_access: bool | None = None
+    personal_token_approvals: bool | None = None
 
     # Legacy aliases consolidated into `delegated_bots_direct` and `members_add_bots_and_keys`.
     assistant_direct: bool | None = None

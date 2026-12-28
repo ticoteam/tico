@@ -19,9 +19,9 @@ A spec says only what differs:
 - An `Arg` with `into=` is a flag of the command line alone that `Command.convert` folds into that property (`--who`
   and `--everyone` into the Who scope object); it is not passed on itself. Its help is the description of `part` (its
   name by default) inside that object property.
-- `Command.fixed` is what the path itself says: `market size accept` is `decision: accept` of its tool. A fixed
+- `Command.fixed` is what the path itself says: `task accept` is `decision: accept` of its tool. A fixed
   property is always sent and takes no argument. `Command.omit` names properties the command line does not take at
-  all: one `convert` fills (`market import` names the batch after its file), or one only another path of the tool
+  all: one `convert` fills (an import names the batch after its file), or one only another path of the tool
   uses.
 - `Command.exclusive` lists properties at most one of which may be given, `Command.one_of` properties exactly one of
   which must be (`--message` or `--file`, an id or `--all`). A member is a property, with every flag that sets it, or a

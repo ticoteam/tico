@@ -180,8 +180,8 @@ def pipeline(c, pid="general", name="General", stages=GENERAL, manager=None):
     for position, spec in enumerate(rows):
         sid = f"{pid}-{_slug(spec['name'])}"
         c.execute(
-            "INSERT INTO stages (id, pipeline_id, position, kind, name, owner, by_hand, requests_move_on, task_limit, "
-            "on_enter, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO stages (id, pipeline_id, position, kind, name, owner, side, by_hand, requests_move_on, "
+            "task_limit, on_enter, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 sid,
                 pid,
@@ -189,7 +189,8 @@ def pipeline(c, pid="general", name="General", stages=GENERAL, manager=None):
                 spec["kind"],
                 spec["name"],
                 spec.get("owner"),
-                1 if spec.get("by_hand") else 0,
+                1 if spec.get("side") else 0,
+                1 if spec.get("by_hand") or spec.get("side") else 0,
                 1 if spec.get("requests_move_on") else 0,
                 spec.get("task_limit"),
                 json.dumps(spec.get("on_enter") or {}),
@@ -205,6 +206,14 @@ def pipeline(c, pid="general", name="General", stages=GENERAL, manager=None):
         out["requirements"][spec["name"]] = [
             requirement(c, sid, **dict(r, position=i)) for i, r in enumerate(spec.get("requirements") or ())
         ]
+    for spec in stages:
+        threshold = spec.get("unblock_when_blocker_at")
+        if threshold:
+            target_id = out["stages"].get(threshold, threshold)
+            c.execute(
+                "UPDATE stages SET unblock_when_blocker_at=? WHERE id=?",
+                (target_id, out["stages"][spec["name"]]),
+            )
     return out
 
 
@@ -239,7 +248,7 @@ def ok_ask(c, task_id, by, person, line, shows=None, ends=False):
 
 
 def shown(c, title="Launch note", bot=None, task_id=None):
-    """A page a bot's OK can show (task_engine.shows_a_file): one version of a file of `bot`'s (its slug or actor; else
+    """A page a bot's OK can show: one version of a file of `bot`'s (its slug or actor; else
     the company's first bot), bot-wide, or a task's when `task_id` is given. Rows only, no bytes. Returns
     `["page:<id>"]`, as an OK's shows."""
     bot = H.actor_id(bot) if bot else c.execute("SELECT id FROM bots ORDER BY id LIMIT 1").fetchone()[0]

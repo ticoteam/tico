@@ -65,6 +65,7 @@ kinds compare as they are on main. The map is read by `renames.py`; a malformed 
 - The fixture seeds rows after its own boot, so the upgrade baseline is a database that one server boot has settled.
 - Change counters (`roster_clock`, `provenance_clock`, `row_clock`) count every write, no-op writes included, and the
   caches read them. They are compared as "never went back", not as equal (`preserve.COUNTERS`).
+- After each initialize and server boot, the message-link backfill cursor must match the highest message row ID.
 - Each viewer check runs its own bot turn (a bot reads with an attempt token, which only a live turn holds). The
   messages that turn writes are new, so the viewer comparison covers only the tasks and messages the database held
   before the check.

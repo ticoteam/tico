@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from backend import page_owners, settings_catalog
-from backend.tests.helpers.api import claim, get, headers, post, put
+from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner
 from backend.tests.helpers.assistant import room
 from backend.tests.helpers.chat_goals import setup
 
@@ -102,10 +102,8 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
     assert set(pages) >= {
         'tasks',
         'company',
-        'strategy',
         'goals',
         'finance',
-        'growth',
         'automations',
         'listening',
         'rules',
@@ -115,7 +113,6 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'tools',
         'usage',
         'settings',
-        'roadmap',
         'risk',
         'messaging',
     }
@@ -133,11 +130,15 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'computers',
         'changelog',
         'updates',
+        'roadmap',
+        'growth',
+        'strategy',
+        'brand',
     ):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)
     assert {p['bot'] for p in pages.values()} == {'bot:general-manager'}
-    # it owns its own pages; on the others it stands in, and their bar opens for none of its asks (#4857 N1)
+    # it owns its own pages; on the others it only stands in (#4857 N1)
     assert (pages['tasks']['own'], pages['finance']['own']) == (True, False)
     assert pages['finance']['name'] == 'Finance'
     # The bot that does the page's work wins once the company has it.
@@ -156,18 +157,18 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         assert e.read == 'page-owners#pages.' + page + '.bot', page
 
 
-def test_goals_is_owned_by_the_strategy_owner_until_an_admin_changes_it(api):
-    # Spec chat-on-every-page, Release 1: Goals' chat is the Strategy Owner's, changeable like Listening's.
+def test_goals_is_owned_by_the_general_manager_until_an_admin_changes_it(api):
+    # Spec chat-on-every-page, Release 1: Goals' chat is the General Manager's, changeable like Listening's.
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
+            "INSERT INTO bots(id,slug,display_name,state) VALUES('general-manager','general-manager','General Manager','active')"
         )
     goals = get(api, 'page-owners', 'cara-test')['pages']['goals']
-    assert (goals['bot'], goals['name']) == ('bot:strategy-owner', 'Alignment')
+    assert (goals['bot'], goals['name']) == ('bot:general-manager', 'Alignment')
     setup(api)
     assert put(api, 'page-owners/goals', {'bot': 'ops'}, 'ben-test')['bot'] == 'bot:ops'
     assert get(api, 'page-owners')['pages']['goals']['bot'] == 'bot:ops'
-    assert get(api, 'page-owners')['pages']['listening']['bot'] is None
+    assert get(api, 'page-owners')['pages']['listening']['bot'] == 'bot:general-manager'  # it stands in there
     e = settings_catalog.entry('pages.goals.owner')
     assert (e.method, e.route, e.field, e.who) == ('PUT', 'page-owners/goals', 'bot', 'admin')
     assert e.read == 'page-owners#pages.goals.bot'
@@ -252,10 +253,16 @@ def _refs(api, message_id):
 def test_a_message_to_the_assistant_carries_the_page_it_was_written_on(api):
     # One shape everywhere (#4857): the web sends from_page to the Assistant too, checked like a thread post's.
     room(api)
-    goals = {'page': 'goals', 'label': 'Goals'}
+    machine = runner(api)
+    assign(api, machine, 'assistant')
+    ready(api, machine, ['assistant'])
+    goals = {'page': 'goals', 'label': 'Goals', 'item': {'kind': 'goal', 'id': 'g1'}}
     sent = post(api, 'assistant/messages', {'text': 'Add these goals', 'from_page': goals})['message']
     refs = _refs(api, sent['id'])
     assert refs['from_page'] == goals and refs['assistant'] is True and 'page' not in refs
+    attempt = claim(api, machine, 'assistant')
+    assert attempt['message']['id'] == sent['id']
+    assert attempt['message']['refs']['from_page'] == goals
     # Beside the old app's page, from_page wins; the old page alone is still kept.
     both = {'text': 'Hi', 'from_page': goals, 'page': {'path': '#/goals', 'title': 'Goals'}}
     assert 'page' not in _refs(api, post(api, 'assistant/messages', both)['message']['id'])
@@ -317,8 +324,8 @@ def test_from_page_is_trimmed_before_it_is_checked_and_stored_trimmed(api):
 
 
 def test_a_message_to_ones_dm_with_an_agent_lands_in_that_exact_private_dm_never_a_group_or_an_older_chat(api):
-    # #4857 S28: the Agent bar names the agent, not a thread; the server writes to the viewer's member-private DM with
-    # exactly that one, the one the bar reads (?private=true): never a group with it, never an older pair chat read by
+    # #4857 S28: the message names the agent, not a thread; the server writes to the viewer's member-private DM with
+    # exactly that one, the one ?private=true reads: never a group with it, never an older pair chat read by
     # its participant list (setup's), which the company's owner could read. A post and an upload alike.
     setup(api)
     older = get(api, 'threads/dm?with=bot:ops')

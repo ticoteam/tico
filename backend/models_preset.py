@@ -150,14 +150,25 @@ def with_gateway_inputs(config):
     """`config` with `gateway_inputs`, what each Gateway model of the turn reads: {model id: ["text", "image", "pdf"]} for
     its model, the fallback it names and `gateway_fallback`, from the catalog in use (backend/gateway_tiers.py).
     The runner tells pi from it which models take images (runner-rs/src/hosts/pi.rs); a model it names no inputs for
-    is text only. Nothing is added when the turn runs no Gateway model."""
+    is text only. The same model versions supply available token limits in `gateway_limits`. Nothing is added
+    when the turn runs no Gateway model."""
     fallback = config.get("fallback") if isinstance(config.get("fallback"), dict) else {}
-    seen = {}
+    seen, limits = {}, {}
     for model in (config.get("model"), fallback.get("model"), config.get("gateway_fallback")):
         found = gateway_tiers.resolve(model)
         if found and found["kind"] == "chat":
-            seen[str(model).strip()] = found["inputs"]
-    return {**config, "gateway_inputs": seen} if seen else config
+            model_id = str(model).strip()
+            seen[model_id] = found["inputs"]
+            metadata = {
+                name: found[key]
+                for name, key in (("contextWindow", "context"), ("maxTokens", "max_output"))
+                if found.get(key) is not None
+            }
+            if metadata:
+                limits[model_id] = metadata
+    if seen:
+        config = {**config, "gateway_inputs": seen}
+    return {**config, "gateway_limits": limits} if limits else config
 
 
 def fallback_row(record):
@@ -233,7 +244,7 @@ def runnable_fallbacks(record, ready, rows):
 
 SIGN_IN_TITLE = "Sign in to Claude and ChatGPT, or add API keys"
 SIGN_IN_LINE = (
-    "Sign in with your own Claude and ChatGPT accounts in Settings > Computers. Don't share one login across your team."
+    "Sign in with your own Claude and ChatGPT accounts in Settings > Providers. Don't share one login across your team."
 )
 NOT_ISOLATED_LINE = (
     "This computer can't run Gateway work without the Docker runner; sign in to Claude and ChatGPT "
@@ -269,6 +280,6 @@ def card(c, settings=None):
         "requester_id": None,
         "origin_actor": None,
         "from_person": None,
-        "link": "#/settings",
-        "link_label": "Open Settings > Computers",
+        "link": "#/settings/providers",
+        "link_label": "Open Settings > Providers",
     }

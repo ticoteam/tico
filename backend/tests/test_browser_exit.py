@@ -144,7 +144,7 @@ def test_removing_the_bots_computer_fences_a_grant_read_before_it(api, relay):
     post(api, "bots/ops/browser-exit", {"runner_id": rid})
     read_before = _bot_generation(api, "ops")
     relay.fenced.clear()
-    post(api, f"computers/{server['runner_id']}/revoke", {})
+    post(api, f"computers/{server['runner_id']}/revoke", {"confirm_assigned": True})
     # The relay refuses a grant carrying the older generation (exit_stale) and closes the bot's open tunnels.
     assert _bot_generation(api, "ops") > read_before
     assert relay.fenced == [("ops", "computer removed")]

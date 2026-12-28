@@ -20,7 +20,7 @@ from . import sources as SRC
 from . import owner_link, setup_handoff
 from . import account_routes, org_routes
 from . import org_rule_check
-from . import cors, roadmaps
+from . import cors, task_publication
 from . import rule_breaks
 from . import task_rule_gate
 from . import bot_home_merge
@@ -115,6 +115,7 @@ def create_app(settings=None):
     settings_admin = SettingsAdmin(store, auth, execution, MODEL_BY_ID, reset_bot_sessions)
     onboarding = Onboarding(store, auth, settings_admin, execution, MODEL_BY_ID)
     execution.runner_enrolled = onboarding.on_runner_enrolled
+    settings_admin.first_run = onboarding
 
     lifespan = _lifespan(
         auth, execution, flight, onboarding, recorder, lambda: screen_sessions, settings, store, telemetry
@@ -128,7 +129,10 @@ def create_app(settings=None):
         redoc_url=None,
         openapi_url=None,
     )
+    from .mcp_analytics import McpAnalytics
+
     app.state.store, app.state.auth, app.state.execution = store, auth, execution
+    app.state.mcp_analytics = McpAnalytics(settings, store)
     app.state.module_boot = dict(store.module_boot)  # how each optional module runs, read once (Store.boot_modules)
     app.state.onboarding = onboarding  # tests build a picked team as bots
     screen_sessions = _configure_app(
@@ -172,8 +176,8 @@ def _configure_app(
 
     flight.install_middleware(app, recorder)
 
-    # Every route answers through TicoRoute (backend/api_routing.py). HTTP middleware's call_next wraps every response
-    # as a stream, hiding its original type: names are added before that wrapping, so file and stream answers stay.
+    # Every route answers through TicoRoute (backend/api_routing.py), which adds names where an answer is still its
+    # handler's own (a dict, a file, a stream), before the middleware sees only its messages.
     app.router.route_class = api_routing.TicoRoute
 
     api_routing.include(app, flight.timing_router)
@@ -199,6 +203,24 @@ def _configure_app(
     # Liveness reads the database on its own two threads: when slow handlers hold every worker in the shared
     # pool, a probe queued behind them would time out and mark a working server unhealthy.
     app.state.health_threads = anyio.CapacityLimiter(2)
+    # Task page reads can occupy every default worker. Keep lease renewals independent
+    # of those reads, expensive job selection and batches of runner output.
+    app.state.renew_threads = anyio.CapacityLimiter(2)
+    # What a run puts out: its event batches, stream capture and diagnostics.
+    app.state.output_threads = anyio.CapacityLimiter(4)
+    # Every other call a computer makes on a timer or during a turn (inputs, heartbeat, its lists): web reads that hold
+    # the shared pool never make a computer look late or a steered message wait.
+    app.state.runner_threads = anyio.CapacityLimiter(8)
+    # The screen relay is asked over HTTP, one caller at a time: a slow one holds up only the lists of screens.
+    app.state.screen_threads = anyio.CapacityLimiter(2)
+    # A completion's org rule check waits on a model for seconds, so it never holds a slot that saves completions.
+    app.state.rule_check_threads = anyio.CapacityLimiter(8)
+    app.state.finish_threads = anyio.CapacityLimiter(2)
+    # A poll still looking for work cannot take the last slot to start an existing lease.
+    app.state.claim_threads = anyio.CapacityLimiter(4)
+    app.state.start_threads = anyio.CapacityLimiter(2)
+    # Grant delivery can write. Keep it independent of both task reads and start acknowledgements.
+    app.state.grant_threads = anyio.CapacityLimiter(2)
     api_routing.include(app, environment_router)
 
     updater_only = _wire_updates(
@@ -468,6 +490,21 @@ def _forget_maintenance(app, store, runs):
         app.state.maintenance = None
 
 
+def _warm_caches(store):
+    """Warm shared row_clock and roster_clock caches once before accepting requests so the first burst hits memory."""
+    from . import counsel, files, read_cache, roster_clock, row_clock
+
+    with store.read_transaction() as c:
+        row_clock.parties(c)
+        row_clock.access_rows(c)
+        row_clock.refs(c)
+        row_clock.bots(c)
+        counsel.page_copies(c)
+        files.all_page_identities(c)
+        read_cache.configs(c)
+        roster_clock.configs(c)
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -511,15 +548,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             telemetry.capture("finance_setup", exc)
         # The Assistant's routines it never had, the Finance Owner once Finance is set up and the rest of what completes a
         # company run with the start jobs, below (Onboarding.complete_company).
-        # A strategy research run the last process was doing has no thread now: it stops, and setup shows the form.
-        try:
-            from . import strategy_setup
-
-            with store.transaction() as c:
-                strategy_setup.stop_running(c)
-        except Exception as exc:
-            telemetry.capture("strategy_setup", exc)
-
         # An assistant still named after the company becomes "Assistant" (idempotent).
         try:
             with store.transaction() as c:
@@ -535,6 +563,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             telemetry.capture("flag_cut", exc)
         # A deploy keeps the API down longer than a lease; do not fail turns for that.
         execution.grace_leases()
+        import sqlite3
+
+        try:
+            await asyncio.to_thread(_warm_caches, store)
+        except sqlite3.Error as exc:
+            telemetry.capture("cache_warm", exc)
         # A live support session picks its link to HQ back up (backend/modules/support/support_access.py). Before serving: it also gives
         # the link worker its loop, which a support session started by the first request needs, and it re-mints the
         # token of whichever session is live, so run later it could replace the token of a session started just now.
@@ -598,7 +632,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import system_routines
 
             def recorded(key, work):
-                # One system routine's run, recorded for Settings > Routines (backend/system_routines.py).
+                # One system routine's run, recorded for Automations > Routines (backend/system_routines.py).
                 with system_routines.recording(store, key) as run:
                     work()
                     run.did("Done", quiet=True)
@@ -621,8 +655,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 stopping=stop.is_set,
             ).start()
             scheduler.drains = drain
-            # The steps that call GitHub, and the release check and update feeds, on a worker of their own beside
-            # this loop (backend/heartbeat.py `Outside`): a slow GitHub never holds up a due time or a recovery.
+            # The steps that call GitHub, calls and models, and the release check and update feeds, on workers of their
+            # own beside this loop (backend/heartbeat.py `Outside`): a slow one never holds up a due time or a recovery.
             from . import heartbeat
 
             outside = heartbeat.Outside(
@@ -684,7 +718,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
                         logging.getLogger("tico.scheduler").error("Scheduler tick failed: %s", type(exc).__name__)
                 try:
-                    # Seconds between beats (Automations > Heartbeat), read each pass: 10 by default, 5 to 60.
+                    # Seconds between beats (Automations > Routines > Heartbeat), read each pass: 10 by default, 5 to 60.
                     await asyncio.wait_for(
                         stop.wait(), timeout=await workers.offload("scheduler", fenced(heartbeat.interval), store)
                     )
@@ -753,6 +787,14 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
             retention = thread_retention.Retention(store)
             loops.start(retention.periodic())
+            # Commands agents run on their Pool (backend/compute_jobs.py): placed, taken back and dropped.
+            from . import compute_jobs
+
+            loops.start(compute_jobs.Upkeep(store, execution).periodic())
+            # Decide moves an agent when a computer is full or its Pool has guidance (backend/pool_keeper.py).
+            from . import pool_keeper
+
+            loops.start(pool_keeper.Keeper(store, execution).periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             loops.start(app.state.granola.periodic())
@@ -818,6 +860,9 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         mcp_recorder = mcp.start_local_recorder(app)
         workers.on_stop("mcp_record", lambda: mcp.close_local_recorder(app, mcp_recorder))
         workers.on_exit_thread("mcp_record", mcp_recorder.stop)
+        app.state.mcp_analytics.start()
+        workers.on_stop("mcp_analytics", app.state.mcp_analytics.signal_stop)
+        workers.on_exit_thread("mcp_analytics", app.state.mcp_analytics.close)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -839,6 +884,9 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         )
         try:
             await start(app, workers)
+            from .server import require_free_threading
+
+            require_free_threading()  # after every module the app and its start import
             from . import maintenance
 
             # Copied into each request as it arrives: Run now launches into the lifespan that accepted it (#6574).
@@ -900,9 +948,14 @@ def _mutation(auth, store):
         Store.mutate. Every other write's answer is checked here, after it commits."""
 
         def current_access(c):
-            # Privacy can narrow after middleware preflight, including before a cached retry.
+            # Inside the write, so privacy is read as it stands when the write commits, a cached retry's included.
             source = getattr(request.state, "privacy_source", request.state.identity)
             privacy.guard_write(c, source, request.url.path, auth)
+            if ref := getattr(request.state, "inbox_read_ref", None):
+                from .assistant import instruction
+
+                if instruction(c, source, ref) != H.DELEGATION.get():
+                    raise Problem("on_behalf_of", "The cited instruction changed before the read mark was saved", 403)
             if check:
                 check(c)
 
@@ -917,6 +970,7 @@ def _mutation(auth, store):
                 with H.refusal_task(task_id):
                     if task_id:
                         H._writer(c, request.state.identity.actor, task_id=task_id)
+                    credential_cards.scrub_words(request.state.identity.attempt_id, request.url.path, body)
                     return fn(c)
             except H.Refused as exc:
                 exc.private = getattr(exc, "private", False) or H.PRIVATE_WRITE.get()
@@ -924,6 +978,9 @@ def _mutation(auth, store):
             finally:
                 org_rule_check.PATH.reset(path)
                 H.PRIVATE_WRITE.reset(token)
+
+        if getattr(request.state, "write_preview", False):
+            return store.preview(request.state.identity, current_access, protected_write)
 
         # Money writes and approval decisions pass `durable`; every other keyed write keeps the call it always made.
         money = {"durable": True} if durable else {}
@@ -1224,7 +1281,9 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
 
         return place
 
-    def rule_check(who, operation, output, audience, obj="", context=None, place=None, *, track_route=False):
+    def rule_check(
+        who, operation, output, audience, obj="", context=None, place=None, *, track_route=False, task_gate=False
+    ):
         """The check for one write by a person or a bot, or None (nothing to judge). An audience the caller may not name
         is `org_rule_check.refused`: never unchecked, the write fails with that error (`apply`). `place`: the write's
         place, or a function of (c, author, recipients) that reads it. `track_route` keeps the audience even when
@@ -1245,7 +1304,16 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
             where = place(c, author or who.actor, recipients) if track_route and callable(place) else place
         verdict = (
             org_rule_check.preflight(
-                store, app.state.judge, who, operation, output, recipients, context, obj, place=place
+                store,
+                app.state.judge,
+                who,
+                operation,
+                output,
+                recipients,
+                context,
+                obj,
+                place=place,
+                task_gate=task_gate,
             )
             if in_force and output and author
             else None
@@ -1282,7 +1350,7 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
         summary when the store makes it public (its type's default included: H.task_create's `public_warning`). A
         change that publishes (a public title on a task that is or becomes public, or making it public) carries the
         line on the public summary the roadmap shows. Neither does when the public text goes out only as a person
-        approved it (`approved`, roadmaps.exact_approval): that text is kept exactly as approved, the approver its
+        approved it (`approved`, task_publication.exact_approval): that text is kept exactly as approved, the approver its
         safeguard. Any other change that sets no other text field (a title, a hand-off alone) puts the line before the
         task's note (`row`'s), which stays whole."""
         out = {}
@@ -1452,9 +1520,9 @@ def _configure_features(
     events.wire_runner(app, store, execution)
     api_routing.include(app, events.runner_router)
 
-    roadmaps.wire(app, mover=mover)
-    api_routing.include(app, roadmaps.internal_router)
-    api_routing.include(app, roadmaps.router)
+    task_publication.wire(app, mover=mover)
+    api_routing.include(app, task_publication.internal_router)
+    api_routing.include(app, task_publication.router)
     from . import service_keys
 
     api_routing.include(app, service_keys.router)
@@ -1477,18 +1545,14 @@ def _configure_features(
 
     bot_task_tabs.wire(app, task_views)
     api_routing.include(app, bot_task_tabs.router)
-    from . import cards
+    from . import pins
 
-    cards.wire(app, task_view)
-    api_routing.include(app, cards.router)
+    api_routing.include(app, pins.router)
 
     api_routing.include(app, turn_work.router)
     from . import run_view
 
     api_routing.include(app, run_view.router)
-    from . import documents
-
-    api_routing.include(app, documents.router)
     from . import docs
 
     docs.wire(app, store, auth, mutate)
@@ -1499,45 +1563,6 @@ def _configure_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from .modules.market import market
-
-    api_routing.include(app, market.router)
-    from .modules.market import market_watch
-
-    api_routing.include(app, market_watch.router)
-    from .modules.market import market_briefing
-
-    api_routing.include(app, market_briefing.router)
-    from .modules.market import market_spend
-
-    api_routing.include(app, market_spend.router)
-    api_routing.include(app, market_spend.strategy_cards_router())
-    # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
-    from . import strategy
-
-    api_routing.include(app, strategy.router)
-    from . import brand
-
-    api_routing.include(app, brand.router)
-    from .modules.growth import growth, growth_computed, growth_core, growth_customers
-    from .modules.growth import growth_segments as SEG
-
-    # channels, sources, cohorts, unit economics, KPIs; first the routes Growth's own build on
-    api_routing.include(app, growth_customers.router)  # customer facts in: load, delete
-    api_routing.include(app, SEG.router)  # who the team sells to
-    api_routing.include(app, growth_computed.router)  # cohorts computed from them
-    api_routing.include(app, growth_core.router)  # cohort rows, costs and the one read
-    api_routing.include(app, growth.router)
-    from .modules.growth import growth_numbers
-
-    api_routing.include(app, growth_numbers.router)  # the Growth page's numbers and the Growth line
-    from .modules.growth import growth_finance
-
-    growth_finance.wire(app)
-    api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
-    from . import strategy_setup
-
-    api_routing.include(app, strategy_setup.router)
 
     from . import listening
 
@@ -1550,6 +1575,7 @@ def _configure_features(
     # Blobs, file metadata, files, the library, pages, page apps and signings, made where install_media made them; the
     # routes in its order: the files' PATCH before the library's DELETE, the library before media's GET /files/{bid}.
     media.wire(app, store, auth, mutate, task_create, chat_upload_checks, chat_upload_write)
+    onboarding.files = app.state.files  # the pages a setup brief makes (backend/setup_brief_apply.py)
     api_routing.include(app, files.router)
     api_routing.include(app, file_library.router)
     api_routing.include(app, file_details.router)
@@ -1589,6 +1615,9 @@ def _configure_features(
 
     calendar_api.wire(app)
     api_routing.include(app, calendar_api.router)
+    from .modules.channels.calendar import availability
+
+    api_routing.include(app, availability.router)
     from . import imports
 
     imports.wire(app, store=store, auth=auth, execution=execution)
@@ -1657,7 +1686,6 @@ def _configure_features(
     from . import sql
 
     sql.wire(app, store=store)
-    api_routing.include(app, sql.router)
     from . import judge
 
     judge.wire(app)
@@ -1665,11 +1693,12 @@ def _configure_features(
     from . import setup_gaps
 
     api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it
-    from . import inbox, inbox_marks, stage_order
+    from . import inbox, inbox_marks, inbox_pass, stage_order
 
     api_routing.include(app, inbox.router)  # the derived Inbox: Tasks, Threads and the person's own Mail, one list
     # a person's snoozes, Done and pins on their own Inbox items, and the snooze of one ask in their own Needs you
     api_routing.include(app, inbox_marks.router)
+    api_routing.include(app, inbox_pass.router)
     from . import wake_retry
 
     api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying
@@ -1882,6 +1911,9 @@ def _configure_features(
     from . import history_log
 
     api_routing.include(app, history_log.router)
+    from . import debug_monitor
+
+    api_routing.include(app, debug_monitor.router)
     from .usage import router as usage_router
 
     api_routing.include(app, usage_router)
@@ -1910,6 +1942,12 @@ def _configure_features(
 
     email_sending.wire(app)
     api_routing.include(app, email_sending.router)
+    from .modules.channels.mail import mail_setup
+
+    api_routing.include(app, mail_setup.router)
+    from . import scheduler as _scheduler
+
+    _scheduler.register_hourly_sweep(mail_setup.sweep)  # a setup past its end date is revoked as expired
     from . import personal_alerts
 
     personal_alerts.wire(app, store=store, settings=settings, auth=auth)
@@ -1973,17 +2011,23 @@ def _configure_features(
 
     letters.wire(app)
     api_routing.include(app, letters.router)
+
+    from .modules.channels.social import routes as social_routes
+
+    api_routing.include(app, social_routes.router)
     from . import sleep_idle
 
     sleep_idle.wire(app, settings=settings, store=store, auth=auth)
     api_routing.include(app, sleep_idle.router)
-    from . import cloud_machines
+    from . import cloud_machines, pools
 
+    api_routing.include(app, pools.router)
     cloud_machines.wire(app, settings, store, execution)
     api_routing.include(app, cloud_machines.router)
-    from . import compute_pool
+    from . import compute_jobs, compute_pool
 
     api_routing.include(app, compute_pool.router)
+    api_routing.include(app, compute_jobs.router)
     api_routing.include(app, company_server.router)
     from .modules.support import support_access
 

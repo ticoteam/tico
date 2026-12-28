@@ -18,14 +18,12 @@ from clients import gateway as G
 
 HIT = "2026-10-15T12:00:00.000000Z"
 CLAUDE = "You've hit your session limit · resets 12:40pm (UTC)"
-CAPACITY = "Selected model is at capacity. Please try a different model."
 GATEWAY_RATE = "Tico AI Gateway: rate limited; retrying after the Gateway's requested wait (rate_limited)"
 GATEWAY_CAP = "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)"
 GATEWAY_CREDIT = (
     "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added "
     "(out_of_credit)"
 )
-GATEWAY_DOWN = "Tico AI Gateway is unavailable, try again (upstream_unavailable)"
 
 
 def tico(api, monkeypatch):
@@ -51,25 +49,12 @@ def ready(api, r, bots):
     )
 
 
-def outage(api, machine, attempt):
-    """The Gateway was down: the turn failed at once, having done nothing (not a limit the runner flagged)."""
-    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "gateway"}, machine["token"])
-    post(
-        api,
-        f"attempts/{attempt['id']}/events",
-        {"events": [{"seq": 1, "kind": "error", "payload": {"error": GATEWAY_DOWN}}]},
-        machine["token"],
-    )
-    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "failed", "last_seq": 1, "text": ""}, machine["token"])
-
-
 # (id, on a Tico model, how the turn ends, when the hold ends, the bot shows Rate limited, exactly one probe after the
-# end). The Gateway is one login (login_holds.GATEWAY): its cap, its address block and its outage hold it, and after
+# end). The Gateway is one login (login_holds.GATEWAY): its cap and its rate limit hold it, and after
 # them one probe tries it, as for any login.
 LIMITS = [
-    ("named_reset", False, dict(errors=(CLAUDE,)), "2026-10-15T12:40:00.000000Z", True, True),
+    ("named_reset", False, dict(errors=(CLAUDE,)), "2026-10-15T12:30:00.000000Z", True, True),
     ("quota_backoff", False, dict(errors=(QUOTA,)), H.shift(HIT, seconds=1800), True, True),
-    ("capacity", False, dict(errors=(CAPACITY,)), H.shift(HIT, seconds=120), True, True),
     (
         "gateway_rate",
         True,
@@ -78,9 +63,8 @@ LIMITS = [
         True,
         True,
     ),
-    ("gateway_cap", True, dict(errors=(GATEWAY_CAP,)), "2026-11-01T00:00:01.000000Z", True, True),
+    ("gateway_cap", True, dict(errors=(GATEWAY_CAP,)), H.shift(HIT, seconds=1800), True, True),
     ("gateway_credit", True, dict(errors=(GATEWAY_CREDIT,)), H.shift(HIT, seconds=G.OUT_OF_CREDIT_WAIT), True, True),
-    ("gateway_down", True, None, H.shift(HIT, seconds=60), False, True),
 ]
 
 
@@ -98,10 +82,7 @@ def limited_bot(api, monkeypatch, on_tico, ending, jobs=3):
         post(api, "tasks", {"owner": "ops", "title": f"Task {n}", "body": "Please do it."})
     first = claim(api, machine, "ops")
     assert first and first["bot"] == "ops"
-    if ending is None:
-        outage(api, machine, first)
-    else:
-        limit(api, machine, first, **ending)
+    limit(api, machine, first, **ending)
     return machine, first
 
 

@@ -7,6 +7,9 @@
   "kind": "turn_failed",
   "error": "Process exited (exit code 1): Antigravity CLI 1.5.15\nError: UNAUTHENTICATED (code 401): Request had invalid authentication credentials.",
   "limit": false,
+  "class": "permission_error",
+  "code": "api_error_401",
+  "retryable": false,
   "exit_code": 1,
   "process_exit": true
  },

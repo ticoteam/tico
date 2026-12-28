@@ -1,10 +1,11 @@
 """Who may see and change an automation (backend/automations.py `may_change`), one rule for the UI, the CLI and MCP:
 the top of the org; the owner; anyone above the owner; the lead of its group and anyone above that lead. Peers are
-refused, and seeing follows the same rule. Agent Ops has whoever asked it's rights (test_agent_ops_automations.py)."""
+refused writes. Read access lets bots see teammate-owned automations. Agent Ops has whoever asked it's rights (test_agent_ops_automations.py)."""
 
 from backend import automations as AU
 from backend.auth import Identity
-from backend.tests.helpers.api import get, headers, post  # noqa: F401
+from backend.store import H
+from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
 from backend.tests.helpers.automation_api import as_bot
 
 
@@ -67,7 +68,7 @@ def test_the_top_of_the_org_may_change_anything_and_a_runner_nothing():
     assert not may(Identity("runner:1", "runner"), "bot:builder-a")
 
 
-def test_seeing_follows_the_same_rule_on_every_surface(api):
+def test_read_access_does_not_grant_automation_writes(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:ben' WHERE bot='ops'")
     aid = post(
@@ -75,6 +76,8 @@ def test_seeing_follows_the_same_rule_on_every_surface(api):
         "automations",
         {"name": "Ops", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": []},
     )["id"]
+    with api.app.state.store.transaction() as c:  # Cara has no Read on Ops (Read alone shows it: tests below)
+        restrict(c, "ops", see={"everyone": True}, read={"people": ["ben"]}, write={"everyone": True})
     assert [a["id"] for a in get(api, "automations", "ben-test")["automations"]] == [aid]
     assert get(api, "automations", "cara-test")["automations"] == []
     get(api, f"automations/{aid}", "cara-test", expected=403)
@@ -82,7 +85,56 @@ def test_seeing_follows_the_same_rule_on_every_surface(api):
     post(api, f"automations/{aid}/run", {}, "cara-test", expected=403)
     assert api.delete(f"/api/v2/automations/{aid}", headers=headers("cara-test")).status_code == 403
     assert get(api, f"automations/{aid}", as_bot(api, "ops"))["can_edit"] is True
-    assert get(api, "automations", as_bot(api, "finance"))["automations"] == []
+    peer = as_bot(api, "finance")
+    botops = as_bot(api, "botops")
+    monitor = as_bot(api, "health-monitor")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"bots": ["finance"]}, write={})
+    assert [a["id"] for a in get(api, "automations", peer)["automations"]] == [aid]
+    assert get(api, f"automations/{aid}", peer)["can_edit"] is False
+    get(api, f"automations/{aid}/runs", peer)
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    assert get(api, "automations", peer)["automations"] == []
+    get(api, f"automations/{aid}", peer, expected=403)
+    for token in (botops, monitor):
+        assert [a["id"] for a in get(api, "automations", token)["automations"]] == [aid]
+        assert get(api, f"automations/{aid}", token)["can_edit"] is False
+    for token in (peer, botops, monitor):
+        post(api, f"automations/{aid}/run", {}, token, expected=403)
+        assert api.delete(f"/api/v2/automations/{aid}", headers=headers(token)).status_code == 403
+
+
+def test_read_only_bots_see_run_status_without_private_mail_content(api):
+    aid = post(
+        api,
+        "automations",
+        {
+            "name": "Triage mail",
+            "owner": "person:ana",
+            "trigger": {"type": "message", "inbox": "ana@acme.example"},
+            "steps": [
+                {"id": "sort", "type": "filter", "rules": [{"when": [], "then": [{"do": "archive"}]}]},
+            ],
+        },
+    )["id"]
+    source = {"from": "sender@example.net", "subject": "Private invoice"}
+    run = post(api, f"automations/{aid}/run", {"input": {"message": source}})["run"]
+    assert get(api, f"automations/{aid}/runs")["runs"][0]["steps"]
+    overview = f"automations/runs?ids={aid}"
+    owner_row = get(api, overview)["runs"][0]
+    assert source["subject"] in owner_row["started_by"]
+    assert source["from"] in owner_row["started_by"]
+
+    for token in (as_bot(api, "finance"), as_bot(api, "botops"), as_bot(api, "health-monitor")):
+        assert get(api, f"automations/{aid}", token)["can_edit"] is False
+        detail = get(api, f"automations/{aid}/runs", token)["runs"][0]
+        summary = get(api, overview, token)["runs"][0]
+        assert detail["id"] == summary["id"] == run["id"]
+        assert detail["status"] == summary["status"] == run["status"]
+        assert {"steps", "error", "reason", "summary"}.isdisjoint(detail)
+        assert not detail["trigger_ref"] and not summary["trigger_ref"] and not summary["started_by"]
+        assert "reason" not in summary and summary["outcome"] == "Failed"
 
 
 def test_automations_follow_their_owner_into_a_new_group(api):
@@ -126,6 +178,10 @@ def test_a_chat_may_name_only_an_automation_its_writer_can_see(api):
         "automations",
         {"name": "Ops", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": []},
     )["id"]
+    with (
+        api.app.state.store.transaction() as c
+    ):  # Cara writes to Ops but has no Read on it, so cannot see its automations
+        restrict(c, "ops", see={"everyone": True}, read={"people": ["ana"]}, write={"everyone": True})
     named = {"text": "Change this one", "refs": {"automation": aid}}
     assert api.post("/api/v2/chat/ops", json=named, headers=headers()).status_code == 200
     unknown = api.post("/api/v2/chat/ops", json=chat, headers=headers())
@@ -142,3 +198,93 @@ def test_a_bot_whose_switch_is_off_reaches_nothing_below_it_but_its_own_routines
     assert not AU.may_change(None, bot("lead"), {"owner": "bot:builder-a"}, Off())
     assert AU.may_change(None, bot("lead"), {"owner": "bot:lead"}, Off())
     assert AU.may_change(None, person("chris"), {"owner": "bot:builder-a"}, Off())
+
+
+def test_a_bot_asking_for_a_bots_automations_it_may_not_read_is_told_they_are_hidden(api):
+    """`tico automation list --owner B` by a bot with See but not Read on B answers 403, not an empty list. A bot it
+    cannot see answers empty, as an unknown one does, so the answer never says B exists. Read lists them; B's own
+    bot and the people above it are unchanged."""
+    aid = post(
+        api,
+        "automations",
+        {"name": "Ops", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": []},
+    )["id"]
+    peer = as_bot(api, "finance")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    r = api.get("/api/v2/automations?owner=bot:ops", headers=headers(peer))
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["detail"] == "You can't read ops's activity, so its automations are hidden"
+    assert get(api, "automations", peer)["automations"] == []  # the whole list keeps no count of what is hidden
+    assert [a["id"] for a in get(api, "automations?owner=bot:ops")["automations"]] == [aid]
+    assert [
+        (a["id"], a["can_edit"]) for a in get(api, "automations?owner=bot:ops", as_bot(api, "ops"))["automations"]
+    ] == [(aid, True)]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"bots": ["finance"]}, write={})
+    assert [(a["id"], a["can_edit"]) for a in get(api, "automations?owner=bot:ops", peer)["automations"]] == [
+        (aid, False)
+    ]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={}, read={}, write={})
+    assert get(api, "automations?owner=bot:ops", peer)["automations"] == []
+    assert get(api, "automations?owner=bot:nobody", peer)["automations"] == []
+
+
+def _ops_routine(api):
+    return post(
+        api,
+        "automations",
+        {"name": "Ops", "owner": "bot:ops", "trigger": {"type": "event", "name": "x.y"}, "steps": []},
+    )["id"]
+
+
+def test_the_owner_filter_takes_a_bare_slug_as_the_cli_sends_it(api):
+    """`tico automation list --owner ops` sends `owner=ops`: the same rows, and the same 403, as `owner=bot:ops`."""
+    aid = _ops_routine(api)
+    peer = as_bot(api, "finance")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"bots": ["finance"]}, write={})
+    assert [(a["id"], a["can_edit"]) for a in get(api, "automations?owner=ops", peer)["automations"]] == [(aid, False)]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    assert api.get("/api/v2/automations?owner=ops", headers=headers(peer)).status_code == 403
+    assert get(api, "automations?owner=nobody", peer)["automations"] == []
+
+
+def test_a_renamed_bot_without_read_is_still_hidden_by_its_new_name(api):
+    """Access is stored under the bot's id; a slug that differs from it must not read as an Open bot."""
+    _ops_routine(api)
+    with api.app.state.store.transaction() as c:
+        ops = H.resolve_bot(c, "ops")["id"]
+        H.rename_bot(c, ops, "ops-desk")
+        restrict(c, ops, see={"everyone": True}, read={}, write={})
+    peer = as_bot(api, "finance")
+    for owner in ("bot:ops-desk", "ops-desk", f"bot:{ops}"):
+        r = api.get(f"/api/v2/automations?owner={owner}", headers=headers(peer))
+        assert r.status_code == 403, (owner, r.text)
+        assert r.json()["error"]["detail"] == "You can't read ops-desk's activity, so its automations are hidden"
+
+
+def test_a_person_with_read_on_a_bot_sees_its_automations_read_only(api):
+    """The spec's goal covers a person or bot with Read: Cara is above nobody, so Read is her only way in."""
+    aid = _ops_routine(api)
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"people": ["cara"]}, write={})
+    assert [(a["id"], a["can_edit"]) for a in get(api, "automations?owner=ops", "cara-test")["automations"]] == [
+        (aid, False)
+    ]
+    assert aid in [a["id"] for a in get(api, "automations", "cara-test")["automations"]]
+    assert get(api, f"automations/{aid}", "cara-test")["can_edit"] is False
+    assert get(api, f"automations/{aid}/runs", "cara-test")["runs"] == []
+    for change in ({"name": "Mine now"}, {"enabled": False}, {"trigger": {"type": "event", "name": "a.b"}}):
+        r = api.patch(f"/api/v2/automations/{aid}", json=change, headers=headers("cara-test"))
+        assert r.status_code == 403, (change, r.text)
+    post(api, f"automations/{aid}/run", {}, "cara-test", expected=403)
+    assert api.delete(f"/api/v2/automations/{aid}", headers=headers("cara-test")).status_code == 403
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"people": ["ben"]}, write={})
+    assert aid not in [a["id"] for a in get(api, "automations", "cara-test")["automations"]]
+    get(api, f"automations/{aid}", "cara-test", expected=403)
+    r = api.get("/api/v2/automations?owner=ops", headers=headers("cara-test"))
+    assert r.status_code == 403, r.text

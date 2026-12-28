@@ -1,6 +1,6 @@
 import type { HTMLAttributes, ReactElement, ReactNode, Ref } from 'react';
 import { useAction } from '@/actions';
-import { useActorIdentity, useWorking } from '@/data';
+import { useFace, useWorking } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
@@ -13,10 +13,22 @@ import type { Stage, TaskItem } from './queries';
 /** A teammate's face from the directory; nothing for nobody. Its ring is `live` where the caller knows it (a task's own
     card: working on that task now), else the teammate working at all. */
 export function Face({ actor, size = 22, live }: { actor: string | null | undefined; size?: 22 | 28; live?: boolean }) {
-  const who = useActorIdentity(actor);
+  const face = useFace(actor);
   const working = useWorking(actor ?? '');
-  if (!actor) return null;
-  return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={live ?? working} size={size} />;
+  return actor ? <Avatar {...face} live={live ?? working} size={size} /> : null;
+}
+
+/** Who a task's card shows: its owner (often the stage's agent), and beside it the person it is assigned to when that is
+    someone else, so a ticket the QA Owner holds for you still shows your face. */
+export function Faces({ t, live }: { t: Pick<TaskItem, 'owner_id' | 'assignee_id'>; live?: boolean }) {
+  const person = t.assignee_id?.startsWith('human:') && t.assignee_id !== t.owner_id ? t.assignee_id : null;
+  if (!person) return <Face actor={t.owner_id} live={live} />;
+  return (
+    <span className="card-faces">
+      <Face actor={t.owner_id} live={live} />
+      <Face actor={person} live={false} />
+    </span>
+  );
 }
 
 /** An agent is on the task now (starting or working): the ring on its owner's face says so. Queued shows nothing. */
@@ -49,6 +61,7 @@ export const isPending = (t: Pick<TaskItem, 'id'>) => t.id.startsWith('tmp:');
  * The move is an action, so Tico moves a task the same way.
  */
 export function Movable({
+  off,
   task,
   stages,
   wrap,
@@ -57,6 +70,7 @@ export function Movable({
 }: {
   task: TaskItem;
   stages: readonly Stage[];
+  off?: boolean;
   /** The wrapper's own props: a card's drag. */
   wrap?: HTMLAttributes<HTMLDivElement> & { 'data-task'?: string; ref?: Ref<HTMLDivElement> };
   /** Beside the card, after its menu: a link of its own (Paused's Fix). */
@@ -64,7 +78,7 @@ export function Movable({
   children: ReactElement;
 }) {
   const move = useAction('tasks.move');
-  if (isPending(task)) return <div className="tk-item">{children}</div>;
+  if (off || isPending(task)) return <div className="tk-item">{children}</div>;
   const items = stages.map((s) => (
     <MenuItem key={s.id} label={s.name} on={s.id === task.stage_id} onSelect={() => s.id !== task.stage_id && void move.run({ task: task.id, to: s.id })} />
   ));

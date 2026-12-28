@@ -4,7 +4,7 @@ Checks a bot's task for a person (`POST /api/v2/tasks`) and a bot handing its ow
 (`POST /api/v2/tasks/{tid}/owner`) without reusing normal hold-producing org-rule Blocks:
 - Evaluates active `org_rules` carrying `where=["kind:task_for_person"]` (pre-seeded once as an editable/removable
   Internal rule) via the single plain-English `holds` noul question (`questions/monitor.json`) in an isolated
-  `decision_slots.Calls` pool outside the write transaction (`preflight`).
+  `decision_slots.Calls` pool outside the write transaction (`preflight`). Warn records a judge event.
 - Explicit Decide-outage policy: passes through on Decide unconfigured, spend cap, busy, breaker, timeout, malformed
   answer, or provider error while still enforcing the deterministic `task.for_person` sliding-window limit in
   `backend/limits.py` and all normal company policy rules (`org_rule_check`).
@@ -34,7 +34,7 @@ LOG = logging.getLogger("tico.task_creation_rule")
 LABEL = "task-creation-rule@2"
 DEADLINE = 10
 CONCURRENCY = 8  # isolated pool apart from org_rule_check gates
-MAX_TEXT = 1500  # title + body excerpt sent to Decide
+MAX_TEXT = 6000  # title + body excerpt sent to Decide
 ACTION = "task.for_person"
 DECIDE_ACTION = "decide.task_create"
 
@@ -61,7 +61,7 @@ class Verdict:
     reason: str
     rule_id: str
     rule_text: str
-    status: str  # "passed" | "refused" | "unsure" | "unconfigured" | "failed_open" | "no_rules"
+    status: str  # "passed" | "warned" | "refused" | "unsure" | "unconfigured" | "failed_open" | "no_rules"
     judged: str = ""  # a hand-over's: the digest of the task's title and request as Decide read them (`opening`)
 
 
@@ -183,12 +183,9 @@ def preflight(
         "facts": {"sender_kind": "bot", "recipient_kind": "person", "bot": str(bot_name)},
         "evidence": [{"by": "bot", "at": H.now(), "quote": _excerpt(title, body)}],
     }
-    enforcing = [r for r in rules if r.get("if_broken") in ("block", "escalate")]
-    if not enforcing:
-        return Verdict(who.actor, person, versions, False, "", "", "", "passed")
-
     saw_unsure = False
-    for rule in enforcing:
+    warned = False
+    for rule in sorted(rules, key=lambda rule: rule.get("if_broken") == "warn"):
         ask_text = str(rule.get("text") or "").strip()[: monitor_core.ASK_CHARS]
         if not ask_text:
             continue
@@ -223,6 +220,11 @@ def preflight(
         v = monitor_core.verdict(merged)
         word = str(v["word"])
         reason = str(v["reason"] or "")
+        warning = word == "yes" and rule.get("if_broken") == "warn"
+        if warning:
+            _audit(store, result, "warned", str(rule["id"]))
+            warned = True
+            continue
         _audit(store, result, "refused" if word == "yes" else word, str(rule["id"]))
         if word == "yes":
             return Verdict(
@@ -238,7 +240,9 @@ def preflight(
         if word == "unsure":
             saw_unsure = True
 
-    return Verdict(who.actor, person, versions, False, "", "", "", "unsure" if saw_unsure else "passed")
+    return Verdict(
+        who.actor, person, versions, False, "", "", "", "warned" if warned else "unsure" if saw_unsure else "passed"
+    )
 
 
 def _refusal_message(verdict: Verdict) -> str:

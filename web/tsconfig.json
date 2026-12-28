@@ -16,6 +16,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./app.tsbuildinfo",
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src"]

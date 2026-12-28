@@ -4,6 +4,8 @@
    points at the nearest page holding its content and says so; a row with no such page returns null (the caller opens
    the home page). Plain functions: no router, no React. */
 
+import { decodePart } from '@/lib/decode';
+
 /** One old address. `path` is tried on the address without its query; `when` narrows it by the query. */
 export interface Row {
   /** The old page, as the old app called it. */
@@ -16,13 +18,7 @@ export interface Row {
 
 /* ---------------------------------------------------------------- building addresses */
 
-const dec = (s: string | undefined): string => {
-  try {
-    return decodeURIComponent(s ?? '');
-  } catch {
-    return s ?? ''; // typed by hand: used as it is
-  }
-};
+const dec = (s: string | undefined): string => decodePart(s ?? '');
 /** A path segment from an old one: decoded, then encoded once. */
 const seg = (s: string | undefined): string => encodeURIComponent(dec(s));
 
@@ -96,6 +92,7 @@ const SETTINGS_SECTION: Record<string, string> = {
   health: 'health',
   changelog: 'changelog',
   account: 'account',
+  social: 'social',
 };
 /** Cards that moved out of their tab (ui/app/pages-shell.ts SETTINGS_MOVED_TO_MODELS; tokens are Account's now). */
 const SETTINGS_CARD_SECTION: Record<string, string> = {
@@ -109,12 +106,13 @@ const SETTINGS_CARD_SECTION: Record<string, string> = {
   'settings-tokens': 'account',
 };
 /** System's cards that are a built-in agent's settings now (ui/app/pages-shell.ts SETTINGS_SYSTEM_BOTS). */
-const SYSTEM_AGENTS: Record<string, string> = { 'set-general-manager-card': 'general-manager', 'set-strategy-bot-card': 'strategy-owner' };
+const SYSTEM_AGENTS: Record<string, string> = { 'set-general-manager-card': 'general-manager' };
 const SYSTEM_JOBS = '/company/routines?panel=builtin:system';
 
 function settingsAddress(tab: string, card: string, q: URLSearchParams): string {
-  if (tab === 'strategy-bot') card = 'set-strategy-bot-card';
-  if (['system', 'rules', 'routines', 'recurring'].includes(tab) || tab === 'strategy-bot') {
+  // The Strategy Owner is gone: its settings were the vision and goals, on Alignment now.
+  if (tab === 'strategy-bot' || card === 'set-strategy-bot-card') return '/alignment';
+  if (['system', 'rules', 'routines', 'recurring'].includes(tab)) {
     if (card === 'set-screening-card') return '/settings/security';
     const agent = SYSTEM_AGENTS[card];
     return agent ? at(`/team/${agent}`, { tab: 'settings' }) : SYSTEM_JOBS;
@@ -125,7 +123,7 @@ function settingsAddress(tab: string, card: string, q: URLSearchParams): string 
   if (!section) return '/settings'; // the old app opened General for a name it did not know
   if (section === 'limits') return '/limits';
   const who = q.get('who');
-  if (section === 'providers') return at('/settings/providers', { open: q.get('open') });
+  if (section === 'providers' || section === 'computers') return at(`/settings/${section}`, { open: q.get('open') });
   return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who: who.startsWith('bot:') ? 'agents' : 'people' } : {});
 }
 
@@ -200,11 +198,11 @@ export const ROWS: readonly Row[] = [
   /* redesignRoute (ui/app/redesign.ts), asked before the router's own list */
   // Goals are on Alignment; one goal is marked on its row. Same for #/strategy/goals below.
   { page: 'Goals (old address)', path: /^#\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
-  { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/market' },
+  { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/listening' },
   { page: 'Library', path: /^#\/library$/, to: () => '/library/docs' },
-  { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/company/strategy' },
-  { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/company/strategy' },
-  { page: 'Go-to-market', path: new RegExp(`^#/strategy/gtm${tail}$`), to: () => '/company/strategy' },
+  { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/alignment' },
+  { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/alignment' },
+  { page: 'Go-to-market', path: new RegExp(`^#/strategy/gtm${tail}$`), to: () => '/alignment' },
   { page: 'Routines (old Tasks view)', path: /^#\/(?:recurring|tasks\/routines)$/, to: () => '/company/routines' },
   // Automations is Routines. One automation opens in its panel; Webhooks is a tab; the built-in jobs are panels.
   {
@@ -219,7 +217,7 @@ export const ROWS: readonly Row[] = [
     },
   },
   // Listening; one listening automation is its watch (the same id).
-  { page: 'Listening', path: /^#\/listening(?:\/([^/]+)(?:\/.*)?)?$/, to: ([id]) => at('/company/market', { watch: id && id !== 'bot' ? dec(id) : null }) },
+  { page: 'Listening', path: /^#\/listening(?:\/([^/]+)(?:\/.*)?)?$/, to: ([id]) => at('/company/listening', { watch: id && id !== 'bot' ? dec(id) : null }) },
 
   /* toolsRoute (ui/app/pages-shell.ts): Tools and every old address of what it holds */
   { page: 'Library › Tools (old address)', path: new RegExp(`^#/library/tools${tail}$`), to: ([rest], q) => (rest?.startsWith('credentials/') ? '/library/tools' : toolsAddress(rest ?? '', q)) },
@@ -235,9 +233,9 @@ export const ROWS: readonly Row[] = [
   },
   { page: 'Tools', path: new RegExp(`^#/tools${tail}$`), to: ([rest], q) => toolsAddress(rest ?? '', q) },
 
-  { page: 'Strategy › Brand', path: new RegExp(`^#/strategy/brand${tail}$`), to: () => '/company/strategy/brand' },
-  // Growth's numbers are on Strategy.
-  { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/company/strategy' },
+  // Strategy, Brand and Growth are gone: their old addresses open Alignment, where the vision and goals are.
+  { page: 'Strategy › Brand', path: new RegExp(`^#/strategy/brand${tail}$`), to: () => '/alignment' },
+  { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/alignment' },
   { page: 'Risk › Disputes', path: /^#\/risk\/disputes\/?$/, to: () => '/company/risk/disputes' },
   { page: 'Risk, one risk', path: /^#\/risk\/r\/([^/]+)$/, to: ([slug]) => at('/company/risk', { risk: dec(slug) }) },
   // Obligations was a tab; the new design shows them as each matter's dates on Risk.
@@ -249,6 +247,7 @@ export const ROWS: readonly Row[] = [
       const t = dec(tab);
       if (t === 'due' || t === 'automations') return '/company/routines';
       if (t === 'suggested') return at('/rules', { suggested: 1 });
+      if (t === 'defaults') return at('/rules', { panel: 'defaults' });
       return at('/rules', { scope: RULES_SCOPE[t] || null });
     },
   },
@@ -302,8 +301,8 @@ export const ROWS: readonly Row[] = [
   { page: 'Company page (Share, in Overview)', path: /^#\/overview\/company-page$/, to: () => '/company' },
   { page: 'Team', path: /^#\/team\/([^/]+)(?:\/.*)?$/, to: ([name]) => `/team/${seg(name)}` },
   { page: 'Welcome (first run)', path: /^#\/welcome$/, to: () => '/' },
-  // The Roadmap ranked the Product pipeline's tasks; that pipeline is on Tasks.
-  { page: 'Roadmap', path: /^#\/roadmap$/, to: () => '/roadmap' },
+  // The Roadmap is gone: its pipeline is on Tasks.
+  { page: 'Roadmap', path: /^#\/roadmap$/, to: () => '/tasks' },
   { page: 'Tags', path: /^#\/tags$/, to: () => '/tags' },
   { page: 'Tag', path: /^#\/tag\/(.+)$/, to: ([tag]) => `/tags/${seg(tag)}` },
   // A task by number: the new app finds its pipeline and replaces the address.
@@ -327,7 +326,7 @@ export const ROWS: readonly Row[] = [
   },
   // New message is the menu's Message picker now: the old address opens Threads.
   { page: 'New message', path: /^#\/threads\/new$/, to: () => '/threads' },
-  { page: 'Thread', path: /^#\/thread\/([^/]+)(?:\/.*)?$/, to: ([id]) => `/threads/${seg(id)}` },
+  { page: 'Thread', path: /^#\/thread\/([^/]+)(?:\/.*)?$/, to: ([id], q) => at(`/threads/${seg(id)}`, { m: q.get('m') }) },
   // A recruiting seat's Applicants: adding an agent is in Settings › Agents in the new design.
   { page: 'Recruiting seat', path: /^#\/seat\/(.+)$/, to: () => '/settings/agents' },
   // The Assistant's private chat is Tico's sheet, on every page: the home page.
@@ -350,8 +349,9 @@ export const ROWS: readonly Row[] = [
     to: (_m, q) => at('/alignment', { open: q.get('update') }),
   },
   { page: 'Settings', path: /^#\/settings$/, to: () => '/settings' },
-  // Help was the Support pop-up over Company: the Support chat beside Company.
-  { page: 'Help', path: /^#\/help$/, to: () => at('/company', { chat: 'support' }) },
+  // Help was the Support pop-up over Company: Tico support's chat, over Company. The Assistant links to it as `#/support`
+  // and `#/support?manage`.
+  { page: 'Help', path: /^#\/(?:help|support(?:\/manage)?)$/, to: () => at('/company', { chat: 'support' }) },
   { page: 'Getting started (retired)', path: /^#\/getting-started$/, to: () => '/tasks' },
   { page: 'Repositories', path: /^#\/repositories$/, to: () => '/settings/general' },
   // Webhooks (it was Triggers): incoming ones are Routines' Webhooks tab, outgoing ones tools, the Gateway's on Models.
@@ -365,9 +365,9 @@ export const ROWS: readonly Row[] = [
   { page: 'Settings › storage', path: /^#\/settings\/storage$/, to: () => '/settings/general' },
   { page: 'Settings › System (Rules, Routines)', path: /^#\/settings\/(?:rules|routines)$/, to: () => SYSTEM_JOBS },
   { page: 'Settings › People', path: /^#\/settings\/people$/, to: () => '/settings/people' },
-  { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: () => '/settings/computers' },
+  { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: (_, q) => at('/settings/computers', { open: q.get('open') }) },
   { page: 'Subscriptions', path: /^#\/(?:settings\/)?subscriptions$/, to: (_, q) => at('/settings/providers', { open: q.get('open') }) },
-  { page: "Strategy Owner's settings", path: /^#\/settings\/ceo$/, to: () => at('/team/strategy-owner', { tab: 'settings' }) },
+  { page: "Strategy Owner's settings", path: /^#\/settings\/ceo$/, to: () => '/alignment' },
   // Every other Settings tab, and a card in it (backend/settings_entries.py writes these).
   {
     page: 'Settings tab or card',
@@ -383,12 +383,11 @@ export const ROWS: readonly Row[] = [
   },
   { page: 'Messaging', path: /^#\/messaging$/, to: () => '/threads/messaging' },
   { page: 'Changelog', path: /^#\/changelog$/, to: () => '/settings/changelog' },
-  { page: 'Market (old address)', path: new RegExp(`^#/market${tail}$`), to: () => '/company/market' },
-  { page: 'Strategy › Market', path: new RegExp(`^#/strategy/market${tail}$`), to: () => '/company/market' },
-  // Lenses is not a tab in the new design: Market holds what it read.
-  { page: 'Strategy › Lenses', path: new RegExp(`^#/strategy/lenses${tail}$`), to: () => '/company/market' },
-  { page: 'Strategy', path: /^#\/strategy$/, to: () => '/company/strategy' },
-  { page: 'Docs, market collection', path: /^#\/docs(?:\/[^/]+)?$/, when: (q) => q.get('collection') === 'market', to: () => '/company/market' },
+  { page: 'Market (old address)', path: new RegExp(`^#/market${tail}$`), to: () => '/company/listening' },
+  { page: 'Strategy › Market', path: new RegExp(`^#/strategy/market${tail}$`), to: () => '/company/listening' },
+  // Lenses and Market are gone: Listening holds what they heard.
+  { page: 'Strategy › Lenses', path: new RegExp(`^#/strategy/lenses${tail}$`), to: () => '/company/listening' },
+  { page: 'Strategy', path: /^#\/strategy$/, to: () => '/alignment' },
   { page: 'Docs', path: /^#\/docs(?:\/([^/]+))?$/, to: ([id], q) => (id ? `/library/${seg(id)}` : at('/library/docs', { q: q.get('q') })) },
   { page: 'Runs', path: /^#\/runs$/, to: () => '/settings/history' },
   // The nightly learning runs: what Tico learned is the nearest page.

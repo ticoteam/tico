@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w26c_roster_configs.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

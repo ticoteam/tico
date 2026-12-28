@@ -1,5 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { ApiError, api, operation, type OperationAnswer } from '@/api/client';
+import { reasonIn } from '@/actions';
+import { refused } from '@/actions/run';
 import type {
   BotTaskChoice,
   CloudSupportView,
@@ -15,6 +17,8 @@ import type {
   HealthStuck,
   ModelSubscriptionList,
   PlanExit,
+  PoolChange,
+  PoolDetail,
   ScreeningModes,
   ScreeningView,
   TaskModelSetting,
@@ -34,11 +38,11 @@ import type { LimitPeriod } from './routing';
 /* Settings and Usage have no live topic: both are read again after the person's own writes, on reconnect, and when a
    section opens with data older than a minute. Model sign-ins and provider holds also refresh while they wait.
    A call whose route is in the v2 contract goes through `operation` (src/api/client.ts), typed by it. Outside the
-   contract, so on `api` and typed here: people and access (kept internal on purpose, test_openapi_v2) with everyone's
+   contract, so on `api` and typed here: the privacy choices; people and access (kept internal on purpose, test_openapi_v2) with everyone's
    tokens, the roster's notice switches, Tico updates, page owners, billing, the settings history, a hand-written
    product update, plan sign-ins and their codes, a plan's usage refresh and try-now, the computers list, revoke,
    Gateway fallback and enrollment, the providers and the Gateway connection, an agent's restore, co-owners, mail
-   switch and stopped runs, hosted servers, settings search, contact types, Tico support access, the team icon (a file),
+   switch and stopped runs, hosted servers, the cloud machines' pool and its Bases, settings search, contact types, Tico support access, the team icon (a file),
    the ask rules and the setup record. */
 quietRoot('settings');
 quietRoot('usage');
@@ -145,15 +149,24 @@ export const removePerson = (pid: string) =>
     send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { left: true } }, { idempotencyKey }),
   });
 
-/** Add a person, then send the invite when this server can mail one (the old app's two calls). */
-export async function addPerson(email: string, name: string): Promise<{ person: string }> {
+/** The person is on the roster. A failed invite may include the server's reason. */
+export interface Added {
+  person: string;
+  invite: 'sent' | 'failed' | 'skipped';
+  why?: string;
+}
+
+/** Add a person and send an invite when email delivery is enabled. */
+export async function addPerson(email: string, name: string, inviteEmail: boolean): Promise<Added> {
   const added = await api.post<{ person: string }>('/api/v2/access/humans', { email, name });
+  if (!inviteEmail) return { person: added.person, invite: 'skipped' };
   try {
-    await api.post(`/api/v2/access/humans/${enc(added.person)}/invite`, {});
-  } catch {
-    // The person is on the roster; the invite can be sent again from their row.
+    await sendInvite(added.person);
+    return { person: added.person, invite: 'sent' };
+  } catch (e) {
+    const why = reasonIn(refused(e));
+    return { person: added.person, invite: 'failed', ...(why && { why }) };
   }
-  return added;
 }
 
 export const sendInvite = (pid: string) => api.post(`/api/v2/access/humans/${enc(pid)}/invite`, {});
@@ -178,11 +191,11 @@ export const changeOwnerEmail = (email: string, again: string) =>
     confirm: true,
   });
 
-export const setRule = (rule: string, value: boolean) =>
+export const setRules = (rules: Record<string, boolean>) =>
   write({
     key: accessQuery.queryKey,
-    optimistic: (v: AccessView | undefined) => v && { ...v, rules: { ...v.rules, [rule]: value } },
-    send: (idempotencyKey) => api.put('/api/v2/access/rules', { [rule]: value }, { idempotencyKey }),
+    optimistic: (v: AccessView | undefined) => v && { ...v, rules: { ...v.rules, ...rules } },
+    send: (idempotencyKey) => api.put('/api/v2/access/rules', rules, { idempotencyKey }),
   });
 
 export const clearRetiredOverride = (key: string) =>
@@ -300,6 +313,22 @@ export const setMyNotice = (pid: string, field: 'notify_browser' | 'email_digest
     send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { [field]: on } }, { idempotencyKey }),
   });
 
+export type MyAssistantSettings = OperationAnswer<'GET /api/v2/me/assistant'>;
+
+export const myAssistantQuery = queryOptions({
+  queryKey: ['settings', 'me', 'assistant'],
+  queryFn: ({ signal }) => operation('GET /api/v2/me/assistant', {}, { signal }),
+});
+
+export const saveMyAssistant = (change: { ask_first: boolean }) =>
+  write({
+    key: myAssistantQuery.queryKey,
+    wait: true,
+    optimistic: (v: MyAssistantSettings | undefined) => v && { ...v, ...change },
+    settle: (_cur: MyAssistantSettings | undefined, answer: MyAssistantSettings) => answer,
+    send: (idempotencyKey) => operation('PUT /api/v2/me/assistant', { body: change }, { idempotencyKey }),
+  });
+
 // ---------------------------------------------------------------- security
 
 /** GET /api/v2/screening (backend/screening.py view): each door's mode, the two detector switches and what it caught
@@ -350,7 +379,7 @@ export interface BillingView {
   month: string;
   balance_micros: number;
   min_balance_micros: number;
-  cloud?: { access?: string; plan?: string; billing_url?: string | null } | null;
+  cloud?: { access?: string; plan?: string; billing_url?: string | null; price_micros?: number | null; period_end?: string | null } | null;
   credits: { label: string; amount_micros: number; left_micros: number; expires?: string | null; current: boolean }[];
   usage: { period: string; total_micros: number }[];
   statement: { opening_micros: number; closing_micros: number; debits_by_product: Record<string, number> };
@@ -371,6 +400,9 @@ export interface HistoryItem {
   kind: string;
   subject?: string;
   result: string;
+  /** What it was about, as an old-app address (backend/history_log.py); a run's is its raw log. */
+  link?: string;
+  task?: { id: string; title: string };
 }
 
 type HistoryPage = { items: HistoryItem[]; names: Record<string, string>; next?: string | null };
@@ -383,6 +415,77 @@ export const historyPage = (before = '') =>
   });
 
 export const historyQuery = historyPage();
+
+export type MonitorTab = 'activity' | 'people' | 'refusals';
+export type MonitorRange = '24h' | '7d' | '30d';
+export type MonitorFilter = 'all' | 'issues' | 'refusals';
+
+export interface MonitorSearch {
+  tab?: MonitorTab;
+  range?: MonitorRange;
+  filter?: MonitorFilter;
+  person?: string;
+  bot?: string;
+  q?: string;
+  open?: string;
+}
+
+export const monitorActivityQuery = (params: {
+  range?: MonitorRange;
+  filter?: MonitorFilter;
+  person?: string;
+  bot?: string;
+  q?: string;
+  before?: string;
+} = {}) =>
+  queryOptions({
+    queryKey: [
+      'settings',
+      'monitor',
+      'activity',
+      params.range ?? '24h',
+      params.filter ?? 'all',
+      params.person ?? '',
+      params.bot ?? '',
+      params.q ?? '',
+      params.before ?? '',
+    ] as const,
+    queryFn: ({ signal }) =>
+      operation(
+        'GET /api/v2/debug/activity',
+        {
+          query: {
+            range: params.range ?? '24h',
+            filter: params.filter ?? 'all',
+            ...(params.person ? { person: params.person } : {}),
+            ...(params.bot ? { bot: params.bot } : {}),
+            ...(params.q ? { q: params.q } : {}),
+            ...(params.before ? { before: params.before } : {}),
+          },
+        },
+        { signal },
+      ),
+  });
+
+export const monitorQuery = monitorActivityQuery();
+
+export const monitorDetailQuery = (itemId: string) =>
+  queryOptions({
+    queryKey: ['settings', 'monitor', 'detail', itemId] as const,
+    queryFn: ({ signal }) => operation('GET /api/v2/debug/activity/{item_id}', { path: { item_id: itemId } }, { signal }),
+  });
+
+export const monitorPeopleQuery = (range: MonitorRange = '24h') =>
+  queryOptions({
+    queryKey: ['settings', 'monitor', 'people', range] as const,
+    queryFn: ({ signal }) => operation('GET /api/v2/debug/people', { query: { range } }, { signal }),
+  });
+
+export const monitorRefusalsQuery = (range: MonitorRange = '24h') =>
+  queryOptions({
+    queryKey: ['settings', 'monitor', 'refusals', range] as const,
+    queryFn: ({ signal }) => operation('GET /api/v2/debug/refusals', { query: { range } }, { signal }),
+  });
 
 /** A check, and what to do about it (`fixes`): the old app's address (`#/settings` + `tab`), an outside page, or only a
     label; an unused one is ''. */
@@ -480,6 +583,7 @@ export const removeSubscription = (id: string) =>
     send: (idempotencyKey) => operation('DELETE /api/v2/model-subscriptions/{sid}', { path: { sid: id }, query: { confirm: true } }, { idempotencyKey }),
   }).then((result) => {
     void queryClient.invalidateQueries({ queryKey: keys.team.paidBy() });
+    void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }); // Decide may have used it
     return result;
   });
 
@@ -501,9 +605,23 @@ export const editSubscription = (id: string, change: { name?: string; owner_id?:
       operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: change }, { idempotencyKey }),
   });
 
-/** A key or a token: the secret goes to the server once and is never read back. */
+/** A key or a token: the secret goes to the server once and is never read back. An empty `owner` is the company. */
 export const addSubscription = (kind: string, secret: string, name?: string, owner?: string) =>
-  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner && { owner_id: owner }) } });
+  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner !== undefined && { owner_id: owner }) } });
+
+/** Tico's own OpenRouter key, new or in the old one's place (backend/openrouter_key.py). Turns OpenRouter's models on. */
+export async function saveOpenRouter(secret: string): Promise<void> {
+  await api.post('/api/v2/providers/openrouter', { secret });
+  await openRouterChanged();
+}
+
+export async function removeOpenRouter(): Promise<void> {
+  await api.delete('/api/v2/providers/openrouter');
+  await openRouterChanged();
+}
+
+const openRouterChanged = () =>
+  Promise.all([providersQuery.queryKey, modelsQuery.queryKey, ['tools']].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 
 export const replaceSubscriptionSecret = (id: string, secret: string, confirm?: boolean) =>
   operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: { secret, confirm } });
@@ -553,46 +671,186 @@ export const sendSignInCode = (runner: string, id: string, code: string) =>
 
 export const cancelSignIn = (runner: string, id: string) => api.post<SignIn>(`/api/v2/computers/${enc(runner)}/logins/${enc(id)}/cancel`, {});
 
-/** One computer as GET /api/v2/operations draws it (ui/app/settings.ts SettingsMachine). */
-export interface Computer {
-  id: string;
-  label?: string;
-  owner_id?: string;
-  revoked_at?: string | null;
-  gateway_fallback?: boolean;
-  online?: boolean;
-  cloud_machine?: { shared?: boolean; bot?: string; mode?: string } | null;
-  readiness?: { bots?: Record<string, { ready?: boolean }> } | null;
+/** One shared Base in the cloud pool's summary (backend/cloud_machines_views.py pool_view). */
+export interface CloudPoolBase {
+  key: string;
+  label: string;
+  /** HQ's word for its machine, `none` before it is made, `removing` while a lower count empties it. */
+  state: string;
+  runner_id: string | null;
+  provider?: string;
+  runtime?: string;
+  bots: number;
+  disk_free_pct: number | null;
+  disk_free_gb: number | null;
+  low_disk: boolean;
+  problem: string;
 }
 
-export const computersQuery = queryOptions({
-  queryKey: ['settings', 'computers'],
-  queryFn: async ({ signal }) => (await api.get<{ machines?: Computer[] }>('/api/v2/operations', { signal })).machines ?? [],
+/** The company's shared cloud compute as one summary: null until it has a shared Base. */
+export interface CloudPool {
+  mode: 'auto' | 'fixed';
+  min: number;
+  max: number;
+  count: number;
+  always_on?: boolean;
+  pause_minutes?: number | null;
+  bases: CloudPoolBase[];
+  overflow_running: number;
+  overflow: { key: string; label: string; runner_id?: string | null; provider?: string; runtime?: string; guests: number }[];
+  working_bots: number;
+  health: 'healthy' | 'attention';
+  problem: string;
+  last_change: { at: number; from: number; to: number; reason: string; by: string; summary: string } | null;
+}
+
+export const CLOUD_PROVIDERS = ['boat', 'agent37', 'aws'] as const;
+export type CloudProviderId = (typeof CLOUD_PROVIDERS)[number];
+
+/** One compute provider (backend/cloud_machines_cluster.py view): `available` is HQ's offer, `enabled` the company's choice. */
+export interface CloudProvider {
+  id: CloudProviderId;
+  label: string;
+  enabled: boolean;
+  available: boolean;
+  runtime: string;
+  runtimes: string[];
+  size: string;
+  sizes: string[];
+  machines: number;
+}
+
+/** Where new cloud machines are made, and the one-agent sandboxes counted awake and asleep. */
+export interface CloudCluster {
+  default_provider: CloudProviderId;
+  providers: CloudProvider[];
+  routing: { docker_or_heavy_provider: CloudProviderId; default_sandbox_provider: CloudProviderId };
+  sandboxes?: { provider: CloudProviderId; runtime: string; awake: number; asleep: number; total: number };
+}
+
+/** Whether this server can add Tico Cloud machines to its own (backend/hybrid_cloud.py status): `reason` is why they
+    wait, '' when nothing does. */
+export interface HybridCloud {
+  mode: 'hosted' | 'hybrid' | 'standalone';
+  reason: string;
+  billing_url: string | null;
+  linked: boolean;
+}
+
+/** GET /api/v2/cloud-machines: `shared` and `cluster` are null where Tico Cloud offers no machines. */
+export interface CloudMachines {
+  offered: boolean;
+  shared: { pool?: CloudPool | null } | null;
+  cluster?: CloudCluster | null;
+  hybrid?: HybridCloud;
+}
+
+export const cloudMachinesQuery = queryOptions({
+  queryKey: ['settings', 'cloud-machines'],
+  queryFn: ({ signal }) => api.get<CloudMachines>('/api/v2/cloud-machines', { signal }),
 });
 
-const patchComputer = (rid: string, change: Partial<Computer>) => <C extends { id: string }>(v: C[] | undefined) =>
+/** Whether overflow machines may start at all: the company settings a Pool's Burst overflow needs (admins). */
+export const burstAutoscaleQuery = queryOptions({
+  queryKey: ['settings', 'burst-autoscale'],
+  queryFn: ({ signal }) => operation('GET /api/v2/settings/burst-autoscale', {}, { signal }),
+});
+
+export const poolQuery = (pool: string) => queryOptions({
+  queryKey: ['settings', 'pools', pool],
+  queryFn: ({ signal }) => operation('GET /api/v2/pools/{pool}', { path: { pool } }, { signal }),
+});
+
+// Resolve a complete page before offering standalone computers. A missing membership could let
+// someone pick a machine already in a different Pool.
+export const poolsQuery = queryOptions({
+  queryKey: ['settings', 'pools'],
+  queryFn: async ({ client, signal }) => {
+    const pools: PoolDetail[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page: OperationAnswer<'GET /api/v2/pools'> = await operation('GET /api/v2/pools', { query: { offset } }, { signal });
+      pools.push(...await Promise.all(page.pools.map(({ id }) => client.fetchQuery({ ...poolQuery(id), staleTime: 0 }))));
+      offset = page.next_offset;
+    }
+    return pools;
+  },
+});
+
+export function pooledIds(pools: PoolDetail[], cloud?: CloudPool | null) {
+  return new Set([
+    ...pools.flatMap((p) => p.members.map((m) => m.runner_id)),
+    ...(cloud?.overflow ?? []).map((o) => o.runner_id),
+  ]);
+}
+
+async function changePool<T>(request: Promise<T>) {
+  const answer = await request;
+  await Promise.all([poolsQuery.queryKey, cloudMachinesQuery.queryKey, burstAutoscaleQuery.queryKey, COMPUTERS].map(
+    (queryKey) => queryClient.invalidateQueries({ queryKey }),
+  ));
+  return answer;
+}
+
+export const createPool = (name: string) =>
+  changePool(operation('POST /api/v2/pools', { body: { name } }));
+export const updatePool = (pool: string, body: PoolChange) =>
+  changePool(operation('PATCH /api/v2/pools/{pool}', { path: { pool }, body }));
+export const deletePool = (pool: string) =>
+  changePool(operation('DELETE /api/v2/pools/{pool}', { path: { pool } }));
+export const addPoolMember = (pool: string, runner_id: string) =>
+  changePool(operation('POST /api/v2/pools/{pool}/members', { path: { pool }, body: { runner_id } }));
+export const removePoolMember = (pool: string, runner_id: string) =>
+  changePool(operation('DELETE /api/v2/pools/{pool}/members/{runner_id}', { path: { pool, runner_id } }));
+
+/** What changes in the cluster; what is left out stays. Boat is always enabled: overflow runs there. */
+export type CloudClusterChange = {
+  default_provider?: CloudProviderId;
+  providers?: Partial<Record<Exclude<CloudProviderId, 'boat'>, { enabled: boolean }>>;
+};
+
+export const setCloudCluster = (change: CloudClusterChange) =>
+  write({
+    key: cloudMachinesQuery.queryKey,
+    optimistic: (v: CloudMachines | undefined) => {
+      if (!v?.cluster) return v;
+      const asked: Partial<Record<CloudProviderId, { enabled: boolean }>> = change.providers ?? {};
+      return {
+        ...v,
+        cluster: {
+          ...v.cluster,
+          default_provider: change.default_provider ?? v.cluster.default_provider,
+          providers: v.cluster.providers.map((p) => ({ ...p, ...asked[p.id] })),
+        },
+      };
+    },
+    send: (idempotencyKey) => api.post<{ cluster: CloudCluster }>('/api/v2/cloud-machines/cluster', change, { idempotencyKey }),
+    settle: (v: CloudMachines | undefined, answer) => v && { ...v, cluster: answer.cluster },
+  });
+
+const patchComputer = (rid: string, change: { label?: string; revoked_at?: string; gateway_fallback?: boolean }) => <C extends { id: string }>(v: C[] | undefined) =>
   v?.map((c) => (c.id === rid ? { ...c, ...change } : c));
-/** Settings and the teammate pages read the computers apart: a change shows in both at once. The team key is written out:
-    importing the team's queries here would load the action registry before this file is done. */
-const computerKeys = [computersQuery.queryKey, ['team', 'computers']];
+/** The team's computersQuery, written out: importing the team's queries here would load the action registry before this
+    file is done. */
+const COMPUTERS = ['team', 'computers'];
 
 export const labelComputer = (rid: string, label: string) =>
   write({
-    key: computerKeys,
+    key: COMPUTERS,
     optimistic: patchComputer(rid, { label }),
     send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/label', { path: { rid }, body: { label } }, { idempotencyKey }),
   });
 
 export const removeComputer = (rid: string) =>
   write({
-    key: computerKeys,
+    key: COMPUTERS,
     optimistic: patchComputer(rid, { revoked_at: new Date().toISOString() }),
     send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/revoke`, {}, { idempotencyKey }),
   });
 
 export const setGatewayFallback = (rid: string, on: boolean) =>
   write({
-    key: computerKeys,
+    key: COMPUTERS,
     optimistic: patchComputer(rid, { gateway_fallback: on }),
     send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/gateway-fallback`, { on }, { idempotencyKey }),
   });
@@ -616,6 +874,10 @@ export interface ProvidersView {
   default: { runtime?: string; model?: string };
   revision: number;
   meeting_model?: string;
+  /** Which provider answers Decide now, in the server's words; an older server sends none. */
+  decide?: { mode: 'gateway' | 'typesafe' | 'byo_env' | 'byo_key' | 'off'; label: string };
+  /** Whether Tico holds an OpenRouter key; an older server sends none. */
+  openrouter_connected?: boolean;
 }
 
 export const providersQuery = queryOptions({
@@ -827,6 +1089,9 @@ export interface GatewayView {
   default_url: string;
   /** false: set by the server's environment, not here. */
   editable: boolean;
+  source?: string;
+  /** The key came with the install or the company link; nobody pasted it. */
+  automatic?: boolean;
   preview?: string;
   revision?: number;
 }
@@ -841,8 +1106,21 @@ export const gatewayQuery = queryOptions({
 export async function saveGateway(change: { url: string; key?: string; credentials?: DestinationChoice }): Promise<GatewayView> {
   const before = queryClient.getQueryData<GatewayView>(gatewayQuery.queryKey);
   const saved = await api.put<GatewayView>('/api/v2/providers/gateway', { ...change, expected_revision: before?.revision ?? 0 });
-  queryClient.setQueryData(gatewayQuery.queryKey, saved);
+  gatewayChanged(saved);
   return saved;
+}
+
+/** Forgets a pasted key. The server refuses one its environment sets. */
+export async function clearGateway(): Promise<GatewayView> {
+  const left = await api.delete<GatewayView>('/api/v2/providers/gateway');
+  gatewayChanged(left);
+  return left;
+}
+
+/* Decide asks the Gateway first, its key lists the cloud machines on offer, and suggestions are shared over it. */
+function gatewayChanged(view: GatewayView) {
+  queryClient.setQueryData(gatewayQuery.queryKey, view);
+  for (const { queryKey } of [providersQuery, cloudMachinesQuery, suggestionsQuery]) void queryClient.invalidateQueries({ queryKey });
 }
 
 /** What an agent's tasks run on, as the agent row carries it (`reasoning_effort`; the write takes `effort`). */
@@ -852,6 +1130,62 @@ export type TaskModel = TaskModelSetting;
     that sends, spends or publishes, in plain words; it still saves. */
 export const setTaskModel = (bot: string, pick: BotTaskChoice | null, revision: number) =>
   operation('POST /api/v2/bots/{bot}/task-model', { path: { bot }, body: { task_model: pick, expected_revision: revision } });
+
+// ---------------------------------------------------------------- privacy (owner; backend/census.py, backend/suggestions.py)
+
+export interface UsageCountView {
+  enabled: boolean;
+  /** Why nothing is sent: "setting" when it was turned off here, else what outside this page keeps it off. */
+  off_by: string;
+  install_id: string;
+  /** '' until the owner has seen what is counted: a self-run server sends nothing before that. */
+  notice: '' | 'shown' | 'dismissed';
+}
+
+const COUNT = '/api/v2/system/usage-count';
+
+export const usageCountQuery = queryOptions({
+  queryKey: ['settings', 'usage-count'],
+  queryFn: ({ signal }) => api.get<UsageCountView>(COUNT, { signal }),
+});
+
+export const setUsageCount = (enabled: boolean) =>
+  write({
+    key: usageCountQuery.queryKey,
+    optimistic: (v: UsageCountView | undefined) => v && { ...v, enabled, off_by: enabled ? '' : 'setting', notice: v.notice || 'dismissed' },
+    send: (idempotencyKey) => api.put(COUNT, { enabled }, { idempotencyKey }),
+  });
+
+export const dismissUsageNotice = () =>
+  write({
+    key: usageCountQuery.queryKey,
+    optimistic: (v: UsageCountView | undefined) => v && { ...v, notice: 'dismissed' as const },
+    send: (idempotencyKey) => api.post(`${COUNT}/notice`, { state: 'dismissed' }, { idempotencyKey }),
+  });
+
+/** The new ID is the server's to make, so it shows once the server has answered. */
+export const resetInstallId = async () => {
+  queryClient.setQueryData(usageCountQuery.queryKey, await api.post<UsageCountView>(`${COUNT}/reset`, {}));
+};
+
+export interface SuggestionPrivacy {
+  share_stats_for_suggestions: boolean;
+  report_suggestion_outcomes: boolean;
+  /** Sharing goes over Tico Gateway: false on a server without it. */
+  available: boolean;
+}
+
+export const suggestionsQuery = queryOptions({
+  queryKey: ['settings', 'suggestions'],
+  queryFn: ({ signal }) => api.get<SuggestionPrivacy>('/api/v2/system/suggestions', { signal }),
+});
+
+export const setSuggestionPrivacy = (field: 'share_stats_for_suggestions' | 'report_suggestion_outcomes', on: boolean) =>
+  write({
+    key: suggestionsQuery.queryKey,
+    optimistic: (v: SuggestionPrivacy | undefined) => v && { ...v, [field]: on },
+    send: (idempotencyKey) => api.put('/api/v2/system/suggestions', { [field]: on }, { idempotencyKey }),
+  });
 
 // ---------------------------------------------------------------- computers: sleep when idle, hosted servers
 
@@ -884,24 +1218,6 @@ export const hostedQuery = queryOptions({
 
 export const startServer = (id: string) =>
   api.post<{ state: string; message?: string; credit_url?: string }>(`/api/v2/hosted-servers/${enc(id)}/start`, {});
-
-// ---------------------------------------------------------------- settings search (GET /api/v2/settings/catalog)
-
-export interface SettingHit {
-  key: string;
-  name: string;
-  where?: string;
-  who?: string;
-  /** The old app's address, '#/settings/<tab>/<card>' or '#/usage'. */
-  card?: string;
-}
-
-export const settingsCatalogQuery = (q: string) =>
-  queryOptions({
-    queryKey: ['settings', 'catalog', q],
-    queryFn: async ({ signal }) =>
-      (await api.get<{ settings?: SettingHit[] }>(`/api/v2/settings/catalog?limit=40&q=${enc(q.slice(0, 200))}`, { signal })).settings ?? [],
-  });
 
 // ---- usage (anchor: the Usage builder adds its calls below) ----
 
@@ -1406,8 +1722,6 @@ export const billingFor = (month = '') =>
 
 /** What the owner sees of the Gateway connection besides the key's preview: the last check's word. */
 export interface GatewayStatus extends GatewayView {
-  source?: string;
-  automatic?: boolean;
   state?: string;
   working?: boolean;
   message?: string;
@@ -1460,3 +1774,115 @@ export const renameCompany = (name: string) =>
       return api.put('/api/v2/setup', { names, answers: r.answers, selected: r.selected }, { idempotencyKey });
     },
   });
+
+/* ---------------------------------------------------------------- a bot's owner-confirmed mail setup
+   (backend/modules/channels/mail/mail_setup.py): one bot's access to one mailbox and its own sending policy values,
+   prepared by Agent Ops for a person, applied only by the person's own Confirm, revoked as one step. */
+
+/** One setting's before and after: `access` (none, read, read_write) or a bot-layer policy key, as it applies. */
+export interface MailSetupLine {
+  setting: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface MailSetupPart {
+  part: 'access' | 'policy' | string;
+  /** Who may confirm it, in words ("Ana", "an admin who manages Outreach"). */
+  who_can: string;
+  confirmed_by: string | null;
+}
+
+export interface MailSetupEvent {
+  id: string;
+  actor: string;
+  created_at: string;
+  via?: string | null;
+  after?: { event?: string; why?: string; value?: string; restored?: string[]; kept_looser?: string[]; changed_since?: string[] } | null;
+}
+
+export interface MailSetup {
+  id: string;
+  state: 'proposed' | 'active' | 'declined' | 'voided' | 'failed' | 'revoked' | 'expired' | string;
+  /** The bot's id. */
+  bot: string;
+  mailbox: string;
+  mailbox_kind: 'personal' | 'shared' | string;
+  content_sha256: string;
+  /** Each line as it applies, after anything above the bot (a company or inbox Never, a lower cap). */
+  lines: MailSetupLine[];
+  /** The values it saves on the bot's own layer, before and after; a line whose saved value differs is kept by a
+      setting above the bot. */
+  policy?: Record<string, { before: unknown; after: unknown }>;
+  loosens: string[];
+  /** The setup sets the bot to send, but a Never above the bot (company or inbox) still wins. */
+  never_stays: boolean;
+  ends_at: string | null;
+  prepared_by: string;
+  requested_by: string;
+  parts: MailSetupPart[];
+  /** What it never touches: sends waiting on this mailbox, its blocked recipients, a Never above the bot (its scope). */
+  kept: {
+    /** Left out for a reader who may neither confirm nor revoke it. */
+    waiting_sends?: number;
+    blocked_recipients: number;
+    never: string | null;
+  };
+  /** Which of Confirm and Decline are the reader's own; both false once it no longer waits. */
+  may_confirm: boolean;
+  may_decline: boolean;
+  expires_at: string;
+  applied_at: string | null;
+  ended_at: string | null;
+  ended_by: string | null;
+  /** failed: {value, why}; voided: {why}; revoked or expired: {restored, kept_looser, changed_since}. */
+  result: { value?: string; why?: string; restored?: string[]; kept_looser?: string[]; changed_since?: string[] } | null;
+  created_at: string;
+  /** Oldest first; only for the people who may confirm or revoke it. */
+  history?: MailSetupEvent[];
+}
+
+export const mailSetupQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setup', id],
+    queryFn: ({ signal }) => api.get<MailSetup>(`/api/v2/mail-setups/${enc(id)}`, { signal }),
+  });
+
+/** A bot's active and proposed setups, newest first. */
+export const botMailSetupsQuery = (bot: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setups', bot],
+    queryFn: ({ signal }) => api.get<{ setups: MailSetup[] }>(`/api/v2/bots/${enc(bot)}/mail-setups`, { signal }).then((r) => r.setups),
+  });
+
+/** A mailbox's active and proposed setups the reader may read, a setup that grants the bot no access included. */
+export const mailboxMailSetupsQuery = (mailbox: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setups', 'mailbox', mailbox],
+    queryFn: ({ signal }) => api.get<{ setups: MailSetup[] }>(`/api/v2/mailboxes/${enc(mailbox)}/mail-setups`, { signal }).then((r) => r.setups),
+  });
+
+/** Confirm, decline or revoke: the server's answer is the setup as it now stands, shown in place once it is taken. */
+const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', body: object) =>
+  write({
+    key: mailSetupQuery(id).queryKey,
+    wait: true,
+    optimistic: (v: MailSetup | undefined) => v,
+    settle: (v: MailSetup | undefined, answer: MailSetup) => ({ ...v, ...answer }),
+    send: (idempotencyKey) => api.post<MailSetup>(`/api/v2/mail-setups/${enc(id)}/${verb}`, body, { idempotencyKey }),
+  }).then((answer) => {
+    // Its history gained an event; the bot's and the mailbox's lists show its new state.
+    void queryClient.invalidateQueries({ queryKey: mailSetupQuery(id).queryKey });
+    void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setups'] });
+    if (answer.state === 'active' || verb === 'revoke') {
+      // What it set, or put back: the bot's mail line and the mailbox's page read again.
+      void queryClient.invalidateQueries({ queryKey: botMailQuery(answer.bot).queryKey });
+      void queryClient.invalidateQueries({ queryKey: ['tools'] });
+    }
+    return answer;
+  });
+
+/** Bound to what the person was shown: the server refuses a setup that changed since. */
+export const confirmMailSetup = (id: string, sha: string) => decideMailSetup(id, 'confirm', { content_sha256: sha });
+export const declineMailSetup = (id: string) => decideMailSetup(id, 'decline', {});
+export const revokeMailSetup = (id: string) => decideMailSetup(id, 'revoke', {});

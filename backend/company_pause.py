@@ -12,7 +12,7 @@ pause (`pause_bot`), the same kind of hold on one bot.
 - Separate from a bot's own pause (an open `paused` hold on the bot, `pause_bot`): resuming the company does not lift a
   bot paused on its own. `read` counts those bots. The bot's hold also sets bots.state 'paused', the switch the rest
   of Tico reads (placement, routines, deliveries, its key): the hold keeps who, why and the history.
-- Separate from the billing pause (`company_billing.paused`): this module never reads or writes it.
+- Separate from HQ's billing pause (backend/company_billing.py): this module never reads or writes it.
 - While it is on record no new turn starts: the claim refuses every bot (`company_paused`, read through
   backend/holds.py), queued work waits with a held line on its task, and task cards say the company is paused.
 """
@@ -21,11 +21,11 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from . import holds
 from . import hubdb as H
+from .plain_time import day_time
 from .store import Problem
 
 if TYPE_CHECKING:
@@ -138,15 +138,6 @@ def resume(c: sqlite3.Connection, auth: "Auth", who: "Identity") -> dict[str, An
     return {"changed": True, "state": read(c), "held": held}
 
 
-def _when(value: str) -> str:
-    """`2026-11-08T12:38:00.000000Z` as "12:38 UTC, Nov 8" for the words a person reads."""
-    try:
-        when = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
-    except ValueError:
-        return value
-    return f"{when:%H:%M} UTC, {when:%b} {when.day}"
-
-
 def waiting_words(found: Record) -> str:
     """What a queued task shows while the company is paused (the page reads it beside the task's column)."""
     return f"all bots are paused by {found['paused_by_name']}. Resume to start."
@@ -154,7 +145,7 @@ def waiting_words(found: Record) -> str:
 
 def _held_line(found: Record) -> str:
     return (
-        f"Held: all bots on Tico Team are paused by {found['paused_by_name']} since {_when(found['paused_at'])}. "
+        f"Held: all bots on Tico Team are paused by {found['paused_by_name']} since {day_time(found['paused_at'])}. "
         "The owner or an admin can resume them; this task starts when they do."
     )
 

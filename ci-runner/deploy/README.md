@@ -1,0 +1,52 @@
+# Running the CI pool
+
+One small Linux computer runs two services for each company: `tico-ci-compute@NAME` rents machines, and
+`tico-ci-listener@NAME` takes jobs from GitHub. Jobs never run on this computer, and its keys never reach a job's machine.
+2 CPUs and 2 GB are enough.
+
+Each company has its own user, `tico-ci-NAME`, and its own folder `/etc/tico-ci/NAME` (mode 0700, owned by that user):
+
+| File | What it holds |
+| --- | --- |
+| `compute.json` | The pool: its places in order, limits and AWS network (`backend/compute_main.py` shows one) |
+| `listener.json` | The GitHub app, and one runner set for each machine size (`Config` in `ci-runner/main.go`) |
+| `app.pem` | The GitHub app's key, mode 0600 |
+
+The GitHub app is private to one organization, with no webhook. It needs the organization permission "Self-hosted runners"
+(read and write). With the repository permissions "Actions" (read and write) and "Checks" (read), the listener also starts
+a pull request's failed jobs again when AWS took back a Spot machine under one of them, up to twice. Without those two,
+such a job stays failed. Runs of forks, pushes and deploys are never started again.
+
+Companies can share an AWS account. `aws.owner` in `compute.json` is what keeps them apart: a service lists and ends only
+machines tagged `tico-owner` with its own name. Give each service its own, such as `NAME-ci`, and never change it while
+machines run, or it loses sight of them. The spending limits are each service's own.
+
+AWS access comes from the computer's own role. It needs `pricing:GetProducts` and, for EC2, `RunInstances`, `CreateTags`,
+`TerminateInstances`, `DescribeInstances`, `DescribeImages` and `DescribeSpotPriceHistory`. Limit starting and ending to
+machines tagged `ManagedBy=tico-compute`.
+
+## Install and update
+
+On Ubuntu, as root, with the files above in `/etc/tico-ci/NAME`:
+
+    ./install.sh COMMIT
+
+It builds that commit of `ticoteam/tico`, reads every company's settings with it, and only then replaces the running
+version and restarts the services. Running jobs go on. It makes each company's user and gives it its folder. To go back,
+install the commit from before. The state is in `/var/lib/tico-ci-NAME`.
+
+Give job machines a security group that lets nothing in, themselves included. AWS's default group lets its machines reach
+each other.
+
+## Use it, and go back
+
+A workflow names a runner set in `runs-on`. Put the choice behind an organization variable, so one change moves every
+job back to its old runners:
+
+    runs-on: ${{ vars.TICO_CI_POOL == 'true' && 'tico-2cpu-x64' || 'ubuntu-24.04' }}
+
+GitHub gives no job of a public repository to a runner group unless the group allows it. Leave the default group as it
+is. Make another group for that one repository, allow public repositories there, and limit it to the workflow files that
+need it, on `main`: then no pull request reaches these machines. Name the group in the set's `runner_group`.
+
+GitHub keeps a job queued for a day when its runner set has no listener, so watch both services.

@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w35b_updates_entities_risk.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

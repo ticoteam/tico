@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "company": {"name": "Harbor Bakery", "site": "harbor-bakery.example", "about": "Neighborhood bakery: sourdough, custom cakes and a few café accounts."},
+  "goal": "Double wholesale revenue to $40k a month by June",
+  "plan": {"source": "draft", "file": null, "text": null, "bets": [
+    {"name": "Win 25 cafés within 5 miles", "why": "Wholesale is the fastest path to $40k and our bread already sells itself in tastings."},
+    {"name": "Never miss a custom order", "why": "Custom cakes carry the best margin and slow replies lose them."},
+    {"name": "Show the bake every day", "why": "Daily posts bring cafés and walk-ins to us."}
+  ]},
+  "people": [
+    {"name": "Luis", "job": "Runs the kitchen", "email": null},
+    {"name": "Priya", "job": "Sells to cafés", "email": "priya@harbor-bakery.example"}
+  ],
+  "owners": [
+    {"bet": 0, "title": "Wholesale", "goal": "25 café accounts by May", "who": "agent", "approver": "Priya",
+     "plan": ["Map cafés within 5 miles", "Pitch 10 a week with samples", "Follow up until yes or no"],
+     "agents": [{"name": "Café finder", "job": "Finds and ranks cafés within 5 miles"}, {"name": "Pitch writer", "job": "Writes each café's pitch"}, {"name": "Follow-up keeper", "job": "Follows up until a yes or no"}],
+     "draft": {"title": "Pitch: Blue Door Café", "body": "Hi Sam, we bake sourdough two blocks away..."}},
+    {"bet": 1, "title": "Custom orders", "goal": "Every order quoted within 2 hours", "who": "Luis", "approver": "Luis",
+     "plan": ["Watch mail and Square for requests", "Quote from the price sheet", "Hand the kitchen a ticket"],
+     "agents": [{"name": "Inbox watcher", "job": "Spots order requests in mail and Square"}, {"name": "Quote drafter", "job": "Drafts quotes from the price sheet"}],
+     "draft": {"title": "Quote: 3-tier lemon cake", "body": "40 guests, $180, ready Saturday 10am."}},
+    {"bet": 2, "title": "Social", "goal": "A post a day, 2,000 local followers by June", "who": "agent", "approver": "you",
+     "plan": ["Pick the best photo each morning", "Write the caption", "Post at 7am"],
+     "agents": [{"name": "Photo picker", "job": "Picks the day's best photo"}, {"name": "Caption writer", "job": "Writes captions in our voice"}],
+     "draft": {"title": "Tomorrow's post", "body": "Rye loaves out at 7. Come early."}}
+  ],
+  "rules": ["Ask before anything goes out: email, posts, quotes", "Quote from the price sheet, never below it", "Write like us: warm and brief"],
+  "limits": [
+    {"text": "Agents spend nothing without asking", "kind": "spend", "amount_usd": 0, "approver": "you", "owner": null},
+    {"text": "AI use up to $3 a day", "kind": "ai_daily", "amount_usd": 3, "approver": null, "owner": null},
+    {"text": "Priya approves Wholesale", "kind": "approve", "amount_usd": null, "approver": "Priya", "owner": 0}
+  ],
+  "tools": ["Gmail", "Square", "Instagram"],
+  "ai": null
+}

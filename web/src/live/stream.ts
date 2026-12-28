@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { adaptMe, type SignedIn } from '@/api/adapt';
-import { ApiError, api } from '@/api/client';
+import { ApiError, api, onApiReachable } from '@/api/client';
 import type { GetMeResponse } from '@/api/schema';
 import { clearHeld, connectionChanged } from '@/data/held';
 import { keys } from '@/data/keys';
-import { invalidateOnScreen } from '@/data/onScreen';
-import { refetchQuiet } from '@/data/optimistic';
+import { invalidateOnScreen, tabHidden } from '@/data/onScreen';
+import { cancelQuietRefetch, refetchQuiet } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
-import { inIosApp } from '@/desktop';
+import { desktop, inIosApp } from '@/desktop';
 import { sawBuild } from '@/lib/build';
 import { tabId } from '@/lib/tab';
 import { dropFrame, push, setSink } from './frame';
@@ -54,9 +54,24 @@ export interface StreamScope {
 }
 
 const MAX_FILTER = 20; // backend/events.py MAX_FILTER
-const FIRST_RETRY_MS = 250; // a stream the server ended on time reconnects at once
+const FIRST_RETRY_MS = 250; // minimum wait before first reconnect after a drop or server end
+const FIRST_RETRY_JITTER_MS = 1_500; // spreads tabs across ~1.5s on a server restart instead of lockstep
+const RESET_JITTER_MS = 3_000; // spreads visible tabs' full-cache reloads after an SSE `reset`
+const defaultRetryJitter = () => (import.meta.env.MODE === 'test' ? 0 : FIRST_RETRY_JITTER_MS);
+const defaultResetJitter = () => (import.meta.env.MODE === 'test' ? 0 : RESET_JITTER_MS);
+let retryJitterMs = defaultRetryJitter();
+let resetJitterMs = defaultResetJitter();
+
+/** Override reconnect/reset jitter windows in unit tests (production always uses FIRST_RETRY_JITTER_MS / RESET_JITTER_MS). */
+export function setStreamJitterForTest(opts?: { firstRetryMs?: number; resetMs?: number }): void {
+  retryJitterMs = opts?.firstRetryMs ?? defaultRetryJitter();
+  resetJitterMs = opts?.resetMs ?? defaultResetJitter();
+}
 const BACKOFF_MS = [1000, 2000, 5000, 10_000]; // then 10 s steady (platforms.md 2.11), with jitter
 const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.md 7)
+// An EventSource that never emits 'ready' (a half-open HTTP/2 or WKWebView socket after sleep/network handoff)
+// is torn down and retried after this while visible, so status never stalls at 'offline' with no retry timer.
+const CONNECT_TIMEOUT_MS = 15_000;
 // A tab hidden this long reconnects when shown: iOS drops streams silently. The reconnect resumes from the newest
 // change seen, so the server replays what was missed (or says `reset`); the quiet areas are not read again for it, as
 // they would not have been had the tab stayed in view (patch.ts reads what went stale while hidden as it shows).
@@ -65,6 +80,9 @@ const AWAY_MS = 30_000;
 // closed after this, and opens again from the newest change seen as soon as it shows. Shown again sooner, it
 // reconnects at once all the same, since a frozen page's socket may be dead with nothing to say so.
 const IOS_HIDDEN_MS = 60_000;
+// A hidden browser tab keeps its EventSource open across short tab switches, then suspends so background tabs do not
+// hold open SSE connections or reconnect in a herd on restarts; showing the tab resumes cleanly from `after`.
+const BROWSER_HIDDEN_MS = 150_000;
 const RESTART_MS = 30; // several follows changing at once reconnect once
 
 let scopeOf: () => StreamScope = () => ({
@@ -90,6 +108,11 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let restartTimer: ReturnType<typeof setTimeout> | undefined;
 let offlineTimer: ReturnType<typeof setTimeout> | undefined;
 let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+let connectTimer: ReturnType<typeof setTimeout> | undefined;
+let resetTimer: ReturnType<typeof setTimeout> | undefined;
+let stopReachable: (() => void) | undefined;
+let probesInFlight = 0;
+let liveConfirmed = false;
 
 // ---------------------------------------------------------------- status
 
@@ -166,16 +189,54 @@ function advance(seq: number | null): void {
   if (seq != null && (after == null || seq > after)) after = seq;
 }
 
+function clearConnect(): void {
+  clearTimeout(connectTimer);
+  connectTimer = undefined;
+}
+
+function handleFailure(source: EventSource): void {
+  if (es !== source) return;
+  const lived = Date.now() - openedAt;
+  down(source);
+  if (lived > 20_000) tries = 0;
+  const wait =
+    tries === 0
+      ? FIRST_RETRY_MS + Math.round(Math.random() * retryJitterMs)
+      : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
+  // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
+  if (tries++ > 0 && navigator.onLine !== false) void probe(false);
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, wait);
+}
+
 function connect(): void {
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
+  clearConnect();
   heldRestart = false; // this stream asks for the follows as they are now
   if (!started || status === 'signed-out') return;
   es?.close();
   const source = new EventSource(url());
   es = source;
   openedAt = Date.now();
+  liveConfirmed = false;
   const mine = () => es === source;
+  // Until the stream is confirmed live (a resumed one waits on who is signed in), what it says is held, in order, and
+  // applied once it is: never into the last person's cache under someone else's cookie. A stream that ends first
+  // drops it, and `after` has not moved, so the next one replays it.
+  const held: (() => void)[] = [];
+  const hold = (fn: () => void) => (liveConfirmed ? fn() : void held.push(fn));
+  const confirmed = () => {
+    isLive();
+    for (const fn of held.splice(0)) fn();
+  };
+  if (document.visibilityState !== 'hidden') {
+    clearTimeout(connectTimer);
+    connectTimer = setTimeout(function onConnectTimeout() {
+      connectTimer = undefined;
+      if (mine() && !liveConfirmed && document.visibilityState !== 'hidden') handleFailure(source);
+    }, CONNECT_TIMEOUT_MS);
+  }
 
   source.addEventListener('ready', (e) => {
     if (!mine()) return;
@@ -187,7 +248,7 @@ function connect(): void {
       // the quiet areas again, isLive). Follows that changed while it opened reconnect from its number, so the
       // stream runs on without a gap.
       after = seqOf(d);
-      isLive();
+      confirmed();
       if (heldRestart) {
         heldRestart = false;
         // A ready with no change number may come twice: one held restart, never two.
@@ -199,20 +260,19 @@ function connect(): void {
     // A resumed stream keeps its own number, and the server replays from it. The cookie may be someone else's by
     // now (another tab signed in): ask who it is before held changes go out under it.
     void probe(false).then((same) => {
-      if (same && mine()) isLive();
+      if (same && mine()) confirmed();
+      else held.length = 0;
     });
   });
   source.addEventListener('cursor', (e) => {
-    if (mine()) advance(seqOf(parse(e)));
+    if (!mine()) return;
+    const seq = seqOf(parse(e));
+    hold(() => advance(seq));
   });
   source.addEventListener('reset', (e) => {
     if (!mine()) return;
-    // Further behind than the server keeps: what is queued is older than what a read in full will bring.
-    after = seqOf(parse(e)) ?? after;
-    dropFrame();
-    // a hidden tab reads it all once it shows (data/onScreen.ts), not while nothing of it can be seen
-    invalidateOnScreen({}, { cancelRefetch: false });
-    dispatch('reset', [{ seq: after }]);
+    const seq = seqOf(parse(e));
+    hold(() => applyReset(seq));
   });
   source.addEventListener('expired', () => {
     if (!mine()) return;
@@ -223,31 +283,49 @@ function connect(): void {
     source.addEventListener(topic, (e) => {
       if (!mine()) return;
       const d = parse(e);
-      if (!d) return;
-      // Frames without a seq (a followed task's access loss) are never replays. A seq at or below the newest
-      // seen is one already applied: a replay after a reconnect, so it is dropped.
-      const seq = seqOf(d);
-      if (seq != null) {
-        if (after != null && seq <= after) return;
-        after = seq;
-      }
-      delivered = true;
-      push(topic, d);
+      if (d) hold(() => applyTopic(topic, d));
     });
-  source.onerror = () => {
-    if (!mine()) return;
-    const lived = Date.now() - openedAt;
-    down(source);
-    if (lived > 20_000) tries = 0;
-    const wait = tries === 0 ? FIRST_RETRY_MS : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
-    // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
-    if (tries++ > 0 && navigator.onLine !== false) void probe(false);
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, wait);
-  };
+  source.onerror = () => handleFailure(source);
+}
+
+/** Further behind than the server keeps: what is queued is older than what a read in full will bring. */
+function applyReset(seq: number | null): void {
+  after = seq ?? after;
+  dropFrame();
+  // A hidden tab defers all reads until shown (data/onScreen.ts); visible tabs mark stale immediately and
+  // stagger the full-cache refetch with jitter so open tabs do not stampede the server together.
+  const delay = tabHidden() ? 0 : Math.round(Math.random() * resetJitterMs);
+  if (delay === 0) {
+    clearTimeout(resetTimer);
+    resetTimer = undefined;
+    invalidateOnScreen({}, { cancelRefetch: false });
+  } else {
+    void queryClient.invalidateQueries({ refetchType: 'none' });
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      resetTimer = undefined;
+      if (!started || status === 'signed-out') return;
+      invalidateOnScreen({}, { cancelRefetch: false });
+    }, delay);
+  }
+  dispatch('reset', [{ seq: after }]);
+}
+
+function applyTopic(topic: Topic, d: LiveEvent): void {
+  // Frames without a seq (a followed task's access loss) are never replays. A seq at or below the newest
+  // seen is one already applied: a replay after a reconnect, so it is dropped.
+  const seq = seqOf(d);
+  if (seq != null) {
+    if (after != null && seq <= after) return;
+    after = seq;
+  }
+  delivered = true;
+  push(topic, d);
 }
 
 function isLive(): void {
+  liveConfirmed = true;
+  clearConnect();
   clearOffline();
   const again = status !== 'live' || wasDown;
   setStatus('live');
@@ -261,8 +339,12 @@ function isLive(): void {
 const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 
 function down(source: EventSource): void {
+  clearConnect();
   source.close();
-  if (es === source) es = null;
+  if (es === source) {
+    es = null;
+    liveConfirmed = false;
+  }
   if (status === 'signed-out') return;
   if (navigator.onLine === false) return setStatus('offline');
   if (status === 'live') setStatus('connecting');
@@ -293,10 +375,13 @@ function clearOffline(): void {
 async function probe(reconnect: boolean): Promise<boolean> {
   let who: SignedIn | null = null;
   let refused: ApiError | null = null;
+  probesInFlight += 1;
   try {
     who = adaptMe(await api.get<GetMeResponse>('/api/v2/me', { once: true }));
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) refused = err;
+  } finally {
+    probesInFlight = Math.max(0, probesInFlight - 1);
   }
   if (!started || status === 'signed-out') return false;
   if (refused) {
@@ -309,7 +394,8 @@ async function probe(reconnect: boolean): Promise<boolean> {
     return false;
   }
   // Still signed in (another tab signed in again after `expired`): reconnect after a pause.
-  if (reconnect && !es) {
+  // offline, the browser's online event reconnects instead
+  if (reconnect && !es && navigator.onLine !== false) {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, jitter(BACKOFF_MS[BACKOFF_MS.length - 1] as number));
   }
@@ -320,9 +406,16 @@ function halt(): void {
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
   clearTimeout(hiddenTimer);
+  clearTimeout(resetTimer);
+  resetTimer = undefined;
+  clearConnect();
   clearOffline();
+  cancelQuietRefetch();
+  retryJitterMs = defaultRetryJitter();
+  resetJitterMs = defaultResetJitter();
   es?.close();
   es = null;
+  liveConfirmed = false;
 }
 
 /**
@@ -331,6 +424,14 @@ function halt(): void {
  */
 function signedOut(error: ApiError): void {
   halt();
+  // Nothing of the last person's flushes after this or carries into a later sign-in: queued frames, the patchers'
+  // memory, and where the stream was.
+  dropFrame();
+  resetPatchState();
+  after = null;
+  delivered = false;
+  tries = 0;
+  heldRestart = false;
   setStatus('signed-out');
   clearHeld();
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me()[0] });
@@ -358,18 +459,25 @@ function suspend(): void {
   clearTimeout(restartTimer);
   es.close();
   es = null;
+  liveConfirmed = false;
 }
 
+const WAKE_COALESCE_MS = 1_500;
+
 function onVisibility(): void {
+  const hiddenDelay = inIosApp() ? IOS_HIDDEN_MS : !desktop() ? BROWSER_HIDDEN_MS : 0;
   clearTimeout(hiddenTimer);
-  hiddenTimer = document.visibilityState === 'hidden' && inIosApp() ? setTimeout(suspend, IOS_HIDDEN_MS) : undefined;
+  hiddenTimer = document.visibilityState === 'hidden' && hiddenDelay ? setTimeout(suspend, hiddenDelay) : undefined;
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
     return;
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
-  if (status !== 'live' || !es || away > AWAY_MS || (away > 0 && inIosApp())) wake();
+  // Electron keeps TCP sockets alive across hidden windows/tabs and explicitly sends `tico:wake-force` on OS sleep
+  // resume, so Desktop does not need to tear down a live confirmed stream after 30s hidden; iOS and browsers do.
+  const awayReconnect = inIosApp() ? away > 0 : !desktop() && away > AWAY_MS;
+  if (status !== 'live' || !es || !liveConfirmed || awayReconnect) wakeIfStale();
 }
 const onPageShow = (e: PageTransitionEvent) => {
   if (e.persisted) {
@@ -378,8 +486,46 @@ const onPageShow = (e: PageTransitionEvent) => {
   }
 };
 const onOffline = () => {
-  if (started && status !== 'signed-out') setStatus('offline');
+  if (!started || status === 'signed-out') return;
+  // A retry or restart already waiting would open a stream while offline; online, focus or a read that lands reconnects
+  // instead.
+  clearTimeout(retryTimer);
+  clearTimeout(restartTimer);
+  clearConnect();
+  es?.close();
+  es = null;
+  liveConfirmed = false;
+  setStatus('offline');
 };
+const onFocus = () => {
+  if (started && status !== 'signed-out' && (status === 'offline' || !es)) wake();
+};
+const onNativeWake = () => {
+  if (started && status !== 'signed-out' && (status !== 'live' || !es || !liveConfirmed || inIosApp())) wakeIfStale();
+};
+const onForcedWake = () => {
+  if (started && status !== 'signed-out') wake();
+};
+const onReachable = () => {
+  if (!started || status !== 'offline' || probesInFlight > 0 || es) return;
+  wake();
+};
+
+/** Coalesce rapid non-forced wakes (e.g., iOS visibilitychange + tico:wake) while a fresh stream is already open. */
+function wakeIfStale(): void {
+  if (es && Date.now() - openedAt < WAKE_COALESCE_MS) {
+    if (!liveConfirmed && document.visibilityState !== 'hidden' && connectTimer === undefined) {
+      const source = es;
+      clearTimeout(connectTimer);
+      connectTimer = setTimeout(function onConnectTimeout() {
+        connectTimer = undefined;
+        if (es === source && !liveConfirmed && document.visibilityState !== 'hidden') handleFailure(source);
+      }, CONNECT_TIMEOUT_MS);
+    }
+    return;
+  }
+  wake();
+}
 
 // ---------------------------------------------------------------- the API
 
@@ -394,6 +540,7 @@ export function startLive(): void {
     return;
   }
   started = true;
+  hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
   setStatus('connecting');
   installPatchers();
   installNotices();
@@ -402,6 +549,10 @@ export function startLive(): void {
   window.addEventListener('pageshow', onPageShow);
   window.addEventListener('online', wake);
   window.addEventListener('offline', onOffline);
+  window.addEventListener('focus', onFocus);
+  window.addEventListener('tico:wake', onNativeWake);
+  window.addEventListener('tico:wake-force', onForcedWake);
+  stopReachable = onApiReachable(onReachable);
   armOffline();
   connect();
 }
@@ -413,7 +564,15 @@ export function stopLive(): void {
   clearTimeout(restartTimer);
   clearTimeout(hiddenTimer);
   hiddenTimer = undefined;
+  clearTimeout(resetTimer);
+  resetTimer = undefined;
+  clearConnect();
   clearOffline();
+  cancelQuietRefetch();
+  retryJitterMs = defaultRetryJitter();
+  resetJitterMs = defaultResetJitter();
+  stopReachable?.();
+  stopReachable = undefined;
   es?.close();
   es = null;
   after = null;
@@ -422,12 +581,17 @@ export function stopLive(): void {
   hiddenAt = 0;
   wasDown = false;
   heldRestart = false;
+  probesInFlight = 0;
+  liveConfirmed = false;
   dropFrame();
   resetPatchState();
   document.removeEventListener('visibilitychange', onVisibility);
   window.removeEventListener('pageshow', onPageShow);
   window.removeEventListener('online', wake);
   window.removeEventListener('offline', onOffline);
+  window.removeEventListener('focus', onFocus);
+  window.removeEventListener('tico:wake', onNativeWake);
+  window.removeEventListener('tico:wake-force', onForcedWake);
   setStatus('connecting');
   wasDown = false;
 }

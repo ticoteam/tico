@@ -2,6 +2,7 @@ import { useId, type ReactNode } from 'react';
 import { FoldButton } from '@/kit/SectionHead';
 import { Skeleton } from '@/kit/Skeleton';
 import { Page, PanelSlot } from '@/pagekinds/_parts';
+import { fmtCount, fmtShortCount } from '@/lib';
 import type { PageBaseProps, PageTab } from '@/pagekinds/types';
 
 export interface BoardProps extends PageBaseProps {
@@ -11,6 +12,8 @@ export interface BoardProps extends PageBaseProps {
   filter?: ReactNode;
   /** One `<BoardColumn>` per stage, in order. */
   columns: ReactNode;
+  /** How many columns it will have, when that is known while its tasks are read. */
+  stages?: number;
   /** Empty or folded stages, as strips at the right (`<BoardColumn folded>`). */
   folded?: ReactNode;
   /** A side panel beside the board (`<SidePanel>`), as List has. */
@@ -18,9 +21,9 @@ export interface BoardProps extends PageBaseProps {
 }
 
 /** The same rows as cards in columns, one per stage, scrolling sideways. Only a pipeline has a board. */
-export function Board({ filter, columns, folded, panel, ...page }: BoardProps) {
+export function Board({ filter, columns, stages, folded, panel, ...page }: BoardProps) {
   return (
-    <Page kind="board" under={filter} over={panel && <PanelSlot>{panel}</PanelSlot>} skeleton={<BoardSkeleton />} {...page}>
+    <Page kind="board" under={filter} over={panel && <PanelSlot>{panel}</PanelSlot>} skeleton={<BoardSkeleton stages={stages} />} {...page}>
       <div className="page-body board-wrap pk-body-board">
         <div className="board" data-scroll role="region" aria-label="Stages">
           <div className="board-in">
@@ -64,11 +67,11 @@ export function BoardColumn({ name, count, waits, folded = false, onToggle, targ
       <header className="col-head">
         <h2 className="sec-name">
           {editing ?? (onToggle ? (
-            <FoldButton name={name} count={count} open={!folded} onToggle={onToggle} controls={id} />
+            <FoldButton name={name} count={count} short={folded} open={!folded} onToggle={onToggle} controls={id} />
           ) : (
             <>
               {name}
-              {count !== undefined && <span className="stage-n">{count}</span>}
+              {count !== undefined && <span className="stage-n">{folded ? fmtShortCount(count) : fmtCount(count)}</span>}
             </>
           ))}
         </h2>
@@ -92,13 +95,14 @@ const SK = [
   [32, [[82], [70, 56]]],
 ] as const;
 
-/** Three even columns of card-shaped bars (list.js, board loading). */
-export function BoardSkeleton() {
+/** Even columns of card-shaped bars (list.js, board loading): one per stage, three when the stages are not known. */
+export function BoardSkeleton({ stages }: { stages?: number }) {
+  const cols = Array.from({ length: stages || SK.length }, (_, i) => SK[i % SK.length]!);
   return (
     <div className="page-body board-wrap pk-body-board">
       <div className="board is-loading">
         <div className="board-in">
-          {SK.map(([head, cards], i) => (
+          {cols.map(([head, cards], i) => (
             <section key={i} className="col" aria-hidden="true">
               <header className="col-head">
                 <Skeleton className="sk-head" width={head} />

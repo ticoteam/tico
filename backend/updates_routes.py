@@ -337,6 +337,23 @@ def update_settings(request: Request, bot: str, body: M.UpdateSettings, deps: In
     return mutate(request, body, work)
 
 
+@router.post(
+    "/api/v2/bots/{bot}/updates/request",
+    **api_v2("Updates", "requestBotUpdate", "Get update: ask a bot for its update now, whatever its cadence"),
+)
+def update_request_now(request: Request, bot: str, body: M.Empty, deps: Injected):
+    mutate = deps.mutate
+    may_edit_routines = _services(request).may_edit_routines
+    who = request.state.identity
+
+    def work(c):
+        resolved = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        may_edit_routines(c, who, resolved)
+        return updates.request_now(c, resolved)
+
+    return mutate(request, body, work)
+
+
 late_router = api_routing.router()
 
 

@@ -103,6 +103,24 @@ def test_an_mcp_call_counts_only_as_the_requests_it_makes():
     refusal(fair, TOKEN)
 
 
+def test_one_clients_social_reads_have_a_minute_of_their_own():
+    """Each is a call to HQ on the company's one key: an agent reading posts one by one left none for rule checks."""
+    clock = Clock()
+    fair = FairShare({"bot": Budget(0, 50), "social": Budget(0, 3)}, clock)
+    for n in range(3):
+        fair.admit(BOT, f"/api/v2/social/posts/{n}")
+        clock.now += 10
+    refused = refusal(fair, BOT, "/api/v2/social/posts/4")
+    assert refused.extra == {"limit": 3, "window": "minute", "retry_after": 30}
+    assert "3 social requests" in refused.detail and "a page of posts" in refused.detail
+    # Its other work goes on, and so do another agent's social reads and a person's Social page.
+    fair.admit(BOT, "/api/v2/tasks/t")
+    fair.admit(Identity("bot:growth", "bot", attempt_id="a2"), "/api/v2/social/posts")
+    fair.admit(BROWSER, "/api/v2/social/posts")
+    clock.now += 30
+    fair.admit(BOT, "/api/v2/social/posts/4")
+
+
 def test_zero_turns_a_limit_off():
     fair, _ = share(token=Budget(0, 0))
     assert all(fair.admit(TOKEN, "/x") is None for _ in range(500))
@@ -143,3 +161,23 @@ def test_a_token_with_its_slots_full_is_refused_until_one_ends(api):
     assert refused.status_code == 429 and refused.headers["Retry-After"] == "1"
     fair.done(held)
     assert api.get("/api/v2/me", headers=headers(issued["token"])).status_code == 200
+
+
+def test_a_refused_request_is_recorded_as_rate_limited(api, monkeypatch):
+    """The refusal comes before the route is found, so the request timings name the refusal."""
+    with api.app.state.store.transaction() as c:
+        from backend.personal_tokens import mint
+
+        token = mint(c, "ben", "agents", 30, "human:ben")["token"]
+    api.app.state.fair_share = FairShare({"token": Budget(0, 1), "bot": Budget(0, 0)})
+    recorded = []
+    end = api.app.state.timing.end
+
+    def keep(route, *rest):
+        recorded.append(route)
+        return end(route, *rest)
+
+    monkeypatch.setattr(api.app.state.timing, "end", keep)
+    assert api.get("/api/v2/me", headers=headers(token)).status_code == 200
+    assert api.get("/api/v2/me", headers=headers(token)).status_code == 429
+    assert recorded == ["GET /api/v2/me", "GET rate-limited"]

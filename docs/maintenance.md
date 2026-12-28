@@ -19,7 +19,7 @@ In order:
 | Check health | Plain-code health checks: urgent findings file at once, noisy ones on their second run. Setup problems become Agent Ops tasks; Tico bugs follow the support report path. | Every run |
 | Suggest | With Privacy consent, fetches suggestions from Tico Gateway with count-only stats, at most once every 24 hours, and keeps them for each bot's next Update ([Suggest](learnings.md#suggest)). | Once a day |
 | Update | Queues every bot due on its own cadence from 05:00, work or not, deepest on the org chart first; while this step is on, the server queues bots as they come due and keeps sending requests after the run ends. | Once a day |
-| Improve | Proposes retiring rules nobody used in 30 days, then files one Loop Agent task for each scope (the company, each shared pipeline) with shared activity since the last run ([Improve](improve.md)). | Once a day |
+| Improve | Proposes retiring rules nobody used in 30 days and expires briefs unanswered for 14 days, then files one Loop Agent task for each scope (the company, each shared pipeline) with shared activity since the last run, and at most once a week the task that turns the pool into briefs ([Improve](improve.md)). | Once a day |
 
 ## How often
 
@@ -33,7 +33,7 @@ In order:
 
 Suggest waits at least 24 hours between successful fetches, measured from the request time. A skip inside that window keeps its daily attempt for a later run that day.
 
-Improve files no Loop Agent task while the month's spend is at the cap below, while the Loop Agent is not set up, or for a scope whose last task is still open; its unused-rule pass runs anyway.
+Improve files no Loop Agent task while the month's spend is at the cap below, while the Loop Agent is not set up, or for a scope whose last task is still open; its unused-rule pass and brief expiry run anyway. When the weekly task waits on an open one, or on [Reach](improve.md#when-the-approver-is-out-of-reach), the step's reason says so.
 
 Update skips before 05:00 company time without using up its cadence, so it can build the day's queue on a later run.
 
@@ -74,7 +74,7 @@ The Learn and Dream steps are retired: Improve replaces them. Their past runs st
 
 ## Where to see it
 
-- Web: Automations › Maintenance. It is the first row of the list. Its screen has the run's schedule, the pause switch
+- Web: Automations > Routines > Maintenance. It is the first row of the list. Its screen has the run's schedule, the pause switch
   and the monthly cap, one row per step with its switch and How often, Run now, and a Runs tab with each
   step's line. Anyone signed in can read it; only an owner or an admin can change it.
 - API: `GET /api/v2/maintenance`, `PATCH /api/v2/maintenance`, `GET /api/v2/maintenance/runs`, `POST /api/v2/maintenance/run`.

@@ -4,14 +4,12 @@ import asyncio
 import base64
 import binascii
 import json
-import hashlib
 import mimetypes
 import secrets
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
-from email.parser import BytesParser
-from email.policy import HTTP
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -21,14 +19,18 @@ from fastapi import FastAPI, Query, Request, Response
 from pydantic import Field, ValidationError
 
 from . import api_routing
+from . import file_library
+from . import flight
 from .channel_hooks import calls
 from . import models as M
 from . import task_text_keys
 from . import note_outcomes
+from . import read_cache
 from .blobs import Blobs, brief, register
 from .file_metadata import PREVIEW_PENDING, Metadata, preview_missing
 from .files import adopt_title, is_file_id
 from clients import bot_files as BF
+from clients.judge import MAX_STATE_CHARS
 from . import rooms
 from . import visuals
 from .store import H, P, Problem, encode, digest as request_digest
@@ -62,14 +64,47 @@ class Send(M.Contract):
     instructions: str = Field(default="", max_length=200_000)
 
 
+ATTACHMENT_MAX_BYTES = BF.ATTACHMENT_MAX_BYTES
+MULTIPART_MAX_BYTES = 100_000_000
+TASK_FILE_BASE64_MAX = (ATTACHMENT_MAX_BYTES + 2) // 3 * 4
+
+
+def _multipart(request):
+    return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
+
+
+def _stream_attachment(request):
+    # Confirm-card dispatches use the guard's exact JSON body check.
+    who = request.state.identity
+    return _multipart(request) and not (who.confirmed and who.action_id)
+
+
+PERSON_ATTACHMENT_UPLOAD = api_routing.BodyLimit(
+    lambda request, settings: MULTIPART_MAX_BYTES if _stream_attachment(request) else 20_000_000,
+    streamed=_stream_attachment,
+    roles=("human", "owner"),
+)
+
+
+def _thread_upload_bytes(request, settings):
+    if _stream_attachment(request):
+        return MULTIPART_MAX_BYTES
+    return 2_000_000 if request.state.identity.role == "bot" else 20_000_000
+
+
+THREAD_MESSAGE_UPLOAD = api_routing.BodyLimit(
+    _thread_upload_bytes, roles=("human", "owner", "bot"), streamed=_stream_attachment
+)
+
+
 class TaskFile(M.Contract):
     """A deliverable a bot (or person) attaches to a task: text as-is, or bytes base64-encoded. With `document`, it is a
     new version of one of the task's documents (backend/task_documents.py): HTML text, its file named for it."""
 
     model_config = {**M.Contract.model_config, "str_strip_whitespace": False}
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    text: str | None = Field(default=None, min_length=1, max_length=2_000_000)
-    content_base64: str | None = Field(default=None, min_length=1, max_length=14_000_000)
+    text: str | None = Field(default=None, min_length=1, max_length=ATTACHMENT_MAX_BYTES)
+    content_base64: str | None = Field(default=None, min_length=1, max_length=TASK_FILE_BASE64_MAX)
     note: str | None = Field(default=None, max_length=500)
     document: str | None = Field(
         default=None,
@@ -112,7 +147,7 @@ def task_file_contract():
             "file": {
                 "type": "string",
                 "format": "binary",
-                "description": "At most TICO_UPLOAD_MAX_BYTES (2 GiB by default).",
+                "description": "At most 50 MB, or TICO_UPLOAD_MAX_BYTES if lower.",
             },
             "poster": {"type": "string", "format": "binary", "description": "Optional PNG or JPEG poster."},
         }
@@ -125,7 +160,7 @@ def task_file_contract():
     }
 
 
-def upload_contract(model):
+def upload_contract(model, *, request_max_bytes=MULTIPART_MAX_BYTES):
     """Document the same strict fields the bounded multipart parser validates."""
     schema = model.model_json_schema()
     definitions = schema.pop("$defs", {})
@@ -146,9 +181,13 @@ def upload_contract(model):
             schema["properties"][name] = {"type": "string", "description": "JSON-encoded " + name}
     schema["properties"]["files"] = {
         "type": "array",
-        "maxItems": 10,
+        "maxItems": M.UPLOAD_MAX_FILES,
         "items": {"type": "string", "format": "binary"},
-        "description": "At most 10 MB per file; entire request at most 20 MB. Files are untrusted, private source material.",
+        "description": (
+            f"At most {min(ATTACHMENT_MAX_BYTES, request_max_bytes) // 1_000_000} MB per file. "
+            f"The entire request is at most {request_max_bytes // 1_000_000} MB, including form overhead. "
+            "Files are untrusted, private source material."
+        ),
     }
     return {
         "parameters": [
@@ -227,82 +266,111 @@ def guessed_type(name):
     return visuals.stored_type(mimetypes.guess_type(name)[0])
 
 
+def _upload_fields(model, fields, multipart=False):
+    try:
+        if multipart:
+            for field in (
+                "attachments",
+                "calendar",
+                "refs",
+                "acceptance_criteria",
+                "participants",
+                "context",
+                "titles",
+                "labels",
+                "links",
+                "page",
+                "from_page",
+            ):
+                if field in fields:
+                    fields[field] = json.loads(fields[field])
+        else:
+            fields = json.loads(fields or b"{}")
+        return model.model_validate(fields)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        raise Problem("validation", f"Invalid request fields or attachments ({where}: {first['msg']})", 422) from exc
+    except (ValueError, UnicodeError) as exc:
+        raise Problem("validation", "Invalid request fields or attachments", 422) from exc
+
+
+def message_rule_text(text, files):
+    """Include uploaded plain text in the message's rule check without copying it into the chat body."""
+    parts = [text]
+    remaining = MAX_STATE_CHARS + 1 - len(text)
+    for part in files.values():
+        mime = part["mime"].split(";", 1)[0].strip().lower()
+        name = part["filename"]
+        if mime != "text/plain" and not name.lower().endswith(".txt"):
+            continue
+        if remaining <= 0:
+            break
+        stream = part["stream"]
+        # A code point takes up to four bytes. Past the judge's limit, keep enough text to trigger its
+        # existing too-large verdict, never a partial input that could pass.
+        content = stream.read(remaining * 4).decode("utf-8", errors="replace")
+        stream.seek(0)
+        addition = f"\n\n{name}:\n{content}"[:remaining]
+        parts.append(addition)
+        remaining -= len(addition)
+    return "".join(parts) if len(parts) > 1 else None
+
+
 async def form(request, model, blobs, store, admit=None):
-    """The request's fields and its files, the bytes stored unless this key's receipt replays. `admit(body)`, when
-    given, runs before any byte is stored: a request it refuses keeps nothing, in the database or in storage."""
+    """Check fields and rights before making the spooled files durable. Receipts hash the same metadata on retries."""
+    from .file_upload import parse, parser_work
+
     upload_key(request)
-    raw = await request.body()
-    content_type = request.headers.get("content-type", "application/json")
-
-    def decode():
-        uploads = []
-        try:
-            if content_type.startswith("multipart/form-data"):
-                message = BytesParser(policy=HTTP).parsebytes(
-                    b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + raw
+    multipart = _multipart(request)
+    who = request.state.identity
+    with ExitStack() as cleanup:
+        files = {}
+        if multipart:
+            fields, files, spools = await parse(
+                request, ATTACHMENT_MAX_BYTES, blobs.directory, max_files=M.UPLOAD_MAX_FILES
+            )
+            cleanup.enter_context(spools)
+            # The request guard cannot inspect a streamed body. Check only the form's text fields.
+            if task_text_keys.scope(request.method, request.url.path):
+                await asyncio.to_thread(
+                    task_text_keys.refusal,
+                    store,
+                    str(who.actor),
+                    request.method,
+                    request.url.path,
+                    json.dumps(fields).encode(),
                 )
-                if not message.is_multipart() or message.defects:
-                    raise ValueError("Malformed multipart body")
-                fields = {}
-                for index, part in enumerate(message.iter_parts()):
-                    if index >= 30 or part.is_multipart() or part.defects:
-                        raise ValueError("Too many fields or malformed multipart data")
-                    name = part.get_param("name", header="content-disposition")
-                    data = part.get_payload(decode=True) or b""
-                    filename = part.get_filename()
-                    if filename is not None:
-                        if name not in ("files", "files[]") or len(data) > 10_000_000 or len(uploads) >= 10:
-                            raise ValueError("Use at most ten files, each at most 10 MB")
-                        uploads.append({"name": filename, "data": data, "content_type": part.get_content_type()})
-                    elif not name or name in fields:
-                        raise ValueError("Duplicate or unnamed form field")
-                    else:
-                        fields[name] = data.decode("utf-8")
-                for field in (
-                    "attachments",
-                    "calendar",
-                    "refs",
-                    "acceptance_criteria",
-                    "participants",
-                    "context",
-                    "titles",
-                    "labels",
-                    "links",
-                    "page",
-                    "from_page",
-                ):
-                    if field in fields:
-                        fields[field] = json.loads(fields[field])
-            else:
-                fields = json.loads(raw or b"{}")
-            body = model.model_validate(fields)
-        except ValidationError as exc:
-            first = exc.errors()[0]
-            where = ".".join(str(part) for part in first["loc"])
-            raise Problem(
-                "validation", f"Invalid request fields or attachments ({where}: {first['msg']})", 422
-            ) from exc
-        except (ValueError, UnicodeError) as exc:
-            raise Problem("validation", "Invalid request fields or attachments", 422) from exc
-        prepared = [
-            {
-                "name": upload["name"],
-                "size": len(upload["data"]),
-                "content_type": upload["content_type"],
-                "digest": hashlib.sha256(upload["data"]).hexdigest(),
-            }
-            for upload in uploads
-        ]
-        return body, uploads, prepared
+        else:
+            fields = await request.body()
 
-    body, uploads, prepared = await asyncio.to_thread(decode)
-    if await asyncio.to_thread(replay_upload, store, request, {**body.model_dump(), "uploads": prepared}) is None:
-        if admit is not None:
-            await asyncio.to_thread(admit, body)
-        # Binary bytes become durable before the transaction publishes references to them.
-        for upload in uploads:
-            await asyncio.to_thread(blobs.put, upload["data"], upload["content_type"])
-    return body, prepared
+        def prepare():
+            body = _upload_fields(model, fields, multipart)
+            prepared = []
+            for part in files.values():
+                name = part["filename"]
+                if who.role == "bot":
+                    refuse_agent_file(name, part["stream"].read(16))
+                    part["stream"].seek(0)
+                prepared.append(
+                    {
+                        "name": name,
+                        "size": part["size"],
+                        "digest": part["digest"],
+                        "content_type": part["mime"].split(";", 1)[0].strip().lower(),
+                    }
+                )
+            return body, prepared
+
+        body, prepared = await parser_work(prepare)
+        if await asyncio.to_thread(replay_upload, store, request, {**body.model_dump(), "uploads": prepared}) is None:
+            if admit is not None:
+                await asyncio.to_thread(admit, body, files)
+            for part, upload in zip(files.values(), prepared, strict=True):
+                await parser_work(
+                    blobs.put_staged, part["stream"], upload["digest"], upload["size"], upload["content_type"]
+                )
+        return body, prepared
 
 
 def control(c, rid):
@@ -362,68 +430,58 @@ def shared_meeting(record, who):
     return visibility.saved_meeting_readable(record, who)
 
 
+CONTROL_SQL = "SELECT * FROM media_control WHERE meeting_id=?"
+
+
 def authorized(c, who, rid, *, include_deleted=False, write=False):
-    from . import visibility
-
-    def _grant(rec):
-        # Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
-        # `meeting_items.listing`, `meeting_review._apply`, bot reads, etc.). Passing `c` directly avoids
-        # deadlocking when called inside `store.mutate()`.
-        if not write and (rec.get("metadata") or {}).get("source") == "granola" and getattr(who, "attempt_id", ""):
-            visibility.taint_assistant_turn(c, who, source="granola")
-        return rec
-
     if who.role == "bot" and not write:
         from .context_search import readable
 
-        return _grant(readable(c, who, rid))
-    record = calls().meeting(c, rid)
-    if not record:
-        raise Problem("not_found", "Note or meeting not found", 404)
-    state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
-    if state and state["deleted_at"] and not include_deleted:
-        raise Problem("not_found", "Note or meeting not found", 404)
+        record = readable(c, who, rid)
+    else:
+        record = calls().meeting(c, rid)
+        state = read_cache.one(c, CONTROL_SQL, (rid,)) if record else None
+        if not record or (state and state["deleted_at"] and not include_deleted):
+            raise Problem("not_found", "Note or meeting not found", 404)
+        _check(who, record, write=write)
+    if not write:
+        _taint(c, who, [record])
+    return record
+
+
+def _check(who, record, *, write=False):
+    """Refuse a person or guest who may not read this record (with `write`, change it)."""
+    from . import visibility
+
     if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
     if may_write(who, record):
-        return _grant(record)
+        return
     if (
         not write
         and (who.role in ("human", "owner", "guest") or visibility.is_guest_actor(who.actor))
         and shared_meeting(record, who)
     ):
-        return _grant(record)
+        return
     raise Problem("forbidden", "This source belongs to another person", 403)
+
+
+def _taint(c, who, records):
+    """Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
+    `meeting_items.listing`, `meeting_review._apply`, bot reads, etc.). Passing `c` directly avoids deadlocking when
+    called inside `store.mutate()`. Once for a whole list: its snapshot does not see the taint the first record wrote,
+    so each further record would take the write lock again."""
+    from . import visibility
+
+    if getattr(who, "attempt_id", "") and any((r.get("metadata") or {}).get("source") == "granola" for r in records):
+        visibility.taint_assistant_turn(c, who, source="granola")
 
 
 def view(c, who, rid, *, auth, include_transcripts=False):
     record = authorized(c, who, rid)
     meta = record["metadata"]
-    state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
-    delivery = record["delivery"]
-    if delivery and delivery["task_id"]:
-        meta["sent"] = {
-            "task": delivery["task_id"],
-            "bot": delivery["destination"],
-            "sent_by": delivery["requested_by"],
-        }
-    result = {
-        **meta,
-        "notes": record["notes"],
-        "transcript_readable": record["transcript_readable"],
-        "meeting_context": calls().meeting_context(record),
-        "delivery": delivery,
-        "version": state["version"] if state else 1,
-        "turns": meta.get("turns", []),
-        "can_edit": may_write(who, record),
-    }
-    result["outcome"] = note_outcomes.outcome(c, result, who.actor, who.role == "owner")
-    result["outbox"] = outbox(c, rid, who, auth)
-    # The live meeting it was filed from holds its chat and attached bots; that read keeps the live meeting's own rules.
-    live = c.execute(
-        "SELECT id FROM live_meetings WHERE imported_meeting_id=? AND discarded_at IS NULL", (rid,)
-    ).fetchone()
-    result["live_meeting_id"] = live["id"] if live else None
+    state = read_cache.one(c, CONTROL_SQL, (rid,))
+    result = _views(c, who, [record], {rid: state["version"] if state else 1}, auth)[0]
     if include_transcripts:
         result["transcript_sources"] = [
             {
@@ -449,20 +507,103 @@ def view(c, who, rid, *, auth, include_transcripts=False):
     return result
 
 
-def outbox(c, rid, who, auth):
-    """Doc updates, tasks and feature requests still on this meeting — the structured outcomes."""
-    groups = {"doc": [], "task": [], "feature": []}
+def list_views(c, who, auth, *, review="live", owner_eq=None, owner_ne=None, shared_only=False, q=""):
+    """The meetings in this review state that `who` may read, newest first, each as `view` gives it. `owner_eq` and
+    `owner_ne` keep those filed for that email or for anyone else; `shared_only` drops one read only as the owner."""
+    owned = [
+        (test, email)
+        for test, email in (
+            ("AND m.owner=? COLLATE NOCASE ", owner_eq),
+            ("AND m.owner<>? COLLATE NOCASE ", owner_ne),
+        )
+        if email is not None
+    ]
+    records, versions = {}, {}
+    for row in c.execute(
+        "SELECT m.id,m.title,m.owner,m.recorded_by,m.metadata,m.notes,m.transcript_readable,m.review_state,"
+        "COALESCE(mc.version,1) AS version FROM meetings m LEFT JOIN media_control mc ON mc.meeting_id=m.id "
+        "WHERE m.review_state=? AND COALESCE(mc.deleted_at,'')='' "
+        + "".join(test for test, _ in owned)
+        + "ORDER BY m.created_at DESC,m.id",
+        (review, *(email for _, email in owned)),
+    ):
+        record = {**dict(row), "metadata": json.loads(row["metadata"]), "delivery": None}
+        record["metadata"]["review_state"] = record["review_state"]
+        try:
+            _check(who, record)
+        except Problem:
+            continue
+        if shared_only and not shared_meeting(record, who):
+            continue
+        records[row["id"]], versions[row["id"]] = record, record.pop("version")
+    for row in _for_meetings(c, "SELECT * FROM meeting_deliveries WHERE meeting_id IN (%s)", list(records)):
+        records[row["meeting_id"]]["delivery"] = {**dict(row), "attachments": json.loads(row["attachments"])}
+    found = list(records.values())
+    _taint(c, who, found)
+    items = _views(c, who, found, versions, auth)
+    return [item for item in items if not q or q.casefold() in encode(item).casefold()]
+
+
+def _views(c, who, records, versions, auth):
+    """These readable records as the list and the detail show them, what each one needs read together."""
+    results = []
+    for record in records:
+        meta, delivery = record["metadata"], record["delivery"]
+        if delivery and delivery["task_id"]:
+            meta["sent"] = {
+                "task": delivery["task_id"],
+                "bot": delivery["destination"],
+                "sent_by": delivery["requested_by"],
+            }
+        results.append(
+            {
+                **meta,
+                "notes": record["notes"],
+                "transcript_readable": record["transcript_readable"],
+                "meeting_context": calls().meeting_context(record),
+                "delivery": delivery,
+                "version": versions[record["id"]],
+                "turns": meta.get("turns", []),
+                "can_edit": may_write(who, record),
+            }
+        )
+    ids = [record["id"] for record in records]
+    outcomes = note_outcomes.outcomes(c, results, who.actor, who.role == "owner")
+    boxes = _outboxes(c, ids, who, auth)
+    # The live meeting it was filed from holds its chat and attached bots; that read keeps the live meeting's own rules.
+    live = {}
+    for row in _for_meetings(
+        c,
+        "SELECT imported_meeting_id,id FROM live_meetings WHERE imported_meeting_id IN (%s) "
+        "AND discarded_at IS NULL ORDER BY rowid",
+        ids,
+    ):
+        live.setdefault(row["imported_meeting_id"], row["id"])
+    for rid, result, outcome in zip(ids, results, outcomes, strict=True):
+        result.update(outcome=outcome, outbox=boxes[rid], live_meeting_id=live.get(rid))
+    return results
+
+
+def _for_meetings(c, statement, ids):
+    """The rows of `statement` for these meetings; its `%s` takes their placeholders."""
+    return [row for part in H.chunks(ids) for row in c.execute(statement % ",".join("?" * len(part)), part)]
+
+
+def _outboxes(c, ids, who, auth):
+    """Doc updates, tasks and feature requests still on each meeting — the structured outcomes, by meeting."""
+    boxes = {rid: {"doc": [], "task": [], "feature": []} for rid in ids}
     try:
-        rows = c.execute(
-            "SELECT * FROM meeting_items WHERE meeting_id=? "
+        rows = _for_meetings(
+            c,
+            "SELECT * FROM meeting_items WHERE meeting_id IN (%s) "
             "AND status!='dismissed' AND section IN ('doc','task','feature') "
-            "ORDER BY created_at",
-            (rid,),
-        ).fetchall()
+            "ORDER BY created_at,rowid",
+            ids,
+        )
     except Exception:
-        return groups
+        return boxes
     for row in rows:
-        groups[row["section"]].append(
+        boxes[row["meeting_id"]][row["section"]].append(
             {
                 "id": row["id"],
                 "text": row["text"],
@@ -471,7 +612,10 @@ def outbox(c, rid, who, auth):
                 **({"proposed_task_id": row["proposed_task_id"]} if "proposed_task_id" in row.keys() else {}),
             }
         )
-    return calls().redact(c, who, auth, groups)
+    # Redacting checks each task an item names (auth.task): their rows and tags are read together first.
+    items = [item for groups in boxes.values() for group in groups.values() for item in group]
+    H.prime_tasks(c, [item.get(field) for item in items for field in ("proposed_task_id", "result_ref")])
+    return {rid: calls().redact(c, who, auth, groups) for rid, groups in boxes.items()}
 
 
 def attachments(c, who, rid, uploads):
@@ -569,9 +713,18 @@ def finish_delivery(c, auth, who, rid):
     # Recheck authorization at delivery time, not just when the request was queued.
     slug = delivery["destination"]
     auth.target(c, who, slug, need="write")
+    owner = "bot:" + slug
+    participants = calls().check_audience(c, auth, who, owner, record=record, allow_bot=True)
+    instructions = str(delivery.get("instructions") or "").strip()
     text = "\n\n".join(
         part
-        for part in (meta.get("note"), record["notes"], record["transcript_readable"], calls().meeting_context(record))
+        for part in (
+            instructions,
+            meta.get("note"),
+            record["notes"],
+            record["transcript_readable"],
+            calls().meeting_context(record),
+        )
         if part
     )
     linked = [
@@ -591,11 +744,26 @@ def finish_delivery(c, auth, who, rid):
         who.actor,
         meta["title"] or "Review note",
         text,
-        "bot:" + slug,
-        conversation_id=rooms.task_conversation_id(c, auth, "bot:" + slug, who.actor),
+        owner,
+        private=True if participants is not None else None,
+        conversation_id=rooms.task_conversation_id(c, auth, owner, who.actor),
     )
+    actual = H.task(c, task["id"])
+    if participants is not None and actual is not None:
+        calls().check_audience(
+            c,
+            auth,
+            who,
+            actual["owner_id"],
+            record=record,
+            readers=H.task_readers(actual),
+            requester=actual["requester_id"],
+            allow_bot=True,
+        )
+        calls().grant_audience(c, actual["id"], participants, who.actor)
     for item in linked:
         c.execute("INSERT INTO task_assets VALUES(?,?)", (task["id"], item["id"]))
+    file_library.adopt_attachments(c, auth.settings, task_id=task["id"])  # found by name at once
     c.execute(
         "UPDATE meeting_deliveries SET status='delivered',task_id=?,delivered_at=?,error=NULL WHERE meeting_id=?",
         (task["id"], H.now(), rid),
@@ -795,7 +963,7 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/uploads/chat/{bot}", openapi_extra=upload_contract(M.ChatCreate))
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def chat_upload(request: Request, bot: str, deps: Injected):
     store = deps.store
     services = _services(request)
@@ -822,7 +990,7 @@ async def chat_upload(request: Request, bot: str, deps: Injected):
 
 
 @router.post("/api/v2/uploads/tasks", openapi_extra=upload_contract(M.TaskCreate))
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def task_upload(request: Request, deps: Injected):
     store = deps.store
     services = _services(request)
@@ -841,6 +1009,7 @@ async def task_upload(request: Request, deps: Injected):
         result = task_create(c, who, body.model_copy(update={"body": details.strip() or None}))
         for item in items:
             c.execute("INSERT INTO task_assets VALUES(?,?)", (result["task"]["id"], item["id"]))
+        file_library.adopt_attachments(c, store.settings, task_id=result["task"]["id"])  # found by name at once
         result["task"]["attachments"] = items
         return result
 
@@ -868,16 +1037,8 @@ def task_files(
         )
 
 
-def _multipart(request):
-    return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
-
-
-# A file attached as a form streams to disk up to the server's upload limit (backend/request_guard.py), its parts'
-# framing besides; one sent as base64 JSON is read whole, up to 14.5 MB.
-TASK_FILES = api_routing.BodyLimit(
-    lambda request, settings: settings.upload_max_bytes + 11_000_000 if _multipart(request) else 14_500_000,
-    streamed=_multipart,
-)
+# Multipart parts spool to disk. The JSON path must fit both base64 and the request envelope.
+TASK_FILES = api_routing.BodyLimit(MULTIPART_MAX_BYTES, streamed=_multipart)
 
 
 @router.post(
@@ -920,7 +1081,10 @@ async def task_attach(request: Request, tid: str, deps: Injected):
         from .file_upload import parse
 
         fields, uploads, stack = await parse(
-            request, store.settings.upload_max_bytes, blobs.directory, ("name", "note", "ask", "replaces")
+            request,
+            min(store.settings.upload_max_bytes, ATTACHMENT_MAX_BYTES),
+            blobs.directory,
+            ("name", "note", "ask", "replaces"),
         )
         try:
             if fields.get("document"):
@@ -964,11 +1128,12 @@ async def task_attach(request: Request, tid: str, deps: Injected):
             if replay is not None:
                 return replay
             await asyncio.to_thread(replaceable, body, content_type)
-            await asyncio.to_thread(blobs.put_staged, upload["stream"], digest, size, content_type)
-            if poster:
-                await asyncio.to_thread(
-                    blobs.put_staged, supplied["stream"], poster["digest"], supplied["size"], poster_type
-                )
+            with flight.part("blob_put"):
+                await asyncio.to_thread(blobs.put_staged, upload["stream"], digest, size, content_type)
+                if poster:
+                    await asyncio.to_thread(
+                        blobs.put_staged, supplied["stream"], poster["digest"], supplied["size"], poster_type
+                    )
         except (ValueError, ValidationError) as exc:
             raise Problem("validation", "Invalid upload name, note or ask JSON", 422) from exc
         finally:
@@ -1001,8 +1166,8 @@ async def task_attach(request: Request, tid: str, deps: Injected):
             raise Problem("validation", "Say the file's name", 422)
         name = body.name
         size = len(data)
-        if not data or size > 10_000_000:
-            raise Problem("validation", "A file is at least one byte and at most 10 MB", 422)
+        if not data or size > ATTACHMENT_MAX_BYTES:
+            raise Problem("validation", "A file is at least one byte and at most 50 MB", 422)
         content_type = guessed_type(name) or ("text/plain" if body.text is not None else "application/octet-stream")
         if who.role == "bot":
             refuse_agent_file(name, data[:16])
@@ -1016,7 +1181,8 @@ async def task_attach(request: Request, tid: str, deps: Injected):
         if replay is not None:
             return replay
         await asyncio.to_thread(replaceable, body, content_type)
-        digest = await asyncio.to_thread(blobs.put, data, content_type)
+        with flight.part("blob_put"):
+            digest = await asyncio.to_thread(blobs.put, data, content_type)
 
     def work(c):
         task = comment_rights(c, auth, who, tid)
@@ -1157,25 +1323,14 @@ def listing(request: Request, deps: Injected, q: str = "", review: str = "live")
     human_only(who)
     if review not in ("live", "pending", "dismissed"):
         raise Problem("review", "review is pending, live or dismissed", 422)
-    with store.read() as c:
-        rows = []
-        for r in c.execute("SELECT id FROM meetings ORDER BY created_at DESC"):
-            try:
-                item = view(c, who, r[0], auth=auth)
-            except Problem:
-                continue
-            if item["review_state"] != review:
-                continue
-            if q and q.lower() not in encode(item).lower():
-                continue
-            rows.append(item)
-        return rows
+    with store.read_transaction() as c:
+        return list_views(c, who, auth, review=review, q=q)
 
 
 @router.get("/api/meetings/{rid}")
 def read(request: Request, rid: str, deps: Injected):
     store, auth = deps.store, deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return view(c, request.state.identity, rid, include_transcripts=True, auth=auth)
 
 
@@ -1194,7 +1349,7 @@ def versions(request: Request, rid: str, deps: Injected):
 
 @router.post("/api/notes")
 @router.post("/api/send")
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def note(request: Request, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
     human_only(request.state.identity)
@@ -1233,7 +1388,6 @@ async def attach(request: Request, rid: str, deps: Injected):
 
 
 @router.post("/api/v2/meetings/{rid}/edit")
-@router.post("/api/meetings/{rid}/edit")
 def edit(request: Request, rid: str, body: Edit, deps: Injected):
     auth, mutate = deps.auth, deps.mutate
 
@@ -1263,7 +1417,7 @@ def edit(request: Request, rid: str, body: Edit, deps: Injected):
 
 
 @router.post("/api/meetings/{rid}/send")
-@api_routing.guarded(body_limit=api_routing.PERSON_UPLOAD)
+@api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def send(request: Request, rid: str, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
     human_only(request.state.identity)
@@ -1275,7 +1429,6 @@ async def send(request: Request, rid: str, deps: Injected):
 
 
 @router.post("/api/v2/meetings/{rid}/delete")
-@router.post("/api/meetings/{rid}/delete")
 def delete(request: Request, rid: str, body: M.Empty, deps: Injected):
     mutate = deps.mutate
 

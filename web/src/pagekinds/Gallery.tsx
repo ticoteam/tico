@@ -140,7 +140,7 @@ export function Gallery() {
         <List title="Empty" path="/dev/empty" state="empty" empty={{ title: 'Nothing here yet' }} sections={null} />
       </Frame>
       <Frame name="Fault">
-        <List title="Fault" path="/dev/fault" state="fault" onRetry={() => {}} sections={null} />
+        <List title="Fault" path="/dev/fault" state="fault" reads={[{ error: new Error(), refetch: () => {} }]} sections={null} />
       </Frame>
       <Frame name="No access">
         <List title="No access" path="/dev/noaccess" state="no-access" sections={null} />

@@ -6,6 +6,6 @@ export { ThreadTile } from './ThreadTile';
 export { useBusy } from './act';
 export { iconFor, type ThreadIcon } from './rules';
 export { iconOf, shownThread, titleFrom, NEW, type AsstThread, type Open } from './model';
-export { asstThreadsQuery, showChat } from './queries';
+export { asstThreadsQuery, renameThread, showChat } from './queries';
 export { startThread, useStarting } from './start';
-export { setThreadSheet, useIconPicks, useOpenThread, useThreadSheet } from './state';
+export { setNewThreadTitle, setThreadSheet, useIconPicks, useNewThreadTitle, useOpenThread, useThreadSheet } from './state';

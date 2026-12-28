@@ -24,6 +24,7 @@ this Mac's runner credential (`~/.config/tico/runner.json`).
 """
 
 import argparse
+import contextlib
 import contextvars
 import copy
 import difflib
@@ -32,6 +33,8 @@ import json
 import os
 import re
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 if __package__ in (None, ""):  # run as a script: python clients/hubcli.py
@@ -125,7 +128,7 @@ def task_problems(actor, owner, title, body, pipeline=None):
     if not title:
         problems.append("give it a title that says what you are asking for")
     elif H.is_bot(actor) and H.is_human(target) and general:
-        # the ask that opens a person's task carries nothing only the bot can read (paths, ids, hashes)
+        # Check the size and contents of the ask that opens a person's task.
         problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(body, title))]))
     return target, problems
 
@@ -183,10 +186,7 @@ def cmd_task_dry_run(args, who):
     from backend import hubdb as H
 
     if not os.environ.get("HUB_API_URL"):
-        raise CliError(
-            "HUB_API_URL is not set: `tico` talks to the Tico API and runs inside a "
-            "bot turn, where the runner sets HUB_API_URL, HUB_TOKEN and HUB_BOT"
-        )
+        raise CliError(cli_plumbing.no_credential())
     if who:
         raise CliError("--human is unavailable with HUB_API_URL; remote identity is the token")
     if getattr(args, "primary_link", None):
@@ -341,6 +341,10 @@ def command_paths(p, prefix=()):
 PROG = "tico"
 
 
+# Every unknown command's error ends with this: an agent with no MCP tool list finds a command by what it wants to do.
+FIND_HINT = f' To find a command, run: {PROG} find "<what you want to do>"'
+
+
 def did_you_mean(words, names):
     """A one-line hint naming the closest of `names` (commands that exist), or "" when none is close."""
     close = difflib.get_close_matches(" ".join(words), names, n=2, cutoff=0.5)
@@ -381,7 +385,8 @@ def unknown_flag_hint(p, argv, unknown):
     takes = [flag for flag in node._option_string_actions if flag.startswith("--") and flag != "--help"]
     if takes and words:
         return f" It takes: {', '.join(sorted(takes))}"
-    return did_you_mean(words, [" ".join(path) for path in command_paths(p)]) if words else ""
+    names = [" ".join(path) for path in command_paths(p.whole() if getattr(p, "whole", None) else p)]
+    return did_you_mean(words, names) if words else ""
 
 
 def example_line(p):
@@ -418,10 +423,26 @@ def _bad_command_word(p, message):
     )
 
 
+class CommandsOnce(argparse.HelpFormatter):
+    """Help that names a level's commands once, each beside what it does. argparse also writes them all in the usage line
+    and above the list: 115 words, twice, before the first line that says anything."""
+
+    def _metavar_formatter(self, action, default_metavar):
+        if isinstance(action, argparse._SubParsersAction):
+            return lambda size: ("<command>",) * size
+        return super()._metavar_formatter(action, default_metavar)
+
+
 class HubParser(argparse.ArgumentParser):
     """The parser of the root and of every command: argparse builds each subparser from this class, so one error
     method covers all of them. Each error says what would have worked: the closest command, the closest flag, or the
     example of a command that was missing its id."""
+
+    whole = None  # on a section's root (parser_for): the whole parser, whose commands an error's hint names
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("formatter_class", CommandsOnce)
+        super().__init__(*args, **kwargs)
 
     def parse_known_args(self, args=None, namespace=None):
         """argparse's parse, with each list, dict or set on the answer a copy: a flag left out gets its default object
@@ -444,9 +465,11 @@ class HubParser(argparse.ArgumentParser):
         parsing, argv = _PARSING.get()
         if parsing is not self:
             argv = None  # the line is the parser `parse` was given's; a subparser's own error names none
+        if _bad_command_word(self, message):  # our own hint names the whole command; newer Pythons add only its word
+            message = re.sub(r", maybe you meant '[^']*'\?", "", message)
         if argv is not None and message.startswith("argument cmd: invalid choice"):
             names = [" ".join(path) for path in command_paths(self)]
-            hint = did_you_mean(typed_words(argv), names)
+            hint = did_you_mean(typed_words(argv), names) + FIND_HINT
         elif argv is not None and message.startswith("unrecognized arguments: "):
             hint = unknown_flag_hint(self, argv, message[len("unrecognized arguments: ") :].split())
             # The usage and name of the command the line names (`tico task relate`), not of the whole CLI: a flag the
@@ -459,7 +482,7 @@ class HubParser(argparse.ArgumentParser):
             bad = message.split("invalid choice: '", 1)[-1].split("'", 1)[0]
             under = self.prog.split()[1:]
             names = [" ".join(under + list(path)) for path in command_paths(self)]
-            hint = did_you_mean(under + [bad], names)
+            hint = did_you_mean(under + [bad], names) + FIND_HINT
         self.print_usage(sys.stderr)
         self.exit(2, f"{self.prog}: error: {message}{hint}\n")
 
@@ -486,41 +509,72 @@ _PARSING: contextvars.ContextVar[tuple[object, list[str] | None]] = contextvars.
 )
 
 
-@functools.lru_cache(maxsize=8)
-def _parser(off):
+# The parser's top-level commands in their order, in sections: (the words a section adds, the function that adds them
+# under the root's subcommands). A section's words are the table parser_for looks a line's first word up in, so a line
+# builds only its own command; clients/tests/test_hubcli_sections.py checks that each section adds exactly its words and
+# that the section alone parses as the whole parser does.
+_SECTIONS: list[tuple[tuple[str, ...], Callable]] = []
+_SECTION_OF: dict[str, Callable] = {}
+
+
+def _section(*words):
+    def register(build):
+        _SECTIONS.append((words, build))
+        _SECTION_OF.update(dict.fromkeys(words, build))
+        return build
+
+    return register
+
+
+def parser_for(argv, off=frozenset()):
+    """The parser for one command line: when its first word is a command, a root with only that command's section
+    (about a tenth of the whole parser's build); else the whole parser, for `--help`, a flag first, or a word that is
+    no command, or a module's command where the module is `off` (its section adds nothing). Shared as parser() is:
+    never change it."""
+    build = _SECTION_OF.get(argv[0]) if argv and argv[0] not in off else None
+    return _section_parser(build, frozenset(off)) if build else parser(off)
+
+
+def _root(whole=None):
     p = HubParser(
         prog=PROG,
         description="Tico: tasks, messages, bots and the rest of your team's work",
         epilog="This computer's own commands: tico-computer help",
     )
+    p.whole = whole
     p.add_argument("--version", action=_Version, help="print the Tico version")
-    sub = p.add_subparsers(dest="cmd")
-    from clients.commands import mail as mail_commands, rules as rule_commands, strategy as strategy_commands
-    from clients.commands import risk as risk_commands
-    from clients.commands import market as market_commands
-    from clients.commands import finance, listening as listening_commands, threads as thread_commands
-    from clients.commands import calls, outbound, webhooks
-    from clients.commands import contacts as contacts_commands
-    from clients.commands import products as products_commands
-    from clients.commands import permissions as permissions_commands
-    from clients.commands import page_history as page_history_commands
-    from clients.commands import improve as improve_commands
-    from clients.commands import computer_upkeep, computers, org as org_commands, pipelines as pipeline_commands
-    from clients.commands import gateway as gateway_commands, goals as goal_commands
-    from clients.commands import admin as admin_commands, content as content_commands, task_work as task_work_commands
-    from clients.commands import bots as bot_commands, tasks as tasks_commands
-    from clients.commands import assistant as assistant_commands
-    from clients.commands import automations as automations_commands
-    from clients.commands import browser as browser_commands, logins
-    from clients.commands import tools as tools_commands
-    from clients.commands import tools_admin
-    from clients.commands import tool_guides as tool_guides_commands
+    return p, p.add_subparsers(dest="cmd")
 
+
+@functools.lru_cache(maxsize=8)
+def _parser(off):
+    p, sub = _root()
+    for _, build in _SECTIONS:
+        build(sub, off)
+    return p
+
+
+@functools.lru_cache(maxsize=128)  # every section, for each set of modules off a process sees
+def _section_parser(build, off):
+    p, sub = _root(whole=lambda: parser(off))
+    build(sub, off)
+    return p
+
+
+@_section("whoami", "auth", "token", "events")
+def _whoami(sub, off):
     sub.add_parser("whoami", help="who you are, to which company, and through which profile").set_defaults(fn="whoami")
     cli_plumbing.add_parsers(sub)  # tico auth, tico token, tico events tail (clients/cli_plumbing.py)
 
+
+@_section("alerts")
+def _alerts(sub, off):
+    from clients.commands import admin as admin_commands
+
     cli_spec.add(sub, admin_commands.ALERTS)  # tico alerts: clients/commands/admin.py (all but `set`)
-    item = _group_subparsers(sub, "alerts").add_parser("set")  # hand-built: see ALERTS in clients/commands/admin.py
+    item = _group_subparsers(sub, "alerts").add_parser(  # hand-built: see ALERTS in clients/commands/admin.py
+        "set", help="change your alert preferences"
+    )
     item.set_defaults(fn="alerts set")
     item.add_argument("--monthly-cap", type=int)
     for flag in ("urgent-needs", "legal-mail", "bot-stuck", "urgent-calls", "emergency-exception"):
@@ -528,10 +582,20 @@ def _parser(off):
     for flag in ("timezone", "quiet-start", "quiet-end"):
         item.add_argument("--" + flag)
 
+
+@_section("inbound", "letter", "mail", "email")
+def _inbound_and_mail(sub, off):
+    from clients.commands import listening as listening_commands, mail as mail_commands
+
     cli_spec.add(sub, listening_commands.INBOUND)  # tico inbound: clients/commands/listening.py
     cli_spec.add(sub, mail_commands.LETTER)  # tico letter and tico mail: clients/commands/mail.py
     cli_spec.add(sub, mail_commands.MAIL)
     cli_spec.add(sub, mail_commands.CLI)  # tico email: clients/commands/mail.py
+
+
+@_section("meeting")
+def _meeting(sub, off):
+    from clients.commands import calls
 
     cli_spec.add(sub, calls.MEETING)  # tico meeting: clients/commands/calls.py (all but `import`)
     meeting = _group_subparsers(sub, "meeting")  # hand-built: it reads the transcript and notes files on this computer
@@ -560,6 +624,9 @@ def _parser(off):
     )
     s.set_defaults(fn="meeting import")
 
+
+@_section("message")
+def _message(sub, off):
     message = sub.add_parser("message", help="send a message, read what waits for you, mark one read").add_subparsers(
         dest="sub"
     )
@@ -613,6 +680,16 @@ def _parser(off):
         action="store_true",
         help="a bot's message to a bot waits for that bot's next run; this wakes it now",
     )
+    s.add_argument(
+        "--wait",
+        dest="wait_s",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="to a bot: wait up to N seconds (at most 180) for its reply in this call; implies --needs-action",
+    )
+    s.add_argument("--watch", action="store_true", help="bring the next reply back to this Assistant thread")
+    s.add_argument("--dry-run", action="store_true", help="check the send without posting it")
     s.set_defaults(fn="message send")
     message.add_parser("list", help="the messages and fyis waiting for you").set_defaults(fn="message list")
     s = message.add_parser(
@@ -625,18 +702,29 @@ def _parser(off):
     s.add_argument("--label", help="what it was saved as")
     s.set_defaults(fn="message redact")
 
+
+@_section("conversation")
+def _conversation(sub, off):
     s = (
         sub.add_parser("conversation", help="what was said in a conversation")
         .add_subparsers(dest="sub")
-        .add_parser("show")
+        .add_parser("show", help="its messages, a page at a time")
     )
     s.add_argument("conversation")
     s.add_argument("--before", help="the page before this message id: a page's next_before")
     s.add_argument("--since", help="only messages sent after this time (ISO 8601)")
     s.set_defaults(fn="conversation show")
 
+
+@_section("thread")
+def _thread(sub, off):
+    from clients.commands import threads as thread_commands
+
     cli_spec.add(sub, thread_commands.CLI)  # tico thread: clients/commands/threads.py
 
+
+@_section("note")
+def _note(sub, off):
     note = sub.add_parser(
         "note", help="a deferred message for a bot: no run now, its next run reads it"
     ).add_subparsers(dest="sub")
@@ -663,11 +751,15 @@ def _parser(off):
     s.add_argument("id")
     s.set_defaults(fn="note delete")
 
+
+@_section("feedback", "file", "page", "pin", "doc")
+def _feedback_and_content(sub, off):
+    from clients.commands import content as content_commands, task_work as task_work_commands
+
     cli_spec.add(sub, task_work_commands.FEEDBACK)  # tico feedback: clients/commands/task_work.py
 
     cli_spec.add(sub, content_commands.FILE)  # tico file: clients/commands/content.py
     cli_spec.add(sub, content_commands.PAGE)  # tico page: clients/commands/content.py
-    cli_spec.add(sub, content_commands.CARD)  # tico card
     cli_spec.add(sub, content_commands.PIN)  # tico pin
     cli_spec.add(sub, content_commands.DOC)  # tico doc: clients/commands/content.py (all but `fetch`, below)
     s = _group_subparsers(sub, "doc").add_parser(
@@ -676,26 +768,45 @@ def _parser(off):
     s.add_argument("url")
     s.add_argument("--max-chars", dest="max_chars", type=int, default=30000)
     s.set_defaults(fn="doc fetch")
+
+
+@_section("chat")
+def _chat(sub, off):
     chat = sub.add_parser("chat", help="bot chat goals and commands").add_subparsers(dest="sub")
     s = chat.add_parser("goal", help="read, set, edit, pause, resume or clear a chat goal")
     s.add_argument("conversation_id")
     s.add_argument("action", nargs="?", default="get", choices=["get", "set", "edit", "pause", "resume", "clear"])
     s.add_argument("objective", nargs="?")
     s.set_defaults(fn="chat goal")
+
+
+@_section("assistant", "tag")
+def _assistant_and_tag(sub, off):
+    from clients.commands import assistant as assistant_commands, task_work as task_work_commands
+
     cli_spec.add(sub, assistant_commands.ASSISTANT)  # tico assistant: clients/commands/assistant.py
     cli_spec.add(sub, task_work_commands.TAG)  # tico tag: clients/commands/task_work.py
+
+
+@_section("task", "tasks")
+def _task(sub, off):
+    from clients.commands import tasks as tasks_commands
 
     cli_spec.add(sub, tasks_commands.TASK)  # tico task and tasks: clients/commands/tasks.py
     task = _group_subparsers(sub, "task")  # the leaves still built here are added below
     worktree = task.add_parser("worktree", help="create or attach this task's worktree").add_subparsers(
         dest="worktree_sub"
     )
-    for operation, argument in (("add", "repo"), ("attach", "path"), ("setup", "repo")):
-        s = worktree.add_parser(operation)
+    for operation, argument, does in (
+        ("add", "repo", "make a worktree of a repository for the task"),
+        ("attach", "path", "attach a worktree that is already on this computer"),
+        ("setup", "repo", "run the repository's setup in the task's worktree"),
+    ):
+        s = worktree.add_parser(operation, help=does)
         s.add_argument(argument)
         s.add_argument("--task", help="task id; defaults to this run's task")
         s.set_defaults(fn="task worktree " + operation)
-    s = task.add_parser("create")
+    s = task.add_parser("create", help="create a task and give it to someone")
     s.add_argument("--visibility", choices=["public", "private"])
     s.add_argument(
         "--public-title",
@@ -790,14 +901,16 @@ def _parser(off):
     version_help = "the version you were last shown: tico task show, a list row and every wake print it"
     s = task.add_parser(
         "ask",
-        help="ask a person on this task for an OK: with --kind ok and --show, an OK of what it shows; a question is a "
+        help="ask a person on this task for an OK; a question is a "
         'comment that @mentions them: tico task comment <id> "@<person> <question>"',
     )
     s.add_argument("id")
     s.add_argument("line", nargs="?", help="what they OK: one line that stands on its own")
     s.add_argument("--to", help="the person you ask: their id")
-    s.add_argument("--kind", choices=["ok"], help="ok: approve or send back what --show names")
-    s.add_argument("--show", action="append", metavar="REF", help="what they look at: page:12, file:ID@N; repeat")
+    s.add_argument("--kind", choices=["ok"], help="ok: approve or send back the ask")
+    s.add_argument(
+        "--show", action="append", metavar="REF", help="optional reference: a link, page:12 or file:ID@N; repeat"
+    )
     s.add_argument("--for", dest="subject", metavar="KIND:ID", help="an OK bound to what you will do, with --content")
     s.add_argument("--content", type=json_value, help="with --for: exactly what the OK covers, as JSON")
     s.add_argument("--withdraw", action="store_true", default=None, help="take back your open ask instead")
@@ -856,6 +969,8 @@ def _parser(off):
         action="store_true",
         help="a bot's message to a bot waits for that bot's next run; this wakes it now",
     )
+    s.add_argument("--watch", action="store_true", help="bring the next reply back to this Assistant thread")
+    s.add_argument("--dry-run", action="store_true", help="check the comment without posting it")
     s.set_defaults(fn="task comment")
     for change, words in (
         ("relate", "relate another task to this one: <id> [<kind>] <task>, e.g. <id> depends_on <task>"),
@@ -891,8 +1006,8 @@ def _parser(off):
         "--doc",
         metavar="NAME",
         help="an .html file as the task's document NAME: a page linked to the task with that role, the same as "
-        "tico page publish FILE --task ID --as NAME. Spec, QA report, Release report and Invoice are the names a "
-        "stage approves; say what changed in a comment (no --note)",
+        "tico page publish FILE --task ID --as NAME. Use any clear label (such as Spec, QA report, or Ad launch); "
+        "say what changed in a comment (no --note)",
     )
     s.add_argument("--req", help='the page requirement it is for, e.g. "Code review"')
     s.add_argument("--version", type=int, help=version_help)
@@ -903,19 +1018,18 @@ def _parser(off):
         help="a file on this task this is the next version of, whatever its name (the same name already is)",
     )
     s.add_argument("--poster", help="a PNG or JPEG preview")
-    s.add_argument("--note", help="short note on this version (at most 500 characters); not with --doc")
+    s.add_argument("--note", help="note on this version (at most 2000 characters); not with --doc")
     s.add_argument(
         "--changed",
         action="append",
         metavar="LINE",
-        help="with --req: one line on what changed in this version (up to 5, 120 characters each)",
+        help="with --req: one line on what changed in this version (up to 15, 500 characters each)",
     )
     s.add_argument(
         "--answered",
         action="append",
         metavar="ENTRY",
-        help='with --req: "<point>: done|not done, <why>" for each point of the last send back (up to 12). '
-        "Never quote their note back to them",
+        help="with --req: what you did about a point from the last send back (repeat for each point)",
     )
     s.add_argument(
         "--add",
@@ -924,21 +1038,28 @@ def _parser(off):
         "beside this one, all judged together. Without it this page replaces them",
     )
     s.set_defaults(fn="task attach")
+    hubcli_pipelines.add(task)  # task request|approve|send-back|wait
 
-    cli_spec.add(sub, goal_commands.GOAL)  # tico goal, kpi and proposal: clients/commands/goals.py
-    cli_spec.add(sub, goal_commands.KPI)
+
+@_section("goal", "proposal", "rules", "rule", "risk", "risks", "browser", "login", "access")
+def _goals_to_access(sub, off):
+    from clients.commands import browser as browser_commands, goals as goal_commands, logins
+    from clients.commands import risk as risk_commands, rules as rule_commands
+    from clients.commands import tools as tools_commands
+
+    cli_spec.add(sub, goal_commands.GOAL)  # tico goal and proposal: clients/commands/goals.py
     cli_spec.add(sub, goal_commands.PROPOSAL)
 
     cli_spec.add(sub, rule_commands.CLI)  # tico rules: clients/commands/rules.py
     cli_spec.add(sub, risk_commands.CLI)  # tico risk: clients/commands/risk.py
-    cli_spec.add(sub, strategy_commands.STRATEGY)  # tico strategy and tico brand: clients/commands/strategy.py
-    cli_spec.add(sub, strategy_commands.BRAND)
     cli_spec.add(sub, browser_commands.CLI)  # tico browser: clients/commands/browser.py
     cli_spec.add(sub, logins.CLI)  # tico login: clients/commands/logins.py
     cli_spec.add(sub, tools_commands.ACCESS)  # tico access: clients/commands/tools.py
-    cli_spec.add(sub, strategy_commands.CLI)  # tico growth: clients/commands/strategy.py
 
-    cli_spec.add(sub, market_commands.CLI)  # tico market: clients/commands/market.py
+
+@_section("listening")
+def _listening(sub, off):
+    from clients.commands import listening as listening_commands
 
     # `tico listening` (clients/commands/listening.py): every leaf but save, which reads a file or stdin here.
     cli_spec.add(sub, listening_commands.LISTENING)
@@ -947,6 +1068,11 @@ def _parser(off):
     s.add_argument("--source", required=True, help="source id, from `tico listening sources`")
     s.add_argument("--file", required=True, help="JSON: {status, error, items: [...]}; - for stdin")
     s.set_defaults(fn="listening save")
+
+
+@_section("tool")
+def _tool(sub, off):
+    from clients.commands import tool_guides as tool_guides_commands, tools as tools_commands, tools_admin
 
     # `tico tool` (clients/commands/tools.py): every leaf but `call`, which runs the vendor call on this computer.
     cli_spec.add(sub, tools_commands.TOOL)
@@ -967,6 +1093,11 @@ def _parser(off):
     cli_spec.add(sub, tools_admin.TOOL_CLI, parents={("tool",): tools})  # clients/commands/tools_admin.py
     cli_spec.add(sub, tool_guides_commands.CLI, parents={("tool",): tools})  # clients/commands/tool_guides.py
 
+
+@_section("automation", "automations")
+def _automation(sub, off):
+    from clients.commands import automations as automations_commands
+
     # Automations (clients/commands/automations.py): every leaf but create, update and inbox, which stay here.
     cli_spec.add(sub, automations_commands.AUTOMATION)
     auto = _group_subparsers(sub, "automation")
@@ -986,6 +1117,12 @@ def _parser(off):
     s.add_argument("inbox", help="an email address, slack:dm or slack:#<channel>")
     s.add_argument("--send", choices=["on", "off"], help="leave out to read it")
     s.set_defaults(fn="automation inbox")
+
+
+@_section("audit", "event-types", "trigger", "outbound", "social", "relay", "call", "sleep")
+def _audit_to_sleep(sub, off):
+    from clients.commands import automations as automations_commands, calls, outbound, social, webhooks
+
     s = sub.add_parser(
         "audit", help="who changed caps, spend, groups, automations and inboxes, newest first (the owner sees all)"
     )
@@ -997,9 +1134,15 @@ def _parser(off):
     cli_spec.add(sub, automations_commands.EVENT_TYPES)  # tico event-types: clients/commands/automations.py
     cli_spec.add(sub, webhooks.CLI)  # tico trigger: clients/commands/webhooks.py
     cli_spec.add(sub, outbound.CLI)  # tico outbound: clients/commands/outbound.py
+    cli_spec.add(sub, social.CLI)
     cli_spec.add(sub, webhooks.RELAY)  # tico relay: clients/commands/webhooks.py
     cli_spec.add(sub, calls.CALL)  # tico call: clients/commands/calls.py
     cli_spec.add(sub, webhooks.SLEEP)
+
+
+@_section("ok", "notice", "settings", "release", "webhook")
+def _ok_to_webhook(sub, off):
+    from clients.commands import admin as admin_commands, webhooks
 
     oks = sub.add_parser("ok", help="an OK you asked for with --for: use it once, just before you act").add_subparsers(
         dest="sub"
@@ -1015,6 +1158,11 @@ def _parser(off):
     cli_spec.add(sub, admin_commands.SETTINGS)  # tico settings: clients/commands/admin.py
     cli_spec.add(sub, webhooks.RELEASE)
     cli_spec.add(sub, webhooks.WEBHOOK)
+
+
+@_section("brief", "mcp", "origin", "needs-you", "inbox")
+def _brief_to_inbox(sub, off):
+    from clients.commands import assistant as assistant_commands
 
     s = sub.add_parser("brief", help="alerts, who needs the person, what bots said since --since")
     s.add_argument("--since", help="an ISO date-time; default the last 12 hours")
@@ -1033,6 +1181,11 @@ def _parser(off):
     cli_spec.add(sub, assistant_commands.NEEDS_YOU)  # tico needs-you: clients/commands/assistant.py
     cli_spec.add(sub, assistant_commands.INBOX)  # tico inbox show|mark: clients/commands/assistant.py
 
+
+@_section("run")
+def _run(sub, off):
+    from clients.commands import assistant as assistant_commands
+
     runs = sub.add_parser("run", help="a bot's runs").add_subparsers(dest="sub")
     s = runs.add_parser("list", help="a bot's recent runs")
     s.add_argument("bot")
@@ -1049,6 +1202,16 @@ def _parser(off):
     s.set_defaults(fn="run export")
     cli_spec.add(sub, (assistant_commands.RUN_RESTART,), parents={("run",): runs})
 
+
+@_section("team", "find", "mention", "stats", "seat", "org", "health", "changelog")
+def _team_to_changelog(sub, off):
+    from clients.commands import (
+        admin as admin_commands,
+        assistant as assistant_commands,
+        computers,
+        org as org_commands,
+    )
+
     # `tico team` (clients/commands/admin.py): every leaf but icon, which sends a file's bytes from this computer.
     cli_spec.add(sub, admin_commands.TEAM)
     team = _group_subparsers(sub, "team")
@@ -1058,10 +1221,16 @@ def _parser(off):
     cli_spec.add(sub, admin_commands.TEAM_AFTER_ICON, parents={("team",): team})
     cli_spec.add(sub, admin_commands.FIND)  # tico find: clients/commands/admin.py
     cli_spec.add(sub, admin_commands.MENTION)  # tico mention: clients/commands/admin.py
+    cli_spec.add(sub, admin_commands.STATS)  # tico stats weekly: clients/commands/admin.py
     cli_spec.add(sub, admin_commands.SEAT)  # tico seat: clients/commands/admin.py
     cli_spec.add(sub, org_commands.ORG)  # tico org: clients/commands/org.py
     cli_spec.add(sub, computers.HEALTH)  # tico health: clients/commands/computers.py
     cli_spec.add(sub, assistant_commands.CHANGELOG)  # tico changelog: clients/commands/assistant.py
+
+
+@_section("update")
+def _update(sub, off):
+    from clients.commands import assistant as assistant_commands
 
     # `tico update` (clients/commands/assistant.py): every leaf but create, whose arguments are built here.
     cli_spec.add(sub, assistant_commands.UPDATE)
@@ -1087,6 +1256,10 @@ def _parser(off):
     s.add_argument("--kind", help=argparse.SUPPRESS)  # retired daily/weekly: parsed so old playbooks run, never sent
     s.set_defaults(fn="update create")
     cli_spec.add(sub, assistant_commands.UPDATE_AFTER_CREATE, parents={("update",): upd})
+
+
+@_section("grokbot", "external")
+def _external(sub, off):
     grok = sub.add_parser("grokbot", help="your Grok Bots in Tico (docs/external-agent-sync.md)").add_subparsers(
         dest="sub"
     )
@@ -1101,6 +1274,11 @@ def _parser(off):
     s.add_argument("--file", required=True, help="the JSON body tico_external_sync takes")
     s.set_defaults(fn="external sync")
 
+
+@_section("calendar")
+def _calendar(sub, off):
+    from clients.commands import calls
+
     # `tico calendar` (clients/commands/calls.py): every leaf but list, whose tool depends on --json, and schedule,
     # which reads --description-file on this computer.
     cli_spec.add(sub, calls.CALENDAR)
@@ -1109,7 +1287,7 @@ def _parser(off):
     s.add_argument("--calendar", default="", help="roster email; default the company owner's")
     s.add_argument("--who", help="comma-separated people or bots, refs or emails; default you")
     s.add_argument("--from", dest="from_", metavar="ISO", help="window start: ISO time, or YYYY-MM-DD")
-    s.add_argument("--to", metavar="ISO", help="window end, exclusive; at most 62 days after --from")
+    s.add_argument("--to", metavar="ISO", help="window end, exclusive; at most 365 days after --from")
     s.add_argument("--kinds", help="comma-separated: event, run, due, away (default all)")
     s.add_argument("--json", action="store_true", help="print the API response as JSON")
     s.set_defaults(fn="calendar list")
@@ -1126,19 +1304,18 @@ def _parser(off):
     s.set_defaults(fn="calendar schedule")
     cli_spec.add(sub, calls.CALENDAR_AFTER_SCHEDULE, parents={("calendar",): calendar})
 
-    s = sub.add_parser("sql", help="read-only SQL over what you may see (docs/hub-sql.md)")
-    s.add_argument("sql", help="one SELECT (or WITH, EXPLAIN QUERY PLAN)")
-    s.add_argument("--json", action="store_true", help="print the API response as JSON")
-    s.add_argument("--csv", action="store_true", help="print CSV")
-    s.add_argument("--max-rows", dest="max_rows", type=int, help="ask for at most N rows")
-    s.add_argument(
-        "--param",
-        action="append",
-        default=[],
-        metavar="KEY=VALUE",
-        help="bind :key in the SQL (numbers are bound as numbers)",
-    )
-    s.set_defaults(fn="sql")
+
+@_section("availability")
+def _availability(sub, off):
+    from clients.commands import availability
+
+    cli_spec.add(sub, availability.AVAILABILITY)
+    availability.add_commands(_group_subparsers(sub, "availability"))
+
+
+@_section("db", "classify", "gateway")
+def _db_to_gateway(sub, off):
+    from clients.commands import gateway as gateway_commands
 
     s = sub.add_parser("db", help="read-only SQL on a company database (docs/databases.md)")
     s.add_argument("target", help="a database name, or `list` or `doctor`")
@@ -1167,6 +1344,10 @@ def _parser(off):
     s.add_argument("--file", help="read the text from this file instead of standard input")
     s.set_defaults(fn="classify")
     cli_spec.add(sub, gateway_commands.GATEWAY)  # tico gateway: clients/commands/gateway.py
+
+
+@_section("decision", "template")
+def _decision_and_template(sub, off):
     decision = sub.add_parser("decision", help="the decision model: typed questions about a state").add_subparsers(
         dest="sub"
     )
@@ -1209,6 +1390,12 @@ def _parser(off):
     sub.add_parser("template", help="the bot templates this company can pick from").add_subparsers(
         dest="sub"
     ).add_parser("list", help="the bot templates this company can pick from").set_defaults(fn="template list")
+
+
+@_section("bot", "bots")
+def _bot(sub, off):
+    from clients.commands import bots as bot_commands
+
     cli_spec.add(sub, bot_commands.BOT)  # tico bot and bots: clients/commands/bots.py
     bot = _group_subparsers(sub, "bot")  # the leaves still built here are added below
     s = bot.add_parser(
@@ -1281,6 +1468,12 @@ def _parser(off):
     s.add_argument("--computer", help="a computer's label or id to put the copy on")
     s.set_defaults(fn="bot copy")
     cli_spec.add(sub, bot_commands.BOT_REPOS, parents={("bot",): bot})  # clients/commands/bots.py
+
+
+@_section("repo")
+def _repo(sub, off):
+    from clients.commands import connections, tools as tools_commands
+
     # `tico repo` (clients/commands/tools.py and connections.py): every leaf but review and product-create.
     cli_spec.add(sub, tools_commands.REPO)
     repos = _group_subparsers(sub, "repo")
@@ -1302,6 +1495,13 @@ def _parser(off):
     s.add_argument("name", help="exact GitHub repository name, without an organization")
     s.add_argument("--confirm", metavar="ORG/NAME", help="the exact preview target, instead of typing it at a terminal")
     s.set_defaults(fn="repo product-create")
+    connections.add_repo_commands(sub)  # the connection verbs of `tico repo`
+
+
+@_section("skill", "agent", "human", "group", "setup", "api", "computer")
+def _skill_to_computer(sub, off):
+    from clients.commands import admin as admin_commands, bots as bot_commands, computers, org as org_commands
+
     skill = sub.add_parser(
         "skill", help="skills: list and search them, copy one to other bots, or propose one to the company's directory"
     ).add_subparsers(dest="sub")
@@ -1341,6 +1541,12 @@ def _parser(off):
     s.add_argument("--on-behalf-of", help="the open task a person asked you for, when something else started this run")
     s.set_defaults(fn="api")
     cli_spec.add(sub, computers.COMPUTER)  # tico computer: clients/commands/computers.py
+
+
+@_section("credential", "slack", "support")
+def _credential_to_support(sub, off):
+    from clients.commands import computers, tools as tools_commands, tools_admin
+
     # `tico credential` (clients/commands/tools.py): every leaf but set, which reads the value from standard input.
     cli_spec.add(sub, tools_commands.CREDENTIAL)
     cred = _group_subparsers(sub, "credential")
@@ -1356,8 +1562,21 @@ def _parser(off):
     cli_spec.add(sub, tools_admin.CREDENTIAL_CLI, parents={("credential",): cred})  # clients/commands/tools_admin.py
     cli_spec.add(sub, tools_commands.SLACK)  # tico slack: clients/commands/tools.py
     cli_spec.add(sub, computers.SUPPORT)  # tico support: clients/commands/computers.py
-    if "finance" not in off:
+
+
+@_section("finance")
+def _finance(sub, off):
+    from clients.commands import finance
+
+    if "finance" not in off:  # a module the company runs off adds none of its commands
         cli_spec.add(sub, finance.CLI)  # tico finance: clients/commands/finance.py
+
+
+@_section("products", "permissions", "page-history", "improve")
+def _products_to_improve(sub, off):
+    from clients.commands import improve as improve_commands, page_history as page_history_commands
+    from clients.commands import permissions as permissions_commands, products as products_commands
+
     # Contacts (backend/entities/routes.py): every reader sees what the read rule lets it see; writes name their actor.
     cli_spec.add(sub, products_commands.PRODUCTS)  # tico products: clients/commands/products.py (backend/products.py)
     cli_spec.add(
@@ -1365,6 +1584,12 @@ def _parser(off):
     )  # tico permissions: clients/commands/permissions.py (backend/permissions_view.py)
     cli_spec.add(sub, page_history_commands.PAGE_HISTORY)  # tico page-history: clients/commands/page_history.py
     cli_spec.add(sub, improve_commands.CLI)  # tico improve: clients/commands/improve.py (backend/improve.py)
+
+
+@_section("contacts")
+def _contacts(sub, off):
+    from clients.commands import contacts as contacts_commands
+
     cli_spec.add(sub, contacts_commands.CONTACTS)  # tico contacts: clients/commands/contacts.py (not attribute add)
     attribute = (
         _group_subparsers(sub, "contacts")
@@ -1386,27 +1611,27 @@ def _parser(off):
     s.add_argument("--sensitive", action="store_true", help="only Finance's owner and the system read it")
     s.add_argument("--owner", help="tico (the default) or connection:<id>")
     s.set_defaults(fn="contacts attribute add")
+
+
+@_section("general-manager", "maintenance", "service-key", "usage", "billing", "reach", "history")
+def _general_manager_to_history(sub, off):
+    from clients.commands import computers, org as org_commands, task_work as task_work_commands
+
     cli_spec.add(sub, task_work_commands.GENERAL_MANAGER)  # tico general-manager: clients/commands/task_work.py
     cli_spec.add(sub, computers.MAINTENANCE)  # tico maintenance: clients/commands/computers.py
-    roadmap = sub.add_parser(
-        "roadmap", help="the Roadmap: the Product pipeline's tasks ranked by who asked for them"
-    ).add_subparsers(dest="sub")
-    s = roadmap.add_parser("tasks", help="roadmap tasks ranked by requests, organization or size")
-    s.add_argument("--sort", choices=["requester_count", "external_requesters", "important", "organization", "size"])
-    s.add_argument("--direction", choices=["asc", "desc"])
-    s.add_argument("--limit", type=int)
-    s.add_argument("--offset", type=int)
-    s.set_defaults(fn="roadmap tasks")
     keys = sub.add_parser(
-        "service-key", help="keys another system uses to file tasks, or to update this install (owner and admins)"
+        "service-key",
+        help="keys another system uses to file tasks, book times, read bookings or update this install (owner and admins)",
     ).add_subparsers(dest="sub")
     s = keys.add_parser("create", help="make a key; it is shown this once")
     s.add_argument("--label", required=True, help="the system that holds it; every task it files says so")
     s.add_argument(
         "--scope",
-        choices=["tasks", "update"],
+        choices=["tasks", "update", "availability", "bookings"],
         default="tasks",
-        help="tasks (default): files tasks; update (owner only): checks for, starts and follows an update of this install",
+        help="tasks (default): files tasks; update (owner only): checks for, starts and follows an update of this "
+        "install; availability: reads slots and books on the availability endpoints that list it; "
+        "bookings: only lists the bookings of the availability endpoints that list it",
     )
     s.set_defaults(fn="service-key create")
     keys.add_parser("list", help="every service key, never its secret").set_defaults(fn="service-key list")
@@ -1414,13 +1639,25 @@ def _parser(off):
     s.add_argument("id")
     s.set_defaults(fn="service-key revoke")
     cli_spec.add(sub, org_commands.SPEND)  # tico usage, billing, reach: clients/commands/org.py
+    cli_spec.add(sub, org_commands.HISTORY)  # tico history list: clients/commands/org.py
+
+
+@_section("github")
+def _github(sub, off):
     from clients.commands import connections
 
-    connections.add_commands(sub)  # `tico github`, and the connection verbs of `tico repo`
+    connections.add_commands(sub)  # `tico github`
+
+
+@_section("pool", "compute", "upgrade", "cloud", "subscription", "pipeline", "stage", "company", "requirement")
+def _upkeep_and_pipelines(sub, off):
+    from clients.commands import compute, computer_upkeep, pools, pipelines as pipeline_commands
+
+    cli_spec.add(sub, pools.CLI)
+    cli_spec.add(sub, compute.CLI)
+
     cli_spec.add(sub, computer_upkeep.UPKEEP)  # tico upgrade, cloud, subscription: clients/commands/computer_upkeep.py
     cli_spec.add(sub, pipeline_commands.CLI)  # tico pipeline, stage, company, requirement: commands/pipelines.py
-    hubcli_pipelines.add(task)  # task request|approve|send-back|wait
-    return p
 
 
 RUNNER_CONFIG = Path.home() / ".config" / "tico" / "runner.json"
@@ -1432,7 +1669,7 @@ WORKSPACE_COMMANDS = (
     "skill copy",
     "skill submit",
 )
-READ_OUTSIDE_A_TURN = ("sql", "tool list", "tool show", "tool query-search")
+READ_OUTSIDE_A_TURN = ("tool list", "tool show", "tool query-search")
 
 
 # ----------------------------------------------------------------------------- the last release's spellings
@@ -1440,22 +1677,17 @@ def _goal_auto(rest):  # tico goal auto <id>  ->  tico goal status <id> auto
     return rest[:1] + ["auto"] + rest[1:]
 
 
-def _context_search(rest):  # --source all|docs|market  ->  --market (docs are always searched)
-    out, market, i = [], True, 0
+def _context_search(rest):  # --source all|docs  ->  dropped (docs are always searched)
+    out, i = [], 0
     while i < len(rest):
         if rest[i] == "--source" and i + 1 < len(rest):
-            market, i = rest[i + 1] != "docs", i + 2
+            i += 2
         elif rest[i].startswith("--source="):
-            market, i = rest[i].split("=", 1)[1] != "docs", i + 1
+            i += 1
         else:
             out.append(rest[i])
             i += 1
-    return out + (["--market"] if market else [])
-
-
-def _gtm_how(rest):
-    """`tico gtm show|summary` is the How we sell section now: the old page's flags are gone, `--json` stays."""
-    return [a for a in rest if a == "--json"]
+    return out
 
 
 # (old words, new words, words added at the end, rewrite of what follows). The old spellings are not in the parser, so
@@ -1474,8 +1706,6 @@ RENAMED = [
     (("goal", "auto"), ("goal", "status"), (), _goal_auto),
     (("goal", "checkins"), ("goal", "checkin-list"), (), None),
     (("goal", "checkin", "list"), ("goal", "checkin-list"), (), None),
-    (("kpi", "add"), ("kpi", "create"), (), None),
-    (("kpi", "readings"), ("kpi", "show"), (), None),
     (("context", "search"), ("doc", "search"), (), _context_search),
     (("context", "show"), ("doc", "read"), (), None),
     (("docs", "links"), ("doc", "link-list"), (), None),
@@ -1511,9 +1741,6 @@ RENAMED = [
     (("calendar", "upcoming"), ("calendar", "list"), (), None),
     (("decisions",), ("decision", "ask"), (), None),
     (("judge",), ("decision", "ask"), (), None),
-    (("gtm", "show"), ("strategy", "show", "--section", "how"), (), _gtm_how),
-    (("gtm", "summary"), ("strategy", "show", "--section", "how"), (), _gtm_how),
-    (("gtm", "sources"), ("growth", "source", "list"), (), None),
 ]
 RENAMED.sort(key=lambda rule: -len(rule[0]))
 
@@ -1521,7 +1748,7 @@ RENAMED.sort(key=lambda rule: -len(rule[0]))
 # and exits 1, so a bot told an old command does not loop on it. The longest old spelling that matches wins.
 ASK_INSTEAD = (
     'ask a person by name in your task\'s chat: tico task comment <id> "@<person> <question>"; '
-    'ask a person for an OK of what you show: tico task ask <id> --to <person> --kind ok --show <ref> "<line>"; '
+    'ask a person for an OK: tico task ask <id> --to <person> --kind ok "<line>"; '
     "file a sub-task for work that blocks you: tico task file --parent <id> \"<title>\"; "
     'ask a bot with: tico message send <bot> "<question>" --needs-action'
 )
@@ -1558,14 +1785,10 @@ REMOVED = [
     (("task", "thumbs"), "asks no longer take a thumbs up or down; answer the ask: tico task answer"),
     (("task", "type"), PIPELINE_INSTEAD),
     (("task", "types"), PIPELINE_INSTEAD),
-    (
-        ("growth", "idea"),
-        'a growth idea is a task: tico task create --owner <bot> --title "..." --label channel:<slug>',
-    ),
 ]
 REMOVED.sort(key=lambda rule: -len(rule[0]))
 NOTICE_COMMANDS = ("list",)  # the subcommands `tico notice` has now
-INBOX_COMMANDS = ("show", "mark")  # the subcommands `tico inbox` has now
+INBOX_COMMANDS = ("show", "mark", "rules")  # the subcommands `tico inbox` has now
 
 
 def parse(p, argv):
@@ -1605,6 +1828,8 @@ def rename_argv(argv):
         return argv, None  # `tico notice list` is new; only `tico notice <text>` is the old send
     if argv[:1] == ["inbox"] and len(argv) > 1 and argv[1] in INBOX_COMMANDS:
         return argv, None  # `tico inbox show|mark` are the person's Inbox; `tico inbox` alone is the old message list
+    if argv[:1] == ["history"] and len(argv) > 1 and (argv[1] in ("list",) or argv[1].startswith("-")):
+        return argv, None  # `tico history list` is the History log; `tico history <cid>` is the old conversation show
     if argv[:2] == ["human", "remove"] and "--preview" in argv:
         # `tico human remove <person> --preview` is the read `tico human leaving <person>`: it removes no one, even
         # with --confirm beside it.
@@ -1617,10 +1842,11 @@ def rename_argv(argv):
                 rest.append(argv[i])
             i += 1
         return ["human", "leaving"] + rest, None
-    from clients.commands.org import ORG_COMMANDS
+    if argv[:1] == ["org"] and argv[1:2]:
+        from clients.commands.org import ORG_COMMANDS  # only here: it loads the whole tool table
 
-    if argv[:1] == ["org"] and argv[1:2] and argv[1] in ORG_COMMANDS:
-        return argv, None  # `tico org` alone is the old `tico team show`; its subcommands are new
+        if argv[1] in ORG_COMMANDS:
+            return argv, None  # `tico org` alone is the old `tico team show`; its subcommands are new
     for old, new, tail, rewrite in RENAMED:
         if tuple(argv[: len(old)]) == old:
             rest = argv[len(old) :]
@@ -1683,13 +1909,20 @@ def main(argv):
 MODULE_COMMANDS = ("finance",)
 
 
+# How long the whole command list (`tico --help`, `tico`) trusts what was last read of a company's modules.
+MODULES_SEEN_SECONDS = 600
+
+
 def modules_off(argv, profile=None, refused=False):
     """The optional modules this company runs off, asked of the hub (`GET /config` `features.<module>` false) only for a
-    line that lists commands (no command, help, or a module's bare group) or a module's command the hub `refused` as not found (its routes are
-    not mounted where the module is off): a command it answers, or refuses for another reason, makes
-    no extra request, so a company running Finance sees the same calls as before. The company is the one the command
-    runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py `company`). None are off
-    when it cannot be read: the hub still refuses each call itself."""
+    line that lists commands (no command, help, or a module's bare group) or a module's command the hub `refused` as not
+    found (its routes are not mounted where the module is off): a command it answers, or refuses for another reason,
+    makes no extra request, so a company running Finance sees the same calls as before. The company is the one the
+    command runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py `company`). None
+    are off when it cannot be read: the hub still refuses each call itself.
+
+    The whole list uses what any of these read for the same company in the last MODULES_SEEN_SECONDS (_modules_seen),
+    so `tico --help` waits on the hub once in that time, not every time. A module's own list and a refusal always ask."""
     words = [a for a in argv if not a.startswith("-")]
     helping = not argv or "-h" in argv or "--help" in argv
     module = bool(words) and words[0] in MODULE_COMMANDS
@@ -1703,10 +1936,82 @@ def modules_off(argv, profile=None, refused=False):
         found = profiles.company(profile)
         if found is None:
             return frozenset()
+        url = found[0].rstrip("/")
+        seen = _modules_seen(url) if helping and not words else None
+        if seen is not None:
+            return seen
         features = Client(found[0], found[1], timeout=5, retries=0).features()
     except (profiles.ProfileError, APIError, OSError, ValueError):
         return frozenset()
-    return frozenset(m for m in MODULE_COMMANDS if isinstance(features, dict) and features.get(m) is False)
+    off = frozenset(m for m in MODULE_COMMANDS if isinstance(features, dict) and features.get(m) is False)
+    _remember_modules(url, off)
+    return off
+
+
+def _modules_file():
+    """Where the CLI keeps what it last read of each company's modules: in TICO_CLI_CACHE (a folder, or `off` for
+    nowhere), else ~/.cache/tico; nowhere when there is no home. It names the companies this computer works for, so
+    the folder is the user's alone (0700) and the file too (0600)."""
+    where = os.environ.get("TICO_CLI_CACHE")
+    if not where:
+        try:
+            where = str(Path.home() / ".cache" / "tico")
+        except RuntimeError:  # no HOME and no passwd entry
+            return None
+    return None if where == "off" else Path(where) / "modules-off.json"
+
+
+def _modules_read(path):
+    try:
+        if path.is_symlink():  # not followed: the file is only ever this one, written in place
+            return {}
+        seen = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return seen if isinstance(seen, dict) else {}
+
+
+def _now():  # a seam a test moves alone, not the time module every thread reads
+    return time.time()
+
+
+def _fresh(entry):
+    try:
+        return 0 <= _now() - float(entry["at"]) < MODULES_SEEN_SECONDS
+    except (KeyError, OverflowError, TypeError, ValueError):
+        return False
+
+
+def _modules_seen(url):
+    """The modules the company at `url` ran off when last read, if that was under MODULES_SEEN_SECONDS ago; else None."""
+    path = _modules_file()
+    entry = _modules_read(path).get(url) if path else None
+    if not isinstance(entry, dict) or not _fresh(entry) or not isinstance(entry.get("off"), list):
+        return None
+    return frozenset(m for m in entry["off"] if m in MODULE_COMMANDS)
+
+
+def _remember_modules(url, off):
+    """Keep what was just read of the company at `url`, beside the other companies' still fresh entries. A file that
+    cannot be written is skipped: the next list asks the hub again."""
+    path = _modules_file()
+    if path is None:
+        return
+    seen = {u: e for u, e in _modules_read(path).items() if isinstance(e, dict) and _fresh(e)}
+    seen[url] = {"off": sorted(off), "at": _now()}
+    import tempfile
+
+    part = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # a new file of this process's alone (O_EXCL, 0600), never one a link points at, then moved over the old one
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=path.name + ".", delete=False) as part:
+            part.write(json.dumps(seen))
+        os.replace(part.name, path)
+    except OSError:
+        if part is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(part.name)
 
 
 def run(argv, who, profile=None, fields=None):
@@ -1748,13 +2053,14 @@ def goal_hint(result):
 
 
 def _run(argv, who, profile, fields, off):
-    p = parser(off)
+    p = parser_for(argv, off)
     try:
         args = parse(p, argv)
     except SystemExit as e:  # argparse already said what was wrong, or printed help
         return 0 if not e.code else cli_plumbing.EXIT_USAGE
     if not getattr(args, "fn", None):
-        p.print_help(sys.stderr)
+        node, words = named_command(p, argv)  # a group with no command (`tico email`) lists its own
+        (node if words else parser(off)).print_help(sys.stderr)
         return cli_plumbing.EXIT_USAGE
     local = cli_plumbing.local_command(args)  # tico auth add|list|use|remove: no company needed
     if local is not None:
@@ -1797,14 +2103,12 @@ def _run(argv, who, profile, fields, off):
             credential = runner_credential(os.environ.get("HUB_RUNNER_CONFIG")) if local else None
             if not credential:
                 raise NoCredential(
-                    "HUB_API_URL is not set: `tico` talks to the Tico API and runs inside a "
-                    "bot turn, where the runner sets HUB_API_URL, HUB_TOKEN and HUB_BOT"
+                    cli_plumbing.no_credential()
                     + (
-                        f"; outside a turn `tico {args.fn}` needs this Mac's runner credential (scripts/setup-runner.sh)"
+                        f"; `tico {args.fn}` also works with this Mac's runner credential (scripts/setup-runner.sh)"
                         if local
                         else ""
                     )
-                    + cli_plumbing.credential_hint()
                 )
             os.environ["HUB_API_URL"], os.environ["HUB_TOKEN"] = credential
             profiles.ACTIVE.update(profile=None, source="runner")

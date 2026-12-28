@@ -410,8 +410,11 @@ def test_wait_prints_a_line_per_change_follows_filed_tasks_and_exits_zero_at_the
         ("met", "E1", "engineering-release"),
     ]
     assert lines[2]["filed_by"] == "T1" and lines[-1]["reason"] == "stage engineering-release"
-    whole = [path for method, path, _ in api.calls if path.startswith("tasks/")]
-    assert whole == ["tasks/T1", "tasks/T1", "tasks/E1", "tasks/E1"], "a task is read whole only when it changed"
+    whole = [(path, query) for method, path, query in api.calls if path.startswith("tasks/")]
+    detail = {"view": "detail"}  # the task alone, without its comments and runs
+    assert whole == [("tasks/T1", detail), ("tasks/T1", detail), ("tasks/E1", detail), ("tasks/E1", detail)], (
+        "a task is read whole only when it changed"
+    )
 
 
 def test_a_task_that_went_past_the_stage_has_reached_it_and_a_stage_must_exist():

@@ -23,6 +23,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
 
+from ....plain_time import counted
 from . import platform_share as PS
 from . import posting
 from .context import Ctx
@@ -267,7 +268,7 @@ def attribute(ctx: Ctx, who: str, p: V.Payload) -> Plan:
         return _shown(line, splits, source, line_id)
 
     what = f"a {abs(line.amount) / 100:.2f} line"
-    summary = f"Attribute {what} to {len(splits)} share(s)" if splits else f"Clear the attribution of {what}"
+    summary = f"Attribute {what} to {counted(len(splits), 'share')}" if splits else f"Clear the attribution of {what}"
     return Plan(
         K.ALLOW,
         summary,
@@ -472,7 +473,7 @@ def attribution_map(ctx: Ctx, who: str, p: V.Payload) -> Plan:
             )
         return {"items": len(prepared), "lines": changed}
 
-    return Plan(K.ALLOW, f"Map {len(prepared)} class, location or project item(s) to teams", apply)
+    return Plan(K.ALLOW, f"Map {counted(len(prepared), 'class, location or project item')} to teams", apply)
 
 
 def attribution_rule_delete(ctx: Ctx, who: str, p: V.Payload) -> Plan:

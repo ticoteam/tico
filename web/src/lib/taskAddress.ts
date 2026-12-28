@@ -5,6 +5,8 @@
    `/flow/<n>`) stay its links: a link, a bookmark or a new tab still names them, and opening one in the app opens the
    modal instead. Plain functions: the router, the old addresses' routes and the modal read and write through them. */
 
+import { decodePart } from './decode';
+
 /** The task's own words, as its old address named them (its tab in the path, the rest in the search). */
 export interface TaskWords {
   tab?: string;
@@ -91,21 +93,14 @@ export function withOpen(search: Record<string, unknown>, open: TaskOpen): Recor
 export function coldOf(path: string, search: Record<string, unknown> = {}): { task: string; pipeline?: string; words: TaskWords } | null {
   const m = /^(?:\/next)?\/(?:task\/([^/]+)|flow\/([^/]+)|tasks\/([^/]+)\/(?!edit(?:\/|$))([^/]+)(?:\/([^/]+))?)\/?$/.exec(path);
   if (!m) return null;
-  const dec = (s: string) => {
-    try {
-      return decodeURIComponent(s);
-    } catch {
-      return s;
-    }
-  };
-  const task = dec((m[1] ?? m[2] ?? m[4])!);
+  const task = decodePart((m[1] ?? m[2] ?? m[4])!);
   const read = wordsOf(search, (w) => w);
   // an old address had one `v`/`vs`: with a file open they were the file's (the viewer showed that version), now its own
   const { v, vs, ...rest } = read;
   const words: TaskWords = read.file && read.fv === undefined && read.fvs === undefined ? { ...rest, ...(v && { fv: v }), ...(vs && { fvs: vs }) } : read;
   // the path names the tab; an old `/task/<n>?tab=` named it in the search
-  if (m[5]) words.tab = dec(m[5]);
-  return { task, ...(m[3] && { pipeline: dec(m[3]) }), words };
+  if (m[5]) words.tab = decodePart(m[5]);
+  return { task, ...(m[3] && { pipeline: decodePart(m[3]) }), words };
 }
 
 /** Where an old address opens when nothing is on screen yet (a cold link, a bookmark, a reload): a pipeline's address

@@ -221,6 +221,22 @@ class TaskFields(TypedDict):
     matter: NotRequired[Matter]
     email_send: NotRequired[TaskEmailSend]
     """The newest email send that belongs to this task or whose OK sits on it, while it is open or for a day after it ended; absent when none. Its state changes reach open pages as this task's `tasks` events (kind `email_send`) on GET /api/v2/events"""
+    notify_done: NotRequired[bool]
+    """On the task's own read: whether the caller opted into receiving this task's Done notice in Inbox."""
+
+
+@answer
+class TaskFollowerEntry(TypedDict):
+    actor: str
+    notify: Literal["done"]
+
+
+@answer
+class TaskFollowers(TypedDict):
+    task_id: str
+    following: bool
+    notify: Literal["done"] | None
+    followers: list[TaskFollowerEntry]
 
 
 @answer
@@ -333,6 +349,9 @@ class TaskRequirement(TypedDict):
     page: NotRequired[TaskRequirementPage]
     earlier: NotRequired[TaskRequirementEarlier]
     approval: NotRequired[TaskRequirementApproval]
+    via: NotRequired[str]
+    """The agent that wrote what this OK lets go for the person, in their own chat (the Assistant, for an email it
+    queued as them): the chat its card goes in. Its asker is still the person"""
     answer: TaskRequirementAnswer | None
     may: list[Literal["done", "ok", "no", "give", "undo", "withdraw"]]
     """What this reader may do with it: a hint, the engine decides"""
@@ -411,6 +430,7 @@ class TaskResult(TypedDict):
     # A create with a primary link that a task already held: that task, and nothing new filed.
     found: NotRequired[bool]
     private_readers: NotRequired[str]
+    note: NotRequired[str]
     answer_id: NotRequired[str | None]
 
 
@@ -649,6 +669,7 @@ class TaskDetailEvent(TypedDict):
     """Who changed it"""
     old: str | None
     new: str | None
+    """What it was, and what it is now; both null on an edit of the note with view=detail"""
     note: str | None
     via: str | None
     """Whose hand it went through for the actor (slack, report_manager, assistant…), or null"""
@@ -659,10 +680,16 @@ class TaskDetailEvent(TypedDict):
     """On a move: the owner of the stage it entered"""
     was_owner: NotRequired[str]
     """On a move: the owner before it"""
+    from_stage: NotRequired[str | None]
+    """On a move: the name of the stage it left"""
+    to_stage: NotRequired[str | None]
+    """On a move: the name of the stage it entered"""
     from_kind: NotRequired[Literal["work", "done", "closed"] | None]
     """On a move: the kind of the stage it left"""
     to_kind: NotRequired[Literal["work", "done", "closed"] | None]
     """On a move: the kind of the stage it entered"""
+    reasons: NotRequired[list[str]]
+    """On a move: why it moved (met criteria, skipped stages, or requirements pushed past)"""
 
 
 @answer

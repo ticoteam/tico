@@ -49,6 +49,9 @@ const mocks = vi.hoisted(() => {
     findInPage = vi.fn(() => this.nextRequestId++);
     stopFindInPage = vi.fn();
     isDestroyed = () => this.destroyed;
+    close(): void {
+      this.destroy();
+    }
     destroy(): void {
       this.destroyed = true;
       this.emit('destroyed');
@@ -185,7 +188,7 @@ describe('FindBar', () => {
 
   const openReady = () => {
     bar.open();
-    const view = mocks.views[0]!;
+    const view = mocks.views.at(-1)!;
     view.webContents.emit('did-finish-load');
     return view;
   };
@@ -408,5 +411,27 @@ describe('FindBar', () => {
     // Hidden / closed Find Bar is rejected.
     bar.close();
     expect(bar.isFindBar(findWc, FIND_HTML_URL, true)).toBe(false);
+  });
+
+  it('disposes the idle Find Bar renderer after 60s closed and recreates it on reopen', () => {
+    vi.useFakeTimers();
+    try {
+      const view = openReady();
+      bar.close();
+      expect(view.webContents.isDestroyed()).toBe(false);
+
+      vi.advanceTimersByTime(59_999);
+      expect(view.webContents.isDestroyed()).toBe(false);
+
+      vi.advanceTimersByTime(1);
+      expect(view.webContents.isDestroyed()).toBe(true);
+      expect(win.childOrder.includes(view)).toBe(false);
+
+      const reopened = openReady();
+      expect(reopened).not.toBe(view);
+      expect(reopened.webContents.isDestroyed()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

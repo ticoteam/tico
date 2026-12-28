@@ -38,8 +38,8 @@ NO_READ = re.compile(
 
 DETAIL_PERSON_ONLY = ": its value never goes to a bot, so Agent Ops does not do this for you."
 
-# Team rules governing delegated bots' own powers or inbound support access: never changed by an Assistant turn.
-ASSISTANT_RULES = (*team_rules.OWN_POWER_RULES, "support_access")
+# These team rules require a person in Settings.
+ASSISTANT_RULES = (*team_rules.OWN_POWER_RULES, "support_access", team_rules.PERSONAL_TOKEN_APPROVALS)
 
 # Fields on POST /api/v2/access/humans/{pid} that only the owner signed in may change on an Assistant turn.
 ROLE_FIELDS = ("role", "bot_admin")
@@ -66,6 +66,9 @@ class RoutePolicy:
     owner_only: bool = False
     admin_only: bool = False
     person_only_reason: str = ""
+    # What only a person does, signed in, that their own Assistant may put on a card for their tap (the Security
+    # Owner's list, 8 Dec 2026): the card's warning line, what it does at once or can't undo. `person_tap_warning`.
+    person_tap: str = ""
 
 
 def _p(
@@ -86,6 +89,7 @@ def _p(
     owner_only: bool = False,
     admin_only: bool = False,
     person_only_reason: str = "",
+    person_tap: str = "",
 ) -> RoutePolicy:
     return RoutePolicy(
         method=method.upper() if method else None,
@@ -105,7 +109,20 @@ def _p(
         owner_only=owner_only,
         admin_only=admin_only,
         person_only_reason=person_only_reason,
+        person_tap=person_tap,
     )
+
+
+# The warning line on a person's tap card (`person_tap`): what happens at once, and what can't be undone.
+TAP_TOKEN = (
+    "The token works as you, everywhere, until it expires or you revoke it. "
+    "It is shown once, here, and never again, not even to your Assistant"
+)
+TAP_ROLE = "This takes effect at once"
+TAP_PERSON = "They lose access at once, and this can't be undone"
+TAP_TEAM = "The team is deleted at once, and this can't be undone"
+TAP_OWNER = "Ownership moves at once, and only the new owner can give it back"
+TAP_AT_ONCE = "This takes effect at once"
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +145,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         assistant="person",
         proposable=("botops",),
         owner_only=True,
+        person_tap=TAP_OWNER,
     ),
     _p("PUT", r"access/rules", body_refiner="access_rules", agent_ops="do", proposable=("botops",)),
     _p(
@@ -148,19 +166,21 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         body_refiner="access_humans",
         agent_ops="do",
         proposable=("assistant", "botops"),
+        person_tap=TAP_ROLE,
     ),
     _p(
         "POST",
         rf"access/humans/{_S}/password",
         agent_ops="person_only",
         assistant="person",
-        person_only_reason="A person makes someone a password in Settings > Humans",
+        person_only_reason="A person makes someone a password in Settings > People",
     ),
     _p(None, rf"access/humans/{_S}/invite", assistant="person"),
     _p("POST", r"setup/handoff(?:/off)?", assistant="person"),
+    _p("POST", r"setup/brief", assistant="person"),
     _p("POST", rf"humans/{_S}", agent_ops="confirm", proposable=("assistant", "botops")),
-    _p("DELETE", rf"humans/{_S}", assistant="person", proposable=("botops",)),
-    _p("DELETE", rf"groups/{_S}", agent_ops="do", assistant="person"),
+    _p("DELETE", rf"humans/{_S}", assistant="person", proposable=("botops",), person_tap=TAP_PERSON),
+    _p("DELETE", rf"groups/{_S}", agent_ops="do", assistant="person", person_tap=TAP_TEAM),
     _p("POST", rf"(?:humans|groups)/{_S}/access", agent_ops="do"),
     _p("PUT", rf"(?:humans|groups)/{_S}/access", agent_ops="do"),
     _p("POST", r"groups", agent_ops="do"),
@@ -172,7 +192,15 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         support_cap="none",
         agent_ops="person_only",
         assistant="person",
-        person_only_reason="A person accepts, dismisses or undoes an Improve item on the Improve page",
+        person_only_reason="A person dismisses an Improve item, or undoes it on Changes",
+    ),
+    _p(
+        "POST",
+        r"improve/settings",
+        support_cap="none",
+        agent_ops="person_only",
+        assistant="person",
+        person_only_reason="An owner or an admin says who Improve's briefs are asked of, on Improve",
     ),
     _p(
         "POST",
@@ -181,10 +209,23 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         agent_ops="person_only",
         assistant="person",
         person_only_reason="A person makes their own personal API token in Settings",
+        person_tap=TAP_TOKEN,
     ),
     _p("POST", rf"me/tokens/{_S}/revoke", support_cap="none", proposable=("botops",)),
     _p("POST", r"service-keys", support_cap="none", assistant="person"),
+    _p(
+        None,
+        r"me/assistant",
+        support_cap="none",
+        agent_ops="person_only",
+        assistant="person",
+        person_only_reason="A person changes their own Assistant setting in Settings > Account",
+    ),
     _p(None, r"me/signature", assistant="person"),
+    # The person's own Inbox Rules: with "Assistant acts without asking" off, their Assistant puts a change on their
+    # own Confirm card, which only their tap runs, as them (backend/inbox.py saves the caller's rules only).
+    _p("PUT", r"inbox/rules", proposable=("assistant",)),
+    _p("PUT", r"inbox/sources", proposable=("assistant",)),
     _p("GET", r"credentials", tools_owner=True),
     _p("POST", r"credentials", stores_secret=True),
     _p(
@@ -300,6 +341,11 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p(None, r"runner-model-subscription-refresh", assistant="person"),
     _p("POST", r"bots", agent_ops="do", proposable=("assistant", "botops"), lifecycle=True),
     _p("POST", r"bots/register", agent_ops="do"),
+    # A bot's owner-confirmed mail setup (backend/modules/channels/mail/mail_setup.py): Agent Ops prepares or revokes one
+    # for a person; only the person confirms or declines it (task_asks.own_click). Tico support does none of them.
+    _p("POST", rf"bots/{_S}/mail-setups", support_cap="none", agent_ops="do", assistant="person"),
+    _p("POST", rf"mail-setups/{_S}/(?:confirm|decline)", support_cap="none", assistant="person"),
+    _p("POST", rf"mail-setups/{_S}/revoke", support_cap="none", agent_ops="do", assistant="person"),
     _p("POST", rf"bots/{_S}/model", support_cap="app", agent_ops="do"),
     _p("POST", rf"bots/{_S}/fallback", support_cap="app", agent_ops="do"),
     _p("POST", rf"bots/{_S}/task-model", support_cap="app"),
@@ -338,6 +384,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"github/app/disconnect", agent_ops="confirm", proposable=("botops",), admin_only=True),
     _p(None, r"github/app/replace-lost-key", assistant="person"),
     _p(None, r"github/token", support_cap="none", stores_secret=True),
+    _p("POST", r"compute/jobs", assistant="person"),
+    _p(None, rf"runners/compute/{_S}/repo-token", support_cap="none", stores_secret=True),
     _p("POST", r"enrollments", support_cap="none", always_card=True, assistant="person", proposable=("botops",)),
     _p(None, r"enrollments", support_cap="none"),
     _p("POST", r"runners/enroll", assistant="person"),
@@ -357,13 +405,20 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p("POST", rf"computers/{_S}/revoke", agent_ops="confirm", proposable=("botops",)),
     _p(None, rf"attempts/{_S}/capture", support_read_refused=True),
+    _p(None, r"runner-inbox-rewrites/(?:claim|complete)", support_cap="none", assistant="person"),
     _p(None, rf"runner-logins/{_S}/(?:report|subscription)", assistant="person"),
     _p("POST", r"cloud-machines/shared", assistant="card", proposable=("botops",)),
     _p("DELETE", r"cloud-machines/shared", assistant="card", proposable=("botops",)),
+    _p("POST", r"cloud-machines/cluster", assistant="card", proposable=("botops",)),
+    _p("POST", r"pools", assistant="card", proposable=("botops",)),
+    _p("PATCH", rf"pools/{_S}", assistant="card", proposable=("botops",)),
+    _p("DELETE", rf"pools/{_S}", assistant="card", proposable=("botops",)),
+    _p("POST", rf"pools/{_S}/members", assistant="card", proposable=("botops",)),
+    _p("DELETE", rf"pools/{_S}/members/{_S}", assistant="card", proposable=("botops",)),
     _p("PUT", r"cloud-machines/support", assistant="card", proposable=("botops",)),
     _p("POST", r"threads", agent_ops="threads"),
     _p("PATCH", rf"threads/{_S}", agent_ops="threads"),
-    _p("POST", rf"threads/{_S}/(?:messages|read|read-all|members)", agent_ops="threads"),
+    _p("POST", rf"threads/{_S}/(?:messages|messages/dry-run|read|read-all|members)", agent_ops="threads"),
     _p("DELETE", rf"threads/{_S}/members/{_S}", agent_ops="threads"),
     _p("PUT", rf"threads/{_S}/follow", agent_ops="threads"),
     _p("DELETE", rf"threads/{_S}/follow", agent_ops="threads"),
@@ -381,13 +436,17 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"chat/{_S}", agent_ops="do", proposable=("assistant", "botops")),
     _p("POST", r"notes", proposable=("assistant", "botops")),
     _p("POST", rf"threads/{_S}/calls", agent_ops="do"),
+    _p("POST", rf"calls/{_S}/(?:join|token)", assistant="person"),
     _p("POST", rf"calls/{_S}/(?:end|leave|bots|action-items/retry)", agent_ops="do"),
     _p("DELETE", rf"calls/{_S}/bots/{_S}", agent_ops="do"),
     _p("POST", r"tasks", agent_ops="do", proposable=("assistant", "botops"), carried=True),
     _p("POST", r"tasks/dry-run", agent_ops="do", carried=True),
     _p("POST", rf"tasks/{_S}", agent_ops="do", proposable=("assistant", "botops"), carried=True),
     _p("POST", rf"tasks/{_S}/(?:comments|links)", agent_ops="do", proposable=("assistant", "botops"), carried=True),
+    # Agent Ops uploads with its own rights. Confirm cards cannot carry this route's required multipart files.
+    _p("POST", rf"uploads/tasks/{_S}/comments", agent_ops=None, assistant="run", support_cap="full"),
     _p("POST", rf"tasks/{_S}/(?:run-now|done|move|owner|snooze)", agent_ops="do", proposable=("assistant", "botops")),
+    _p("POST", rf"tasks/{_S}/try-again", agent_ops="do"),
     _p("POST", rf"tasks/{_S}/unsnooze", proposable=("assistant", "botops")),
     _p("POST", rf"tasks/{_S}/worktrees(?:/attach)?", agent_ops="do"),
     _p("DELETE", rf"tasks/{_S}/links/{_S}", agent_ops="do", proposable=("botops",)),
@@ -408,20 +467,32 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"automations", body_refiner="automations", agent_ops="do", proposable=("botops",)),
     _p("PATCH", rf"automations/{_S}", body_refiner="automations", agent_ops="do", proposable=("botops",)),
     _p("POST", rf"automations/{_S}/run", body_refiner="automations", agent_ops="do"),
+    _p("POST", rf"automations/{_S}/held", body_refiner="automations", proposable=("assistant",)),
     _p("POST", rf"automations/{_S}/versions/{_S}/restore", body_refiner="automations", agent_ops="do"),
     _p("DELETE", rf"automations/{_S}/versions/{_S}", agent_ops="do"),
     _p("DELETE", rf"automations/{_S}", body_refiner="automations", agent_ops="confirm", proposable=("botops",)),
     _p("POST", rf"automations/{_S}/delete", body_refiner="automations", agent_ops="confirm", proposable=("botops",)),
-    _p("POST", r"triggers", agent_ops="do"),
+    _p("POST", r"triggers", agent_ops="do", assistant="person"),
     _p("POST", rf"triggers/{_S}", agent_ops="do"),
     _p("POST", rf"triggers/{_S}/signing", agent_ops="do", assistant="person"),
     _p(None, rf"triggers/{_S}/signing", assistant="person"),
-    _p("POST", rf"triggers/{_S}/(?:rotate|recover|delete)", agent_ops="do"),
+    _p("POST", rf"triggers/{_S}/rotate", agent_ops="do", assistant="person"),
+    _p("POST", rf"triggers/{_S}/(?:recover|delete)", agent_ops="do"),
     _p("POST", rf"triggers/{_S}/deliveries/.+/replay", agent_ops="do"),
-    _p("POST", rf"triggers/{_S}/relay(?:/(?:rotate|wake|delete))?", agent_ops="do"),
-    _p("POST", rf"webhooks/{_S}/update", body_refiner="webhooks_update", proposable=("botops",)),
+    _p("POST", rf"triggers/{_S}/relay(?:/rotate)?", agent_ops="do", assistant="person"),
+    _p("POST", rf"triggers/{_S}/relay/(?:wake|delete)", agent_ops="do"),
+    _p("POST", r"webhooks", assistant="person"),
+    _p("POST", rf"webhooks/{_S}/update", body_refiner="webhooks_update", proposable=("assistant", "botops")),
     _p(None, rf"webhooks/{_S}/rotate", assistant="person"),
+    _p(
+        "POST",
+        rf"webhooks/{_S}/(?:send|example|replay|recover|enable|resume)",
+        assistant="card",
+        proposable=("assistant",),
+    ),
+    _p("POST", rf"webhooks/{_S}/sends/{_S}/retry", assistant="card", proposable=("assistant",)),
     _p(None, r"hooks/wake-url", assistant="person"),
+    _p("POST", rf"listening/sources/{_S}/address", assistant="person"),
     _p("POST", rf"rule-holds/{_S}/withdraw", agent_ops="do"),
     _p("PATCH", r"release-schedule", agent_ops="do"),
     _p("POST", r"release/now", agent_ops="do"),
@@ -432,19 +503,13 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"general-manager/turn-(?:on|off)", agent_ops="do"),
     _p("POST", r"goals", agent_ops="do", carried=True),
     _p("POST", rf"goals/{_S}", agent_ops="do", carried=True),
-    _p("POST", rf"goals/{_S}/(?:status|checkins|kpis)", agent_ops="do", carried=True),
+    _p("POST", rf"goals/{_S}/(?:status|checkins)", agent_ops="do", carried=True),
     _p("POST", rf"goals/{_S}/status/auto", agent_ops="do"),
-    _p("POST", rf"goals/{_S}/kpis/{_S}", agent_ops="do", carried=True),
-    _p("POST", rf"goals/{_S}/kpis/{_S}/unlink", agent_ops="do"),
     _p("POST", r"goals/refresh", agent_ops="do"),
     _p("POST", rf"goals/read-back/{_S}/save", proposable=("assistant", "botops")),
-    _p("POST", r"kpis", agent_ops="do", carried=True),
-    _p("POST", rf"kpis/{_S}", agent_ops="do", carried=True),
-    _p("POST", rf"kpis/{_S}/readings", agent_ops="do", carried=True),
     _p("POST", r"proposals", agent_ops="do"),
     _p("POST", rf"proposals/{_S}/decide", agent_ops="confirm", proposable=("botops",)),
     _p("POST", r"seats/batch", proposable=("assistant", "botops")),
-    _p("POST", r"market/spend/research", assistant="card"),
     _p(
         "PUT",
         r"letters/settings",
@@ -521,10 +586,15 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         support_cap="none",
         agent_ops="person_only",
         assistant="person",
-        person_only_reason="The owner makes a SCIM token in Settings > Humans",
+        person_only_reason="The owner makes a SCIM token in Settings > People",
     ),
     _p(None, r"directory/scim-token", support_cap="none", assistant="person"),
     _p(None, r"mail/google/connect", assistant="person"),
+    _p("POST", r"social/connect", assistant="person"),
+    _p("DELETE", rf"social/accounts/{_S}", assistant="person"),
+    _p("DELETE", rf"social/posts/{_S}", assistant="person"),
+    _p("PUT", rf"social/posts/{_S}", assistant="person"),
+    _p("PUT", r"social/queue/slots", assistant="person"),
     _p(None, r"google/oauth-client", assistant="person"),
     _p(None, r"google/permissions", assistant="person"),
     _p("POST", rf"meetings/{_S}/delete", agent_ops="do"),
@@ -535,7 +605,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p(None, rf"meeting-importers/{_S}", stores_secret=True),
     _p("POST", r"health/bot-access/dismiss", agent_ops="do"),
     _p("POST", r"assistant/batch", proposable=("assistant", "botops")),
+    _p("POST", r"assistant/live", assistant="person", support_cap="none"),
     _p("POST", r"assistant/turn-on", assistant="person", proposable=("botops",)),
+    _p("POST", "assistant/live", assistant="person"),
     _p("POST", rf"assistant/actions/{_S}/reconcile", assistant="person"),
     _p("POST", r"support/tickets", agent_ops="confirm", proposable=("botops",)),
     _p("POST", r"system/update", agent_ops="do", always_card=True, proposable=("botops",), admin_only=True),
@@ -543,15 +615,16 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", r"system/suggestions", body_refiner="system_suggestions"),
     _p("POST", r"system/usage-count/reset", proposable=("botops",)),
     _p("PUT", r"system/storage", assistant="person"),
-    _p("DELETE", r"system/storage", assistant="person", proposable=("botops",)),
+    _p("DELETE", r"system/storage", assistant="person", proposable=("botops",), person_tap=TAP_AT_ONCE),
     _p("POST", r"system/storage/move", assistant="person", proposable=("botops",)),
-    _p("DELETE", r"company/server-connection", assistant="person", proposable=("botops",)),
+    _p("DELETE", r"company/server-connection", assistant="person", proposable=("botops",), person_tap=TAP_AT_ONCE),
     _p("POST", r"sleep", agent_ops="do"),
     _p("POST", r"settings/turn-budgets", agent_ops="do"),
     _p("POST", r"settings/turn-levels", proposable=("botops",)),
     _p("POST", rf"settings/history/{_S}/undo", agent_ops="do"),
+    _p("PUT", r"settings/mcp-analytics", assistant="person"),
+    _p("PUT", r"settings/tool-listing", assistant="person"),
     _p(None, r"push/subscriptions", assistant="person"),
-    _p(None, r"sql", assistant="person"),
     # A send, a spend, a stop or a wider audience: never on an Assistant turn's own say-so. The Assistant has no card
     # to propose for any of them (not proposable, not in the settings catalogue), so the person does them themselves.
     _p("POST", rf"cloud-agents/{_S}/add", assistant="person"),
@@ -560,8 +633,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"finance/books/{_S}/disconnect", assistant="person"),
     _p("POST", r"finance/turn-off/(?:acknowledge|freeze-cards)", assistant="person"),
     # Finance's own approval engine (`finance.act`) gates most kinds; the two with a person-only route of their own
-    # (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stay person-only through this one too.
-    _p("POST", r"finance/actions", body_refiner="finance_actions"),
+    # (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stay person-only through this one too, and a
+    # direct bank payment (`payment_create` with `mode == "direct"`) needs a Confirm card.
+    _p("POST", r"finance/actions", body_refiner="finance_actions", proposable=("assistant",)),
     _p("POST", rf"hosted-servers/{_S}/start", assistant="person"),
     _p("POST", rf"letters/{_S}/send", assistant="person"),
     _p("POST", rf"pages/{_S}/(?:convert|share)", assistant="person"),
@@ -572,6 +646,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"support/access", assistant="person"),
     _p("PUT", r"outbound-actions/policy", assistant="person"),
     _p("POST", rf"outbound-actions/{_S}/(?:approve|confirm-sent|superseded)", assistant="person"),
+    # A skill's text steers every bot that has it: its approval is an owner's or admin's own, never Tico support's.
+    _p("POST", rf"skills/proposals/{_S}/approve", support_cap="none", assistant="person"),
 )
 
 # ---------------------------------------------------------------------------
@@ -588,6 +664,7 @@ SECURITY_PREFIX_DENIALS: tuple[RoutePolicy, ...] = (
     _p(None, r"service-keys(?:/.*)?", support_cap="none"),
     _p(None, rf"api-tools(?:/{_S}(?:/(?:keys|paste|settings)(?:/.*)?)?)?", stores_secret=True),
     _p(None, rf"website-tools/{_S}/accounts/{_S}/browser(?:/.*)?", assistant="person"),
+    _p(None, r"providers/openrouter", support_cap="none", assistant="person", stores_secret=True),
     _p(None, r"providers(?:/.*)?", stores_secret=True),
     _p(None, r"subscriptions(?:/.*)?", assistant="card"),
     _p(None, r"runner-subscription-refreshes(?:/.*)?", assistant="card"),
@@ -752,12 +829,25 @@ def register_body_reader(name: str, read: Callable[[dict[str, Any]], Any]) -> No
     BODY_READERS[name] = read
 
 
+def refine_webhooks_update(body: Any, stored_url: str | None = None) -> str | None:
+    """Body refiner for `POST /api/v2/webhooks/{id}/update`: changing the URL needs a Confirm card for the Assistant;
+    editing name, events or rate runs directly."""
+    fields = body if isinstance(body, dict) else {}
+    url = fields.get("url")
+    if url is None:
+        return None
+    if stored_url is not None and url == stored_url:
+        return None
+    return "card"
+
+
 def refine_finance_actions(body: Any) -> str | None:
     """Body refiner for `POST /api/v2/finance/actions`: a dry run is a read-only preview; a kind whose own route is
-    person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; every
-    other kind is left to Finance's own approval engine. The body reads as the route reads it (a padded kind is
-    trimmed, `"true"` is a dry run); a body the route would refuse, or no registered reader, still keeps a person-only
-    kind person-only."""
+    person-only (`PUT finance/bills-address`, `POST finance/books/{id}/disconnect`) stays person-only here; a direct
+    bank payment (`payment_create` with `mode == "direct"`) needs a Confirm card; every other kind is left to Finance's
+    own approval engine. The body reads as the route reads it (a padded kind is trimmed, `"true"` is a dry run); a body
+    the route would refuse, or no registered reader, still keeps a person-only kind person-only and a direct payment on
+    a card."""
     fields = body if isinstance(body, dict) else {}
     read = BODY_READERS.get("finance_actions")
     try:
@@ -765,10 +855,20 @@ def refine_finance_actions(body: Any) -> str | None:
             raise ValueError("Finance is not registered")
         parsed = read(fields)
     except ValueError:
-        return "person" if str(fields.get("kind") or "").strip() in FINANCE_PERSON_KINDS else None
+        kind = str(fields.get("kind") or "").strip()
+        if kind in FINANCE_PERSON_KINDS:
+            return "person"
+        payload = fields.get("payload")
+        if kind == "payment_create" and isinstance(payload, dict) and payload.get("mode") == "direct":
+            return "card"
+        return None
     if parsed.dry_run:
         return "run"
-    return "person" if parsed.kind in FINANCE_PERSON_KINDS else None
+    if parsed.kind in FINANCE_PERSON_KINDS:
+        return "person"
+    if parsed.kind == "payment_create" and parsed.payload.get("mode") == "direct":
+        return "card"
+    return None
 
 
 BODY_REFINERS = {
@@ -778,6 +878,7 @@ BODY_REFINERS = {
     "limits": refine_limits,
     "system_suggestions": refine_system_suggestions,
     "access_humans": refine_access_humans,
+    "webhooks_update": refine_webhooks_update,
     "finance_actions": refine_finance_actions,
 }
 
@@ -862,11 +963,31 @@ def agent_ops_person_only(method: Any, path: Any, body: Any = None) -> str:
     m = str(method or "").upper()
     if not norm:
         return ""
-    if m == "PUT" and norm == API + "access/rules" and clears_retired_rules(body):
-        return "Only the owner clears a retired rule override in Settings" + DETAIL_PERSON_ONLY
+    if m == "PUT" and norm == API + "access/rules":
+        if clears_retired_rules(body):
+            return "Only the owner clears a retired rule override in Settings" + DETAIL_PERSON_ONLY
+        if isinstance(body, dict) and body.get(team_rules.PERSONAL_TOKEN_APPROVALS) is not None:
+            return "Only the owner changes personal API approvals in Settings" + DETAIL_PERSON_ONLY
     for h in _matches(SURFACE_POLICIES, m, norm):
         if h.person_only_reason:
             return h.person_only_reason + DETAIL_PERSON_ONLY
+    return ""
+
+
+def person_tap_warning(method: Any, path: Any, body: Any = None) -> str:
+    """The warning line when this write is one a person's own Assistant may put on a card that only their own tap, in
+    their own signed-in session, runs (`person_tap`), or ''. A role change on a person is one only when it changes a
+    role (`refine_access_humans`); every other edit of a person is the Assistant's usual card or run."""
+    norm = normalize_path(path)
+    m = str(method or "").upper()
+    if not norm or m in ("GET", "HEAD", "OPTIONS"):
+        return ""
+    for h in _matches(ROUTE_POLICIES, m, norm):
+        if not h.person_tap:
+            continue
+        if h.body_refiner == "access_humans" and refine_access_humans(_parse_json_body(body)) != "person":
+            continue
+        return h.person_tap
     return ""
 
 
@@ -930,15 +1051,31 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
     parsed = _parse_json_body(body)
     fields = parsed if isinstance(parsed, dict) else {}
     hits = _matches(SURFACE_POLICIES, m, canon)
+    if person_tap_warning(m, canon, fields):
+        return "card"  # never run on the turn, even with "Assistant acts without asking" on: the person's own tap
     if any(h.assistant == "person" for h in hits):
         return "person"
     if any(h.body_refiner == "access_humans" for h in hits):
         refined = refine_access_humans(fields)
         if refined:
             return refined
-    # Only "person" short-circuits: a dry run ("run") still takes the secret check below.
-    if any(h.body_refiner == "finance_actions" for h in hits) and refine_finance_actions(fields) == "person":
-        return "person"
+    # "person" and "card" short-circuit; a dry run ("run") still takes the secret check below.
+    if any(h.body_refiner == "finance_actions" for h in hits):
+        refined = refine_finance_actions(fields)
+        if refined in ("person", "card"):
+            return refined
+    if any(h.body_refiner == "webhooks_update" for h in hits):
+        stored_url = None
+        if store is not None and fields.get("url") is not None:
+            m_hook = re.fullmatch(API + r"webhooks/([^/]+)/update", canon)
+            if m_hook:
+                with store.read() as c:
+                    row = c.execute("SELECT url FROM webhooks WHERE id=?", (m_hook.group(1),)).fetchone()
+                if row is not None:
+                    stored_url = str(row["url"] or "")
+        refined = refine_webhooks_update(fields, stored_url)
+        if refined:
+            return refined
     if canon == API + "limits" and m == "PATCH":
         refined = refine_limits("assistant", fields)
         if refined:
@@ -974,6 +1111,8 @@ def is_proposable(method: Any, path: Any, settings: Any = None, proposer: str = 
     if str(proposer).startswith("page:") and m == "POST" and norm == API + "assistant/batch":
         return True
     if proposer == "assistant":
+        if any(h.person_tap for h in _matches(ROUTE_POLICIES, m, norm)):
+            return True
         if assistant_mod.catalogue_card(m, norm):
             return True
         if any(h.assistant == "card" for h in hits):

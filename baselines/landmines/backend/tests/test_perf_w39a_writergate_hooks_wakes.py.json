@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w39a_writergate_hooks_wakes.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

@@ -11,6 +11,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Select } from '@/kit/Select';
 import { Table } from '@/kit/Table';
 import { toast } from '@/kit/Toast';
+import { idWords } from '@/lib/actors';
 import { readSheet, type Sheet } from './history';
 import { cash, dayOf } from './model';
 import { Prow } from './parts';
@@ -44,7 +45,7 @@ export function ViewAsDialog({ onOpenChange }: { onOpenChange: Open }) {
   const me = useQuery(meQuery).data?.id;
   const access = useQuery(accessQuery);
   const actors = useIdentities()?.actors ?? [];
-  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? id.slice(id.indexOf(':') + 1);
+  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? idWords(id);
   const options = (access.data?.teammates ?? [])
     .filter((t) => t.teammate !== me)
     .map((t) => ({ value: t.teammate, label: nameOf(t.teammate) }))
@@ -131,7 +132,7 @@ export function StatementDialog({ account, onOpenChange }: { account: SourceRow;
   };
   const press = () => {
     if (!file) return ask.setError('Pick a CSV, OFX or QFX file');
-    if (file.size > STATEMENT_MAX) return ask.setError('A statement file is 1 MB at most');
+    if (file.size > STATEMENT_MAX) return ask.setError('A statement file is 25 MB at most');
     if (!shown || shown.file !== file) return void review(file, 'auto');
     if (!shown.review.new) return ask.setError('No new rows to post');
     void ask.go('finance.postStatement', {
@@ -226,7 +227,7 @@ export function readShares(rows: readonly ShareRow[]): Split[] | string {
 function Shares({ rows, onChange }: { rows: readonly ShareRow[]; onChange: (rows: ShareRow[]) => void }) {
   const access = useQuery(accessQuery);
   const actors = useIdentities()?.actors ?? [];
-  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? id.slice(id.indexOf(':') + 1);
+  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? idWords(id);
   const options = [
     ...(access.data?.teammates ?? []).map((t) => ({ value: `teammate:${t.teammate}`, label: nameOf(t.teammate) })).sort((a, b) => a.label.localeCompare(b.label)),
     ...(access.data?.teams ?? []).map((t) => ({ value: `team:${t.id}`, label: t.name })).sort((a, b) => a.label.localeCompare(b.label)),
@@ -258,7 +259,7 @@ function Shares({ rows, onChange }: { rows: readonly ShareRow[]; onChange: (rows
 
 function SetBy({ id }: { id: string }) {
   const a = useActorIdentity(id || null);
-  return <>{`Set by ${a?.name ?? id.slice(id.indexOf(':') + 1)}`}</>;
+  return <>{`Set by ${a?.name ?? idWords(id)}`}</>;
 }
 
 /** A line's split (the old rail's "Attributed to"): Save sets it by hand, Clear drops that, Undo goes back one. */
@@ -381,7 +382,7 @@ export function RuleDialog({ rule, onOpenChange }: { rule?: RuleRow; onOpenChang
       />
       <Select label="Match" options={[...kept, ...matches]} value={to} placeholder="Pick" onValueChange={setTo} />
       <Shares rows={rows} onChange={setRows} />
-      <DatePick label="From" value={from} onValueChange={setFrom} />
+      <DatePick label="From" value={from} onValueChange={setFrom} withTime={false} />
       {rule && <Checkbox label="On" checked={on} onCheckedChange={setOn} />}
     </Ask>
   );

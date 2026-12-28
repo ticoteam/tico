@@ -1,17 +1,18 @@
 // The conversation's reads and writes: its timeline (paged backwards), sending, read marks, and the live reply.
 // Messages themselves reach the timeline through live/patch.ts (the built-in `messages` patcher); this file adds
 // what only a conversation knows: a pending send giving way to its echo, and a reply being written (`runs`).
-import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
+import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, operation } from '@/api/client';
 import type { AssistantInfo, SlackMessage, SlackThread } from '@/api/schema';
 import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, sessionEpoch, transient, write } from '@/data';
-import { onPatchReset, onTopic, refetchSoon, type TimelineView } from '@/live';
+import { onPatchReset, onTopic, refetchSoon, type MessageEvent as ThreadMessage, type TimelineView } from '@/live';
 import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
 import type { FromPage } from '@/shell/pageOwner';
-import type { BotWait, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
+import { keepUnsentWords } from './drafts';
+import type { BotWait, LeftRunning, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
 
 const PAGE = 50;
 const enc = encodeURIComponent;
@@ -25,6 +26,7 @@ export const proposalKey = (aid: string) => ['assistant', 'action', aid] as cons
 
 export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' | 'state'> & {
   room_id: string | null;
+  live_voice?: boolean;
   personal_tainted?: boolean;
   visibility_label?: string | null;
 };
@@ -35,13 +37,14 @@ export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' |
  * stays this small. Tico's power and its room share one read: asked for together (the first load, a `bots`
  * change), they cost one.
  */
-const ticoInfoQuery = queryOptions({
+export const ticoInfoQuery = queryOptions({
   queryKey: ['assistant', 'info'] as const,
   staleTime: 0,
   queryFn: async ({ signal }): Promise<TicoInfo> => {
     const a = await operation('GET /api/v2/assistant/info', {}, { signal });
     return {
       available: a.available,
+      ...(a.live_voice && { live_voice: true }),
       bot: a.bot,
       can_turn_on: a.can_turn_on,
       state: a.state,
@@ -82,12 +85,22 @@ export const timelineQuery = (id: string, view?: TimelineView | null) =>
       // the root's (a sub-thread's included), kept under the root as the stream's `bot_status` names it
       const root = page.thread?.root_id || id;
       setRoot(id, root);
-      if (page.bot_status) setWaits(root, page.bot_status, page.bot_status_version);
+      if (page.bot_status) setWaits(root, page.bot_status, page.bot_status_version, page.left_running);
       return page;
     },
     initialPageParam: null as string | number | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
+
+/** Where a message stands in its chat (its seq), for a jump to it: null when it is gone or not the reader's. A read that
+    failed any other way does not know, and says the oldest place: the pages themselves decide. */
+export async function placeOf(message: string): Promise<number | null> {
+  try {
+    return (await api.get<ChatMessage>(`/api/v2/messages/${enc(message)}`)).seq ?? 0;
+  } catch (e) {
+    return e instanceof ApiError && (e.status === 404 || e.status === 403) ? null : 0;
+  }
+}
 
 /** Oldest first, as the list draws it. */
 export function rowsOf(data: Timeline | undefined): ChatMessage[] {
@@ -152,6 +165,8 @@ const WAITS_BACKSTOP_MS = 5 * 60_000;
 export interface Waits {
   bots: BotWait[];
   version?: number;
+  /** Finished runs that left a command running on their computer; none from an older server. */
+  left?: LeftRunning[];
 }
 
 /** A read's version as a number: 0 (or "") is a read made before the thread's first status change, the oldest there is;
@@ -173,15 +188,16 @@ export const waitsQuery = (id: string) =>
   queryOptions({
     queryKey: waitsKey(id),
     queryFn: async ({ signal }): Promise<Waits> => {
-      const read = await api.get<Partial<Waits>>(`/api/v2/threads/${enc(id)}/bot-status`, { signal });
+      const read = await api.get<Partial<Waits> & { left_running?: LeftRunning[] }>(`/api/v2/threads/${enc(id)}/bot-status`, { signal });
       const was = queryClient.getQueryData<Waits>(waitsKey(id));
-      return was && older(was.version, read.version) ? was : { bots: read.bots ?? [], version: versionOf(read.version) };
+      return was && older(was.version, read.version) ? was : { bots: read.bots ?? [], version: versionOf(read.version), left: read.left_running };
     },
     initialData: { bots: [] } as Waits,
     staleTime: Infinity,
     // a `replied` row ends nothing the stream could miss (its reply is in the chat), and a `stopped` one stays until a
     // Retry, a newer message or its task's end, each of which sends its own `bot_status` change
-    refetchInterval: (q) => (q.state.data?.bots.some((b) => b.state !== 'replied' && b.state !== 'stopped') ? WAITS_BACKSTOP_MS : false),
+    refetchInterval: (q) =>
+      q.state.data?.left?.length || q.state.data?.bots.some((b) => b.state !== 'replied' && b.state !== 'stopped') ? WAITS_BACKSTOP_MS : false,
     enabled: !!id,
   });
 
@@ -198,8 +214,15 @@ export interface Proposal {
   id: string;
   summary: string;
   description?: string;
+  method?: string;
+  path?: string;
+  body?: Record<string, unknown>;
   status: 'pending' | 'running' | 'done' | 'failed' | 'canceled' | 'expired' | 'outcome_unknown' | 'invalidated' | 'withdrawn';
   by_name?: string;
+  /** The other button's words when turning it down has a name ("Keep open" for a close). */
+  decline?: string;
+  /** What the card lists for its owner alone: the sub-tasks a comment's close closes too, or the file by name. */
+  listed?: string[];
   result?: ProposalResult | null;
 }
 
@@ -210,8 +233,32 @@ export const proposalQuery = (aid: string) =>
     queryFn: async ({ signal }) => (await api.get<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}`, { signal })).action,
   });
 
+/* This client's card shows each line of an Inbox Rules card (`proposalSteps` in Message.tsx), and a value a tap answers
+   with once (`shown_once`, a new API token); the server refuses a confirm of either from a client that does not say so. */
+const SHOWN = { shown: ['inbox_rules', 'shown_once'] };
+
+/** A value a card's tap answers with once (a new API token: backend/assistant.py SHOWN_ONCE). The server keeps it
+ * nowhere, so neither does this tab: not in the query cache or the action's result, only here until the card that was
+ * tapped takes it (`takeShownOnce`) to show it once. */
+export interface ShownOnce {
+  token?: string;
+  label?: string;
+  expires_at?: string;
+}
+const shownOnce = new Map<string, ShownOnce>();
+
+export function takeShownOnce(aid: string): ShownOnce | null {
+  const once = shownOnce.get(aid) ?? null;
+  shownOnce.delete(aid);
+  return once;
+}
+
 export async function decideProposal(aid: string, yes: boolean): Promise<Proposal> {
-  const { action } = await api.post<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}/${yes ? 'confirm' : 'cancel'}`, {});
+  const { action, shown_once } = await api.post<{ action: Proposal; shown_once?: ShownOnce }>(
+    `/api/v2/assistant/actions/${enc(aid)}/${yes ? 'confirm' : 'cancel'}`,
+    yes ? SHOWN : {},
+  );
+  if (shown_once?.token) shownOnce.set(aid, shown_once);
   queryClient.setQueryData(proposalKey(aid), action);
   return action;
 }
@@ -235,16 +282,9 @@ export interface Send {
   files?: File[];
   /** The page it was written on (`from_page`, backend/page_owners.py check_from). */
   from?: FromPage | null;
-  /** The Agent bar's: sent to the sender's DM with exactly this agent, which the server finds (or makes) as it writes
-      (`/threads/dm/messages`, `to_dm`), never to a thread named by the id the page holds. */
-  toDm?: string;
-  /** With `toDm`: the server wrote to another thread than the one shown (the DM is new, or another one now); the
-      chat shows that one from here on. */
-  onMoved?: (thread: string) => void;
-  /** With `toDm`: the send failed (any refusal or fault, the DM changed under it included); nothing of it stays in the
-      timeline. */
-  onFailed?: (e: unknown) => void;
   me: string;
+  /** The message box it was written in (its draft's id): its words go back there if the page loads again before it is sent. */
+  box?: string;
   /** Retry: the failed row to send again in its place. */
   retry?: string;
   /** A reply: the message it answers (`in_reply_to`), and its quote shown on the pending row. Threads only: Tico's own
@@ -266,7 +306,7 @@ export interface Send {
 /** What Retry sends again of a pending row (ChatMessage.resend): its request, less what tells the page about it. Its
     Idempotency-Key is kept by the row's id (`sendKeys`). */
 export interface Resend {
-  request: Omit<Send, 'onMoved' | 'onFailed' | 'retry'>;
+  request: Omit<Send, 'retry'>;
 }
 
 /** Where a task's chat sends: the task, and the agent whose session it is (`to`). */
@@ -275,13 +315,13 @@ export interface TaskSend {
   to?: string;
 }
 
-type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown };
+type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown } | { held: unknown };
 
 /** `/threads/dm/messages`: the sender's DM with `to_dm`, found or made by the server as it writes (thread_api DM_ADDRESS). */
 const DM_ADDRESS = 'dm';
 
-/** A thread message as every sender here writes it: its words, the page it was written on, and, sent to an agent's DM
-    by owner (`toDm`), that agent. */
+/** A thread message as every sender here writes it: its words, the page it was written on, and, for the sender's DM with
+    an agent (`sendToDm`), that agent (`toDm`). */
 const messageBody = (text: string, from: FromPage | null | undefined, toDm?: string) => ({
   text,
   refs: from ? { from_page: from } : {},
@@ -290,7 +330,6 @@ const messageBody = (text: string, from: FromPage | null | undefined, toDm?: str
 
 /** The server looked up the DM a `to_dm` message meant, and it was not the same one by the time it wrote (409). */
 const dmChanged = (e: unknown) => e instanceof ApiError && e.code === 'dm_changed';
-export const isDmChanged = dmChanged;
 
 function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const files = s.files ?? [];
@@ -309,20 +348,26 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const reply = s.replyTo ? { in_reply_to: s.replyTo } : {};
   // a session message goes to its agent; a reply goes to whom it answers, never both (the server refuses both)
   const to = s.task?.to && !s.replyTo ? s.task.to : undefined;
+  if (s.task && !s.under && to && files.length) {
+    const form = new FormData();
+    form.set('to', to);
+    form.set('text', s.text);
+    for (const file of files) form.append('files', file);
+    return operation('POST /api/v2/uploads/tasks/{tid}/comments', { path: { tid: s.task.id }, body: form }, opts);
+  }
   if (s.task && !s.under && !files.length) {
     const body = { text: s.text, ...(to && { to }), ...reply };
     return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, body, opts);
   }
-  const where = s.toDm ? DM_ADDRESS : enc(s.under ?? s.id);
+  const where = enc(s.under ?? s.id);
   if (!files.length) {
-    const body = { ...messageBody(s.text, s.from, s.toDm), ...reply };
+    const body = { ...messageBody(s.text, s.from), ...reply };
     return api.post<Sent>(`/api/v2/threads/${where}/messages`, body, opts);
   }
   const f = new FormData();
   f.set('text', s.text);
   if (s.replyTo) f.set('in_reply_to', s.replyTo);
   if (s.from) f.set('from_page', JSON.stringify(s.from));
-  if (s.toDm) f.set('to_dm', s.toDm);
   for (const file of files) f.append('files', file);
   return api.post<Sent>(`/api/v2/uploads/threads/${where}/messages`, f, opts);
 }
@@ -334,9 +379,9 @@ const answerOf = (r: Sent): ChatMessage | null => {
 };
 
 /**
- * A message to an agent from a page that is not its chat (Mail's box, an outside thread's box, Growth's ask line): to
+ * A message to an agent from a page that is not its chat (Mail's box, an outside thread's box): to
  * the sender's DM with exactly that agent, which the server finds (or makes with this message) as it writes
- * (`/threads/dm/messages`, `to_dm`, the Agent bar's path and checks). `from` says the page, and what is open there as
+ * (`/threads/dm/messages`, `to_dm`). `from` says the page, and what is open there as
  * a pointer {kind, id}. Resolves with the message, whose thread is where it went, or null when it was held.
  */
 export async function sendToDm(agent: string, text: string, from: FromPage): Promise<ChatMessage | null> {
@@ -396,6 +441,20 @@ export async function undoApproval(messageId: string): Promise<void> {
   if (r.task?.id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(r.task.id) });
 }
 
+/** Take back the @s of a message of yours, once answered elsewhere (backend/thread_edits.py withdraw_mentions): it
+    stays, marked withdrawn, and leaves every Inbox it was in. Every view of its thread shows it at once; the stream
+    tells everyone else. */
+export async function withdrawMentions(m: Pick<ChatMessage, 'id'>): Promise<void> {
+  const r = await operation('POST /api/v2/messages/{message_id}/withdraw', { path: { message_id: m.id } }, { idempotencyKey: newId() });
+  const at = r.withdrawn_at ?? new Date().toISOString();
+  // A sub-thread's message shows in its root's timeline too: every timeline holding the row gets the mark.
+  for (const [key, d] of queryClient.getQueriesData<Timeline>({ queryKey: ['thread'] })) {
+    if (key[2] !== 'timeline' || !d?.pages.some((page) => page.messages.some((x) => x.id === m.id))) continue;
+    const pages = d.pages.map((page) => (page.messages.some((x) => x.id === m.id) ? { ...page, messages: page.messages.map((x) => (x.id === m.id ? { ...x, withdrawn_at: at } : x)) } : page));
+    queryClient.setQueryData<Timeline>(key, { ...d, pages });
+  }
+}
+
 const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMessage[]): Timeline | undefined => {
   if (!d?.pages.length) return d;
   const first = d.pages[0] as TimelinePage;
@@ -403,8 +462,13 @@ const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMess
   return messages === first.messages ? d : { ...d, pages: d.pages.with(0, { ...first, messages }) };
 };
 
-const markRow = (tmp: string, pending: ChatMessage['pending']) => (rows: ChatMessage[]) =>
-  rows.some((m) => m.id === tmp) ? rows.map((m) => (m.id === tmp ? { ...m, pending } : m)) : rows;
+const markRow = (tmp: string, state: Pick<ChatMessage, 'pending' | 'sendError'>) => (rows: ChatMessage[]) =>
+  rows.some((m) => m.id === tmp) ? rows.map((m) => (m.id === tmp ? { ...m, ...state } : m)) : rows;
+
+const failedSend = (error: unknown) => ({
+  pending: 'failed' as const,
+  sendError: error instanceof ApiError && error.status >= 400 ? error.message : undefined,
+});
 
 /**
  * Show the message at once, send it, and swap in the server's row. The stream's echo may land first: the pending row
@@ -414,9 +478,6 @@ const markRow = (tmp: string, pending: ChatMessage['pending']) => (rows: ChatMes
 /** What a message says of its page: what is open there (a doc, a mail) goes only to Tico, which acts with the person's
     own rights; any other chat's members may not read it, so they are told the page alone. Every send passes here. */
 const pageFor = (s: Send): FromPage | null => (!s.from ? null : s.variant === 'tico' ? s.from : { page: s.from.page, label: s.from.label });
-
-/** The thread a `toDm` send was written to, when it is not the one the chat shows. */
-const movedTo = (s: Send, real: ChatMessage) => !!s.toDm && !!(real.conversation_id || real.thread_id) && (real.conversation_id || real.thread_id) !== s.id;
 
 /**
  * The Idempotency-Key of each send not yet taken, by its pending row: Retry of a "Not sent" message sends it under the
@@ -444,8 +505,20 @@ const failedRows = new Map<string, ChatMessage[]>();
 const unsentListeners = new Set<() => void>();
 const NONE: ChatMessage[] = [];
 
+/* The sends whose words are kept in this browser too (drafts.ts keepUnsentWords): one that failed, until it is sent,
+   and one with no answer after STUCK_MS. */
+const STUCK_MS = 15_000;
+const stuck = new Set<string>();
+
+function keepWords(timeline: string, sent: Send | undefined): void {
+  if (!sent?.box) return;
+  const rows = [...(unsent.get(timeline)?.values() ?? [])].filter((m) => stuck.has(m.id) && m.resend?.request.box === sent.box);
+  keepUnsentWords(sent.me, sent.box, rows.flatMap((m) => m.body || []).join('\n\n'));
+}
+
 function keepUnsent(timeline: string, tmp: string, row: ChatMessage | null): void {
   const rows = unsent.get(timeline) ?? new Map<string, ChatMessage>();
+  const sent = (row ?? rows.get(tmp))?.resend?.request;
   if (row) rows.set(tmp, row);
   else rows.delete(tmp);
   if (rows.size) unsent.set(timeline, rows);
@@ -453,6 +526,9 @@ function keepUnsent(timeline: string, tmp: string, row: ChatMessage | null): voi
   const failed = [...rows.values()].filter((m) => m.pending === 'failed');
   if (failed.length) failedRows.set(timeline, failed);
   else failedRows.delete(timeline);
+  if (row?.pending === 'failed') stuck.add(tmp);
+  else if (!row) stuck.delete(tmp);
+  keepWords(timeline, sent);
   for (const fn of [...unsentListeners]) fn();
 }
 
@@ -461,6 +537,7 @@ function clearUnsent(): void {
   failedRows.clear();
   sendKeys.clear();
   ambiguous.clear();
+  stuck.clear();
   for (const fn of [...unsentListeners]) fn();
 }
 
@@ -497,20 +574,18 @@ export function withUnsent(rows: ChatMessage[], failed: ChatMessage[]): ChatMess
 const pendingRow = (key: readonly unknown[], id: string): ChatMessage | undefined =>
   unsent.get(hashKey(key))?.get(id) ?? queryClient.getQueryData<Timeline>(key)?.pages.flatMap((p) => p.messages).find((m) => m.id === id);
 
-/** Whether the send `tmp` (its `retry` id) to the timeline `id` failed and waits for Retry: sendMessage resolves null
-    both for that and for a send a company rule held. */
-export const sendFailed = (id: string, tmp: string, view?: TimelineView | null): boolean => unsent.get(hashKey(timelineKey(id, view)))?.get(tmp)?.pending === 'failed';
+/** Why a send waits for Retry, if it failed. sendMessage also resolves null for a send a company rule held. */
+export function sendFailure(id: string, tmp: string, view?: TimelineView | null): string | undefined {
+  const row = unsent.get(hashKey(timelineKey(id, view)))?.get(tmp);
+  return row?.pending === 'failed' ? row.sendError || 'Not sent. Try again.' : undefined;
+}
 
 export async function sendMessage(given: Send): Promise<ChatMessage | null> {
-  // a file goes as a thread message, which carries no `to` (the task's comment route has no upload yet): a message to
-  // an agent's session takes none, whatever its box held
-  const bare = !!given.task?.to && !given.replyTo;
   // Retry sends the row's own request (kept on the row, so it goes when the row does) under its kept key: one that
   // reached the server before its answer was lost is written once, whatever the box aims at by then
   const kept = given.retry ? pendingRow(timelineKey(given.id, given.view), given.retry)?.resend : undefined;
-  const { onMoved, onFailed } = given;
-  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given), ...(bare && { files: [] }) });
-  const s: Send = { ...request, onMoved, onFailed, ...(given.retry && { retry: given.retry }) };
+  const request: Resend['request'] = kept ? kept.request : (({ retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given) });
+  const s: Send = { ...request, ...(given.retry && { retry: given.retry }) };
   const tmp = s.retry ?? `tmp:${newId()}`;
   const idempotencyKey = sendKeys.get(tmp) ?? newId();
   sendKeys.set(tmp, idempotencyKey);
@@ -532,7 +607,12 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     ...(s.files?.length && { files: s.files }),
     ...(s.replyTo && { in_reply_to: s.replyTo, reply_to: s.quote ?? { id: s.replyTo } }),
   };
-  if (!s.toDm) keepUnsent(timeline, tmp, row);
+  keepUnsent(timeline, tmp, row);
+  const waiting = setTimeout(() => {
+    if (!unsent.get(timeline)?.has(tmp)) return;
+    stuck.add(tmp);
+    keepWords(timeline, request);
+  }, STUCK_MS);
   try {
     const answer = await write<Sent>({
       key: timelineKey(s.id, s.view),
@@ -540,17 +620,14 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       send: (key) => post(s, key),
       settle: (d: Timeline | undefined, answer: Sent) => {
         const real = answerOf(answer);
-        if (!real) return withRows(d, markRow(tmp, 'held'));
-        // written elsewhere (`toDm`): this timeline keeps nothing of it; the chat switches to that thread (below)
-        if (movedTo(s, real)) return withRows(d, (rows) => rows.filter((m) => m.id !== tmp && m.id !== real.id));
+        if (!real) return withRows(d, markRow(tmp, { pending: 'held' }));
         if (!d) return d;
         const has = d.pages.some((p) => p.messages.some((m) => m.id === real.id));
         const out = withRows(d, (rows) => rows.filter((m) => m.id !== tmp));
         return has ? out : withRows(out, (rows) => [...rows, real]);
       },
-      // A failed send is not taken back: it stays, marked, so the words are not lost. The Agent bar's goes, its words
-      // back in its box (`onFailed`).
-      revert: (d: Timeline | undefined) => withRows(d, s.toDm ? (rows) => rows.filter((m) => m.id !== tmp) : markRow(tmp, 'failed')),
+      // A failed send is not taken back: it stays, marked, so the words are not lost.
+      revert: (d: Timeline | undefined, error) => withRows(d, markRow(tmp, failedSend(error))),
       offline: 'hold',
       idempotencyKey,
     });
@@ -558,23 +635,24 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     ambiguous.delete(tmp);
     keepUnsent(timeline, tmp, null);
     const real = answerOf(answer);
-    if (real && movedTo(s, real)) s.onMoved?.(real.conversation_id ?? real.thread_id ?? '');
+    if (real) {
+      const target = real.conversation_id ?? real.thread_id ?? s.under ?? s.id;
+      void queryClient.invalidateQueries({ queryKey: waitsKey(rootOf(target)), exact: true });
+    }
     return real;
   } catch (e) {
     const refused = refusedOutright(e);
-    // The Agent bar keeps no failed row (`revert`): its words go back into its box (`onFailed`), for Send again
-    if (s.toDm) {
-      sendKeys.delete(tmp);
-      ambiguous.delete(tmp);
-      s.onFailed?.(e);
+    // signed out meanwhile: nothing of it is kept for whoever signs in next, its words for its own sender alone
+    if (sessionEpoch() !== epoch) {
+      if (s.box) keepUnsentWords(s.me, s.box, s.text);
       return null;
     }
-    // signed out meanwhile: nothing of it is kept for whoever signs in next
-    if (sessionEpoch() !== epoch) return null;
     if (!refused) ambiguous.add(tmp);
     else if (!ambiguous.has(tmp)) sendKeys.delete(tmp);
-    keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), pending: 'failed' });
+    keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), ...failedSend(e) });
     return null;
+  } finally {
+    clearTimeout(waiting);
   }
 }
 
@@ -628,6 +706,28 @@ export const activityQuery = (id: string) =>
     staleTime: Infinity,
   });
 
+/** A thread's messages and its agents' job and run changes (by `bot:<id>`, with the state each moved to) as the stream brings them, for a page that
+    keeps more than the timeline current from them (a task's sessions); `readAgain` reads a key again at most once a
+    second, after a read of it already out. Returns the unsubscribe. */
+export function watchThread(
+  thread: string,
+  on: {
+    messages: (batch: ThreadMessage[], readAgain: (key: QueryKey) => void) => void;
+    runs: (changes: { bot: string; state?: string }[], readAgain: (key: QueryKey) => void) => void;
+  },
+): () => void {
+  const readAgain = (key: QueryKey) => refetchSoon(key, true, true);
+  const offMessages = onTopic<ThreadMessage>('messages', (batch) => on.messages(batch, readAgain));
+  const offRuns = onTopic<RunEvent>('runs', (batch) => {
+    const changes = batch.flatMap((d) => (d.conversation_id === thread && d.bot_id && !d.output ? [{ bot: `bot:${d.bot_id}`, state: d.state }] : []));
+    if (changes.length) on.runs(changes, readAgain);
+  });
+  return () => {
+    offMessages();
+    offRuns();
+  };
+}
+
 function stir(cid: string, fn: (a: ThreadActivity) => ThreadActivity): void {
   if (!queryClient.getQueryCache().find({ queryKey: activityKey(cid), exact: true })) return;
   queryClient.setQueryData<ThreadActivity>(activityKey(cid), (a) => fn(a ?? { messages: 0, runs: {} }));
@@ -641,12 +741,14 @@ interface RunEvent {
   /** When the change happened (the stream's own field): a `running` state's is when its run started. */
   at?: string;
   started_at?: string;
-  output?: { kind?: string; compact?: boolean; label?: string; payload?: { text?: string; final?: boolean; delta_kind?: string } };
+  /** `held`: a reply step of a bot org rules apply to, without its words (backend/events.py _held_signal). */
+  output?: { kind?: string; compact?: boolean; held?: boolean; label?: string; payload?: { text?: string; final?: boolean; delta_kind?: string } };
 }
 interface ThreadEvent {
   kind?: string;
   thread_id?: string;
   bots?: BotWait[];
+  left_running?: LeftRunning[];
   version?: number;
 }
 interface MessageEvent {
@@ -657,7 +759,9 @@ interface MessageEvent {
 }
 
 const END_WAIT_MS = 2000;
-/** Runs whose output came before their start was seen: drawn from the middle they would start mid-sentence. */
+/** Runs first seen while their reply may be being typed: those words would start mid-sentence, so the row waits for the
+    reply's next piece (a thought, a tool call, a whole message) before it draws words again. Its row shows what it
+    does meanwhile. */
 const late = new Set<string>();
 
 const resetConversationSession = () => {
@@ -682,23 +786,36 @@ function setRuns(cid: string, fn: (runs: LiveRun[]) => LiveRun[]): void {
 /** A run already under way when its view opened (its snapshot, GET .../execution): drawn as the stream would have drawn
     it, so the stream's next pieces carry on from there. When the stream already has it, only its start is added. */
 export function seedRun(cid: string, r: LiveRun): void {
-  late.delete(r.run);
+  const wasLate = late.delete(r.run);
   setRuns(cid, (runs) => {
     const i = runs.findIndex((x) => x.run === r.run);
     if (i < 0) return [...runs, r];
+    const had = runs[i] as LiveRun;
+    // A mid-sentence delta arrived before the session snapshot and left a text-free placeholder: fill it from the snapshot.
+    if (wasLate && had.parts.length === 0 && !had.typing && (r.parts.length > 0 || r.typing))
+      return runs.with(i, { ...had, parts: r.parts, typing: r.typing, doing: r.doing, label: r.label, since: had.since ?? r.since });
     // the stream's row stays; it takes the snapshot's start when it has none (its `running` change came before the
     // view opened)
-    const had = runs[i] as LiveRun;
     return r.since && !had.since ? runs.with(i, { ...had, since: r.since }) : runs;
   });
 }
 
 /** A run its view drew from a snapshot that has since ended without the stream saying so: its row goes. */
 export function dropRun(cid: string, run: string): void {
+  late.delete(run);
   setRuns(cid, (runs) => (runs.some((x) => x.run === run && !x.ended) ? runs.filter((x) => x.run !== run) : runs));
 }
 
-/** One run's state change or piece of output, as the server's live reply joins them (backend/turns.py reply_parts). */
+/** The step the live row names while the model thinks (the bot status's own word, backend/thread_bot_status.py). */
+export const THINKING = 'Thinking';
+/** The step the live row names while a reply under an org rule's check is written: its words show once delivered. */
+export const CHECKING_REPLY = 'Checking reply';
+/** The step a row first seen mid-reply names until the reply's next piece. */
+export const WRITING = 'Writing a reply';
+
+/** One run's state change or piece of output, as the server's live reply joins them (backend/turns.py reply_parts). A
+    run whose start came before the view opened gets its row from its first output: a tool call or a thought says what
+    it does, a whole message is never mid-sentence, and a reply already being typed waits for its next piece. */
 export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
   const run = d.run_id;
   if (!run) return runs;
@@ -710,20 +827,37 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
       // when it started: the event's own word, else a `running` change's time; a run seeded from its snapshot keeps
       // the snapshot's start
       const since = d.started_at || (d.state === 'running' ? d.at : undefined);
+      // its start is seen: whatever it types next is from the beginning
+      late.delete(run);
       if (r) return since && !r.since && !r.ended ? runs.with(i, { ...r, since }) : runs;
-      if (!d.bot_id || late.has(run)) return runs;
+      if (!d.bot_id) return runs;
       return [...runs, { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'think', ended: false, ...(since && { since }) }];
     }
-    if (r && !r.ended && d.state && d.state !== 'input') return runs.with(i, { ...r, ended: true });
+    if (r && !r.ended && d.state && d.state !== 'input') {
+      late.delete(run);
+      return runs.with(i, { ...r, ended: true });
+    }
     return runs;
   }
+  // a compact delta is a thought: the reply's own words always come whole (backend/events.py _live_text)
+  const thought = out.kind === 'delta' && (!!out.compact || out.payload?.delta_kind === 'thought');
+  const words = out.kind === 'delta' && !thought;
+  const piece = out.kind === 'tool' || (out.kind === 'message' && !out.compact);
   if (!r) {
+    if (!d.bot_id || !(thought || words || piece || out.held)) return runs;
+    const row: LiveRun = { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'work', ended: false };
+    if (!words || out.held) return stepRun([...runs, row], d);
     late.add(run);
-    return runs;
+    return [...runs, { ...row, label: WRITING }];
   }
+  if (out.held) return r.doing === 'work' && r.label === CHECKING_REPLY ? runs : runs.with(i, { ...r, doing: 'work', label: CHECKING_REPLY });
+  // a thought, a tool call or a whole message ends a stretch of words: what is typed next starts afresh
+  if (thought || piece) late.delete(run);
+  if (thought) return r.doing === 'think' && r.label === THINKING ? runs : runs.with(i, { ...r, doing: 'think', label: THINKING });
+  if (words && late.has(run)) return r.doing === 'work' && r.label === WRITING ? runs : runs.with(i, { ...r, doing: 'work', label: WRITING });
   const text = String(out.payload?.text ?? '');
   let next: LiveRun;
-  if (out.kind === 'delta' && !out.compact && out.payload?.delta_kind !== 'thought') {
+  if (words) {
     next = { ...r, typing: (r.typing ?? '') + text, doing: 'type' };
   } else if (out.kind === 'message' && !out.compact) {
     let parts = r.parts;
@@ -742,13 +876,95 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
 
 /** The bots the thread waits on, as the server lists them now (what the chat draws, replying.ts), unless a newer read
     already landed. */
-export function setWaits(cid: string, bots: BotWait[], version?: number): void {
-  queryClient.setQueryData<Waits>(waitsKey(cid), (was) => (was && older(was.version, version) ? was : { bots, version: versionOf(version) }));
+export function setWaits(cid: string, bots: BotWait[], version?: number, left?: LeftRunning[]): void {
+  queryClient.setQueryData<Waits>(waitsKey(cid), (was) => (was && older(was.version, version) ? was : { bots, version: versionOf(version), left }));
 }
 
 /** What the live row says: its pieces and what is being typed, a blank line between. */
 export const liveText = (r: LiveRun) =>
   [...r.parts, r.typing ?? ''].map((p) => p.trim()).filter(Boolean).join('\n\n');
+
+/** One line of a run's activity as its live row's drawer lists it: a tool call by its label, or a stretch of thinking
+    or of writing the reply (a run of such steps is one line). */
+export interface RunLine {
+  seq: number;
+  what: string;
+  at: string;
+  /** A tool call's line: only such a line takes a failed status. */
+  call?: boolean;
+  failed?: boolean;
+}
+
+/** A run's activity so far (GET /api/v2/runs/{run_id}/steps): its newest lines, how many tool calls it made, and the
+    step to read on from. */
+export interface RunActivity {
+  lines: RunLine[];
+  calls: number;
+  after: number;
+  lastAt?: string;
+}
+
+/** How many of a run's newest lines its drawer keeps. */
+const RUN_LINES = 30;
+/** The most pages one read of a run's steps follows (200 steps each). */
+const RUN_PAGES = 5;
+const FAILED = new Set(['failed', 'error', 'cancelled', 'canceled', 'declined', 'interrupted']);
+
+/** A page of compact steps folded onto the lines held: tool calls by label (a call's later updates carry none; a failed
+    one marks its call), a thought or the reply's words as one line per stretch. Nothing of a step's contents is kept. */
+export function foldSteps(held: RunActivity, steps: readonly { seq: number; kind: string; created_at: string; compact?: boolean; label?: string; status?: string }[]): RunActivity {
+  let lines = held.lines;
+  let calls = held.calls;
+  let after = held.after;
+  let lastAt = held.lastAt;
+  for (const s of steps) {
+    after = Math.max(after, s.seq);
+    if (s.created_at) lastAt = s.created_at;
+    const last = lines[lines.length - 1];
+    let what: string | null = null;
+    if (s.kind === 'tool') {
+      if (s.label) {
+        calls += 1;
+        what = s.label;
+      } else if (s.status && FAILED.has(s.status) && last?.call) {
+        lines = lines.with(lines.length - 1, { ...last, failed: true });
+        continue;
+      }
+    } else if (s.kind === 'delta') what = s.compact ? THINKING : WRITING;
+    else if (s.kind === 'message') what = WRITING;
+    else if (s.kind === 'error') what = 'Hit an error';
+    if (what === null) continue;
+    // a stretch of thinking or writing is one line, at its newest step
+    if (last && last.what === what && (what === THINKING || what === WRITING)) lines = lines.with(lines.length - 1, { ...last, seq: s.seq, at: s.created_at });
+    else lines = [...lines, { seq: s.seq, what, at: s.created_at, ...(s.kind === 'tool' && { call: true }) }];
+  }
+  return { lines: lines.slice(-RUN_LINES), calls, after, ...(lastAt && { lastAt }) };
+}
+
+export const runActivityKey = (run: string) => ['runs', run, 'activity'] as const;
+
+/** A run's activity for its live row's drawer, read only while the drawer is open: each read goes on from the newest
+    step held, so a running run's refresh reads only what is new. */
+export const runActivityQuery = (run: string) =>
+  queryOptions({
+    queryKey: runActivityKey(run),
+    queryFn: async ({ signal }): Promise<RunActivity> => {
+      let held = queryClient.getQueryData<RunActivity>(runActivityKey(run)) ?? { lines: [], calls: 0, after: 0 };
+      for (let n = 0; n < RUN_PAGES; n++) {
+        const page = await operation('GET /api/v2/runs/{run_id}/steps', { path: { run_id: run }, query: { after: held.after, limit: 200 } }, { signal });
+        held = foldSteps(held, page.steps);
+        if (page.next_after == null) break;
+      }
+      return held;
+    },
+    retry: false,
+  });
+
+/** Ask an agent's running turn, or what a finished one left running, to stop (POST /api/v2/bots/{bot}/stop), naming the run the person saw so a newer one is
+    not stopped by mistake. Rejects with the server's refusal (only a person who manages the agent may). */
+export async function stopRun(bot: string, run: string): Promise<void> {
+  await api.post(`/api/v2/bots/${enc(bot.replace(/^bot:/, ''))}/stop`, { run_id: run }, { idempotencyKey: newId() });
+}
 
 /**
  * Retry a wake whose run stopped before replying (POST /api/v2/wakes/{wake_id}/retry), with the stopped run its status
@@ -795,7 +1011,7 @@ export function installConversationLive(): void {
     for (const e of batch) {
       if (e.kind !== 'bot_status' || !e.thread_id) continue;
       // a stream that follows the conversation, not the thread, is told only that they moved: an open chat reads them
-      if (e.bots) setWaits(e.thread_id, e.bots, e.version);
+      if (e.bots) setWaits(e.thread_id, e.bots, e.version, e.left_running);
       else {
         const key = waitsKey(e.thread_id);
         if (queryClient.getQueryCache().find({ queryKey: key, exact: true })) refetchSoon(key, true, true);
@@ -812,7 +1028,10 @@ export function installConversationLive(): void {
       // The posted reply takes its live row's place in the same frame: a run's reply, or a post it made with a tool
       // (its run in `by_run`, which wins over a `turn_id` its caller wrote, as the server reads them).
       const turn = m.refs?.by_run || m.refs?.turn_id;
-      if (turn) for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
+      if (typeof turn === 'string' && turn) {
+        late.delete(turn);
+        for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
+      }
       // My own message echoed before its POST answered: the pending row gives way now, so it never shows twice.
       if (me && m.sender_id === me) {
         for (const id of new Set([cid, m.thread_id, m.conversation_id])) {
@@ -827,7 +1046,10 @@ export function installConversationLive(): void {
       }
     }
   });
+  // The stream starts again from now: every live row goes (a run still working draws its bot status row until its next
+  // piece starts its row again), and no run stays waiting for a piece it may never send.
   onTopic('reset', () => {
+    late.clear();
     for (const [key, runs] of queryClient.getQueriesData<LiveRun[]>({ queryKey: ['thread'] }))
       if (key[2] === 'live' && runs?.length) queryClient.setQueryData(key, []);
   });
@@ -997,7 +1219,7 @@ const TASK_PAGES = 50;
  */
 async function taskPages(params: Record<string, string | number>, signal: AbortSignal): Promise<DotTaskList> {
   const read = (after?: string) => {
-    const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+    const q = new URLSearchParams(Object.entries({ ...params, links: false }).map(([k, v]) => [k, String(v)]));
     if (after) q.set('after', after);
     return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
   };
@@ -1029,7 +1251,7 @@ export const doneTasksQuery = (role: DotRole, who: string) => {
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: ({ signal }) => {
-      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      const q = new URLSearchParams(Object.entries({ ...params, links: false }).map(([k, v]) => [k, String(v)]));
       return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
     },
   });

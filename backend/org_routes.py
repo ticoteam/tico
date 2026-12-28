@@ -10,6 +10,7 @@ from . import (
     api_routing,
     lifecycle,
     profiles,
+    read_cache,
     report_managers,
     rooms,
     routines,
@@ -23,7 +24,7 @@ from . import (
 )
 from . import runner_online
 from .bot_rows import BotRows
-from .harnesses import output_style, resolve_harness, verbosity
+from .harnesses import normalize_fallback, output_style, resolve_harness, verbosity
 from .settings_admin import SettingsAdmin, compact_at as compact_at_of
 from .store import H, P, Problem, repo_url
 from .api_contract import api_v2
@@ -113,6 +114,14 @@ PROFILE = (
 )
 
 
+def _manager_id(c, reports):
+    """The id of the bot a stored reports_to names: its id, or on old rows its slug (`general-manager`). Access is
+    keyed by id, and a slug it does not know reads as Open, so look a manager up by this before deciding who sees it."""
+    # By id first, which every bot's row answers without a read (H.bots primes it): no slug names another bot's id.
+    boss = H.bot(c, reports) or H.resolve_bot(c, reports)
+    return boss["id"] if boss else reports
+
+
 def _bot_view(
     auth,
     settings,
@@ -158,7 +167,8 @@ def _bot_view(
         repo = config["repo"] or ("emp-" + bot["slug"])
         from .shared_bots import follow
 
-        declared = follow(c, bot["id"], json.loads(config["config"]) if config["config"] else {}, rows.config)
+        own = rows.declared(bot["id"])
+        declared = follow(c, bot["id"], own, rows.config)
         row.update(
             {
                 "model": declared.get("model") or "",
@@ -199,16 +209,24 @@ def _bot_view(
                 "verbosity": verbosity(declared),
                 # What its tasks run on: a model (empty: its own), effort and context length; null is all the same.
                 "task_model": task_models.stored(declared),
-                "turns_at_once": start_places.bot_limit(json.loads(config["config"]) or {}),
+                "turns_at_once": start_places.bot_limit(own),
                 # Plain words for a cheaper task model on a high-stakes bot, against its model now ("" else).
                 "task_model_warning": task_models.warning(
-                    c, settings, bot["id"], declared, task_models.of(declared), rows.providers(c, settings)
-                ),
+                    c,
+                    settings,
+                    bot["id"],
+                    declared,
+                    task_models.of(declared),
+                    rows.providers(c, settings),
+                    lambda: rows.ok_askers(c),
+                )
+                if needs("task_model_warning")
+                else "",
                 # Whether it changes its direct reports (backend/report_managers.py): on unless turned off.
                 "manages_reports": report_managers.switch_on(declared),
                 "wake": wake_presets.waits(declared),
                 "profile": profiles.effective(declared),
-                "thread_mode": config["thread_mode"] or rooms.thread_mode(c, bot["id"], config),
+                "thread_mode": config["thread_mode"] or rooms.thread_mode(c, bot["id"], config, own),
             }
         )
     if needs("owners"):
@@ -224,7 +242,7 @@ def _bot_view(
     if (
         row.get("reports_to")
         and not str(row["reports_to"]).startswith("human:")
-        and not access.get(row["reports_to"], auth.FULL)["see"]
+        and not access.get(_manager_id(c, row["reports_to"]), auth.FULL)["see"]
     ):
         row["reports_to"] = ""  # defense-in-depth: a bot this caller may not see is never named to them
     if not level["read"]:
@@ -295,17 +313,17 @@ def bots(
     shown_activity = [name for name in wanted if name in ACTIVITY] if wanted else None
     # Archived bots are gone from every picker; an admin view that needs them asks with ?include_archived=1.
     with_archived = (include_archived or "").lower() in ("1", "true", "yes")
-    from .chat_goals import readable_active
+    from .chat_goals import readable_active_many
 
-    with store.read() as c:
+    with store.read_transaction() as c:
         privacy.snapshot(c)
-        registry_roster = views.roster(c)
+        registry_roster = views.roster(c, shared=True)  # only read below, as the entries are
         # Every bot's config, read only for a row whose owners come from it (a bot with no owner_ids of its own).
         entries_read = []
 
         def registry_entries():
             if not entries_read:
-                entries_read.append(views.entries(c, settings.github_owner))
+                entries_read.append(views.entries(c, settings.github_owner, shared=True))
             return entries_read[0]
 
         access = auth.bot_accesses(c, who)
@@ -317,13 +335,20 @@ def bots(
             if bot.get("state") == "archived" and not with_archived:
                 continue
             shown.append((bot, level))
+        readable_bots = {bot["id"] for bot, level in shown if level["read"]}
         rows = BotRows(
             c,
             who,
             [bot["id"] for bot, _ in shown],
-            {bot["id"] for bot, level in shown if level["read"]},
+            readable_bots,
             activity=activity,
             fields=shown_activity,
+            visible_sql=auth.task_sql(c, who) if not wanted or "task_flow" in wanted else None,
+        )
+        active_goals = (
+            readable_active_many(c, auth, who, rows.goals, readable_bots)
+            if activity and rows.wants("goal_active")
+            else {}
         )
         redact = teammate_access.bot_redactor(c, who, auth)  # people and groups the caller may not see
         out = []
@@ -344,7 +369,7 @@ def bots(
                 set(wanted) if wanted else None,
             )
             if activity and rows.wants("goal_active"):
-                row["goal_active"] = readable_active(c, auth, who, bot["id"], rows.goals.get(bot["id"], []))
+                row["goal_active"] = bool(active_goals.get(bot["id"], False))
             row = redact(row)
             out.append({k: v for k, v in row.items() if k in wanted} if wanted else row)
         return out
@@ -437,16 +462,17 @@ def bot_detail(request: Request, deps: Injected, bot: str):
     services: Services = request.app.state.org_routes_services
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        row = H.bot(c, bot)
+    with store.read_transaction() as c:
+        row = H.resolve_bot(c, bot)
         if not row:
             raise Problem("not_found", "Bot not found", 404)
+        bot = row["id"]
         auth.require_see(c, who, bot)
-        config = c.execute("SELECT reports_to,owner_id,goals FROM bot_config WHERE bot=?", (bot,)).fetchone()
-        watched = [bot] + ([config["reports_to"]] if config and config["reports_to"] else [])
+        config = next(iter(read_cache.configs(c, [bot])), None)
+        watched = [bot] + ([_manager_id(c, config["reports_to"])] if config and config["reports_to"] else [])
         access = auth.bot_accesses(c, who, watched)
         level = access[bot]
+        rows = BotRows(c, who, [bot], {bot} if level["read"] else set())
         value = _bot_view(
             auth,
             settings,
@@ -455,13 +481,15 @@ def bot_detail(request: Request, deps: Injected, bot: str):
             row,
             level,
             access,
-            views.roster(c),
-            lambda: views.entries(c, settings.github_owner),
+            views.roster(c, shared=True),
+            lambda: views.entries(c, settings.github_owner, shared=True),
             who,
-            BotRows(c, who, [bot], {bot} if level["read"] else set()),
+            rows,
         )
         if config and level["read"]:
             value["goals"] = config["goals"] or ""
+            fallback = value.get("fallback") if value["shared_from"] else rows.declared(bot).get("fallback")
+            value["fallback"] = normalize_fallback(fallback)
         if level["read"]:
             value["cant_run"] = _cant_run(c, bot, who)
             # What stops its queued work, in the chat's words with the claim's code and fix (#3967 AC-9).
@@ -475,34 +503,40 @@ def bot_detail(request: Request, deps: Injected, bot: str):
                 manages=_manages(c, wait_threads.viewer(None, who), bot),
             )
             value["routines"] = routines.of_bot(c, bot)
-            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watcher_runs'").fetchone():
-                runners = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, label FROM runners").fetchall()}
-                value["watchers"] = [
-                    {
-                        "name": str(w["name"]),
-                        "where": runners.get(str(w["runner_id"]), str(w["runner_id"])),
-                        "last": w["finished_at"],
-                        "every": w["every"],
-                        "exit_code": w["exit_code"],
-                        "timed_out": bool(w["timed_out"]),
-                    }
-                    for w in c.execute(
-                        "SELECT name, runner_id, finished_at, every, exit_code, timed_out "
-                        "FROM watcher_runs WHERE bot IN (?, ?) ORDER BY name",
-                        (bot, value.get("slug") or bot),
-                    ).fetchall()
-                ]
-            else:
-                value["watchers"] = []
+            watcher_rows = (
+                c.execute(
+                    "SELECT name, runner_id, finished_at, every, exit_code, timed_out "
+                    "FROM watcher_runs WHERE bot IN (?, ?) ORDER BY name",
+                    (bot, value.get("slug") or bot),
+                ).fetchall()
+                if H._has_table(c, "watcher_runs")
+                else []
+            )
+            runners = (
+                {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, label FROM runners")}
+                if watcher_rows
+                else {}
+            )
+            value["watchers"] = [
+                {
+                    "name": str(w["name"]),
+                    "where": runners.get(str(w["runner_id"]), str(w["runner_id"])),
+                    "last": w["finished_at"],
+                    "every": w["every"],
+                    "exit_code": w["exit_code"],
+                    "timed_out": bool(w["timed_out"]),
+                }
+                for w in watcher_rows
+            ]
         reports = value.get("reports_to") or ""
         if reports.startswith("human:"):
-            person = H.human(c, reports[6:])
+            person = rows.human(reports[6:])
             value["reports_to_name"] = (person or {}).get("name") or reports[6:]
         elif reports:
-            reports_bot = H.bot(c, reports) or {}
+            reports_bot = H.resolve_bot(c, reports) or {}  # its id, or its slug on old rows (`general-manager`)
             value["reports_to_name"] = reports_bot.get("display_name") or reports_bot.get("slug") or reports
         if value.get("owner_id"):
-            value["owner_name"] = (H.human(c, value["owner_id"]) or {}).get("name") or value["owner_id"]
+            value["owner_name"] = (rows.human(value["owner_id"]) or {}).get("name") or value["owner_id"]
         return teammate_access.bot_redactor(c, who, auth)(value)
 
 
@@ -523,45 +557,35 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
     keeps those they hold that level on."""
     store = deps.store
     auth = deps.auth
-    settings = deps.settings
     who = request.state.identity
     auth.domain(who)
     if can not in (None, "", "read", "write"):
         raise Problem("can", "can is read or write", 422)
-    with store.read() as c:
+    with store.read_transaction() as c:
         access = auth.bot_accesses(c, who)
-        roster, configs = views.roster(c), views.entries(c)
+        roster, configs = views.roster(c, shared=True), views.entries(c, shared=True)
         archived = H.archived_bots(c)
-        # The Strategy Owner heads the chart: bots move on the chart only; each keeps the `reports_to` it has
-        # (backend/strategy_bot.py). A person who hid the Strategy Owner from their chart gets it without the Strategy
-        # Bot, nothing moved under it.
-        from . import strategy_bot
-
-        hide_strategy = strategy_bot.hidden_for(c, who)
-        chart = strategy_bot.chart_entries(c, settings, roster, configs, archived, hidden=hide_strategy)
         # A bot's bare person id in reports_to is that person (backend/people.py).
-        view = P.org_view(roster, chart, archived, person_id=person or "", team=team or "", bare_people=True)
-        view["org_groups"] = strategy_bot.chart_groups(
-            roster, configs, chart, view["org_groups"], archived, hidden=hide_strategy
-        )
+        view = P.org_view(roster, configs, archived, person_id=person or "", team=team or "", bare_people=True)
         for row in view["bots"]:
             row["reports_to"] = P._clean((configs.get(row["id"]) or {}).get("reports_to"))
         live = {row["id"]: row for row in H.bots(c)}
+        # A stored reports_to names a bot by its id or its slug; no slug names another bot's id (resolve_bot).
+        by_ref = {**{row["slug"]: row for row in live.values() if row.get("slug")}, **live}
         bots = []
         by_id = {row["id"]: row for row in view["bots"]}
         departments = P.bot_departments(configs, roster, archived)
 
-        # On the chart: what the caller may see, less the Strategy Owner when they hid it (those under it hang from
-        # the next thing up, as under a bot they may not see; their `reports_to` stays the stored one).
+        # On the chart: what the caller may see.
         def drawn(slug):
-            return access.get(slug, auth.FULL)["see"] and not (hide_strategy and slug == strategy_bot.SLUG)
+            return access.get(slug, auth.FULL)["see"]
 
         for row in view["bots"]:
             level = access.get(row["id"], auth.FULL)
             if not drawn(row["id"]) or (can and not level[can]):
                 continue
             bot = live.get(row["id"]) or {}
-            shown = {
+            shown: dict[str, Any] = {
                 **row,
                 "slug": bot.get("slug") or row["id"],
                 "name": bot.get("slug") or row["id"],
@@ -572,23 +596,33 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 "access": level,
                 "onboarding_state": configs.get(row["id"], {}).get("onboarding_state") or "",
             }
-            # A bot the caller may not see (or a hidden Strategy Owner) is not in the chart, so those under it hang
+            # A bot the caller may not see is not in the chart, so those under it hang
             # from the nearest thing above it that is: another bot, else its person or department.
             parent, seen = row["org_parent"], set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
                 seen.add(parent)
                 parent = by_id[parent[2:]]["org_parent"]
             shown["org_parent"] = parent
+            reports = row["reports_to"]
+            boss = None if not reports or reports.startswith("human:") else by_ref.get(reports)
             if (
-                row["reports_to"]
-                and not row["reports_to"].startswith("human:")
-                and not access.get(row["reports_to"], auth.FULL)["see"]
+                reports
+                and not reports.startswith("human:")
+                and not access.get(boss["id"] if boss else reports, auth.FULL)["see"]
             ):
                 shown["reports_to"] = (
                     parent[2:]
                     if parent.startswith("b:")
                     else ("human:" + parent[2:] if parent.startswith("p:") else "")
                 )
+                # Its manager is not theirs to see, so not theirs to name either (not even the teammate it now hangs
+                # from: backend/names.py would name a `human:` one).
+                shown["reports_to_name"] = None
+            elif boss:
+                # A bot manager is stored as its id or, on old rows, its slug (`general-manager`); names.py only names
+                # `human:`/`bot:` actors, so name it here as GET /api/v2/bots/{bot} does. Seen is what counts, not
+                # being on this list: `?can=`, `?person=` and `?team=` leave out managers the caller may still see.
+                shown["reports_to_name"] = boss.get("display_name") or boss.get("slug") or reports
             bots.append(shown)
         # Recruiting seats hang where a bot in that place would; one under a bot the caller may not see hangs from
         # the nearest thing above it that they may, like that bot's own reports.
@@ -598,9 +632,13 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
             | {"g:" + r["id"] for r in view["org_groups"]}
         )
         seats, every = [], lifecycle.all_seats(c)
+        open_seats = sorted(
+            (seat for seat in every.values() if seat["closed_at"] is None),
+            key=lambda seat: (seat["created_at"], seat["id"]),
+        )
         parents = {}
-        for seat in c.execute("SELECT * FROM seats WHERE closed_at IS NULL ORDER BY created_at,id").fetchall():
-            parent, seen = lifecycle.org_parent(seat, roster, chart, archived, every, True), set()
+        for seat in open_seats:
+            parent, seen = lifecycle.org_parent(seat, roster, configs, archived, every, True), set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
                 seen.add(parent)
                 parent = by_id[parent[2:]]["org_parent"]
@@ -612,7 +650,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 return shown_here(parents[parent[2:]], (*seen, parent))
             return parent in placed
 
-        for seat in c.execute("SELECT * FROM seats WHERE closed_at IS NULL ORDER BY created_at,id").fetchall():
+        for seat in open_seats:
             parent = parents[seat["id"]]
             if (person or team) and not shown_here(parent):
                 continue
@@ -683,6 +721,5 @@ def mentions(
     auth = deps.auth
     from . import mention_search
 
-    with store.read() as c:
-        privacy.snapshot(c)  # one read: the roster, the task and the names a post reads all agree
+    with store.read_transaction() as c:
         return mention_search.search(c, auth, request.state.identity, q=q, task=task, thread=thread, limit=limit)

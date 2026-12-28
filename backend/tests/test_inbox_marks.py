@@ -424,6 +424,7 @@ def test_an_ok_whose_words_change_ends_the_snooze(api):
         stage = {"name": "Review", "owner": "assignee", "requirements": [{"kind": "ok", "line": "Approve 10 dollars?", "person": BEN, "who_oks": "people_only"}]}  # fmt: skip
         X.pipeline(c, "approval", "Approval", (stage,), manager=ANA)
         task = X.new_task(c, ANA, "Budget", "approval", assignee=ANA)
+    put(api, "inbox/sources", {"modes": {"pipeline:approval": "all"}}, token="ben-test")
     item = next(i["id"] for i in get(api, "needs-you", token="ben-test")["items"] if i.get("task_id") == task["id"])
     snooze(api, item, at(days=7))
     assert item not in ids(api, "ben-test")

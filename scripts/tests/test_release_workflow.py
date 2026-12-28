@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from scripts import release_increment as increment
+from scripts import release_train as rt
 
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
@@ -311,6 +312,63 @@ def test_keeping_the_earlier_blockmaps_is_best_effort(tmp_path, gh, warned):
     assert ("::warning::No earlier blockmaps from v1.0.0" in result.stdout) is warned
 
 
+def test_publication_requires_clean_validation_when_the_candidate_changes_the_security_marker(tmp_path):
+    base = "v0.6.1"
+    version = "v0.6.2"
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    def commit():
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@acme.example",
+                "commit",
+                "-qm",
+                "test",
+                "--allow-empty",
+            ],
+            check=True,
+            cwd=tmp_path,
+        )
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+
+    commit()
+    subprocess.run(["git", "tag", base], check=True, cwd=tmp_path)
+    marker = tmp_path / ".browser-security-release"
+    marker.write_text("test fix task\n")
+    subprocess.run(["git", "add", marker.name], check=True, cwd=tmp_path)
+    sha = commit()
+    output = tmp_path / "output"
+    runs = tmp_path / "runs.json"
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\ncat "$RUNS"\n')
+    gh.chmod(0o755)
+    prefix = f"Validate {sha} as {version} from "
+    normal = {"databaseId": 1, "displayTitle": prefix + base}
+    wrong_base = {"databaseId": 2, "displayTitle": prefix + "v0.6.0 (no previous page files)"}
+    clean = {"databaseId": 3, "displayTitle": prefix + base + " (no previous page files)"}
+    select = next(step["run"] for step in JOBS["validated"]["steps"] if step.get("id") == "select")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "GITHUB_SHA": sha,
+        "GITHUB_REF_NAME": version,
+        "GITHUB_REPOSITORY": "acme/tico",
+        "GITHUB_OUTPUT": str(output),
+        "RUNS": str(runs),
+    }
+    runs.write_text(json.dumps([normal, wrong_base]))
+    refused = subprocess.run(["bash", "-e", "-c", select], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert refused.returncode == 1
+    assert "omit_previous_page_assets=true" in refused.stdout
+    runs.write_text(json.dumps([normal, wrong_base, clean]))
+    subprocess.run(["bash", "-e", "-c", select], cwd=tmp_path, env=env, check=True)
+    assert output.read_text() == "run=3\n"
+
+
 # ---- The release train (train.yml), hotfixes (hotfix.yml) and the validations they dispatch (ci.yml) ----
 
 
@@ -328,9 +386,14 @@ def test_validation_is_dispatch_only_and_keeps_the_title_release_yml_finds():
         ci["run-name"]
         == "Validate ${{ inputs.candidate_sha }} as ${{ inputs.version }} from ${{ inputs.previous_release }}"
         "${{ inputs.anchor != '' && format(' (incremental on {0})', inputs.anchor) || '' }}"
+        "${{ inputs.omit_previous_page_assets && ' (no previous page files)' || '' }}"
     )
     assert release_train.title("s", "v", "p") == "Validate s as v from p"
-    assert ci["concurrency"] == {"group": "manual-release-validation", "cancel-in-progress": False}
+    # queue: max: a third dispatch waits instead of cancelling a queued one (a hotfix's validation hotfix.yml waits on).
+    assert ci["concurrency"] == {"group": "manual-release-validation", "cancel-in-progress": False, "queue": "max"}
+    # One release run per tag at a time, never cancelled: two would both rewrite its checksum files and update feeds.
+    release, _ = _workflow("release.yml")
+    assert release["concurrency"] == {"group": "release-${{ github.ref }}", "cancel-in-progress": False, "queue": "max"}
 
 
 def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only_what_it_lists():
@@ -360,24 +423,27 @@ def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only
     assert "--suite" in steps["Run the candidate's unchanged release gate, this part"]["run"]
 
 
-def test_an_incremental_validation_runs_its_critical_path_on_runson_and_its_test_parts_hosted():
-    """Every validation's critical path (candidate, the Linux binaries, the images) runs on RunsOn, hosted only under
-    TICO_CI_HOSTED: the x86_64 binaries build about 2 minutes faster there and need no disk clean-up. An incremental
-    validation's python and browser parts run hosted; its product VM needs the 35 GiB disk and the Docker images, so it
-    stays on RunsOn."""
+def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_the_switch_is_off():
+    """Every part runs on GitHub-hosted runners. TICO_CI_HOSTED=false moves them to our own, except an incremental
+    validation's python and browser parts, which need no large disk or Docker images."""
     ci, _ = _workflow("ci.yml")
     jobs = ci["jobs"]
-    for name in ("candidate", "native-linux", "images"):
+    for name in ("candidate", "native-linux", "images", "web-journeys"):
         runs_on = str(jobs[name]["runs-on"])
-        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED == 'true' && ") and "inputs.anchor" not in runs_on, name
+        first = "ceiling" if name == "candidate" else "candidate"
+        full = f"needs.{first}.outputs.github_full != 'true' && "
+        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && " + full), name
+        assert "inputs.anchor" not in runs_on and first in str(jobs[name]["needs"]), name
         assert "runs-on=" in runs_on, name
     gate = str(jobs["gate"]["runs-on"])
+    assert gate.startswith("${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' || ")
+    assert jobs["candidate"]["outputs"]["github_full"] == "${{ needs.ceiling.outputs.github_full }}"
     assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
     assert "runs-on=" in gate
-    # The hosted disk clean-up step follows each job's own runner choice.
+    # A hosted runner clears its unused SDKs only when it is short of disk: always doing it cost 47-143 s.
     for name in ("native-linux", "images"):
         step = next(step for step in jobs[name]["steps"] if step.get("name", "").startswith("Free disk"))
-        assert step["if"] == "vars.TICO_CI_HOSTED == 'true'", name
+        assert step["if"] == "runner.environment == 'github-hosted'" and '"$free" -ge 30 ]' in step["run"], name
     # The gate's hosted parts start with about 85 GB free: no clean-up step on the critical path (47-143 s each). The
     # capacity preflight removes the unused SDKs only when a runner has less than the 35 GiB the gate needs.
     assert not [step for step in jobs["gate"]["steps"] if "Free disk" in step.get("name", "")]
@@ -385,31 +451,70 @@ def test_an_incremental_validation_runs_its_critical_path_on_runson_and_its_test
     assert "hosted_release_check.py prepare" in preflight["run"]
 
 
-def test_a_failed_poll_of_this_runs_jobs_is_one_more_poll_not_a_failed_validation():
-    """The waits for the Linux binaries and the images poll this run's jobs. One 502 or dropped connection failed whole
-    validations (Nov 18); a failed call now sleeps and polls again, inside the same time bound."""
+@pytest.mark.parametrize(
+    "seconds, full", [("4", ""), ("120", ""), ("121", "github_full=true\n"), ("", ""), ("not a number", "")]
+)
+def test_a_validation_leaves_github_when_its_first_job_waited_over_two_minutes(tmp_path, seconds, full):
+    """The first job always runs on GitHub, so its own wait says how busy GitHub is. An unknown wait changes nothing."""
     ci, _ = _workflow("ci.yml")
-    waits = [
-        step
-        for job in ci["jobs"].values()
+    step = next(step for step in ci["jobs"]["ceiling"]["steps"] if step.get("id") == "wait")
+    (tmp_path / "gh").write_text(f"#!/bin/sh\necho '{seconds}'\n[ -n '{seconds}' ]\n")
+    (tmp_path / "gh").chmod(0o755)
+    out = tmp_path / "out"
+    out.touch()
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out)}
+    env |= {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}
+    subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=True, capture_output=True)
+    assert out.read_text() == full
+
+
+def test_the_waits_for_this_runs_jobs_page_by_30_within_an_elapsed_time_bound():
+    """The waits for the Linux binaries and the images poll this run's jobs. One 502 or dropped connection failed whole
+    validations (Nov 18), so a failed poll became one more poll; then every 100-job request of run 48444715106's second
+    attempt answered 502 for nearly 30 minutes while 30-job pages answered (Dec 9). Each wait now runs
+    scripts/ci/wait_for_jobs.py (its own tests: test_wait_for_jobs.py) from the reviewed workflow commit, with the
+    same required builds and bounds."""
+    ci, _ = _workflow("ci.yml")
+    waits = {
+        (name, step["name"]): step
+        for name, job in ci["jobs"].items()
         for step in job.get("steps", [])
         if step.get("name", "").startswith("Wait for the release")
+    }
+    assert sorted(waits) == [
+        ("gate", "Wait for the release Linux binaries"),
+        ("gate", "Wait for the release images"),
+        ("images", "Wait for the release Linux binaries"),
     ]
-    assert len(waits) == 3
-    for step in waits:
-        assert "jobs?per_page=100" in step["run"]
-        assert "|| { sleep 10; continue; }" in step["run"], step["name"]
+    for (job, name), step in waits.items():
+        assert "per_page" not in step["run"] and "gh api" not in step["run"], name
+        assert "-control/scripts/ci/wait_for_jobs.py" in step["run"], name
+    assert "--contains \"$NAME\" --count 1" in waits["images", "Wait for the release Linux binaries"]["run"]
+    assert "--minutes 12" in waits["images", "Wait for the release Linux binaries"]["run"]
+    assert "--contains linux-x86_64" in waits["gate", "Wait for the release Linux binaries"]["run"]
+    assert "--minutes 25" in waits["gate", "Wait for the release Linux binaries"]["run"]
+    assert "--count 3" in waits["gate", "Wait for the release images"]["run"]
+    assert "--minutes 20" in waits["gate", "Wait for the release images"]["run"]
+    # The images job builds from the candidate's checkout: the control script comes from the workflow commit and is
+    # removed before any image build uses the tree as its context.
+    steps = ci["jobs"]["images"]["steps"]
+    at = next(i for i, step in enumerate(steps) if step.get("name") == "Wait for the release Linux binaries")
+    control = steps[at - 1]["with"]
+    assert control["ref"] == "${{ github.workflow_sha }}" and control["path"] == "job-wait-control"
+    assert control["sparse-checkout"] == "scripts/ci/wait_for_jobs.py"
+    assert "rm -rf job-wait-control" in steps[at]["run"]
+    assert steps[at]["run"].rstrip().endswith('exit "$status"')
 
 
 def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it():
-    """A ceiling of 12 full validations a UTC day, manual dispatches included: a hosted job counts today's full runs
+    """A ceiling of 20 full validations a UTC day, manual dispatches included: a hosted job counts today's full runs
     before any RunsOn VM starts, and every job that would start a VM waits for it."""
     ci, on = _workflow("ci.yml")
     jobs = ci["jobs"]
     assert jobs["ceiling"]["runs-on"] == "ubuntu-24.04"
     assert jobs["ceiling"]["permissions"] == {"actions": "read"}
     step = next(step for step in jobs["ceiling"]["steps"] if "ceiling reached" in step.get("run", ""))
-    assert step["if"] == "inputs.anchor == ''" and step["env"]["CAP"] == "12"
+    assert step["if"] == "inputs.anchor == ''" and step["env"]["CAP"] == "20"
     assert "$CAP full runs today; ceiling reached" in step["run"] and "created=$today" in step["run"]
 
     def waits_for_ceiling(name):
@@ -545,8 +650,9 @@ def test_each_main_validation_hands_its_run_to_main_red_which_waits_for_it_to_fi
     ci, _ = _workflow("ci.yml")
     job = ci["jobs"]["main-red"]
     assert job["needs"] == "release-check" and job["if"] == "always() && github.ref == 'refs/heads/main'"
-    assert job["permissions"] == {"actions": "write", "contents": "read"}
-    red_step, train_step = job["steps"][:2]  # then a red run goes to the Release Owner (test_tell_release_owner.py)
+    assert job["permissions"] == {"actions": "write", "contents": "read", "issues": "read"}
+    by_name = {step.get("name"): step for step in job["steps"]}
+    red_step, train_step = by_name["Hand this run to main-red.yml"], by_name["Hand this run to the release train"]
     for step in job["steps"]:
         assert step["continue-on-error"] is True  # a failed hand-off never turns the validation red
     assert (
@@ -745,3 +851,244 @@ def test_the_api_spec_is_generated_outside_the_verdict():
     assert len(slow) == 2 and all(step["timeout-minutes"] * 2 < spec["timeout-minutes"] for step in slow)
     # Optional: a failed spec is never one of a failed run's parts to rerun or blame.
     assert "api-spec" in increment.IGNORED_JOBS
+
+
+# ---- ci.yml's ceiling: a hold until 00:00 UTC, never a red validation handed to the Release Owner ----
+
+V0_6_471 = "Validate 97f2ffc4dde4231f0152cec6ae10b48da321fe4b as v0.6.471 from v0.6.470"
+CEILING_SOURCE = '\x1b[36;1mif [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi\x1b[0m\n'
+
+
+def _count_step():
+    ci, _ = _workflow("ci.yml")
+    return next(step for step in ci["jobs"]["ceiling"]["steps"] if "ceiling reached" in step.get("run", ""))
+
+
+def _run_step(step, tmp_path, gh_script):
+    """The step's script under the shell GitHub gives it: `bash -e {0}` when none is named, and with `shell: bash`
+    `bash --noprofile --norc -eo pipefail {0}`. A fake gh on PATH answers the count."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "gh").write_text("#!/usr/bin/env bash\n" + gh_script)
+    (bin_dir / "gh").chmod(0o755)
+    shell = {None: ["bash", "-e"], "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"]}[step.get("shell")]
+    script = tmp_path / "step.sh"
+    script.write_text(step["run"])
+    env = {"PATH": "%s:%s" % (bin_dir, os.environ["PATH"]), "GITHUB_RUN_ID": "9", "REPO": "acme/tico"}
+    env.update({key: str(value) for key, value in step["env"].items() if "${{" not in str(value)})
+    return subprocess.run([*shell, str(script)], env=env, capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.parametrize("below", [1, 0])
+def test_the_ceiling_stops_the_last_full_run_of_the_day_on_its_own_message(tmp_path, below):
+    step = _count_step()
+    cap = int(step["env"]["CAP"])
+    result = _run_step(step, tmp_path, "seq 1 %d\n" % (cap - below))
+    if below:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ceiling reached" not in result.stdout
+    else:
+        # The run stays failed: a ceiling stop is never a green candidate the train or release.yml could ship.
+        assert result.returncode != 0
+        assert "::error::%d full runs today; ceiling reached" % cap in result.stdout
+
+
+def test_a_failed_count_stops_the_run_as_an_error_and_never_as_an_allowed_run_or_a_ceiling_hold(tmp_path):
+    """Under `bash -e` without pipefail, `count=$(gh api ... | wc -l)` was 0 when gh failed: a run the ceiling could
+    not count went ahead. A lookup error now fails the job without the ceiling's message, so it is a genuine ceiling
+    error: the Release Owner and the main-red alarm hear of it."""
+    for gh in ("echo 'gh: Server Error (HTTP 502)' >&2; exit 1\n", "exit 0\n"):
+        result = _run_step(_count_step(), tmp_path, gh)
+        if gh == "exit 0\n":  # an empty answer is a count of 0: no runs today
+            assert result.returncode == 0, result.stdout + result.stderr
+            continue
+        assert result.returncode != 0, result.stdout
+        assert not rt.CEILING_ERROR.search(result.stdout)
+
+
+def _hand_off(results, held_output):
+    """The steps of ci.yml's main-red job that run, from release-check's result and the hold step's output."""
+    ci, _ = _workflow("ci.yml")
+    ran = []
+    for step in ci["jobs"]["main-red"]["steps"]:
+        condition = step.get("if", "success()")
+        condition = condition.replace("needs.release-check.result", repr(results["release-check"]))
+        condition = re.sub(
+            r"steps\.([\w-]+)\.outputs\.([\w-]+)",
+            lambda match: repr(held_output.get(match.group(1), {}).get(match.group(2), "")),
+            condition,
+        )
+        condition = condition.replace("&&", " and ").replace("||", " or ")
+        if eval(condition, {"__builtins__": {}}, {"success": lambda: True, "always": lambda: True}):
+            ran.append(step.get("name") or step.get("uses"))
+    return ran
+
+
+def _github(monkeypatch, jobs, logs, title=V0_6_471):
+    gh = rt.GitHub("ticoteam/tico", "token")
+    run = {"id": 47935159264, "display_title": title, "status": "in_progress", "conclusion": None}
+    monkeypatch.setattr(gh, "get", lambda path: run)
+    monkeypatch.setattr(gh, "pages", lambda path, key=None, limit=10: jobs)
+    monkeypatch.setattr(gh, "job_log", lambda job_id: logs.get(job_id, ""))
+    return gh
+
+
+@pytest.mark.parametrize(
+    "case, results, ceiling_log, title, told",
+    [
+        # The v0.6.471 attempt (run 47935159264): the ceiling stopped it before any part ran.
+        (
+            "v0.6.471 ceiling stop",
+            {"ceiling": "failure", "release-check": "failure"},
+            "2026-12-07T22:32:42.2096662Z ##[error]12 full runs today; ceiling reached\n",
+            V0_6_471,
+            False,
+        ),
+        (
+            "ceiling job error",
+            {"ceiling": "failure", "release-check": "failure"},
+            "2026-12-07T22:32:42.2075327Z gh: Server Error (HTTP 502)\n##[error]Process completed with exit code 1.\n",
+            V0_6_471,
+            True,
+        ),
+        ("validation failed", {"ceiling": "success", "release-check": "failure"}, "", V0_6_471, True),
+        (
+            "incremental failed",
+            {"ceiling": "success", "release-check": "failure"},
+            "##[error]12 full runs today; ceiling reached\n",
+            V0_6_471 + " (incremental on %s)" % ("a" * 40),
+            True,
+        ),
+        ("validation green", {"ceiling": "success", "release-check": "success"}, "", V0_6_471, False),
+    ],
+)
+def test_only_a_confirmed_ceiling_stop_skips_the_release_owner_hand_off(
+    monkeypatch, tmp_path, case, results, ceiling_log, title, told
+):
+    jobs = [{"id": 5, "name": "ceiling", "conclusion": results["ceiling"]}]
+    gh = _github(monkeypatch, jobs, {5: CEILING_SOURCE + ceiling_log}, title)
+    outputs = {}
+    ci, _ = _workflow("ci.yml")
+    hold = next(step for step in ci["jobs"]["main-red"]["steps"] if step.get("id") == "ceiling")
+    if results["release-check"] == "failure":
+        out = tmp_path / "out"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+        assert rt.cmd_ceiling_held(gh, 47935159264) == 0
+        outputs = {"ceiling": dict(line.split("=", 1) for line in out.read_text().splitlines())}
+    ran = _hand_off(results, outputs)
+    assert ("Hand a red validation to the Release Owner" in ran) is told, case
+    # The train still hears of every run: a stop holds it until 00:00 UTC, and does not consume its cut.
+    assert "Hand this run to the release train" in ran
+    # main-red.yml hears of every run but a confirmed hold, which would replace a red run's pending alarm (Review 1).
+    assert ("Hand this run to main-red.yml" in ran) is (case != "v0.6.471 ceiling stop"), case
+    assert (hold["name"] in ran) is (results["release-check"] == "failure")
+
+
+def test_a_hold_check_that_cannot_read_the_run_tells_the_release_owner(monkeypatch, tmp_path):
+    """Only positive evidence holds: the hold step fails (continue-on-error) and sets no output, so the hand-off runs."""
+    gh = rt.GitHub("ticoteam/tico", "token")
+
+    def fail(path):
+        raise rt.Fail("GitHub GET actions/runs/9: 502 Server Error")
+
+    monkeypatch.setattr(gh, "get", fail)
+    with pytest.raises(rt.Fail):
+        rt.cmd_ceiling_held(gh, 9)
+    ci, _ = _workflow("ci.yml")
+    hold = next(step for step in ci["jobs"]["main-red"]["steps"] if step.get("id") == "ceiling")
+    assert hold["continue-on-error"] is True
+    assert "Hand a red validation to the Release Owner" in _hand_off({"release-check": "failure"}, {})
+
+
+def test_the_hold_step_reads_the_trains_own_files():
+    """The hold step runs scripts/release_train.py, which loads its sibling modules at import: the hand-off job checks
+    out every file train.yml's guard job does."""
+    ci, _ = _workflow("ci.yml")
+    train, _ = _workflow("train.yml")
+    steps = ci["jobs"]["main-red"]["steps"]
+    checkout = next(step for step in steps if "actions/checkout" in step.get("uses", ""))
+    guard_checkout = next(
+        step for step in train["jobs"]["guard"]["steps"] if "actions/checkout" in step.get("uses", "")
+    )
+    wanted = set(guard_checkout["with"]["sparse-checkout"].split())
+    assert wanted | {"scripts/ci/tell_release_owner.sh"} <= set(checkout["with"]["sparse-checkout"].split())
+    assert checkout["if"] == "needs.release-check.result == 'failure'"
+    hold = next(step for step in steps if step.get("id") == "ceiling")
+    assert hold["run"].startswith("python3 scripts/release_train.py ceiling-held")
+    assert ci["jobs"]["main-red"]["permissions"]["actions"] in ("read", "write")  # the run's jobs and their logs
+
+
+def test_a_hold_is_told_apart_before_main_red_hears_of_it_so_it_never_replaces_a_pending_red_alarm():
+    """Review 1 (2026-12-18): main-red.yml's alarm runs one at a time and GitHub keeps only the newest pending run of a
+    concurrency group. With one alarm running and a red run's alarm pending, a hold handed on next replaced the red
+    alarm and then reported nothing. The hold check now comes first and a confirmed hold is not handed on."""
+    red, _ = _workflow("main-red.yml")
+    group = red["jobs"]["alarm"]["concurrency"]
+    assert group["cancel-in-progress"] is False  # one at a time, newest pending wins: what makes the order matter
+    ci, _ = _workflow("ci.yml")
+    names = [step.get("name") for step in ci["jobs"]["main-red"]["steps"]]
+    assert names.index("Tell a ceiling hold from a red validation") < names.index("Hand this run to main-red.yml")
+    held = {"ceiling": {"held": "true"}}
+    assert "Hand this run to main-red.yml" not in _hand_off({"release-check": "failure"}, held)
+    assert "Hand this run to main-red.yml" in _hand_off({"release-check": "failure"}, {})  # the check failed: told
+    assert "Hand this run to main-red.yml" in _hand_off({"release-check": "success"}, {})
+
+
+def test_validation_pick_allows_missing_previous_tag_in_fresh_repo_and_fails_on_api_errors(tmp_path):
+    """When validating the first release of a freshly cut-over repo against a prior GHCR tag whose git tag lives in the
+    archived repo, a 404 on the previous tree treats base_marker as empty while non-404 API errors and candidate markers
+    still fail."""
+    ci, _ = _workflow("ci.yml")
+    pick = next(step["run"] for step in ci["jobs"]["candidate"]["steps"] if step.get("id") == "pick")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  *git/trees/v0.6.599) echo "$PREV_OUT" >&2; exit "$PREV_EXIT" ;;\n'
+        '  *git/trees/*) printf "%s" "$CAND_OUT"; exit 0 ;;\n'
+        "esac\n"
+        "exit 2\n"
+    )
+    gh.chmod(0o755)
+    sha = "a" * 40
+    base_env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REPOSITORY": "acme/tico",
+        "SHA": sha,
+        "PREVIOUS": "v0.6.599",
+        "VERSION": "v1.0.0",
+        "ANCHOR": "",
+        "CARRIED": "",
+        "OMIT": "false",
+    }
+
+    def run_pick(out, prev_out, prev_exit, cand_out):
+        return subprocess.run(
+            ["bash", "-e", "-c", pick],
+            cwd=tmp_path,
+            env={
+                **base_env,
+                "GITHUB_OUTPUT": str(out),
+                "PREV_OUT": prev_out,
+                "PREV_EXIT": str(prev_exit),
+                "CAND_OUT": cand_out,
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    # 404 on previous tag + no candidate marker -> succeeds (fresh repo first release)
+    out = tmp_path / "out1"
+    ok = run_pick(out, "gh: Not Found (HTTP 404)", 1, "")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert f"sha={sha}\nprevious=v0.6.599\nversion=v1.0.0\n" == out.read_text()
+
+    # 404 on previous tag + candidate has browser-security marker -> still requires omit_previous_page_assets=true
+    refused = run_pick(tmp_path / "out2", "gh: Not Found (HTTP 404)", 1, "deadbeef")
+    assert refused.returncode == 1 and "omit_previous_page_assets=true" in refused.stdout
+
+    # Non-404 API error on previous tag -> fails loudly instead of silently skipping
+    errored = run_pick(tmp_path / "out3", "gh: Internal Server Error (HTTP 500)", 1, "")
+    assert errored.returncode == 1 and "Could not read v0.6.599 tree" in errored.stdout

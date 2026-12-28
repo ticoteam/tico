@@ -1,5 +1,5 @@
 """A page that comes back (backend/page_rounds.py, spec #263): what a bot says with a new version (`changed`,
-`answered`, its note), the quote-back refusal, and the rounds the decision view draws its right side and review history
+`answered`, its note) and the rounds the decision view draws its right side and review history
 from. Synthetic rows only (backend/tests/helpers/engine.py); Jev is recorded directly, never a model."""
 
 import json
@@ -22,6 +22,9 @@ NOTE = (
     "The table of evidence is missing its sources, and the second section repeats the first one almost word for word, "
     "so cut it. Also the phone picture is cropped."
 )
+
+# Longer than the 2,000 characters a page note was once held to: a note has no cap of its own now.
+LONG = " ".join(["The importer reads each row, keeps its source and skips the duplicates."] * 40)
 
 
 @pytest.fixture
@@ -61,11 +64,69 @@ def test_parse_answered_takes_the_point_before_the_last_done_and_the_why_after()
         assert PR.parse_answered(bad) is None, bad
 
 
-def test_quoted_back_finds_twelve_words_in_a_row_whatever_the_case_and_punctuation():
-    eleven = "the second section repeats the first one almost word for word, so"
-    assert not PR.quoted_back(NOTE, [eleven.replace(", so", "")])
-    assert PR.quoted_back(NOTE, ["You said: The second section REPEATS the first one, almost word for word. so cut it"])
-    assert not PR.quoted_back(None, [NOTE]) and not PR.quoted_back(NOTE, [])
+@pytest.mark.parametrize(
+    ("entry", "point", "why"),
+    [
+        ("Sources: not done, follow-up - done - see logs", "Sources", "follow-up - done - see logs"),
+        ("Docs: not done, needs a well-done, polished page", "Docs", "needs a well-done, polished page"),
+    ],
+)
+def test_an_answer_in_the_colon_form_keeps_its_status_when_its_why_has_a_separator_and_done(entry, point, why):
+    assert PR.parse_answered(entry) == {"point": point, "done": False, "why": why}
+    saying, refused = PR.said(None, None, [entry])
+    assert refused is None
+    assert saying["answered"] == [{"point": point, "done": False, "why": why}]
+
+
+def test_a_flexible_answer_takes_the_first_status_so_its_why_cannot_flip_it():
+    assert PR.parse_answered("Sources - not done - follow-up; done; later") == {
+        "point": "Sources",
+        "done": False,
+        "why": "follow-up; done; later",
+    }
+
+
+@pytest.mark.parametrize(
+    ("entry", "point", "done", "why"),
+    [
+        (
+            "Docs — not done — earlier answer was: done, but reverted",
+            "Docs",
+            False,
+            "earlier answer was: done, but reverted",
+        ),
+        (
+            "Docs - done - the old check said: not done, and is now fixed",
+            "Docs",
+            True,
+            "the old check said: not done, and is now fixed",
+        ),
+        ("Docs; done; reviewer wrote: not done, so rechecked", "Docs", True, "reviewer wrote: not done, so rechecked"),
+        ("Docs; not done; fix: done, later", "Docs", False, "fix: done, later"),
+    ],
+)
+def test_a_flexible_answer_whose_why_has_a_colon_status_keeps_its_own_point_status_and_why(entry, point, done, why):
+    assert PR.parse_answered(entry) == {"point": point, "done": done, "why": why}
+    saying, refused = PR.said(None, None, [entry])
+    assert refused is None
+    assert saying["answered"] == [{"point": point, "done": done, "why": why}]
+
+
+def test_an_answer_whose_first_status_is_in_the_colon_form_still_reads_to_the_last_colon_status():
+    assert PR.parse_answered("Docs: done, then Phone: not done, needs a phone") == {
+        "point": "Docs: done, then Phone",
+        "done": False,
+        "why": "needs a phone",
+    }
+
+
+@pytest.mark.parametrize("separator", ["-", "—", ";", ","])
+def test_parse_answered_accepts_flexible_separators(separator):
+    assert PR.parse_answered(f"Sources {separator} done {separator} links added") == {
+        "point": "Sources",
+        "done": True,
+        "why": "links added",
+    }
 
 
 def test_an_attach_keeps_what_the_bot_said_and_rounds_show_each_version_with_its_answers_and_jev(c, store):
@@ -144,7 +205,7 @@ def test_jev_reason_on_the_chip_drops_the_p_value_jev_writes(verdict, p, shown):
     assert "(p " not in now and PR._jev({"verdict": verdict, "reasons": now})["reason"] == now
 
 
-def test_an_attach_that_quotes_the_send_back_or_breaks_the_forms_is_refused_and_nothing_is_attached(c, store):
+def test_an_attach_accepts_quotes_and_longer_bullets_but_enforces_the_new_limits(c, store):
     rid = _pipeline(c, who_oks="people_only")
     row = _task(c)
     fid, _ = _page(c, store)
@@ -152,23 +213,37 @@ def test_an_attach_that_quotes_the_send_back_or_breaks_the_forms_is_refused_and_
     A.answer(c, row["id"], rid, ANA, "no", NOTE)
     _page(c, store, "<p>v2</p>", fid=fid)
     quoted = "You wrote: the table of evidence is missing its sources, and the second section repeats the first one"
-    for said in (
-        {"note": quoted},
-        {"changed": [quoted[:120]]},
-        {"answered": [f"Sources: done, {quoted}"]},
-    ):
-        with _refused("Don't quote their note back; say what you did with each point"):
-            _attach(c, row, "page:" + fid, **said)
     for said, why in (
-        ({"answered": ["Sources were added"]}, '--answered takes "<point>: done|not done, <why>"'),
-        ({"changed": ["one", "two", "three", "four", "five", "six"]}, "at most 5 lines"),
-        ({"changed": ["x" * 121]}, "at most 120 characters"),
+        ({"changed": [f"Change {i}" for i in range(16)]}, "at most 15 lines"),
+        ({"changed": ["x" * 501]}, "at most 500 characters"),
         ({"answered": [f"Point {i}: done, ok" for i in range(13)]}, "at most 12 points"),
+        ({"answered": ["Sources: done, " + "x" * 986]}, "at most 1000 characters"),
     ):
         with _refused(why):
             _attach(c, row, "page:" + fid, **said)
-    assert [r["version"] for r in PR.rounds(c, row["id"], rid)] == [1], "nothing refused was attached"
-    assert _attach(c, row, "page:" + fid, changed=["Sources on every row"])["version"] == 2
+    assert [r["version"] for r in PR.rounds(c, row["id"], rid)] == [1]
+
+    note = quoted + " " + "x" * (2499 - len(quoted))  # over the old 2,000-character cap
+    changed = ["x" * 250 + "\n" + "y" * 249, *[f"Change {i}: {quoted}" for i in range(14)]]
+    why = quoted + " " + "x" * (983 - len(quoted))
+    assert (
+        _attach(
+            c,
+            row,
+            "page:" + fid,
+            note=note,
+            changed=changed,
+            answered=[f"Sources — done; {why}", "Sources added, see the table", "   "],
+        )["version"]
+        == 2
+    )
+    latest = PR.rounds(c, row["id"], rid)[-1]
+    assert latest["note"] == note and len(note) == 2500
+    assert latest["changed"] == [changed[0].replace("\n", " "), *changed[1:]]
+    assert latest["answered"] == [
+        {"point": "Sources", "done": True, "why": why},
+        {"point": "Sources added, see the table", "done": None, "why": ""},
+    ]
 
 
 def test_the_rounds_route_reads_for_a_task_reader_and_the_attach_route_takes_the_new_fields(api, monkeypatch):
@@ -185,26 +260,20 @@ def test_the_rounds_route_reads_for_a_task_reader_and_the_attach_route_takes_the
         json={
             "requirement": "Spec page",
             "page": "page:" + fid,
-            "note": "First draft for the importer",
+            "note": "First draft for the importer. " + LONG,
             "changed": ["Wrote the importer spec"],
             "answered": [],
         },
         headers=headers("ana-test"),
     )
     assert r.status_code == 200, r.text
-    bad = api.post(
-        f"/api/v2/tasks/{row['id']}/pages",
-        json={"requirement": "Spec page", "page": "page:" + fid, "answered": ["Sources added"]},
-        headers=headers("ana-test"),
-    )
-    assert bad.status_code == 422 and bad.json()["error"]["code"] == "lint", bad.text
     got = api.get(f"/api/v2/tasks/{row['id']}/asks/{rid}/rounds", headers=headers("ana-test"))
     assert got.status_code == 200, got.text
     assert got.json()["notices"] == [], "nothing besides Jev while no commits or conflict came"
     (only,) = got.json()["rounds"]
     assert (only["version"], only["note"], only["changed"]) == (
         1,
-        "First draft for the importer",
+        "First draft for the importer. " + LONG,
         ["Wrote the importer spec"],
     )
     # The notices the standing keeps (new commits, a merge conflict) reach the decision view through this route.

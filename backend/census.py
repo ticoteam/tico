@@ -42,13 +42,18 @@ def debug():
 
 def env_off():
     """The environment's own switches, which the Settings toggle cannot override: TICO_TELEMETRY=off, and the
-    DO_NOT_TRACK convention (consoledonottrack.com: any value other than empty or 0 means "do not track"), and a rehearsal."""
+    DO_NOT_TRACK convention (consoledonottrack.com: any value other than empty or 0 means "do not track"), a rehearsal,
+    and TICO_UPDATE_CHECK=off, which stops the release check the count rides on."""
+    from .releases import Checker
+
     if rehearsal_on():
         return "TICO_REHEARSAL"
     if os.environ.get("TICO_TELEMETRY", "").strip().lower() in _OFF:
         return "TICO_TELEMETRY"
     if os.environ.get("DO_NOT_TRACK", "").strip().lower() not in ("", "0", "false", "no"):
         return "DO_NOT_TRACK"
+    if not Checker.enabled():
+        return "TICO_UPDATE_CHECK"
     return ""
 
 
@@ -102,7 +107,8 @@ class Census:
 
     # ------------------------------------------------------------------ whether
     def off_reason(self, c=None):
-        """Why nothing is sent: "demo", "TICO_REHEARSAL", "TICO_TELEMETRY", "DO_NOT_TRACK", "setting", or "" when counting is on."""
+        """Why nothing is sent: "demo", "TICO_REHEARSAL", "TICO_TELEMETRY", "DO_NOT_TRACK",
+        "TICO_UPDATE_CHECK", "setting", or "" when counting is on."""
         if self.settings.demo:
             return "demo"
         if self.settings.rehearsal:

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { archivedRows, dockRows, dragRows, iconOf, moveId, NEW, sheetRows, shownThread, titleFrom, type AsstThread } from './model';
+import { archivedRows, dockRows, dragRows, iconOf, moveId, NEW, sheetRows, shownThread, titleFrom, unifiedSheetRows, type AsstThread, type SheetMate } from './model';
 
 const t = (id: string, over: Partial<AsstThread> = {}): AsstThread => ({ id, title: id, created_at: '2026-12-01T00:00:00Z', ...over });
 const MAIN = t('main', { main: true, title: 'Main' });
@@ -72,4 +72,26 @@ it('the phone sheet\'s archived threads: newest at the bottom, searched by every
   const y = t('y', { title: 'Lisbon hotel' });
   expect(archivedRows([y, x]).map((r) => r.id)).toEqual(['x', 'y']);
   expect(archivedRows([y, x], 'lisbon fli').map((r) => r.id)).toEqual(['x']);
+});
+
+const mates: SheetMate[] = [
+  { id: 'bot:legal', name: 'Legal Owner', kind: 'agent', to: '/team/legal-owner' },
+  { id: 'bot:eng', name: 'Engineering Manager', kind: 'agent', to: '/team/eng' },
+  { id: 'human:ann', name: 'Ann Acme', kind: 'person', to: '/team/ann' },
+];
+const label = (r: ReturnType<typeof unifiedSheetRows>[number]) => (r.kind === 'thread' ? r.t.title : r.m.name);
+
+it('the phone sheet lists threads and teammates written with or opened in one list, the newest at the bottom', () => {
+  const list: AsstThread[] = [
+    { id: 'a', title: 'Plan', created_at: '2026-01-01T00:00:00Z', last_message_at: '2026-01-03T00:00:00Z' },
+    { id: 'm', title: 'Main', main: true, last_message_at: '2026-01-09T00:00:00Z' },
+    { id: 'b', title: 'Old', created_at: '2026-01-01T00:00:00Z' },
+  ];
+  const dms = new Map([['bot:eng', Date.parse('2026-01-02T00:00:00Z')]]);
+  const seen = { '/team/legal-owner': Date.parse('2026-01-05T00:00:00Z') };
+  const rows = unifiedSheetRows(list, null, mates, dms, seen, (to) => to);
+  // Ann, never touched, is left out until searched for
+  expect(rows.map(label)).toEqual(['Old', 'Engineering Manager', 'Plan', 'Legal Owner']);
+  expect(unifiedSheetRows(list, null, mates, dms, seen, (to) => to, 'ann').map(label)).toEqual(['Ann Acme']);
+  expect(unifiedSheetRows(list, null, mates, dms, seen, (to) => to, 'e').map(label)).toEqual(['Ann Acme', 'Engineering Manager', 'Legal Owner']);
 });

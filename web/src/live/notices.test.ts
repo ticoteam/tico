@@ -11,6 +11,8 @@ import { dispatch, resetPatchState } from './patch';
 
 const { go } = vi.hoisted(() => ({ go: vi.fn(async (_id: string, _input: unknown) => ({ ok: true })) }));
 vi.mock('@/actions', () => ({ run: go }));
+const push = vi.hoisted(() => ({ on: false, cleared: vi.fn(async (_tag: string) => undefined) }));
+vi.mock('@/data/push', () => ({ canPush: () => false, takePush: async () => undefined, endPush: async () => undefined, pushed: () => push.on, clearPushed: push.cleared }));
 
 class FakeNote {
   static permission: NotificationPermission = 'granted';
@@ -172,10 +174,53 @@ describe('asks', () => {
     await needs('new-201');
     expect(FakeNote.shown).toHaveLength(1);
   });
+
+  it('guards /needs-you?ids= with navigator.locks so concurrent hidden tabs fetch once per event', async () => {
+    // Pre-seed so the event takes the /needs-you?ids= path (not the initial limit=200 seed).
+    localStorage.setItem('tico.notified.seed.p1', String(Date.now()));
+    let tail = Promise.resolve();
+    const request = vi.fn(<T,>(_name: string, fn: () => Promise<T>): Promise<T> => {
+      const next = tail.then(fn, fn);
+      tail = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    });
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+    try {
+      list = [ask('x1')];
+      // Simulate two hidden tabs receiving the exact same needs version.
+      dispatch('needs', [{ changed: ['x1'], version: 'v99' }]);
+      await noticesSettled();
+      resetNotices();
+      dispatch('needs', [{ changed: ['x1'], version: 'v99' }]);
+      await noticesSettled();
+      const idReads = vi.mocked(api.get).mock.calls.filter(([p]) => String(p).includes('/api/v2/needs-you?ids='));
+      expect(request).toHaveBeenCalled();
+      expect(idReads).toHaveLength(1);
+      expect(FakeNote.shown).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
 });
 
 describe('rings', () => {
   const call = (id: string, connector = 'human:ann') => ({ id, connector, ring: true, state: 'live', title: 'Weekly plan' });
+
+  it('leaves a ring to the push in a browser that takes one, and takes that away when the ring stops', async () => {
+    push.on = true;
+    try {
+      queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c9')] });
+      await Promise.resolve();
+      queryClient.setQueryData(['calls', 'ringing'], { calls: [] });
+      expect(push.cleared).toHaveBeenCalledWith('call-c9');
+      expect(FakeNote.shown).toHaveLength(0);
+    } finally {
+      push.on = false;
+    }
+  });
 
   it('notifies a call ringing the person, and takes it away when the ring stops', async () => {
     queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1'), call('c2', 'human:p1')] });

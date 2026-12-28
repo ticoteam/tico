@@ -138,7 +138,7 @@ action and propagation step before sending. The word budget expands to fit all d
   gets the copy granted the Credentials its Tools need**; missing grants are requested through a card.
   Secret files and Routines are not copied. Keep the refusal to copy the Librarian.
 - Reopening a task: read `manual:using-tico`. Give **Undo** in the Done toast, or **Tasks > Done >
-  open task > Reopen**. Its earlier completion stays in history; Goals and KPIs count it as active again.
+  open task > Reopen**. Its earlier completion stays in history; Goals count it as active again.
   Never call this undocumented when the manual supplies these steps.
 - Pairing Hermes: preserve the exact connector command, the Pair action, and `/reload-mcp` after
   installation when the manual calls for it. Keep command text literal; never pass backticks through

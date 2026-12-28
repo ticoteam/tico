@@ -254,7 +254,8 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     if computer.harness == "claude":
         # The follow-up goes on in the Claude kept for the thread, on its session; another thread begins its own.
         session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
-        assert calls[1]["pid"] == calls[0]["pid"] and session_named(calls[1]) == session
+        assert calls[1]["pid"] == calls[0]["pid"], computer.warm_report()
+        assert session_named(calls[1]) == session
         assert calls[-1]["pid"] != calls[0]["pid"]
         assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
     elif computer.harness == "antigravity":
@@ -423,6 +424,53 @@ def running_with_text(computer):
         ),
         None,
     )
+
+
+def living(pids):
+    """The names of `pids` ({name: pid}) still running. A zombie has ended: only its parent has not read that yet."""
+    listed = subprocess.run(
+        ["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids.values()))], capture_output=True, text=True
+    )
+    # ps exits 1 both when none of them runs and when it fails; only a failure says why.
+    assert listed.returncode in (0, 1) and not listed.stderr, f"ps exited {listed.returncode}: {listed.stderr}"
+    running = {int(pid) for pid, stat in map(str.split, listed.stdout.splitlines()) if not stat.startswith("Z")}
+    return [name for name, pid in pids.items() if pid in running]
+
+
+def left_by_a_stopped_turn(api, computer, conversation):
+    """The run whose command outlived it, and the pids left. agy never says the command ended, so its turn waits on it:
+    a first Stop ends that turn and leaves the command running, and the app then lists the run with a Stop."""
+    until(lambda: running_with_text(computer), "the turn that waits on its command")
+    pids = until(
+        lambda: next((c["left_running"] for c in computer.calls() if "left_running" in c), None), "the command"
+    )
+    stopped = post(api, "bots/ops/stop", {})
+    [turn] = until(lambda: (lambda rows: rows if rows[0]["result"] else None)(computer.attempts()), "the turn's end")
+    assert stopped == {"run_id": turn["id"], "stopping": True}
+    assert turn["result"]["outcome"] == "interrupted", "the Stop ended the turn, not a completion of its own"
+    listed = until(lambda: get(api, f"threads/{conversation}/bot-status")["left_running"], "the run left running")
+    assert [(row["run_id"], row["stopping"]) for row in listed] == [(turn["id"], False)]
+    assert living(pids) == ["agy", "command", "child"], "the first Stop ends the turn only"
+    return turn["id"], pids
+
+
+@pytest.mark.parametrize("harness", ["antigravity"])
+def test_a_stop_on_a_finished_run_ends_the_command_it_left_running(api, computer):
+    computer.start()
+    conversation = post(api, "chat/ops", {"text": "LEAVE the dev server running"})["conversation_id"]
+    run, pids = left_by_a_stopped_turn(api, computer, conversation)
+    assert post(api, "bots/ops/stop", {"run_id": run}) == {"run_id": run, "stopping": True}
+    until(lambda: not living(pids), "agy, its command and that command's child ended")
+    until(lambda: not get(api, f"threads/{conversation}/bot-status")["left_running"], "the run off the list")
+
+
+@pytest.mark.parametrize("harness", ["antigravity"])
+def test_closing_a_task_ends_the_command_its_finished_run_left_running(api, computer):
+    computer.start()
+    task = post(api, "tasks", {"owner": "ops", "title": "LEAVE a dev server", "body": "Keep it running."})
+    _, pids = left_by_a_stopped_turn(api, computer, task["conversation_id"])
+    post(api, f"tasks/{task['id']}/move", {"to": "closed", "why": "Not needed any more"})
+    until(lambda: not living(pids), "agy, its command and that command's child ended")
 
 
 @pytest.mark.parametrize("harness", ["codex"])
@@ -1023,14 +1071,19 @@ def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_it
 def test_a_claude_turn_gets_only_tico_declared_and_project_mcp_servers(api, computer):
     # --strict-mcp-config on every turn keeps out the operator's own servers; the repo's .mcp.json still counts.
     repo = Path(computer.config).parent.parent / "projects" / "bot-ops"
-    (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"acme-docs": {"command": "acme-docs"}}}))
+    # An agent Tico runs is listed no hub tools, so no `tico` server starts for it, and a project's own `tico` (the
+    # hub's reserved name) never does.
+    (repo / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"acme-docs": {"command": "acme-docs"}, "tico": {"command": "not-the-hub"}}})
+    )
     computer.start()
     msg = post(api, "chat/ops", {"text": "Please answer locally"})
     until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
     argv = computer.prompts()[-1]["argv"]
     assert "--strict-mcp-config" in argv
     servers = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
-    assert {"acme-docs", "tico"} <= set(servers)
+    assert "acme-docs" in servers
+    assert "tico" not in servers
     assert "hub" not in servers
 
 

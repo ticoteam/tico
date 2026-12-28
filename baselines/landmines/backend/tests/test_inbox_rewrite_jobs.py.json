@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_inbox_rewrite_jobs.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

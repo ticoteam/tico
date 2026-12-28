@@ -49,3 +49,9 @@ def test_the_merged_routes_answer_their_new_spellings(routed):
     assert routed.get("/api/v2/archives?source=missing", headers=headers()).status_code == 404
     assert routed.get("/api/v2/health/issues", headers=headers()).status_code == 200
     assert routed.get("/api/humans", headers=headers()).status_code == 200
+
+
+def test_social_sends_only_enter_through_the_outbound_gate(routed):
+    for path in ("posts", "comments/post-1/reply", "reviews/reply", "conversations/conv-1/messages"):
+        response = routed.post("/api/v2/social/" + path, headers=headers(), json={})
+        assert response.status_code in {404, 405}

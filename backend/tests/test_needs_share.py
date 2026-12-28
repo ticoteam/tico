@@ -46,7 +46,7 @@ def _alone(api, monkeypatch, who=ANA, **how):
 
 
 def test_one_open_builds_the_list_once_and_each_answer_is_todays(api, monkeypatch):
-    """Done-when 1: needs-you twice, four live-stream starts, the company floor, a sidebar and a card, all at once
+    """Done-when 1: needs-you twice, four live-stream starts and the company floor, all at once
     with no write in between: one build, and each answer equals the answer each request gets with nothing shared (today's)."""
     from concurrent.futures import Future
 
@@ -60,15 +60,13 @@ def test_one_open_builds_the_list_once_and_each_answer_is_todays(api, monkeypatc
 
     calls = [lambda: get(api, "needs-you"), lambda: get(api, "needs-you?count=1")]
     calls += [baseline] * 4
-    needs = post(api, "cards", {"template": "needs_attention", "place": "bot:ops"})["card"]["id"]
-    calls += [lambda: get(api, "company/floor"), lambda: get(api, "places/bot:ops")]
-    calls += [lambda: get(api, "cards?ids=" + needs)]
+    calls += [lambda: get(api, "company/floor")]
     with monkeypatch.context() as alone:
         alone.setattr(needs_share, "mark", lambda c: None)
         today = [call() for call in calls]
     assert today[1]["count"] == 3
 
-    # The first caller's build is held until every other caller waits on it: all nine ask together.
+    # The first caller's build is held until every other caller waits on it: all seven ask together.
     waiting = threading.Semaphore(0)
 
     class Counted(Future):
@@ -181,13 +179,14 @@ def test_a_write_that_adds_an_ask_is_listed_on_the_next_request(api):
     assert sorted(i["task"]["title"] for i in get(api, "needs-you")["items"]) == ["Book the barn", "Renew the domain"]
 
 
-def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch, time_machine):
+def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch):
     """Done-when 3: no write moves the list when a snooze ends by the clock; the kept list is at most TTL old."""
-    from datetime import timedelta
-
     from backend import inbox_marks
 
-    time_machine.move_to(H.parse_ts(H.now()), tick=False)
+    started = H.now()
+    elapsed = 0.0
+    monkeypatch.setattr(H, "now", lambda: H.shift(started, seconds=elapsed))
+    monkeypatch.setattr(needs_share, "clock", lambda: elapsed)
     _ask(api, "Renew the domain")
     item = get(api, "needs-you")["items"][0]
     until = H.shift(H.now(), seconds=1)
@@ -197,9 +196,7 @@ def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch,
     r = api.put("/api/v2/inbox/marks", json=body, headers=headers("ana-test"))
     assert r.status_code == 200, r.text
     assert get(api, "needs-you")["items"] == []
-    time_machine.move_to(H.parse_ts(until) + timedelta(seconds=1), tick=False)
-    at = needs_share.clock()
-    monkeypatch.setattr(needs_share, "clock", lambda: at + needs_share.TTL)
+    elapsed = 5.0
     assert [i["id"] for i in get(api, "needs-you")["items"]] == [item["id"]]
 
 

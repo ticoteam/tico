@@ -11,12 +11,13 @@ time. Who reports to whom (`reports_to`) is a separate thing and is never touche
   migrate(c, settings)     once, for a team that had `teams`, org groups or derived departments: every one becomes a
                            group and every bot its group's member (idempotent; `groups_migrated` in the roster)
 
-Built-in bots (Agent Ops, the Librarian, the Strategy Owner) and helpers are not made members by hand: they are the General
+Built-in bots (Agent Ops, the Librarian) and helpers are not made members by hand: they are the General
 Manager's team, the General group (`BUILT_IN`), which Tico keeps (it cannot be renamed, moved or deleted). The Assistant
 reports to its person and is in no group.
 """
 
 import json
+from types import MappingProxyType
 
 from fastapi import Request
 
@@ -25,6 +26,8 @@ from . import api_routing
 from . import hubdb as H
 from . import models as M
 from . import people as P
+from . import read_cache
+from . import roster_clock
 from . import task_caps
 from .store import Problem, encode
 from .slugs import slugify
@@ -36,7 +39,6 @@ SYSTEM_BOTS = (
     "assistant",
     "botops",
     "librarian",
-    "strategy-owner",
     "health-monitor",
     "general-manager",
     "finance-owner",
@@ -56,7 +58,6 @@ GENERAL_MANAGER = "general-manager"
 GENERAL_TEAM = (
     "botops",
     "librarian",
-    "strategy-owner",
     H.RULES_OWNER,
     H.DESIGN_OWNER,
     "automations-owner",
@@ -78,17 +79,23 @@ def names(c):
 
 
 def _configs(c):
-    """{slug: config with its `reports_to`}: what `team_of` reads."""
-    out = {}
-    for row in c.execute(f"SELECT bot,{BS.CONFIG} AS config,reports_to FROM bot_config bc {BS.JOIN}"):
-        config = json.loads(row["config"] or "{}")
-        config["reports_to"] = row["reports_to"]
-        out[row["bot"]] = config
-    return out
+    """{slug: config with its `reports_to`}: what `team_of` reads. Every bot's settings are parsed once until one of
+    them changes and shared read-only (roster_clock.shared): parsing them costs milliseconds, and most requests and
+    every open app's stream ask for them."""
+
+    def build():
+        found = {}
+        for row in read_cache.configs(c):
+            config = json.loads(row["config"] or "{}")
+            config["reports_to"] = row["reports_to"]
+            found[row["bot"]] = MappingProxyType(config)
+        return MappingProxyType(found)
+
+    return roster_clock.shared(c, ("groups.configs",), build)
 
 
 def _archived(c):
-    return {row["id"] for row in c.execute("SELECT id FROM bots WHERE state='archived'")}
+    return {row["id"] for row in H.bot_roster(c) if row["state"] == "archived"}
 
 
 def slug_of(text):
@@ -127,7 +134,6 @@ def rows(roster, employees, archived=(), can_see=None, leads=False):
             "people": people.get(gid, []),
             "bots": sorted(bots.get(gid, [])),
             "order": g.get("order", i),
-            "bet_id": g.get("bet_id"),
         }
         for i, (gid, g) in sorted(
             enumerate(roster["org_groups"].items()), key=lambda row: row[1][1].get("order", row[0])
@@ -317,7 +323,7 @@ def _lead_move(c, who, gid, body, roster):
     """A lead's move inside what it leads (CONTRACT §3): only an `add`, into a group it leads or one below, of teammates
     already in such a group. Anything else from a lead who is not an admin is the owner's."""
     if (
-        any(v is not None for v in (body.name, body.parent, body.lead, body.bet_id))
+        any(v is not None for v in (body.name, body.parent, body.lead))
         or body.remove.people
         or body.remove.bots
         or not (body.add.people or body.add.bots)
@@ -367,24 +373,6 @@ def _audit(c, actor, before, via=None):
     for gid in sorted(set(before) | set(after)):
         if before.get(gid) != after.get(gid):
             audit_log.write(c, actor, f"group:{gid}", before.get(gid), after.get(gid), via)
-
-
-def _set_bet(c, who, group, bet_id):
-    """The strategy bet a group serves: the owner's link, like the bets themselves. "" unlinks it."""
-    if bet_id is None:
-        return
-    from . import goal_routes
-    from . import strategy
-
-    if not goal_routes.company_editor(who):
-        raise Problem("forbidden", "Only the owner links a group to a strategy bet", 403)
-    bet_id = bet_id.strip()
-    if bet_id and not strategy.bet(c, bet_id):
-        raise Problem("not_found", "Unknown bet: " + bet_id, 404)
-    if bet_id:
-        group["bet_id"] = bet_id
-    else:
-        group.pop("bet_id", None)
 
 
 def _next_order(groups):
@@ -487,7 +475,6 @@ def create(c, auth, settings, who, body, via=None):
         "root": "",
         "order": _next_order(groups),
     }
-    _set_bet(c, who, groups[gid], body.bet_id)
     if body.lead:
         groups[gid]["lead"] = _lead_ref(c, body.lead)
     people, changed = _apply_members(c, settings, roster, gid, body.add, M.GroupMembers())
@@ -523,7 +510,6 @@ def update(c, auth, settings, who, gid, body, via=None):
         group["parent"] = parent
     if body.name is not None:
         group["name"] = body.name.strip()
-    _set_bet(c, who, group, body.bet_id)
     if body.lead is not None:
         group["lead"] = _lead_ref(c, body.lead)
     if _named(groups, group["name"], group["parent"], skip=gid):
@@ -540,7 +526,6 @@ def update(c, auth, settings, who, gid, body, via=None):
         {
             "name": body.name,
             "parent": body.parent,
-            "bet_id": body.bet_id,
             "lead": group.get("lead", "") if body.lead is not None else None,
             "added": {"people": body.add.people, "bots": body.add.bots},
             "removed": {"people": body.remove.people, "bots": body.remove.bots},

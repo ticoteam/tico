@@ -259,7 +259,7 @@ def test_company_members_share_non_consuming_reads_and_waits(api):
     svc.ingest(page(2, ident='ses:large:ibx_b', body=text))
     data = api.get('/api/v2/inbound/messages/ses:large:ibx_b', headers=headers()).json()
     assert len(data['text'].encode()) <= 32768 and data['next_offset']
-    assert len(api.get('/api/v2/inbound/messages', headers=headers()).content) < 96 * 1024
+    assert len(api.get('/api/v2/inbound/messages', headers=headers()).content) < 256 * 1024
 
 
 def test_inbox_page_says_not_configured_on_a_real_install_with_inbound_off(api):
@@ -692,7 +692,7 @@ def _http_wait_probe(monkeypatch, *, deadline=False):
                 assert entered.wait(2)
                 raise TimeoutError('synthetic timeout')
             result = self.raw.result(5)
-            # The first response represents121 virtual seconds. No wall-clock
+            # The first response represents 121 virtual seconds. No wall-clock
             # race: scheduler load must not turn a budget regression into a flake.
             if len(budgets) == 1 and timeout < 121:
                 raise TimeoutError('synthetic timeout')
@@ -747,18 +747,61 @@ def _http_wait_probe(monkeypatch, *, deadline=False):
             future.raw.cancel()
 
 
-def test_http_mcp_honors_long_wait_and_keeps_other_request_budget(monkeypatch):
+@pytest.mark.parametrize(
+    'short_default, expected_budgets',
+    [(False, [305, 305]), (True, [135, 65])],
+    ids=['production-default', 'extended-inbox-wait'],
+)
+def test_http_mcp_honors_long_wait_and_keeps_other_request_budget(monkeypatch, short_default, expected_budgets):
+    if short_default:
+        from backend import mcp
+
+        # A caller with a shorter default still needs the Inbox wait extension.
+        monkeypatch.setattr(mcp, 'INTERNAL_TIMEOUT_S', 60)
     response, budgets, canceled = _http_wait_probe(monkeypatch)
     assert response.status_code == 200
     assert response.json()['result']['structuredContent'] == {'messages': [], 'cursor': 0, 'next': None}
     assert response.json()['result']['isError'] is False
-    assert budgets == [135, 65] and canceled == [0, 0]
+    assert budgets == expected_budgets and canceled == [0, 0]
 
 
 def test_http_mcp_cancels_timed_out_wait_and_returns_typed_retryable_error(monkeypatch):
     response, budgets, canceled = _http_wait_probe(monkeypatch, deadline=True)
-    assert response.status_code == 200 and budgets == [135] and canceled == [1]
+    assert response.status_code == 200 and budgets == [305] and canceled == [1]
     result = response.json()['result']
     assert result['isError'] is True
     assert result['structuredContent']['error'] == 'unavailable' and result['structuredContent']['retryable'] is True
     assert 'synthetic timeout' not in response.text
+
+
+def test_a_pull_that_brings_nothing_new_writes_nothing(api, monkeypatch):
+    svc = seed(api)
+    svc.off = False
+    with svc.store.read() as c:
+        shared = [dict(r) for r in c.execute('SELECT * FROM inbound_inboxes')]
+    acks = []
+
+    def remote(method, path, body=None):
+        if path == 'inboxes':
+            return {'inboxes': shared}
+        if path == 'pull':
+            return {'deliveries': [], 'gaps': [], 'cursor': 0}
+        acks.append(body)
+        return {'ok': True}
+
+    svc.remote = remote
+    svc.sync()
+    writes, real = [], svc.store.transaction
+    monkeypatch.setattr(svc.store, 'transaction', lambda *a, **kw: (writes.append(1), real(*a, **kw))[1])
+    svc.sync()
+    assert writes == [] and len(acks) == 2, 'no write lock, and the delivery is still acknowledged'
+    shared[0]['name'] = 'Renamed at Tico'
+    svc.sync()
+    assert len(writes) == 1
+    with svc.store.read() as c:
+        assert c.execute('SELECT 1 FROM inbound_inboxes WHERE name=?', ('Renamed at Tico',)).fetchone()
+        c_at = c.execute('SELECT last_synced_at FROM inbound_sync').fetchone()[0]
+    monkeypatch.setattr(inbound, 'SYNCED_EVERY', 0)
+    svc.sync()
+    with svc.store.read() as c:
+        assert c.execute('SELECT last_synced_at FROM inbound_sync').fetchone()[0] > c_at

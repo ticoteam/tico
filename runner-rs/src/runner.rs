@@ -3,7 +3,7 @@
 //! task per turn (runner-rs/src/execute.rs).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,9 +12,10 @@ use tokio::task::JoinHandle;
 
 use crate::client::{ApiError, Client};
 use crate::config::{machine_capacity, Config};
-use crate::events::{Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
+use crate::events::{is_hub_down, Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
 use crate::gitcred::{CredentialSocket, TokenCache};
 use crate::readiness;
+use crate::sandbox::Activity;
 use crate::state::{State, Unfinished};
 use crate::util::{log, mark, text_of};
 use crate::wire::{decode, ClaimAnswer, EventsAnswer, HeartbeatAnswer};
@@ -28,6 +29,9 @@ pub const RUNNER_RELEASE: &str = env!("TICO_RUNNER_RELEASE");
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
+/// The claimed turns, parked ones included, a server that grants start places lets this computer hold for each turn it
+/// may run (backend/start_places.py LIVE_CAP_FACTOR).
+const CLAIMS_PER_PLACE: usize = 2;
 /// Keys whose values move on every report without anything having changed (service.py VOLATILE).
 const VOLATILE: &[&str] = &[
     "free_bytes",
@@ -63,11 +67,15 @@ pub struct Runner {
     pub places: Mutex<HashSet<String>>,
     /// Fresh Linux memory readings hold preparation at 85% until below 80%, independently of diagnostics.
     pub(crate) memory_hold: Mutex<bool>,
+    /// Fresh Linux PSI memory pressure (`some avg10`) holds preparation at 10% until below 5%.
+    pub(crate) psi_hold: Mutex<bool>,
     /// One push or history publish at a time on this computer.
     pub push_lock: tokio::sync::Mutex<()>,
     pub sign_in: crate::signin::SignIn,
     /// The last history-publish failure per bot, so it is logged when it changes.
     pub publish_notes: Mutex<HashMap<String, String>>,
+    /// The bots whose missing repository is being fetched (crate::fetchrepo fetch_missing).
+    pub fetching: crate::fetchrepo::Fetches,
     pub attempt_bots: Mutex<HashMap<String, String>>,
     pub runtime_rows: Mutex<Map<String, Value>>,
     /// The last readiness probe (readiness::probe_all): what the heartbeat's rows are composed from.
@@ -79,7 +87,7 @@ pub struct Runner {
     pub lanes: Arc<crate::sessions::Lanes>,
     pub worktrees: Arc<crate::worktrees::Worktrees>,
     /// The clean-up this computer runs by itself when its workspace volume runs low (crate::disk_clean).
-    disk_clean: Arc<crate::disk_clean::DiskClean>,
+    pub(crate) disk_clean: Arc<crate::disk_clean::DiskClean>,
     /// Each bot's session worktrees here and their size, measured now and then (crate::session_sizes).
     session_sizes: Arc<crate::session_sizes::SessionSizes>,
     /// The server takes `record_updated` on worktree reports (its heartbeat reply said so).
@@ -105,10 +113,10 @@ pub struct Runner {
     pub upload_load: crate::upload_pace::Load,
     pub upload_bounds: crate::upload_pace::Bounds,
     /// The last `runners/assignments` answer. A writer replaces the Arc; a reader takes a clone of it, not the list.
-    assignments: Mutex<Arc<Vec<Value>>>,
+    pub(crate) assignments: Mutex<Arc<Vec<Value>>>,
     burst: Mutex<Vec<Value>>,
-    /// Whether `assignments` holds an answer from the server yet, not the empty list it starts with.
-    assignments_loaded: AtomicBool,
+    /// How many answers from the server `assignments` has held: none yet while it is the empty list it starts with.
+    pub(crate) assignments_answers: AtomicU64,
     published: Mutex<HashMap<String, Option<(i128, u64)>>>,
     beat: Mutex<Option<(String, Instant)>>,
     /// When a person asked for a restart (the Restart button): the runner exits once no turn runs, and claims
@@ -126,8 +134,10 @@ pub struct Runner {
     pub pi: Arc<crate::hosts::pi::Pool>,
     /// Harness sessions kept between a thread's turns (crate::keeper): Antigravity's and Claude's.
     pub keeper: Arc<crate::keeper::Keeper>,
-    /// What each bot's bot.yaml adds: tools, MCP servers, watchers, memory history (crate::perbot).
+    /// What each bot's bot.yaml adds: tools, MCP servers, watchers (crate::perbot).
     pub perbot: crate::perbot::PerBot,
+    /// The commands agents run on this computer (crate::jobs).
+    jobs: Arc<crate::jobs::Jobs>,
 }
 
 pub fn platform() -> &'static str {
@@ -250,9 +260,11 @@ impl Runner {
             active: Mutex::new(HashSet::new()),
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
+            psi_hold: Mutex::new(false),
             push_lock: tokio::sync::Mutex::new(()),
             sign_in: crate::signin::SignIn::new(&projects_dir),
             publish_notes: Mutex::new(HashMap::new()),
+            fetching: Arc::default(),
             attempt_bots: Mutex::new(HashMap::new()),
             runtime_rows: Mutex::new(Map::new()),
             probed: Mutex::new(readiness::Probed::default()),
@@ -274,7 +286,7 @@ impl Runner {
             upload_bounds: crate::upload_pace::ADAPTIVE,
             assignments: Mutex::new(Arc::new(vec![])),
             burst: Mutex::new(vec![]),
-            assignments_loaded: AtomicBool::new(false),
+            assignments_answers: AtomicU64::new(0),
             published: Mutex::new(HashMap::new()),
             beat: Mutex::new(None),
             restart: Mutex::new(None),
@@ -291,11 +303,21 @@ impl Runner {
             )),
             state,
             perbot: crate::perbot::PerBot::default(),
+            jobs: Arc::default(),
         }
     }
 
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Whether this runner is stopping, restarting, or draining and must not start new background work.
+    pub(crate) fn closing_work(&self) -> bool {
+        self.stopping()
+            || self.shutdown.lock().unwrap().is_some()
+            || self.restart.lock().unwrap().is_some()
+            || self.drain.claims_closed()
+            || crate::follow::shared().is_some_and(|f| f.draining())
     }
 
     /// A stop that lets the running turns finish (a container's SIGTERM, whose grace is 15 minutes). A second
@@ -337,7 +359,12 @@ impl Runner {
 
     /// Whether `assignments_seen` is an answer the server gave, not the empty list before the first full pass.
     pub fn assignments_read(&self) -> bool {
-        self.assignments_loaded.load(Ordering::SeqCst)
+        self.assignments_answers() > 0
+    }
+
+    /// How many times the server has answered with the assignments: a larger number later is a newer answer.
+    pub(crate) fn assignments_answers(&self) -> u64 {
+        self.assignments_answers.load(Ordering::SeqCst)
     }
 
     /// Stderr has its own capped row, never repeated in the event outbox or ordinary event stream.
@@ -595,14 +622,17 @@ impl Runner {
             }
         }
         // A turn that finished since the listing may have saved its own result. Read the row again under the lock.
-        self.state.recovery(&row.id, reason, burst_unpublished)
+        let (id, reason) = (row.id.clone(), reason.to_string());
+        self.state
+            .off(move |s| s.recovery(&id, &reason, burst_unpublished))
+            .await
     }
 
     /// Results a restart or an outage left on this computer, sent before anything new.
     pub async fn recover_output(&self) {
         self.upload_stderr(None).await;
         crate::files_publish::drain(&self.state, &self.client).await; // files a restart or an outage left queued
-        let rows = match self.state.unfinished() {
+        let rows = match self.state.off(|s| s.unfinished()).await {
             Ok(rows) => rows,
             Err(e) => {
                 return log(&format!(
@@ -624,8 +654,10 @@ impl Runner {
                 };
                 self.flush(&row.id).await?;
                 self.complete(&row.id, &completion).await?;
+                let id = row.id.clone();
                 self.state
-                    .phase(&row.id, "synced")
+                    .off(move |s| s.phase(&id, "synced"))
+                    .await
                     .map_err(|e| ApiError::new("state", e, 0, false))?;
                 Ok(())
             }
@@ -643,12 +675,13 @@ impl Runner {
                         .map(|p| text_of(&p["bot"]))
                         .filter(|b| !b.is_empty());
                     log(&format!(
-                        "Tico runner: {}: recovered result for {} refused ({}); kept on this Mac only",
+                        "Tico runner: {}: recovered result for {} refused ({}); kept on this computer only",
                         bot.unwrap_or_else(|| "?".into()),
                         row.id,
                         describe(&e)
                     ));
-                    let _ = self.state.phase(&row.id, "historical");
+                    let id = row.id.clone();
+                    let _ = self.state.off(move |s| s.phase(&id, "historical")).await;
                 }
             }
         }
@@ -745,9 +778,12 @@ impl Runner {
             let assignments = self.client.get("runners/assignments").await?;
             *self.assignments.lock().unwrap() =
                 Arc::new(assignments.as_array().cloned().unwrap_or_default());
-            self.assignments_loaded.store(true, Ordering::SeqCst);
+            self.assignments_answers.fetch_add(1, Ordering::SeqCst);
             // The scaler wakes idle Burst workers when eligible work queues.
-            let burst = if crate::follow::feature("burst_preparation") {
+            // The offer stands while its repository is still being fetched: another would leave it when it is ready.
+            let burst = if self.is_fetching() {
+                self.burst.lock().unwrap().clone()
+            } else if crate::follow::feature("burst_preparation") {
                 self.client
                     .get("runners/assignments?burst=true")
                     .await
@@ -788,7 +824,8 @@ impl Runner {
         // A built-in bot is set up from the catalog first; any other (or one whose history is on GitHub) is fetched.
         crate::product_files::bootstrap_missing(&self.config, &candidates).await;
         let prepared = self.with_burst(candidates.clone());
-        self.fetch_missing(&prepared).await;
+        self.fetch_missing(&prepared, crate::fetchrepo::FETCH_WAIT)
+            .await;
         // A checkout fetched just now is closed to other bots' leased turns before any turn of its own runs.
         let workspace = self.config.projects_dir();
         let _ =
@@ -835,6 +872,7 @@ impl Runner {
             .map(|e| text_of(&e["bot"]))
             .collect();
         let mut readiness_doc = readiness::document(&runtimes, &checks, &self.state.directory);
+        let compute = self.jobs.report(&self.state.directory).await;
         // Every advertised capability, less what an older server refused in the last ten minutes (lanes.rs).
         let mut capabilities = crate::lanes::capabilities(computer_logins);
         if self.drain.burst_managed() {
@@ -858,15 +896,55 @@ impl Runner {
             readiness_doc["relationship_lanes"] = json!(true);
         }
         if full {
-            // A low workspace volume starts the safe clean-up in the background; its last run is reported.
-            let keep = vec![
+            // A low workspace volume starts the safe clean-up in the background; its last run is reported. It never
+            // touches the runner's state (browser profiles included), configuration or any subscription profile.
+            let mut keep = vec![
                 self.state.directory.clone(),
                 self.config.state_dir(),
                 self.config.path.clone(),
+                self.config
+                    .path
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("profiles"),
             ];
+            keep.extend(
+                crate::profiles::configured(&config.data)
+                    .into_iter()
+                    .map(|p| p.directory),
+            );
+            let mut assigned_dirs: HashSet<String> = HashSet::new();
+            let mut record_bot = |key: &str, cfg: &Value| {
+                if key.is_empty() {
+                    return;
+                }
+                assigned_dirs.insert(format!("bot-{key}"));
+                assigned_dirs.insert(format!("emp-{key}"));
+                if let Some(name) = crate::sessions::local_path(&config, key, cfg)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    assigned_dirs.insert(name.to_string());
+                }
+            };
+            // `candidates` excludes archived bots so their orphaned `.data` folders can be reclaimed.
+            for entry in &candidates {
+                let rid = text_of(&entry["runner_id"]);
+                if !rid.is_empty() && rid != self.config.runner_id() {
+                    continue;
+                }
+                let cfg = &entry["config"];
+                record_bot(&text_of(&entry["bot"]), cfg);
+                record_bot(&text_of(&entry["slug"]), cfg);
+            }
+            // Protect any bot currently running or leased here (including overflow visitors).
+            for bot in self.attempt_bots.lock().unwrap().values() {
+                record_bot(bot, &Value::Null);
+            }
             self.disk_clean.check(
                 &self.config.projects_dir(),
                 keep,
+                Some(assigned_dirs),
                 &self.client,
                 self.lanes.clone(),
                 self.worktrees.clone(),
@@ -874,7 +952,11 @@ impl Runner {
             );
         }
         if let Some(cleanup) = self.disk_clean.report() {
-            readiness_doc["disk_cleanup"] = cleanup;
+            readiness_doc["disk_cleanup"] = if crate::fallback::server_takes_cleanup_details() {
+                cleanup
+            } else {
+                crate::disk_clean::without_details(cleanup)
+            };
         }
         if full {
             self.session_sizes.check(&self.config.projects_dir());
@@ -892,6 +974,10 @@ impl Runner {
             "agent_instructions": {},
         });
         crate::device_id::report(&mut body);
+        if let Some((proved, running)) = compute {
+            body["readiness"]["compute"] = proved;
+            body["compute_running"] = running;
+        }
         crate::readiness_extra::extend(
             &mut body["readiness"],
             &runtimes,
@@ -922,11 +1008,11 @@ impl Runner {
             let events = self.events.clone();
             follower.follow_main_soon(restarting, move || events.ask(&["heartbeat"]));
             follower.fields(&mut body);
-            if crate::follow::feature("runner_drain") && (restarting || follower.draining()) {
-                self.drain.begin_update(
-                    Instant::now(),
-                    restarting || !crate::follow::feature("planned_drain"),
-                );
+            if crate::follow::feature("runner_drain")
+                && (restarting || follower.draining())
+                && !self.jobs.holds_restart()
+            {
+                self.drain.begin(Instant::now());
                 if let Some(progress) = self.drain.progress().filter(|_| body["update"].is_object())
                 {
                     body["update"]["running"] = progress["running"].clone();
@@ -961,6 +1047,10 @@ impl Runner {
         }
         if !self.accounts.load(Ordering::SeqCst) {
             strip_accounts(&mut body);
+        }
+        let working = self.keeper.working();
+        if !working.is_empty() {
+            body["kept_sessions"] = json!(working);
         }
         add_restart(&mut body, self.restart_since.lock().unwrap().as_deref());
         // The repositories report rides only on full passes, which are always sent.
@@ -1046,15 +1136,24 @@ impl Runner {
             if let Some(bots) = beat.browser_exit_bots.as_deref() {
                 crate::browser_exit::keep_proxies(bots, began);
             }
+            if let Some(listed) = beat.compute_jobs {
+                self.jobs.take(&self.client, &self.state.directory, listed);
+            }
+            // The next heartbeat, asked for at once, no longer names them.
+            if self.keeper.end_ran(&beat.end_kept.unwrap_or_default()) > 0 {
+                log("Tico runner: ended what a finished turn left running (stopped, or its task closed)");
+                self.events.ask(&["heartbeat"]);
+            }
             if beat.restart == Some(true) && self.restart.lock().unwrap().is_none() {
                 // Only a supervisor that starts the runner again may let it exit to restart; take main first if safe.
                 if supervised() {
+                    // Claims close first: the turns an interrupting restart requeued would be claimed again here.
+                    *self.restart.lock().unwrap() = Some(Instant::now());
+                    if crate::follow::feature("runner_drain") && !self.jobs.close(true) {
+                        self.drain.begin(Instant::now());
+                    }
                     if let Some(follower) = crate::follow::shared() {
                         follower.take_main().await;
-                    }
-                    *self.restart.lock().unwrap() = Some(Instant::now());
-                    if crate::follow::feature("runner_drain") {
-                        self.drain.begin(Instant::now());
                     }
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1082,17 +1181,6 @@ impl Runner {
             Value::Object(runtimes).to_string(),
         );
         self.recover_output().await;
-        self.sweep_sessions(&assignments).await;
-        for bot in self.perbot.memory_due(&self.config, &assignments) {
-            let config = assignments
-                .iter()
-                .find(|e| text_of(&e["bot"]) == bot)
-                .map(|e| e["config"].clone())
-                .unwrap_or(Value::Null);
-            let path = crate::sessions::local_path(&self.config, &bot, &config);
-            crate::memory_history::report(&self.state, &self.client, &bot, &path, "", "", false)
-                .await;
-        }
         Ok(())
     }
 }
@@ -1250,6 +1338,15 @@ impl Runner {
             }
         }
         Ok(answer)
+    }
+
+    /// Whether this computer may ask for work. Once a server grants start places itself it goes on asking with every
+    /// place taken, up to the claims that server lets it hold (backend/start_places.py live_limit): the server then hands
+    /// out only a person's message, which starts in the place kept for people or waits first in line for the next one.
+    fn may_claim(&self, places: usize, limit: usize) -> bool {
+        places < limit
+            || (self.start_places.load(Ordering::SeqCst)
+                && self.active.lock().unwrap().len() < CLAIMS_PER_PLACE * limit)
     }
 
     fn has_unanswered_claim(&self) -> bool {
@@ -1441,7 +1538,11 @@ impl Clock {
                 None => true,
                 Some(at) => {
                     now.duration_since(at).as_secs_f64()
-                        >= if events.live() { BACKUP_POLL_S } else { every }
+                        >= if events.polling_live() {
+                            BACKUP_POLL_S
+                        } else {
+                            every
+                        }
                 }
             }
         } else {
@@ -1455,7 +1556,7 @@ impl Clock {
 
     fn claim_due(&mut self, events: &Events) -> bool {
         let now = Instant::now();
-        if !events.live() {
+        if !events.polling_live() {
             return self.next_claim.is_none_or(|t| now >= t);
         }
         if events.take("claim") {
@@ -1482,10 +1583,29 @@ impl Clock {
         }
     }
 
+    // A continuously full queue can keep one tick claiming for minutes. Only the
+    // next tick frees finished workers' lanes and starts a due heartbeat. Wake it
+    // immediately, without backing off or cancelling a claim already in flight.
+    fn claim_again(&mut self, events: &Events, elapsed: Duration, finished: bool) -> bool {
+        self.next_claim = None;
+        if finished || elapsed >= Duration::from_secs(1) {
+            events.wake.notify_one();
+            return false;
+        }
+        true
+    }
+
     fn claim_wait(&mut self, got: bool) -> f64 {
         self.idle_claims = if got { 0 } else { self.idle_claims + 1 };
         CLAIM_IDLE_MAX.min(CLAIM_EVERY * 2f64.powi(self.idle_claims.min(3) as i32))
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LoopExit {
+    Continue,
+    Stop(&'static str),
+    Sleep,
 }
 
 impl Runner {
@@ -1498,7 +1618,87 @@ impl Runner {
         }
     }
 
-    pub async fn run(self: Arc<Self>) {
+    fn is_fetching(&self) -> bool {
+        !self.fetching.lock().unwrap().is_empty()
+    }
+
+    /// Whether no bot turn, unanswered claim, or background inbox rewrite is active.
+    fn is_idle(&self, workers_empty: bool) -> bool {
+        workers_empty && !self.has_unanswered_claim() && !crate::inbox_rewrites::busy()
+    }
+
+    /// What keeps a sandbox that sleeps when idle awake. `asked`: the hub answered this tick and the last claim found
+    /// nothing queued.
+    fn activity(&self, asked: bool, turns: bool, maintaining: bool) -> Activity {
+        if !asked
+            || !self.is_idle(!turns)
+            || self.perbot.watchers.busy()
+            || self.jobs.busy()
+            || crate::afterwatch::watching()
+            || crate::follow::shared().is_some_and(|f| f.draining())
+        {
+            return Activity::Busy;
+        }
+        match crate::relays::activity() {
+            Activity::Idle
+                if maintaining
+                    || self.is_fetching()
+                    || crate::follow::shared().is_some_and(|f| f.main_busy()) =>
+            {
+                Activity::Settling
+            }
+            other => other,
+        }
+    }
+
+    fn loop_exit(
+        &self,
+        now: Instant,
+        workers_empty: bool,
+        asked: bool,
+        maintaining: bool,
+        idle_exit: &mut crate::sandbox::IdleExit,
+    ) -> LoopExit {
+        let shutdown = *self.shutdown.lock().unwrap();
+        let idle = self.is_idle(workers_empty);
+        let restart = self.restart.lock().unwrap().is_some()
+            || crate::follow::shared().is_some_and(|f| f.restart_due());
+        // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end, as it
+        // does for a job whose command may not run twice.
+        let may_restart = idle
+            && !crate::follow::shared().is_some_and(|f| f.main_busy())
+            && !(restart && self.jobs.close(true));
+        if shutdown.is_some() && idle {
+            return LoopExit::Stop("Tico runner: no turn running; stopping");
+        }
+        if shutdown.is_some_and(|at| {
+            now.saturating_duration_since(at) >= Duration::from_secs(STOP_DRAIN_S)
+        }) {
+            return LoopExit::Stop(
+                "Tico runner: turns still running at the stop deadline; interrupting them",
+            );
+        }
+        if self.restart.lock().unwrap().is_some() && may_restart {
+            return LoopExit::Stop(
+                "Tico runner: no turn running; exiting so the supervisor starts the runner again",
+            );
+        }
+        if crate::follow::shared().is_some_and(|f| f.restart_due()) && may_restart {
+            return LoopExit::Stop(
+                "Tico runner: no turn running; exiting so the supervisor starts the updated runner",
+            );
+        }
+        if idle_exit.enabled() && shutdown.is_none() && self.restart.lock().unwrap().is_none() {
+            let activity = self.activity(asked, !workers_empty, maintaining);
+            if idle_exit.due(now, activity) {
+                return LoopExit::Sleep;
+            }
+        }
+        LoopExit::Continue
+    }
+
+    /// Runs until a stop, a restart or, where TICO_IDLE_EXIT_SECS is set, enough idle time: true for the last.
+    pub async fn run(self: Arc<Self>) -> bool {
         if let Err(e) = tokio::task::spawn_blocking(crate::turn_users::initialize)
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -1527,10 +1727,13 @@ impl Runner {
         tokio::spawn(crate::browser_exit::model_link_loop(self.client.clone()));
         tokio::spawn(crate::perf::run_loop(self.clone()));
         tokio::spawn(crate::idle_load::run_loop(self.clone()));
+        #[cfg(target_os = "linux")]
+        tokio::spawn(crate::searches::run_loop(self.clone()));
         tokio::spawn(self.clone().probe_loop());
         tokio::spawn(crate::afterwatch::run_loop(self.clone()));
         tokio::spawn(crate::fetch_fresh::run_loop(self.clone()));
         let keeper_task = tokio::spawn(self.clone().keeper_loop());
+        let session_sweep = tokio::spawn(self.clone().session_sweep_loop());
         let mut clock = Clock {
             polled: [None; crate::events::CHANNELS.len()],
             next_claim: None,
@@ -1543,12 +1746,15 @@ impl Runner {
         let mut maintenance: Option<JoinHandle<Result<(), ApiError>>> = None;
         let mut failures = 0u32;
         let mut paused_note = String::new();
+        let mut idle_exit = crate::sandbox::IdleExit::from_env();
+        let mut slept = false;
         while !self.stopping() {
             let delay = match self
                 .tick(&mut clock, &mut workers, &mut maintenance, &mut paused_note)
                 .await
             {
                 Ok(()) => {
+                    self.events.note_hub_up();
                     if failures > 0 {
                         crate::util::diagnostic("Tico runner: the hub answers again");
                     }
@@ -1556,6 +1762,9 @@ impl Runner {
                     0.25
                 }
                 Err(e) => {
+                    if is_hub_down(&e) {
+                        self.events.note_hub_down();
+                    }
                     failures += 1;
                     if failures == 1 {
                         log(&format!(
@@ -1566,25 +1775,23 @@ impl Runner {
                     (2f64.powi(failures.min(5) as i32)).min(30.0)
                 }
             };
-            let shutdown = *self.shutdown.lock().unwrap();
-            let idle = workers.is_empty() && !self.has_unanswered_claim();
-            // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end.
-            let may_restart = idle && !crate::follow::shared().is_some_and(|f| f.main_busy());
-            if shutdown.is_some() && idle {
-                log("Tico runner: no turn running; stopping");
-                break;
-            }
-            if shutdown.is_some_and(|at| at.elapsed() >= Duration::from_secs(STOP_DRAIN_S)) {
-                log("Tico runner: turns still running at the stop deadline; interrupting them");
-                break;
-            }
-            if self.restart.lock().unwrap().is_some() && may_restart {
-                log("Tico runner: no turn running; exiting so the supervisor starts the runner again");
-                break;
-            }
-            if crate::follow::shared().is_some_and(|f| f.restart_due()) && may_restart {
-                log("Tico runner: no turn running; exiting so the supervisor starts the updated runner");
-                break;
+            match self.loop_exit(
+                Instant::now(),
+                workers.is_empty(),
+                failures == 0 && clock.idle_claims > 0,
+                maintenance.as_ref().is_some_and(|m| !m.is_finished()),
+                &mut idle_exit,
+            ) {
+                LoopExit::Continue => {}
+                LoopExit::Stop(msg) => {
+                    log(msg);
+                    break;
+                }
+                LoopExit::Sleep => {
+                    log("Tico runner: no work for TICO_IDLE_EXIT_SECS; exiting so this computer can sleep");
+                    slept = true;
+                    break;
+                }
             }
             // The stream's word (a `work` event) wakes the loop at once instead of at the next quarter second, and a
             // release's catch-up pass is not left waiting behind a failing hub's longer retry.
@@ -1605,12 +1812,15 @@ impl Runner {
         }
         // No periodic prune sets off a stop after the last one is joined.
         keeper_task.abort();
+        session_sweep.abort();
+        let _ = session_sweep.await;
         let _ = keeper_task.await;
         self.pi.prune(true).await;
         self.keeper.prune(true).await;
         // Git the runner started for mirrors, checkouts and worktrees goes with it, credential helpers included.
         crate::gitrun::stop_all();
         self.worktrees.settle().await;
+        slept
     }
 
     async fn tick(
@@ -1622,12 +1832,13 @@ impl Runner {
     ) -> Result<(), ApiError> {
         // A stop runs its own timer (Drain::stop); it never starts an update's drain.
         let restarting = self.restart.lock().unwrap().is_some();
-        if restarting || crate::follow::shared().is_some_and(|f| f.draining()) {
+        let updating = || crate::follow::shared().is_some_and(|f| f.draining());
+        // Claims stay open for as long as a job holds the restart back, up to the hours it asked for: turns would
+        // otherwise wait as long.
+        let held = self.jobs.close(restarting || updating());
+        if (restarting || updating()) && !held {
             if crate::follow::feature("runner_drain") {
-                self.drain.begin_update(
-                    Instant::now(),
-                    restarting || !crate::follow::feature("planned_drain"),
-                );
+                self.drain.begin(Instant::now());
             }
         } else {
             self.drain.end(); // a failed or canceled update takes work again
@@ -1650,7 +1861,8 @@ impl Runner {
                 log(&format!(
                     "Tico runner: worker {aid} failed ({why}); recovering saved attempt"
                 ));
-                if let Ok(Some(row)) = self.state.unfinished_attempt(&aid) {
+                let id = aid.clone();
+                if let Ok(Some(row)) = self.state.off(move |s| s.unfinished_attempt(&id)).await {
                     let reason = format!("The runner stopped this turn on an error ({why}); see this computer's runner log");
                     let _ = self.save_recovery(&row, &reason).await;
                 }
@@ -1664,11 +1876,18 @@ impl Runner {
         }
         self.pi.prune(false).await;
         if maintenance.as_ref().is_some_and(|m| m.is_finished()) {
-            if let Ok(Err(e)) = maintenance.take().unwrap().await {
-                log(&format!(
-                    "Tico runner: heartbeat failed ({}); will retry",
-                    describe(&e)
-                ));
+            match maintenance.take().unwrap().await {
+                Ok(Ok(())) => self.events.note_hub_up(),
+                Ok(Err(e)) => {
+                    if is_hub_down(&e) {
+                        self.events.note_hub_down();
+                    }
+                    log(&format!(
+                        "Tico runner: heartbeat failed ({}); will retry",
+                        describe(&e)
+                    ));
+                }
+                Err(_) => {}
             }
         }
         // The company's providers changed: the config the harness relay reads (the runtimes it installs, the fallback
@@ -1677,7 +1896,7 @@ impl Runner {
             crate::relays::config_changed();
             self.events.ask(&["sync"]);
         }
-        if maintenance.is_none() {
+        if maintenance.is_none() && !self.events.hub_backing_off() {
             // A credential changed in the app: its model keys are fetched again by this pass, not after KEY_REFRESH.
             if clock.wants(&self.events, "keys", None) {
                 for runtime in crate::harness_tools::runtimes() {
@@ -1706,15 +1925,14 @@ impl Runner {
         crate::relays::poll(self);
         let mut blocked = self.shutdown.lock().unwrap().is_some()
             || restart_blocks_claims(
-                *self.restart.lock().unwrap(),
+                self.restart.lock().unwrap().filter(|_| !held),
                 Instant::now(),
                 crate::follow::feature("runner_drain"),
             );
         if !blocked {
             if let Some(follower) = crate::follow::shared() {
-                blocked = follower
-                    .blocks_claims(!workers.is_empty() || self.has_unanswered_claim())
-                    .await;
+                let active = !self.is_idle(workers.is_empty());
+                blocked = follower.holds_claims(&self.jobs, active, restarting).await;
                 if !follower.draining() {
                     self.drain.end();
                 } // a timed-out drain can release claims in this tick
@@ -1732,21 +1950,23 @@ impl Runner {
             self.perbot.watchers.tick(&self.config, &assignments, ctx);
         }
         // The server reserves starts atomically; waiting workers do not consume computer capacity.
+        let claiming_since = Instant::now();
         loop {
             let draining = self.drain.claims_closed();
             let replay_only = blocked || draining;
             {
                 let mut places = self.places.lock().unwrap();
+                let limit = self.turn_limit.load(Ordering::SeqCst);
                 if replay_only {
                     if !draining || !self.has_unanswered_claim() {
                         break;
                     }
-                } else if places.len() >= self.turn_limit.load(Ordering::SeqCst)
-                    || !clock.claim_due(&self.events)
-                {
+                } else if !self.may_claim(places.len(), limit) || !clock.claim_due(&self.events) {
                     break;
                 }
-                places.insert("<claim>".into());
+                if replay_only || places.len() < limit {
+                    places.insert("<claim>".into());
+                }
             }
             // An unanswered claim may already own a lease. Resolve it even when new claims are closed.
             let result = if replay_only {
@@ -1758,7 +1978,12 @@ impl Runner {
                 let mut places = self.places.lock().unwrap();
                 places.remove("<claim>");
                 if let Some(attempt) = result.as_ref().ok().and_then(|r| r.attempt.as_ref()) {
-                    places.insert(text_of(&attempt["id"]));
+                    // A turn claimed while every place is taken is parked: it asks for a place when one frees.
+                    if places.len() < self.turn_limit.load(Ordering::SeqCst)
+                        || !attempt.contains_key("start_reservation_seconds")
+                    {
+                        places.insert(text_of(&attempt["id"]));
+                    }
                 }
             }
             let result = result?;
@@ -1779,7 +2004,8 @@ impl Runner {
                     .lock()
                     .unwrap()
                     .insert(aid.clone(), crate::sessions::LiveTurn::of(&attempt));
-                if let Err(e) = self.state.record(&attempt) {
+                let saved = attempt.clone();
+                if let Err(e) = self.state.off(move |s| s.record(&saved)).await {
                     log(&format!("Tico runner: could not save attempt {aid} ({e})"));
                 }
                 let me = self.clone();
@@ -1798,15 +2024,67 @@ impl Runner {
             if !got {
                 break;
             }
-            clock.next_claim = None; // one job often means more: ask again at once
+            let finished = workers.values().any(JoinHandle::is_finished);
+            if !clock.claim_again(&self.events, claiming_since.elapsed(), finished) {
+                break;
+            }
         }
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The run loop one tick at a time, with what it keeps between ticks. No heartbeat pass runs beside it.
+    pub(crate) struct Ticks {
+        clock: Clock,
+        workers: HashMap<String, JoinHandle<Result<(), String>>>,
+        maintenance: Option<JoinHandle<Result<(), ApiError>>>,
+    }
+
+    impl Ticks {
+        pub(crate) fn new() -> Self {
+            Ticks {
+                clock: Clock {
+                    polled: [None; crate::events::CHANNELS.len()],
+                    next_claim: None,
+                    idle_claims: 0,
+                    claim_hint: (None, CLAIM_IDLE_MAX),
+                    claim_live_at: None,
+                    last_heartbeat: None,
+                },
+                workers: HashMap::new(),
+                maintenance: Some(tokio::spawn(std::future::pending())),
+            }
+        }
+
+        pub(crate) async fn tick(&mut self, runner: &Arc<Runner>) {
+            // Boxed: too big a future for a test thread's stack.
+            Box::pin(runner.tick(
+                &mut self.clock,
+                &mut self.workers,
+                &mut self.maintenance,
+                &mut String::new(),
+            ))
+            .await
+            .unwrap();
+        }
+
+        /// The turns the loop has not reaped yet.
+        pub(crate) fn turns(&self) -> usize {
+            self.workers.len()
+        }
+    }
+
+    impl Drop for Ticks {
+        fn drop(&mut self) {
+            if let Some(m) = &self.maintenance {
+                m.abort();
+            }
+        }
+    }
 
     // What a server from before `isolated` (main 95cbeb29) answers a check-in that carries it, word for word.
     const BEFORE_ISOLATED: &str = r#"{"error": {"code": "validation", "retryable": false, "detail": "body.readiness.StructuredReadiness.isolated: Extra inputs are not permitted; body.readiness.dict[constrained-str,bool].runtimes: Input should be a valid boolean; body.readiness.dict[constrained-str,bool].bots: Input should be a valid boolean"}}"#;
@@ -2153,28 +2431,10 @@ mod tests {
         *runner.shutdown.lock().unwrap() = Some(now);
         runner.drain.stop(now);
         runner.stop.store(true, Ordering::SeqCst); // keep background relays out of this tick
-        let mut clock = Clock {
-            polled: [None; crate::events::CHANNELS.len()],
-            next_claim: None,
-            idle_claims: 0,
-            claim_hint: (None, CLAIM_IDLE_MAX),
-            claim_live_at: None,
-            last_heartbeat: None,
-        };
-        let mut workers = HashMap::new();
-        let mut maintenance = Some(tokio::spawn(std::future::pending()));
-        runner
-            .tick(
-                &mut clock,
-                &mut workers,
-                &mut maintenance,
-                &mut String::new(),
-            )
-            .await
-            .unwrap();
-        workers.remove("a1").unwrap().await.unwrap().unwrap();
+        let mut ticks = Ticks::new();
+        ticks.tick(&runner).await;
+        ticks.workers.remove("a1").unwrap().await.unwrap().unwrap();
         assert!(!runner.has_unanswered_claim());
-        maintenance.unwrap().abort();
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 5);
         assert_eq!(seen[0], seen[1], "replay the original body and key");
@@ -2188,6 +2448,81 @@ mod tests {
                 && seen[4].contains("\"yielded\":true")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With every routine place taken, and parked routine claims one short of what the server lets it hold, the computer
+    /// still asks for work, so a person's message is claimed into the place kept for it. The hard limit never grows.
+    #[tokio::test]
+    async fn routine_cap_keeps_human_slot_and_starts_person_turn() {
+        let person = r#"{"attempt":{"id":"p1","bot":"ops","start_reservation_seconds":180,"start_reserved":true,"message":{"from_actor":"human:ana"}}}"#;
+        let (url, seen) = crate::client::tests::serve(vec![(200, person), (200, person)]).await;
+        let dir =
+            std::env::temp_dir().join(format!("tico-fast-lane-{}", uuid::Uuid::new_v4().simple()));
+        let config = Config {
+            path: dir.join("runner.json"),
+            data: json!({"projects_dir": dir.join("projects")})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let runner = Arc::new(Runner::new(
+            config,
+            Client::new(&url, "t", 5, 0).unwrap(),
+            State::open(&dir.join("state")).unwrap(),
+        ));
+        runner.stop.store(true, Ordering::SeqCst); // keep background relays out of these ticks
+        let mut maintenance = Some(tokio::spawn(std::future::pending()));
+        // (turns at once, start places, turns in a place, claimed turns) -> the places after one look for work
+        for (limit, managed, placed, claimed, after) in [
+            (3, true, 2, 5, Some(3)), // the third place is the person's
+            (3, true, 3, 6, None),    // no claim left either
+            (3, false, 3, 3, None),   // an older server fills places itself
+            (1, true, 1, 1, Some(1)), // claimed and first in line for the only place
+            (0, true, 0, 0, None),    // paused
+        ] {
+            runner.turn_limit.store(limit, Ordering::SeqCst);
+            runner.start_places.store(managed, Ordering::SeqCst);
+            let ids = |n: usize| (0..n).map(|i| format!("r{i}")).collect::<HashSet<_>>();
+            *runner.places.lock().unwrap() = ids(placed).into_iter().collect();
+            *runner.active.lock().unwrap() = ids(claimed).into_iter().collect();
+            let mut clock = Clock {
+                polled: [None; crate::events::CHANNELS.len()],
+                next_claim: None,
+                idle_claims: 0,
+                claim_hint: (None, CLAIM_IDLE_MAX),
+                claim_live_at: None,
+                last_heartbeat: None,
+            };
+            let mut workers = HashMap::new();
+            let asked = seen.lock().unwrap().len();
+            runner
+                .tick(
+                    &mut clock,
+                    &mut workers,
+                    &mut maintenance,
+                    &mut String::new(),
+                )
+                .await
+                .unwrap();
+            let case = (limit, managed, placed, claimed);
+            let worker = workers.remove("p1");
+            assert_eq!(worker.is_some(), after.is_some(), "{case:?}");
+            if let Some(worker) = worker {
+                worker.abort(); // the turn itself is execute::tests' part
+            }
+            let asks = seen.lock().unwrap().len() - asked;
+            assert_eq!(asks, usize::from(after.is_some()), "{case:?}");
+            let places = runner.places.lock().unwrap();
+            assert_eq!(places.len(), after.unwrap_or(placed), "{case:?}");
+            assert!(places.len() <= limit, "{case:?}");
+            assert_eq!(places.contains("p1"), after == Some(3), "{case:?}");
+        }
+        maintenance.unwrap().abort();
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|r| r.starts_with("POST /api/v2/jobs/claim")
+            && r.contains("\"start_places\":true")
+            && !r.contains("people_only")));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
@@ -2229,6 +2564,7 @@ mod tests {
     ) {
         let (url, _seen) = crate::client::tests::serve(vec![
             (200, r#"{"ok":true,"turns_at_once":1}"#),
+            (200, r#"{"ok":true,"turns_at_once":0}"#),
             (200, r#"{"ok":true}"#),
         ])
         .await;
@@ -2254,6 +2590,8 @@ mod tests {
         let mut body = json!({"version": "test"});
         assert!(runner.post_heartbeat(&mut body).await.0.is_ok());
         assert_eq!(runner.turn_limit.load(Ordering::SeqCst), 1);
+        assert!(runner.post_heartbeat(&mut body).await.0.is_ok());
+        assert_eq!(runner.turn_limit.load(Ordering::SeqCst), 0, "paused");
         assert!(runner.post_heartbeat(&mut body).await.0.is_ok());
         assert_eq!(runner.turn_limit.load(Ordering::SeqCst), 3);
         assert_eq!(
@@ -2322,6 +2660,28 @@ mod tests {
         assert!(!events.take("claim"));
         ask_after_preparation(&events, &json!({"ops":{"burst_preparation":"ticket"}}));
         assert!(events.take("claim"));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_yields_to_maintenance_and_completed_lanes_without_idle_backoff() {
+        let events = Events::new();
+        let mut clock = Clock {
+            polled: [None; crate::events::CHANNELS.len()],
+            next_claim: None,
+            idle_claims: 0,
+            claim_hint: (None, CLAIM_IDLE_MAX),
+            claim_live_at: None,
+            last_heartbeat: None,
+        };
+        assert!(clock.claim_again(&events, Duration::ZERO, false));
+        for (elapsed, finished) in [(Duration::from_secs(1), false), (Duration::ZERO, true)] {
+            clock.next_claim = Some(Instant::now() + Duration::from_secs(60));
+            assert!(!clock.claim_again(&events, elapsed, finished));
+            tokio::time::timeout(Duration::from_secs(1), events.wake.notified())
+                .await
+                .unwrap();
+            assert!(clock.claim_due(&events));
+        }
     }
 
     #[test]
@@ -2505,5 +2865,309 @@ mod tests {
         );
         std::env::set_var("PATH", path);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn running_inbox_rewrite_blocks_graceful_exit_and_stops_claiming_new_jobs() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        struct RestoreEnv {
+            path: String,
+            idle: Option<String>,
+            root: std::path::PathBuf,
+        }
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                std::env::set_var("PATH", &self.path);
+                match &self.idle {
+                    Some(v) => std::env::set_var("TICO_IDLE_EXIT_SECS", v),
+                    None => std::env::remove_var("TICO_IDLE_EXIT_SECS"),
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+
+        let _path_guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let _rewrite_guard = crate::inbox_rewrites::TEST_LOCK.lock().await;
+
+        let root = std::env::temp_dir().join(format!(
+            "tico-runner-rewrite-exit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let _restore = RestoreEnv {
+            path: std::env::var("PATH").unwrap_or_default(),
+            idle: std::env::var("TICO_IDLE_EXIT_SECS").ok(),
+            root: root.clone(),
+        };
+
+        // Gate socket so the fake claude process pauses deterministically until released.
+        let gate_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gate_port = gate_listener.local_addr().unwrap().port();
+        let fake_claude = bin.join(crate::harness_tools::executable_for("claude"));
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, socket, sys
+_ = sys.stdin.read()
+s = socket.create_connection(("127.0.0.1", {gate_port}), timeout=10)
+info = json.dumps({{
+    "cfg": os.environ["CLAUDE_CONFIG_DIR"],
+    "home": os.environ["HOME"],
+    "cwd": os.getcwd(),
+}}) + "\n"
+s.sendall(info.encode())
+while s.recv(64):
+    pass
+s.close()
+print(json.dumps({{
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "result": json.dumps({{"rewritten": True}}),
+}}))
+"#
+        );
+        std::fs::write(&fake_claude, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), _restore.path));
+        std::env::set_var("TICO_IDLE_EXIT_SECS", "10");
+        let mut idle_exit = crate::sandbox::IdleExit::from_env();
+        std::env::remove_var("TICO_IDLE_EXIT_SECS");
+        let mut disabled_idle = crate::sandbox::IdleExit::from_env();
+
+        // Async mock hub offering two rewrite jobs so we prove job-2 is never claimed once stopping.
+        let hub_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_port = hub_listener.local_addr().unwrap().port();
+        let claims = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let claims_h = claims.clone();
+        let completed_h = completed.clone();
+        let hub_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = hub_listener.accept().await else {
+                    break;
+                };
+                let claims_h = claims_h.clone();
+                let completed_h = completed_h.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    while let Ok(n) = sock.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                for line in head.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if buf.len() >= end + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let head = String::from_utf8_lossy(&buf[..end]);
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    let body: Value =
+                        serde_json::from_slice(&buf[end..end + content_len]).unwrap_or(json!({}));
+                    let reply_body = match path {
+                        "/api/v2/runner-inbox-rewrites/claim" => {
+                            let n = claims_h.fetch_add(1, Ordering::SeqCst) + 1;
+                            if n <= 2 {
+                                json!({
+                                    "job": {
+                                        "id": format!("job-{n}"),
+                                        "model": "claude-haiku-5-5",
+                                        "system": "Rewrite.",
+                                        "source": json!({"n": n}).to_string(),
+                                        "subscription": {
+                                            "id": format!("sub-{n}"),
+                                            "runtime": "claude",
+                                            "kind": "claude_token",
+                                            "billing": "subscription",
+                                            "env": "CLAUDE_CODE_OAUTH_TOKEN",
+                                            "value": format!("synthetic-tok-{n}"),
+                                        },
+                                    }
+                                })
+                            } else {
+                                json!({})
+                            }
+                        }
+                        "/api/v2/runner-inbox-rewrites/complete" => {
+                            completed_h.lock().unwrap().push(body);
+                            json!({})
+                        }
+                        _ => json!({}),
+                    };
+                    let text = reply_body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg_path = root.join("runner.json");
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "url": format!("http://127.0.0.1:{hub_port}"),
+                "token": "synthetic-runner-token",
+                "runner_id": "r1",
+                "projects_dir": root.join("projects"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = Config::load(&cfg_path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Arc::new(Runner::new(
+            config,
+            client,
+            State::open(&root.join("state")).unwrap(),
+        ));
+
+        // Seed idle timer before rewrite begins so we prove a running rewrite resets it (Activity::Busy, not Settling).
+        let t0 = Instant::now();
+        assert_eq!(runner.activity(true, false, false), Activity::Idle);
+        assert_eq!(
+            runner.loop_exit(t0, true, true, false, &mut idle_exit),
+            LoopExit::Continue
+        );
+
+        assert!(crate::inbox_rewrites::trigger(&runner));
+        let (gate_sock, _) = tokio::time::timeout(Duration::from_secs(5), gate_listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut reader = BufReader::new(gate_sock);
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let dirs: Value = serde_json::from_str(line.trim()).unwrap();
+        let cfg_dir = std::path::PathBuf::from(dirs["cfg"].as_str().unwrap());
+        let home_dir = std::path::PathBuf::from(dirs["home"].as_str().unwrap());
+        let work_dir = std::path::PathBuf::from(dirs["cwd"].as_str().unwrap());
+        assert!(cfg_dir.exists() && home_dir.exists() && work_dir.exists());
+        assert!(crate::inbox_rewrites::busy());
+
+        // 1. Idle exit: running rewrite counts as Busy (resets idle clock) and blocks idle sleep.
+        let t1 = t0 + Duration::from_secs(15);
+        assert_eq!(runner.activity(true, false, false), Activity::Busy);
+        assert_eq!(
+            runner.loop_exit(t1, true, true, false, &mut idle_exit),
+            LoopExit::Continue
+        );
+
+        // 2. Graceful restart: waits while rewrite is running and refuses new rewrite triggers.
+        *runner.restart.lock().unwrap() = Some(t1);
+        assert_eq!(
+            runner.loop_exit(t1, true, true, false, &mut disabled_idle),
+            LoopExit::Continue
+        );
+        assert!(!crate::inbox_rewrites::trigger(&runner));
+        *runner.restart.lock().unwrap() = None;
+
+        // 3. Graceful shutdown: waits while rewrite is running, refuses new triggers, and preserves STOP_DRAIN_S deadline.
+        runner.shut_down();
+        let shutdown_at = runner.shutdown.lock().unwrap().unwrap();
+        assert_eq!(
+            runner.loop_exit(shutdown_at, true, true, false, &mut disabled_idle),
+            LoopExit::Continue
+        );
+        assert!(!crate::inbox_rewrites::trigger(&runner));
+        assert!(matches!(
+            runner.loop_exit(
+                shutdown_at + Duration::from_secs(STOP_DRAIN_S),
+                true,
+                true,
+                false,
+                &mut disabled_idle,
+            ),
+            LoopExit::Stop(_)
+        ));
+
+        // Release fake claude: job-1 must post its result, clean scratch, not claim job-2, wake the loop, and allow graceful exit.
+        let _ =
+            tokio::time::timeout(Duration::from_millis(50), runner.events.wake.notified()).await;
+        let woke = runner.events.wake.notified();
+        drop(reader);
+        tokio::time::timeout(Duration::from_secs(5), crate::inbox_rewrites::wait_idle())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), woke)
+            .await
+            .expect("finishing rewrite must wake the runner loop");
+        assert!(!crate::inbox_rewrites::busy());
+        assert_eq!(
+            claims.load(Ordering::SeqCst),
+            1,
+            "must not claim job-2 while stopping"
+        );
+        assert_eq!(
+            *completed.lock().unwrap(),
+            vec![json!({"id": "job-1", "result": "{\"rewritten\": true}"})]
+        );
+        assert!(!cfg_dir.exists(), "ephemeral config dir must be cleaned");
+        assert!(!home_dir.exists(), "ephemeral home dir must be cleaned");
+        assert!(!work_dir.exists(), "ephemeral workdir must be cleaned");
+
+        // Graceful shutdown, restart, and idle exit (after fresh idle window) now proceed cleanly.
+        assert!(matches!(
+            runner.loop_exit(shutdown_at, true, true, false, &mut disabled_idle),
+            LoopExit::Stop(_)
+        ));
+        *runner.shutdown.lock().unwrap() = None;
+        *runner.restart.lock().unwrap() = Some(t1);
+        assert!(matches!(
+            runner.loop_exit(t1, true, true, false, &mut disabled_idle),
+            LoopExit::Stop(_)
+        ));
+        *runner.restart.lock().unwrap() = None;
+
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(
+            runner.loop_exit(t2, true, true, false, &mut idle_exit),
+            LoopExit::Continue,
+            "idle timer must restart fresh after rewrite completed"
+        );
+        assert_eq!(
+            runner.loop_exit(
+                t2 + Duration::from_secs(10),
+                true,
+                true,
+                false,
+                &mut idle_exit,
+            ),
+            LoopExit::Sleep
+        );
+
+        hub_task.abort();
     }
 }

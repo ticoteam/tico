@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CalendarOccurrence } from '@/api/schema';
-import { calendarSearch, dayKey, hoursFor, joinOf, kindWords, onDay, place, rangeOf, rangeWords, step, tip, type Placed } from './model';
+import { calendarSearch, dayKey, daysShown, daysWords, joinOf, kindWords, offShift, onDay, onShift, place, rangeOf, rangeWords, step, tip, toggled, TYPES, type Placed } from './model';
 
 const d = (s: string) => {
   const [y, m, day] = s.split('-').map(Number);
@@ -50,11 +50,11 @@ describe('ranges', () => {
     expect(feb.weeks).toBe(4);
   });
 
-  it('a day is one day, and List is the week ahead', () => {
+  it('a day is one day, and List is its week', () => {
     expect(keys(rangeOf('day', d('2026-11-18')).days)).toEqual(['2026-11-18']);
     const list = rangeOf('list', d('2026-11-18'));
-    expect(dayKey(list.from)).toBe('2026-11-18');
-    expect(dayKey(list.to)).toBe('2026-11-25');
+    expect(dayKey(list.from)).toBe('2026-11-15');
+    expect(dayKey(list.to)).toBe('2026-11-22');
   });
 
   it('3 days start on the day itself, step by three and cross a month', () => {
@@ -78,6 +78,13 @@ describe('ranges', () => {
     expect(rangeWords('week', d('2026-11-18'))).toBe('Nov 15 to Nov 21');
     expect(rangeWords('month', d('2026-11-18'))).toBe('November 2026');
     expect(rangeWords('day', d('2026-11-18'))).toBe('Wed, Nov 18');
+    expect(rangeWords('week', d('2026-11-18'), true, true)).toBe('Nov 15 to 21');
+    expect(rangeWords('week', d('2026-12-01'), true, true)).toBe('Nov 29 to Dec 5');
+  });
+
+  it('without weekends the grids are Monday to Friday, and a day asked for by name still shows', () => {
+    expect(keys(daysShown('week', rangeOf('week', d('2026-11-18')).days, false))).toEqual(['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20']);
+    expect(keys(daysShown('day', [d('2026-11-21')], false))).toEqual(['2026-11-21']);
   });
 });
 
@@ -112,30 +119,80 @@ describe('placing things in the hours', () => {
     expect(onDay(list, d('2026-11-19')).map((x) => [x.o.occurrence_id, x.s, x.e])).toEqual([['late', 0, 60]]);
   });
 
-  it('stands overlapping things side by side, and folds past the cap into one "more"', () => {
-    const three = [p('a', 9, 60), p('b', 9, 30), p('c', 9, 45)];
-    const two = place(three.slice(0, 2), 5, false);
-    expect(two.map((b) => [b.p?.o.occurrence_id, b.col, b.cols])).toEqual([
-      ['a', 0, 2],
-      ['b', 1, 2],
+  const where = (evs: readonly Placed[], most?: number) => place(evs, most).blocks.map((b) => [b.p.o.occurrence_id, b.col, b.span, b.of]);
+
+  it('stands overlapping things side by side, and none covers another', () => {
+    expect(where([p('a', 9, 60), p('b', 9, 30)])).toEqual([
+      ['a', 0, 1, 2],
+      ['b', 1, 1, 2],
     ]);
-    const capped = place(three, 2, false);
-    expect(capped.filter((b) => b.p)).toHaveLength(1);
-    expect(capped.find((b) => b.more)?.more).toBe(2);
+    // c is clear of b, so it takes b's column; nothing is left over
+    expect(where([p('a', 9, 120), p('b', 9, 30), p('c', 10, 30)])).toEqual([
+      ['a', 0, 1, 2],
+      ['b', 1, 1, 2],
+      ['c', 1, 1, 2],
+    ]);
+    expect(where([p('a', 9, 60), p('later', 14, 60)]).map((x) => x[3])).toEqual([1, 1]);
   });
 
-  it('in a week lays the later one over the earlier', () => {
-    const blocks = place([p('a', 9, 60), p('b', 9.5, 60)], 2, true);
-    expect(blocks.map((b) => [b.p?.o.occurrence_id, b.over])).toEqual([
-      ['a', false],
-      ['b', true],
+  it('past the most that fit, counts the rest and keeps meetings before runs', () => {
+    const run = (id: string) => ({ ...p(id, 9, 60), o: { ...p(id, 9, 60).o, kind: 'run' as const } });
+    const { blocks, rest } = place([run('r1'), run('r2'), p('m', 9.25, 30), run('r3')], 3);
+    expect(blocks.map((b) => b.p.o.occurrence_id)).toContain('m');
+    expect(blocks).toHaveLength(2);
+    expect(rest).toEqual([{ s: 540, e: 600, n: 2 }]);
+    expect(place([p('a', 9, 60), p('b', 9, 60), p('c', 9, 60)], 3).rest).toEqual([]);
+  });
+});
+
+describe('working hours', () => {
+  const week = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], starts: '09:00', ends: '17:00' };
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  it('are off shift before, after and on days off', () => {
+    const on = onShift({ ...week, zone: here }, d('2026-11-18'));
+    expect(on).toEqual([[540, 1020]]);
+    expect(offShift(on)).toEqual([
+      [0, 540],
+      [1020, 1440],
+    ]);
+    expect(offShift(onShift({ ...week, zone: here }, d('2026-11-21')))).toEqual([[0, 1440]]);
+  });
+
+  it('of someone in another zone fall at that moment here, on the day it is here', () => {
+    const day = d('2026-11-18');
+    const total = [-1, 0, 1].flatMap((n) => onShift({ ...week, zone: 'Asia/Tokyo' }, new Date(day.getFullYear(), day.getMonth(), day.getDate() + n)).map(([a, b]) => b - a));
+    expect(total.reduce((a, b) => a + b, 0)).toBe(3 * 480);
+    const [first] = onShift({ ...week, zone: 'Asia/Tokyo' }, day);
+    const start = new Date(day.getTime() + (first?.[0] ?? 0) * 60_000);
+    const tokyo = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' }).format(start);
+    expect(first?.[0] === 0 || tokyo === '09:00').toBe(true);
+  });
+
+  it('cover what any one of several covers', () => {
+    expect(
+      offShift([
+        [540, 1020],
+        [480, 960],
+      ]),
+    ).toEqual([
+      [0, 480],
+      [1020, 1440],
     ]);
   });
 
-  it('widens the hours to what is on', () => {
-    expect(hoursFor([], 'week')).toEqual([7, 20]);
-    expect(hoursFor([p('early', 6, 30), p('late', 21, 60)], 'week')).toEqual([6, 22]);
+  it('are said as a run of days, or each one', () => {
+    expect(daysWords(week.days)).toBe('Mon-Fri');
+    expect(daysWords(['mon', 'wed', 'fri'])).toBe('Mon, Wed, Fri');
+    expect(daysWords(['sat', 'sun', 'fri'])).toBe('Fri-Sun');
   });
+});
+
+it('a kind of event turned off and on again leaves the address as it was', () => {
+  const off = toggled(TYPES, undefined, 'run');
+  expect(off).toBe('run');
+  expect(toggled(TYPES, toggled(TYPES, off, 'due'), 'run')).toBe('due');
+  expect(toggled(TYPES, off, 'run')).toBeUndefined();
 });
 
 describe('joining', () => {

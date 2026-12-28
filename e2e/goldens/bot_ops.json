@@ -30,6 +30,7 @@
     "display_name": "ops",
     "draining": false,
     "effort": "",
+    "fallback": null,
     "folder": "bot-ops",
     "goals": "",
     "harness": "fake",

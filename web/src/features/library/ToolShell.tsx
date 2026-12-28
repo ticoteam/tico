@@ -33,6 +33,7 @@ export const KIND: Record<string, string> = {
   webhook: 'Outgoing webhook',
   declared: 'Key',
   key: 'Key',
+  named: 'Named in setup',
 };
 
 /** A tool's address, keeping the list's filter. */
@@ -70,8 +71,8 @@ type Read = { isError: boolean; error: unknown; data: unknown; refetch: (opts: {
 export const stateOf = (q: Pick<Read, 'isError' | 'error' | 'data'>): PageState =>
   q.isError ? ((q.error as { status?: number } | null)?.status === 403 ? 'no-access' : 'fault') : q.data !== undefined ? 'ready' : 'loading';
 
-/** Something in a section: an array counts only when it has rows. */
-const has = (n: ReactNode) => (Array.isArray(n) ? n.length > 0 : n != null && n !== false);
+/** Something in a section: an array counts only when it has rows, and an empty text is nothing. */
+const has = (n: ReactNode) => (Array.isArray(n) ? n.length > 0 : !!n);
 
 export interface ToolPageProps {
   name: string;
@@ -128,7 +129,7 @@ export function ToolPage(p: ToolPageProps) {
         target={target}
         more={p.more}
         onRename={p.onRename}
-        back={{ to: '/library/tools', label: 'Tools', search: (prev) => ({ ...prev, tool: undefined }) }}
+        back={{ to: '/library/tools', label: 'Apps', search: (prev) => ({ ...prev, tool: undefined }) }}
         lead={<KindTile kind={kind} mcp={p.mcp} big />}
         actions={
           <>
@@ -194,7 +195,7 @@ export const LEVEL = (l: string) => LEVEL_WORDS[l] ?? l;
 
 /**
  * One teammate in Who may use it: a face, the name, then (`level`) the level that changes from its menu, or (`onRemove`)
- * an ×, then when they last used it.
+ * an ×, then when they last used it (`at`: null keeps its place empty, left out the list has no such column).
  */
 export function WhoRow({
   actor,
@@ -239,7 +240,7 @@ export function WhoRow({
           <span className="lvl">{LEVEL(level)}</span>
         ))}
       {onRemove && <IconButton icon="close" label={`Remove ${name}`} size="sm" onClick={onRemove} />}
-      {at ? <Ago at={at} className="row-age" /> : <span className="row-age" />}
+      {at !== undefined && (at ? <Ago at={at} className="row-age" /> : <span className="row-age" />)}
     </div>
   );
 }
@@ -291,7 +292,7 @@ export function UseRow({
       {result && FLAG[result] && <Pill>{FLAG[result]}</Pill>}
       {children}
       {actor !== undefined && <Face actor={actor} />}
-      {at ? <Ago at={at} className="row-age" /> : <span className="row-age" />}
+      {at !== undefined && (at ? <Ago at={at} className="row-age" /> : <span className="row-age" />)}
     </>
   );
   return onOpen ? (

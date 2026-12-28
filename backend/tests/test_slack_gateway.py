@@ -16,6 +16,7 @@ import pytest
 from backend import outbound_actions as OA, outbound_slack as OS
 from backend import hubdb as H
 from backend.modules.channels.slack import slack_gateway as G
+from backend.modules.channels.slack import slack_unfurl as SU
 from backend.modules.channels.slack import slack_requests as SR
 from backend.config import Settings
 from backend.store import Store, encode
@@ -180,6 +181,20 @@ def test_a_stored_message_and_its_edit_name_the_people_they_mention_asking_slack
     assert [call[1] for call in slack.calls if call[0] == "users.info"].count("U2") == 2
 
 
+@pytest.mark.parametrize(
+    "said, shown",
+    [
+        ("<!subteam^S0ACME1> please check", "@group please check"),
+        ("<!subteam^S0ACME1|@support> please check", "@support please check"),
+        ("<!subteam^S0ACME1|support> please check", "@support please check"),
+        ("Due <!date^1700000000^{date_short}|Nov 14, 2023>", "Due Nov 14, 2023"),
+        ("<!here> and &lt;!subteam^S0ACME1&gt;", "@here and <!subteam^S0ACME1>"),
+    ],
+)
+def test_a_group_mention_and_a_date_are_shown_as_words(said, shown):
+    assert G.humanize(said) == shown
+
+
 # ----------------------------------------------------------------------------- routing
 # ----------------------------------------------------------------------------- egress
 def _thread_of_reply(hub, message_id):
@@ -266,9 +281,8 @@ def test_a_direct_message_the_org_rules_hold_reaches_no_bot_until_the_hold_is_se
 
 
 @pytest.mark.parametrize("held", ["paused", "quarantined"])
-def test_a_persons_new_thread_to_a_bot_held_since_the_roster_was_read_is_kept_and_said_so(gateway, hub, held):
-    """Legal is paused or quarantined while the decision model reads the roster: the new thread's message is kept for
-    Legal, the person is told in Slack that it waits, and it is one queued job that runs when Legal is back."""
+def test_a_persons_new_thread_is_delivered_if_the_bot_is_held_after_the_roster_read(gateway, hub, held):
+    """Keep the routed message exactly once when the bot state changes during routing."""
 
     def hold(state):
         with hub.transaction() as c:
@@ -282,9 +296,11 @@ def test_a_persons_new_thread_to_a_bot_held_since_the_roster_was_read_is_kept_an
     assert result["state"] == "routed", result
     (kept,) = result["decision"]["delivered"]
     assert kept["bot"] == "legal" and kept["opened"] and result["decision"]["dropped"] == []
-    assert "Your message is kept for when it is back" in kept["held"]
-    assert ("until about" if held == "quarantined" else "until a person resumes it") in kept["held"]
-    assert [p["text"] for p in gateway.slack.posts] == [kept["held"]] and gateway.slack.posts[0]["channel"] == DM
+    if held == "paused":
+        assert "until a person resumes it" in kept["held"]
+        assert [p["text"] for p in gateway.slack.posts] == [kept["held"]] and gateway.slack.posts[0]["channel"] == DM
+    else:
+        assert "held" not in kept and not gateway.slack.posts
     message = rows(hub, "SELECT * FROM messages WHERE id=?", kept["message_id"])[0]
     assert (message["sender_id"], message["recipient_id"], message["body"]) == (
         "human:ana",
@@ -294,7 +310,7 @@ def test_a_persons_new_thread_to_a_bot_held_since_the_roster_was_read_is_kept_an
     assert rows(hub, "SELECT bot_id,state FROM jobs WHERE message_id=?", kept["message_id"]) == [
         {"bot_id": "legal", "state": "queued"}
     ]
-    # Nothing else woke up for it, and it is not sent again: the assistant got nothing, one job waits for Legal.
+    # Only Legal gets a job, and reactivating the bot does not enqueue it again.
     assert jobs(hub) == [{"bot_id": "legal", "state": "queued"}]
     with hub.transaction() as c:
         c.execute("UPDATE bots SET state='active' WHERE slug='legal'")
@@ -585,11 +601,44 @@ def test_a_bot_reply_is_escaped_so_it_cannot_page_the_channel_or_lose_prose(gate
     assert gateway.slack.posts[1]["text"] == "&lt;!everyone&gt; &lt;!here&gt;\n\n(sent from Legal)"
 
 
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("**Done** and *checked*, ~~late~~", "*Done* and *checked*, ~late~"),
+        ("## Next **steps**\n- one\n  * two\n3 - 2 = 1", "*Next steps*\n• one\n  • two\n3 - 2 = 1"),
+        ("See [the R&D plan](https://ex.com/a?b=1&c=2)", "See <https://ex.com/a?b=1&amp;c=2|the R&amp;D plan>"),
+        ("In [the task](/tasks/all/1)", "In <https://tico.example.com/tasks/all/1|the task>"),
+        ("[x](javascript:alert) [y] (z)", "[x](javascript:alert) [y] (z)"),
+        (
+            "<https://ex.com/a|the plan> <https://ex.com> <#C1|ops>",
+            "<https://ex.com/a|the plan> <https://ex.com> <#C1|ops>",
+        ),
+        ("<@U1|Ana R> <@U2> <@U3>", "@Ana R @Bo &lt;b&gt; @U3"),
+        (
+            "<!channel> <!subteam^S1|@eng> <https://ex.com|<!here>>",
+            "&lt;!channel&gt; &lt;!subteam^S1|@eng&gt; <https://ex.com|&lt;!here>&gt;",
+        ),
+        ("`**a** <@U1|Ana>`\n```python\n- **b** < c\n```", "`**a** &lt;@U1|Ana&gt;`\n```\n- **b** &lt; c\n```"),
+    ],
+)
+def test_what_an_agent_writes_reads_properly_in_slack(written, shown):
+    assert G.slack_text(written, {"U2": "Bo <b>"}, "https://tico.example.com") == shown
+
+
+def test_a_reply_names_a_person_by_their_slack_id_and_pages_nobody(gateway, hub):
+    routed_reply(gateway, hub, "**Shipped**, thanks <@U1> and <@U99|Sam>")
+    with hub.transaction() as c:
+        c.execute("UPDATE humans SET slack_id='U1' WHERE id='ana'")
+        name = c.execute("SELECT name FROM humans WHERE id='ana'").fetchone()[0]
+    gateway.tick()
+    assert gateway.slack.posts[0]["text"] == f"*Shipped*, thanks @{name} and @Sam\n\n(sent from Legal)"
+
+
 def thread_of(hub, channel):
     return rows(hub, "SELECT thread_id FROM slack_thread_links WHERE channel_id=?", channel)[0]["thread_id"]
 
 
-def test_a_read_channel_comes_into_its_read_only_thread_and_its_active_readers_wake_once_an_hour(readers):
+def test_a_connected_channel_comes_into_its_thread_and_its_active_readers_wake_once_an_hour(readers):
     from backend import thread_bot_digest
 
     gw, hub, slack = readers, readers.store, readers.slack
@@ -598,10 +647,10 @@ def test_a_read_channel_comes_into_its_read_only_thread_and_its_active_readers_w
         (r["actor"], r["notify"])
         for r in rows(hub, "SELECT actor,notify FROM thread_followers WHERE thread_id=? AND following=1", marketing)
     } == {("bot:cmo", "digest"), ("bot:seo", "digest"), ("bot:finance", "digest")}
-    assert gw.receive(channel_message("Launch copy is ready for review")) == "stored"
-    assert gw.receive(channel_message("Deploy 4.2 went out", channel=RELEASE, user="U2")) == "stored"
-    assert gw.receive(channel_message("Nobody reads this", channel=QUIET)) == "stored"
-    assert [e["state"] for e in events(hub)] == ["stored"] * 3 and jobs(hub) == [], "stored is not routed"
+    assert gw.receive(channel_message("Launch copy is ready for review")) == "posted"
+    assert gw.receive(channel_message("Deploy 4.2 went out", channel=RELEASE, user="U2")) == "posted"
+    assert gw.receive(channel_message("Nobody reads this", channel=QUIET)) == "posted"
+    assert jobs(hub) == [], "plain channel messages are not fast-lane routed"
     said = rows(
         hub, "SELECT conversation_id,sender_id,body FROM messages WHERE conversation_id IN (?,?)", marketing, release
     )
@@ -609,7 +658,7 @@ def test_a_read_channel_comes_into_its_read_only_thread_and_its_active_readers_w
         [(marketing, "human:ana", "Launch copy is ready for review"), (release, "human:ben", "Deploy 4.2 went out")]
     )
     gw.tick()
-    assert slack.posts == [] and slack.ephemeral == [], "nothing goes back to a read channel"
+    assert slack.posts == [] and slack.ephemeral == [], "inbound Slack messages never echo back to Slack"
     assert thread_bot_digest.sweep(hub) == 2 + 1, "the CMO, SEO and CTO wake; the paused Finance bot waits"
     woken = rows(
         hub, "SELECT recipient_id,body FROM messages WHERE sender_id='keeper' AND kind='notice' ORDER BY recipient_id"
@@ -1040,6 +1089,7 @@ def test_a_stored_channel_message_reaches_a_message_automation_once_and_only_aft
         ),
     )
     with hub.transaction() as c:
+        c.execute("UPDATE slack_thread_links SET read_only=1 WHERE channel_id=?", (MARKETING,))
         c.execute("INSERT INTO registry_metadata(key,value) VALUES('redesign',?)", ('{"enabled": true}',))
     assert gw.receive(channel_message("Before the automation")) == "stored"
     gw.clock.advance(60)
@@ -1076,6 +1126,7 @@ def test_a_two_way_linked_channel_is_left_out_of_the_automations_and_a_read_only
         lambda c, event, person, channel, settings=None: heard.append(event["text"]) or ["run_1"],
     )
     with hub.transaction() as c:
+        c.execute("UPDATE slack_thread_links SET read_only=1 WHERE channel_id=?", (MARKETING,))
         c.execute("INSERT INTO registry_metadata(key,value) VALUES('redesign',?)", ('{"enabled": true}',))
         c.execute(
             "INSERT INTO automations(id,name,owner_id,group_id,trigger_type,enabled,builtin,flow,version,created_at,"
@@ -1268,6 +1319,32 @@ def shared(urls, user="U1", channel=MARKETING, **event_fields):
     }
 
 
+TASK = "0b6f1c5e-1111-4222-8333-444455556666"
+
+
+@pytest.mark.parametrize(
+    ("path", "ref"),
+    [
+        ("/tasks/general/42", ("number", 42)),
+        ("/tasks/all/42/files?view=board", ("number", 42)),
+        (f"/tasks/general/{TASK}", ("id", TASK)),
+        ("/next/tasks/general/42", ("number", 42)),
+        ("/task/42", ("number", 42)),
+        ("/flow/42", ("number", 42)),
+        (f"/task/{TASK}/fix-the-login", ("id", TASK)),
+        ("/open/ticket/42/fix-the-login", ("number", 42)),
+        ("/#/task/42", ("number", 42)),
+        (f"/#/tasks/{TASK}?tab=files", ("id", TASK)),
+        ("/tasks/general", None),
+        ("/tasks/general/archived", None),
+        ("/library/files/42", None),
+        ("/", None),
+    ],
+)
+def test_a_link_from_any_task_page_names_its_task(path, ref):
+    assert SU.parse("https://tico.example.com" + path, {"tico.example.com"}) == ref
+
+
 def test_a_pasted_task_link_gets_a_preview_only_for_a_verified_reader_and_never_for_a_private_task(gateway, hub):
     hub.settings.public_url = "https://tico.example.com"
     hub.settings.slack_open_label, hub.settings.slack_open_url = "Open in Desk", "desk://task/{id}"
@@ -1298,7 +1375,7 @@ def test_a_pasted_task_link_gets_a_preview_only_for_a_verified_reader_and_never_
     assert section["text"]["text"] == f"*<{ticket}|#42 Fix the login page>*\nWhy People cannot sign in."
     # The owner's name and the due date, from the renamed columns (owner_id, due_at): the requester is not shown.
     facts = context["elements"][0]["text"]
-    assert "Owner: Cara Melo" in facts and "Due 2026-11-05" in facts and "Ana Rivera" not in facts
+    assert "Owner: Cara Melo" in facts and "Due Nov 5" in facts and "Ana Rivera" not in facts
     assert (
         actions["elements"][0]["url"] == f"desk://task/{team}"
         and actions["elements"][0]["text"]["text"] == "Open in Desk"

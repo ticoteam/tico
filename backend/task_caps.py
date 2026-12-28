@@ -15,7 +15,7 @@ today's tasks.
 
 from datetime import datetime, timezone
 
-from fastapi import Request
+from fastapi import Query, Request
 from pydantic import Field
 
 from . import api_routing, audit_log
@@ -605,7 +605,12 @@ def caps_put(request: Request, body: TaskCap, deps: Injected):
         },
     ),
 )
-def caps_delete(request: Request, sender: str, receiver: str, deps: Injected):
+def caps_delete(
+    request: Request,
+    deps: Injected,
+    sender: str = Query(min_length=1, max_length=200),
+    receiver: str = Query(min_length=1, max_length=200),
+):
     """Remove the cap between two teammates (`?sender=&receiver=`). The same rules as setting it: a bot's removal is a
     proposal too."""
     auth = deps.auth

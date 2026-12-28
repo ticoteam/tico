@@ -1,4 +1,4 @@
-"""What each system job does to tasks, shown beside it in Automations › System jobs. It never decides anything."""
+"""What each system job does to tasks, shown beside it in Automations > Routines > System jobs. It never decides anything."""
 
 JOBS = {
     "heartbeat": (

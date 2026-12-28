@@ -1,18 +1,18 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { run } from '@/actions';
 import type { UsageFigures } from '@/api/schema';
-import { Avatar } from '@/kit/Avatar';
 import { BarChart, Sparkline } from '@/kit/Chart';
 import { Empty } from '@/kit/Empty';
 import { IconButton } from '@/kit/IconButton';
 import { Popover } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { Dashboard, FiguresStrip, Section } from '@/pagekinds';
-import { agentsQuery, modelName } from '@/features/team/routing';
-import { Meter, NO_ACCESS, Verb, dollars, isForbidden, useFaces, usd } from './parts';
+import { fmtCount } from '@/lib';
+import { Dashboard, FiguresStrip, Section, SkRows } from '@/pagekinds';
+import { modelName } from '@/features/team/routing';
+import { Meter, NO_ACCESS, RowFace, Verb, dollars, isForbidden, useFaces, usd } from './parts';
 import {
   agentUsageWhereQuery,
   usageQuery,
@@ -66,8 +66,11 @@ function niceMax(v: number) {
   return Math.ceil(v / p) * p;
 }
 
+/** The last answer stays up, dimmed, while another range or filter is read, so the page keeps its place and controls. */
+const held = (q: ReturnType<typeof usageWhereQuery>) => ({ ...q, placeholderData: keepPreviousData });
+
 function DayChart({ where }: { where: UsageWhere }) {
-  const days = useQuery(usageWhereQuery(where, 'day'));
+  const days = useQuery(held(usageWhereQuery(where, 'day')));
   const [ref, width] = useWidth();
   const rows = days.data?.rows ?? [];
   const points = rows.map((r) => spent(r));
@@ -82,7 +85,7 @@ function DayChart({ where }: { where: UsageWhere }) {
           width={width}
           max={max}
           ticks={[0, max / 2, max]}
-          fmt={(v) => `$${Math.round(v)}`}
+          fmt={dollars}
           xLabels={rows.flatMap((r, i) => (i % every === 0 && r.day ? [[i, new Date(`${r.day}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })] as const] : []))}
         />
       )}
@@ -90,10 +93,11 @@ function DayChart({ where }: { where: UsageWhere }) {
   );
 }
 
-function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
-  const q = useQuery(agentUsageWhereQuery(where, bot));
+/** An opened agent: its row, then its tokens and tasks. */
+function AgentOpen({ where, bot, row }: { where: UsageWhere; bot: string; row: ReactNode }) {
+  const q = useQuery({ ...agentUsageWhereQuery(where, bot), placeholderData: keepPreviousData });
   const u = q.data;
-  if (!u?.totals) return null;
+  if (!u?.totals) return <div className="open">{row}</div>;
   const t = u.totals;
   const parts = [
     ['Cache reads', t.cached_tokens],
@@ -106,13 +110,33 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
   const input = t.input_tokens + t.cached_tokens + t.cache_write_tokens;
   const cache = input ? t.cached_tokens / input : null;
   return (
-    <>
+    <div className={q.isPlaceholderData ? 'open is-reading' : 'open'}>
+      {row}
       <div className="u-sum">
         <span>
           <b>{usd(spent(t))}</b> API-equivalent
         </span>
         <span>
-          <b>{t.runs}</b> runs
+          <b>{fmtCount(t.runs)}</b> runs
+        </span>
+        <span title="Runs that made no write: they looked and nothing had moved. A reviewer’s approval with no write counts here too.">
+          <b>{fmtCount(t.empty_runs)}</b> changed nothing
+          {t.empty_runs > 0 && (
+            <>
+              {' · '}
+              <b>{usd(t.empty_usd)}</b>
+            </>
+          )}
+        </span>
+        <span title="Runs that resumed a session more than an hour after this agent’s last run on the task ended. Past an hour the provider’s cache has likely expired, so the prompt may be written to it again; the tokens shown are what the runs reported writing. The cost is the whole run.">
+          <b>{fmtCount(t.cold_runs)}</b> cold {t.cold_runs === 1 ? 'start' : 'starts'}
+          {t.cold_runs > 0 && (
+            <>
+              {' · '}
+              <b>{usd(t.cold_usd)}</b>
+              {t.cold_cache_write_tokens > 0 && ` (${fmtTok(t.cold_cache_write_tokens)} tokens re-written)`}
+            </>
+          )}
         </span>
         <span>
           <b>{fmtTok(tokens(t))}</b> tokens
@@ -147,7 +171,7 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
           {u.tasks.map((r, i) => (
             <div key={r.value ?? i} className="row g-utask" title={r.name ?? ''}>
               <span className="row-title">{r.name ?? r.value}</span>
-              <span className="row-fig">{r.runs}</span>
+              <span className="row-fig">{fmtCount(r.runs)}</span>
               <span className="row-fig">{fmtTok(tokens(r))}</span>
               <span className="row-fig">{r.share != null ? `${Math.round(r.share * 100)}%` : ''}</span>
               <span className="row-fig">{fmtTok(r.output_tokens)}</span>
@@ -156,20 +180,16 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
           ))}
         </>
       )}
-    </>
+    </div>
   );
 }
 
 function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) {
-  const by = useQuery(usageWhereQuery(where, 'bot'));
+  const by = useQuery(held(usageWhereQuery(where, 'bot')));
   const faces = useFaces();
-  const agents = useQuery(agentsQuery);
-  const modelOf = (slug: string) => {
-    const a = Array.isArray(agents.data) ? agents.data.find((x) => x.slug === slug || x.id === slug || `bot:${x.id}` === slug) : undefined;
-    return modelName(a?.resolved_model_label ?? a?.resolved_model ?? a?.model);
-  };
   const rows = [...(by.data?.rows ?? [])].sort((a, b) => spent(b) - spent(a));
   const top = Math.max(1e-9, ...rows.map(spent));
+  if (by.isPending || (by.isPlaceholderData && !rows.length)) return <SkRows rows={4} />;
   if (rows.length === 0) return <Empty title="No runs in this range" />;
   const totals = by.data?.totals;
   return (
@@ -198,20 +218,17 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
             aria-expanded={isOpen}
             title={name}
           >
-            <Avatar kind="agent" name={name} hue={who?.hue} decorative />
+            <RowFace actor={`bot:${slug}`} name={name} />
             <span className="row-title">{name}</span>
-            <span className="row-cell">{modelOf(slug)}</span>
-            <span className="row-fig">{r.runs}</span>
+            <span className="row-cell">{modelName(r.model)}</span>
+            <span className="row-fig">{fmtCount(r.runs)}</span>
             <span className="row-fig u-tok">{fmtTok(tokens(r))}</span>
             <Meter pct={(spent(r) / top) * 100} />
             <span className="row-fig is-strong">{dollars(spent(r))}</span>
           </Link>
         );
         return isOpen ? (
-          <div key={slug} className="open">
-            {row}
-            <AgentOpen where={where} bot={slug} />
-          </div>
+          <AgentOpen key={slug} where={where} bot={slug} row={row} />
         ) : (
           row
         );
@@ -221,7 +238,7 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
           <span />
           <span className="row-title">Total</span>
           <span className="row-cell" />
-          <span className="row-fig">{totals.runs}</span>
+          <span className="row-fig">{fmtCount(totals.runs)}</span>
           <span className="row-fig u-tok">{fmtTok(tokens(totals))}</span>
           <span />
           <span className="row-fig is-strong">{dollars(spent(totals))}</span>
@@ -232,9 +249,10 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
 }
 
 function ByModel({ where }: { where: UsageWhere }) {
-  const by = useQuery(usageWhereQuery(where, 'model'));
+  const by = useQuery(held(usageWhereQuery(where, 'model')));
   const rows: UsageRow[] = [...(by.data?.rows ?? [])].sort((a, b) => spent(b) - spent(a));
   const top = Math.max(1e-9, ...rows.map(spent));
+  if (by.isPending || (by.isPlaceholderData && !rows.length)) return <SkRows rows={4} />;
   if (rows.length === 0) return <Empty title="No runs in this range" />;
   return (
     <>
@@ -247,10 +265,10 @@ function ByModel({ where }: { where: UsageWhere }) {
         <span className="is-num">Spent</span>
       </div>
       {rows.map((r, i) => (
-        <div key={r.value ?? i} className="row g-mod" title={r.name ?? r.value ?? ''}>
-          <span className="row-title">{r.name ?? r.value ?? 'Unknown'}</span>
+        <div key={r.value ?? i} className="row g-mod" title={r.value ?? r.name ?? undefined}>
+          <span className="row-title">{modelName(r.name ?? r.value) || 'Unknown'}</span>
           <span className="row-cell" />
-          <span className="row-fig">{r.runs}</span>
+          <span className="row-fig">{fmtCount(r.runs)}</span>
           <span className="row-fig u-tok">{fmtTok(tokens(r))}</span>
           <Meter pct={(spent(r) / top) * 100} />
           <span className="row-fig is-strong">{dollars(spent(r))}</span>
@@ -282,7 +300,7 @@ function UsageFilter({
     const got = k === 'department' ? (c?.departments ?? []) : (c?.dimensions[k] ?? []);
     return [...new Set([...got, ...(filter[k] ? [filter[k]] : [])])].filter(Boolean).sort();
   };
-  const label = (k: string, v: string) => c?.labels[k]?.[v] ?? (v === '__unknown__' ? 'Not recorded' : v);
+  const label = (k: string, v: string) => c?.labels[k]?.[v] ?? (v === '__unknown__' ? 'Not recorded' : k === 'model' ? modelName(v) : v);
   return (
     <Popover
       trigger={<IconButton icon="filter" label={on ? `Filter, ${on} on` : 'Filter'} on={on > 0 || undefined} quiet />}
@@ -314,15 +332,19 @@ export function UsagePage({ search }: { search: UsageSearch }) {
   const group = search.by === 'model' ? 'model' : 'bot';
   const [filter, setFilter] = useState<Record<string, string>>({});
   const where: UsageWhere = { range, filter };
-  const main = useQuery(usageWhereQuery(where, group));
-  const days = useQuery(usageWhereQuery(where, 'day'));
-  const t = main.data?.totals;
+  const main = useQuery(held(usageWhereQuery(where, group)));
+  const days = useQuery(held(usageWhereQuery(where, 'day')));
+  // another grouping adds up to the same totals: those already read under the other one are current
+  const other = useQuery({ ...usageWhereQuery(where, group === 'bot' ? 'model' : 'bot'), enabled: false });
+  const same = main.isPlaceholderData ? other.data?.totals : main.data?.totals;
+  const t = same ?? main.data?.totals;
+  const reading = days.isPlaceholderData || (main.isPlaceholderData && !same);
   const spark = (days.data?.rows ?? []).map(spent);
   return (
     <Dashboard
       title="Usage"
       path="/company/usage"
-      className="set-page usage-page"
+      className={reading ? 'set-page usage-page is-reading' : 'set-page usage-page'}
       state={main.isPending ? 'loading' : isForbidden(main.error) ? 'no-access' : main.isError ? 'fault' : undefined}
       noAccess={NO_ACCESS}
       reads={[main]}
@@ -346,9 +368,12 @@ export function UsagePage({ search }: { search: UsageSearch }) {
         </>
       }
       chart={
-        <Section name="By day" target="setting:usage-days">
-          <DayChart where={where} />
-        </Section>
+        // no runs: nothing to draw, and By agent says so
+        t?.runs !== 0 && (
+          <Section name="By day" target="setting:usage-days">
+            <DayChart where={where} />
+          </Section>
+        )
       }
       widgets={
         <Section

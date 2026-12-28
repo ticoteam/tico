@@ -21,7 +21,7 @@ use crate::util::{epoch_s, iso, text_of};
 pub const FETCH_INTERVAL: f64 = 15.0 * 60.0;
 pub const RETRY_FIRST: f64 = 5.0 * 60.0;
 pub const RETRY_MOST: f64 = 6.0 * 3600.0;
-pub const CLONE_TIMEOUT: u64 = 120;
+pub const CLONE_TIMEOUT: u64 = 600;
 pub const REMOVE_AFTER: f64 = 30.0 * 86400.0;
 pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 const ELSEWHERE: &str = "already exists and is not an empty directory.";
@@ -259,7 +259,11 @@ pub fn trusting(env: &Env, dirs: &[&Path]) -> Env {
             ));
         }
     }
-    let folder = std::env::temp_dir().join(format!("tico-trust-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!(
+        "{}{}",
+        crate::temp_names::TRUST,
+        std::process::id()
+    ));
     let _ = std::fs::create_dir_all(&folder);
     let path = folder.join(format!(
         "{}.gitconfig",
@@ -1277,7 +1281,7 @@ impl Repositories {
             .map_err(|e| msg(crate::gitcred::token_problem(&e, &full)))?;
         let token = text_of(&granted["token"]);
         if token.is_empty() {
-            return Err(msg(format!("Tico could not get a GitHub read token for {full}: the GitHub App gave none; check Settings > Tools > GitHub")));
+            return Err(msg(format!("Tico could not get a GitHub read token for {full}: the GitHub App gave none; check Library > Apps > GitHub")));
         }
         *token_out = token.clone();
         let covered = granted["repositories"]
@@ -1843,7 +1847,8 @@ async fn repository_format(
         }
     }
     let snapshot = Snapshot(std::env::temp_dir().join(format!(
-        "tico-config-read-{}",
+        "{}{}",
+        crate::temp_names::CONFIG_READ,
         uuid::Uuid::new_v4().simple()
     )));
     {

@@ -1,10 +1,14 @@
 import { useRef, useState } from 'react';
+import { isComposing } from '@/lib/keyboard';
 import { act } from './parts';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
-/** The company's name, written in place (the mock's General › Name): press it, type, and Enter or leaving the field
+/** `waits`: whose it is to change is not known yet, so it only reads.
+    The company's name, written in place (the mock's General › Name): press it, type, and Enter or leaving the field
     saves; Escape puts it back. The owner's only (the server lets only the owner save setup). */
-export function CompanyName({ name }: { name: string }) {
+export function CompanyName({ name, waits = false }: { name: string; waits?: boolean }) {
   const [open, setOpen] = useState(false);
+  const { hold, release } = useKeyboardHold();
   const done = useRef(false);
   const finish = (value: string | null) => {
     if (done.current) return;
@@ -20,6 +24,7 @@ export function CompanyName({ name }: { name: string }) {
         className="fact is-edit"
         data-target="setting:companyName"
         aria-label={`Company name, ${name}`}
+        disabled={waits}
         onClick={() => {
           done.current = false;
           setOpen(true);
@@ -43,8 +48,13 @@ export function CompanyName({ name }: { name: string }) {
             maxLength={100}
             autoComplete="organization"
             autoFocus
-            onBlur={(e) => finish(e.currentTarget.value)}
+            onFocus={release}
+            onBlur={(e) => {
+              const v = e.currentTarget.value;
+              if (!hold(() => finish(v))) finish(v);
+            }}
             onKeyDown={(e) => {
+              if (isComposing(e)) return;
               if (e.key === 'Enter') finish(e.currentTarget.value);
               else if (e.key === 'Escape') finish(null);
             }}

@@ -1,5 +1,6 @@
 {
   "backend/health_server.py": {
-    "BLE001": 1
+    "BLE001": 1,
+    "S112": 1
   }
 }

@@ -93,10 +93,10 @@ def deleted_tasks(request: Request, deps: Injected):
     person_only = _services(request).person_only
     who = request.state.identity
     person_only(who, "sees deleted tasks")
-    from .task_delete import trash
+    from .task_delete import audience_sql, trash
 
     with store.read() as c:
-        return {"tasks": trash(c, None if mover(c, who) else who.actor, audience=auth.task_sql(c, who))}
+        return {"tasks": trash(c, None if mover(c, who) else who.actor, audience=audience_sql(c, auth, who))}
 
 
 @router.post(
@@ -118,9 +118,9 @@ def task_restore(request: Request, tid: str, body: M.Empty, deps: Injected):
     person_only(who, "restores a task")
 
     def work(c):
-        from .task_delete import restore_tasks, trashed
+        from .task_delete import audience_sql, restore_tasks, trashed
 
-        row = trashed(c, tid, audience=auth.task_sql(c, who))
+        row = trashed(c, tid, audience=audience_sql(c, auth, who))
         if not row or row["deleted_by"] != who.actor and row["requester_id"] != who.actor and not mover(c, who):
             raise Problem("not_found", "No deleted task " + str(tid) + " you may restore", 404)
         report = restore_tasks(c, [row["task_id"]], actor=who.actor)
@@ -202,12 +202,10 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
 
     def work(c):
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if delegated_unconfirmed(who) and (body.remove or body.url):
             # Agent Ops acting for a person adds or removes a link only on that person's own tap (a Confirm card).
-            what = (
-                ("Remove a link from " if body.remove else "Add a link to ") + "“" + H.task(c, task_id)["title"] + "”"
-            )
+            what = ("Remove a link from " if body.remove else "Add a link to ") + "“" + row["title"] + "”"
             return request.app.state.agent_ops_propose(
                 c, who, "POST", f"/api/v2/tasks/{tid}/links", body.model_dump(exclude_none=True), what
             )
@@ -265,8 +263,8 @@ def task_relation(request: Request, tid: str, body: M.TaskRelation, deps: Inject
     def work(c):
         task_id = auth.resolve_task(c, who, tid)
         other_id = auth.resolve_task(c, who, body.task)
-        auth.task(c, who, task_id)
-        auth.task(c, who, other_id)
+        auth.task(c, who, task_id, tags=False)
+        auth.task(c, who, other_id, tags=False)
         changed = TR.relate(
             c,
             who.actor,
@@ -279,7 +277,9 @@ def task_relation(request: Request, tid: str, body: M.TaskRelation, deps: Inject
         )
         # The stored direction in words, from both ends (Dev 256): a reversed write shows in the reply.
         return {
-            "readback": TR.readback(c, task_id, other_id, body.kind, remove=body.remove, changed=changed),
+            "readback": TR.readback(
+                c, task_id, other_id, body.kind, remove=body.remove, changed=changed, until=body.until
+            ),
             "task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who),
         }
 
@@ -290,8 +290,8 @@ def task_relation(request: Request, tid: str, body: M.TaskRelation, deps: Inject
 def _drop_pair(c, auth, who, tid, other):
     task_id = auth.resolve_task(c, who, tid)
     other_id = auth.resolve_task(c, who, other)
-    auth.task(c, who, task_id)
-    auth.task(c, who, other_id)
+    auth.task(c, who, task_id, tags=False)
+    auth.task(c, who, other_id, tags=False)
     return task_id, other_id
 
 
@@ -418,9 +418,7 @@ def statuses(request: Request, deps: Injected, bot: str | None = None, since: st
             return {
                 "bot": bot,
                 "status": status_line(c, who, bot, default, inputs, auth=auth),
-                "history": [
-                    privacy.status(c, who, r, **inputs) for r in H.status_history(c, bot, since=since_time(since))
-                ],
+                "history": privacy.status_history(c, who, bot, since=since_time(since), **inputs),
             }
         from .views import updating
 

@@ -3,7 +3,7 @@ display_name: "Automations Owner"
 labels: [owner:automations-owner]
 reads: []                            # other bot repositories this one may clone read-only
 
-# The routine this bot starts with. The server seeds it once, when the Automations Owner is built in; from then on
+# The routine this bot starts with. It starts off and goes on when the bot goes live; from then on
 # it is an Automation (docs/routines.md). Set the timezone to the team's own.
 routines:
   - id: review-the-automations
@@ -12,6 +12,7 @@ routines:
     timezone: America/Los_Angeles
     template: playbooks/review-the-automations.md
     labels: [priority:p3]
+    enabled: false
 
 # It needs no tool or credential of its own: it reads and proposes through `tico automation` and tasks.
 tools: []

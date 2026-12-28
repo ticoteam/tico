@@ -743,15 +743,121 @@ def _exception_for(c: sqlite3.Connection, series: Row, original: str, actor: str
     return row, True
 
 
+def _local_date(row: Row) -> date:
+    if row["all_day"]:
+        return date.fromisoformat(row["starts_on"])
+    return CR.local_naive(row["starts_at_local"]).date()
+
+
+def _shift_rrule(rrule: str, delta_days: int) -> str:
+    """Rotate simple BYDAY days when a series moves across local dates; refuse ordinal BYDAY and BYMONTHDAY."""
+    if not delta_days:
+        return rrule
+    parts = CR.rule_parts(rrule)
+    if "BYMONTHDAY" in parts:
+        raise Problem("repeat", "Moving a series with a day-of-month rule to another date needs a new repeat rule", 422)
+    if "BYDAY" not in parts:
+        return rrule
+    rotated: list[str] = []
+    for item in parts["BYDAY"].split(","):
+        match = CR.BYDAY_ITEM.fullmatch(item)
+        if match is None or match.group(1):
+            raise Problem(
+                "repeat", "Moving a series with an ordinal weekday rule to another date needs a new repeat rule", 422
+            )
+        rotated.append(CR.DAYS[(CR.DAYS.index(match.group(2)) + delta_days) % 7])
+    return CR.with_parts(rrule, BYDAY=",".join(rotated))
+
+
+def _shifted_original(before: Row, after: Row, original: str) -> str | None:
+    if bool(before["all_day"]) != bool(after["all_day"]):
+        return None
+    try:
+        if before["all_day"]:
+            delta = date.fromisoformat(after["starts_on"]) - date.fromisoformat(before["starts_on"])
+            return (date.fromisoformat(original[:10]) + delta).isoformat()
+        old_tz, new_tz = CR.zone(before["time_zone"]), CR.zone(after["time_zone"])
+        delta = CR.local_naive(after["starts_at_local"]) - CR.local_naive(before["starts_at_local"])
+        old_local = CR.parse_z(original).astimezone(old_tz).replace(tzinfo=None)
+        return CR.z(CR.to_utc(old_local + delta, new_tz))
+    except (TypeError, ValueError):
+        return None
+
+
+def _rekey_cancelled(c: sqlite3.Connection, before: Row, after: Row) -> None:
+    """Keep cancelled dates cancelled when a series shifts its start time or date."""
+    if (
+        before["starts_on"] == after["starts_on"]
+        and before["starts_at_local"] == after["starts_at_local"]
+        and before["time_zone"] == after["time_zone"]
+    ):
+        return
+    rows = _exceptions(c, [after["id"]])[after["id"]]
+    cancelled = [x for x in rows if x["status"] == "cancelled"]
+    if not cancelled:
+        return
+    moves: list[tuple[Row, str]] = []
+    moving_ids: set[str] = set()
+    for x in cancelled:
+        new_orig = _shifted_original(before, after, x["original_starts_at"])
+        if new_orig and new_orig != x["original_starts_at"] and CR.instance_at(after, new_orig) is not None:
+            moves.append((x, new_orig))
+            moving_ids.add(x["id"])
+    if not moves:
+        return
+    occupied = {x["original_starts_at"] for x in rows if x["id"] not in moving_ids}
+    seen_targets: set[str] = set()
+    valid: list[tuple[Row, str]] = []
+    for x, new_orig in moves:
+        if new_orig in occupied or new_orig in seen_targets:
+            continue
+        seen_targets.add(new_orig)
+        valid.append((x, new_orig))
+    if not valid:
+        return
+    at = H.now()
+    for x, _ in valid:
+        _update(c, x["id"], {"original_starts_at": f"rekey:{x['id']}"})
+    for x, new_orig in valid:
+        _update(c, x["id"], {"original_starts_at": new_orig, "sequence": x["sequence"] + 1, "updated_at": at})
+
+
+def _propagate_exceptions(
+    c: sqlite3.Connection, before: Row, after: Row, fields: Row, actor: str | None, exceptions: list[Row]
+) -> None:
+    """Carry series-level visibility, attendees, and un-overridden content changes onto live exceptions."""
+    if not exceptions:
+        return
+    attendee_items = _attendee_items(c, fields["attendees"]) if "attendees" in fields else None
+    at = H.now()
+    for x in exceptions:
+        if x["status"] == "cancelled":
+            continue
+        updates: Row = {}
+        if "visibility" in fields and x["visibility"] != after["visibility"]:
+            updates["visibility"] = after["visibility"]
+        for key in ("title", "notes", "location", "meeting_url", "task_id", "thread_id"):
+            if key in fields and x[key] == before[key] and after[key] != before[key]:
+                updates[key] = after[key]
+        if attendee_items is not None:
+            keep = _responses(_attendee_rows(c, x["id"]))
+            _write_attendees(c, x["id"], attendee_items, actor, keep)
+        if updates or attendee_items is not None:
+            _update(c, x["id"], updates | {"sequence": x["sequence"] + 1, "updated_at": at})
+
+
 def _apply(
     c: sqlite3.Connection, row: Row, fields: Row, actor: str | None, default_zone: str | None, *, rule: bool = True
 ) -> Row:
     """Lay `fields` over a stored row: content, times, rule (when `rule`) and attendees; bumps its sequence."""
     changes = _content(fields, row) | _times(fields, row, default_zone)
+    updated = row | changes
     if rule and "repeat" in fields:
-        changes |= _rule_columns(row | changes, CR.parse_repeat(fields["repeat"]) if fields["repeat"] else None)
+        changes |= _rule_columns(updated, CR.parse_repeat(fields["repeat"]) if fields["repeat"] else None)
     elif rule and row["rrule"]:
-        changes |= _rule_columns(row | changes, row["rrule"])
+        delta_days = (_local_date(updated) - _local_date(row)).days
+        rrule = _shift_rrule(row["rrule"], delta_days)
+        changes |= _rule_columns(updated, rrule)
     changes |= {"sequence": row["sequence"] + 1, "updated_at": H.now()}
     _update(c, row["id"], changes)
     if "attendees" in fields:
@@ -836,7 +942,10 @@ def update_event(
     if original:
         fields = _shifted(series, original, fields)
     after = _apply(c, series, fields, actor, cal["time_zone"])
+    _rekey_cancelled(c, series, after)
     _drop_orphans(c, after)
+    live_exceptions = [x for x in _exceptions(c, [after["id"]])[after["id"]] if x["status"] != "cancelled"]
+    _propagate_exceptions(c, series, after, fields, actor, live_exceptions)
     _audit(c, actor, "changed", after, series, {"scope": "all"})
     return _first(c, after) | {"event_id": after["id"]}
 
@@ -867,10 +976,7 @@ def _end_before(c: sqlite3.Connection, series: Row, original: str) -> tuple[str,
 def _split(c: sqlite3.Connection, series: Row, original: str, fields: Row, actor: str | None, cal: Row) -> Row:
     """`following`: end the old series just before this instance and start a new series from it."""
     old_rrule, remaining = _end_before(c, series, original)
-    ended = {**series, "rrule": old_rrule, "until_at": CR.last_end({**series, "rrule": old_rrule})}
-    ended |= {"sequence": series["sequence"] + 1, "updated_at": H.now()}
-    _update(c, series["id"], {k: ended[k] for k in ("rrule", "until_at", "sequence", "updated_at")})
-    # The new series starts as this instance did, then takes the edit.
+    # Build the new series first so any validation error (such as shifting a BYMONTHDAY rule) leaves the old one untouched.
     local = _original_local(series, original)
     if series["all_day"]:
         length = date.fromisoformat(series["ends_on"]) - date.fromisoformat(series["starts_on"])
@@ -879,15 +985,19 @@ def _split(c: sqlite3.Connection, series: Row, original: str, fields: Row, actor
         length = CR.local_naive(series["ends_at_local"]) - CR.local_naive(series["starts_at_local"])
         start = {"start": local.isoformat(), "end": (local + length).isoformat(), "time_zone": series["time_zone"]}
     base = {**series, **_times(start, series, cal["time_zone"])}
+    row = {**base, **_content(fields, base), **_times(fields, base, cal["time_zone"])}
     if "repeat" in fields:
         rrule = CR.parse_repeat(fields["repeat"]) if fields["repeat"] else None
-    elif remaining is not None:
-        rrule = CR.with_parts(series["rrule"], COUNT=remaining)
     else:
-        rrule = series["rrule"]
-    at = H.now()
-    row = {**base, **_content(fields, base), **_times(fields, base, cal["time_zone"])}
+        rrule = CR.with_parts(series["rrule"], COUNT=remaining) if remaining is not None else series["rrule"]
+        if rrule:
+            delta_days = (_local_date(row) - _local_date(base)).days
+            rrule = _shift_rrule(rrule, delta_days)
     row |= _rule_columns(row, rrule)
+    ended = {**series, "rrule": old_rrule, "until_at": CR.last_end({**series, "rrule": old_rrule})}
+    ended |= {"sequence": series["sequence"] + 1, "updated_at": H.now()}
+    _update(c, series["id"], {k: ended[k] for k in ("rrule", "until_at", "sequence", "updated_at")})
+    at = H.now()
     row |= {"id": H.new_id(), "uid": H.new_id() + "@tico", "sequence": 0, "created_by": actor}
     row |= {"created_at": at, "updated_at": at, "recurring_event_id": None, "original_starts_at": None}
     _insert(c, {k: row[k] for k in series})
@@ -897,9 +1007,23 @@ def _split(c: sqlite3.Connection, series: Row, original: str, fields: Row, actor
     else:
         _copy_attendees(c, series["id"], row["id"])
     # Exceptions from here on belong to the new series while it still has their instance.
+    live_moved: list[Row] = []
+    taken: set[str] = set()
     for x in _exceptions(c, [series["id"]])[series["id"]]:
-        if x["original_starts_at"] >= original and CR.instance_at(row, x["original_starts_at"]) is not None:
+        if x["original_starts_at"] < original:
+            continue
+        if x["status"] == "cancelled":
+            new_orig = _shifted_original(base, row, x["original_starts_at"]) or x["original_starts_at"]
+            if new_orig not in taken and CR.instance_at(row, new_orig) is not None:
+                taken.add(new_orig)
+                _update(
+                    c, x["id"], {"recurring_event_id": row["id"], "uid": row["uid"], "original_starts_at": new_orig}
+                )
+        elif x["original_starts_at"] not in taken and CR.instance_at(row, x["original_starts_at"]) is not None:
+            taken.add(x["original_starts_at"])
             _update(c, x["id"], {"recurring_event_id": row["id"], "uid": row["uid"]})
+            live_moved.append(x)
+    _propagate_exceptions(c, series, row, fields, actor, live_moved)
     _audit(c, actor, "changed", ended, series, {"scope": "following", "new_event_id": row["id"]})
     _audit(c, actor, "created", row, None, {"scope": "following", "from_event_id": series["id"]})
     return _first(c, row) | {"event_id": row["id"]}

@@ -1,19 +1,24 @@
+import json
+
 from clients import hubtools
 
 
-class _Api:
-    """One route answers `tico_health_check` for everyone: the server picks what the caller gets."""
+def test_the_health_check_names_each_computer_in_a_short_row_and_keeps_the_rest():
+    bots = {f"bot-{n}": {"ready": True, "detail": "x" * 400} for n in range(50)}
+    computer = {"id": "c1", "label": "Studio Mac", "online": True, "readiness": {"bots": bots}}
+    answer = {"issues": [{"kind": "queue"}], "computers": [computer], "checks": [{"id": "queue"}]}
 
-    def __init__(self):
-        self.calls = []
+    class Api:
+        def get(self, path, **query):
+            return {"actor": "human:ana"} if path == "me" else answer
 
-    def get(self, path, **query):
-        self.calls.append(path)
-        if path == "me":
-            return {"actor": "human:ana"}
-        if path == "health/issues":
-            return {"issues": []}
-        raise AssertionError(path)
+    seen = hubtools.BY_NAME["tico_health_check"]["fn"](Api(), {})
+    assert seen["issues"] == answer["issues"] and seen["checks"] == answer["checks"]
+    (row,) = seen["computers"]
+    assert (row["id"], row["label"], row["online"], row["readiness"]) == ("c1", "Studio Mac", True, "ready")
+    assert len(json.dumps(row)) < 1000 < len(json.dumps(computer))
+    del answer["computers"]  # the Assistant's snapshot names none
+    assert hubtools.BY_NAME["tico_health_check"]["fn"](Api(), {}) == answer
 
 
 class _Groups:
@@ -67,7 +72,7 @@ def test_group_tools_list_create_and_update_and_agent_ops_acts_as_the_requester(
     assert "tico_group_update" in hubtools.AUDIENCE
 
 
-def test_the_strategy_bot_makes_an_asked_for_org_change_citing_the_persons_words():
+def test_the_assistant_makes_an_asked_for_org_change_citing_the_persons_words():
     fn = hubtools.BY_NAME
     for name in ("tico_group_update", "tico_group_delete", "tico_org_reports_to"):
         assert "assistant" in hubtools.offered_to(fn[name]) and "bot" not in hubtools.offered_to(fn[name])

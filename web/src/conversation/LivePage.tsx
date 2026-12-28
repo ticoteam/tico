@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { APP_SANDBOX, configQuery, useAppBridge, type AppPage } from '@/data';
 import { Icon } from '@/kit/Icon';
-import { IconButton } from '@/kit/IconButton';
 import { Viewer } from '@/kit/Viewer';
 import './livepage.css';
 
@@ -104,11 +103,37 @@ export function LivePage({
   return <LiveFrame key={app ? `${id}@${app.version}` : id} src={live} title={title} id={id} fallback={fallback} size={size} app={app ?? null} />;
 }
 
+/** Still previews and sidebar widgets open anywhere. In chat the live frame handles its own clicks. */
+export function PageCardFooter({ title, onOpen, interactive = false }: { title: string; onOpen: () => void; interactive?: boolean }) {
+  const footer = (
+    <>
+      <Icon name="tobar" />
+      <span>{title}</span>
+      <Icon name="expand" className={interactive ? undefined : 'end'} />
+    </>
+  );
+  if (interactive) {
+    return (
+      <button type="button" className="pcard-foot is-interactive" aria-label={`Expand ${title}`} onClick={onOpen}>
+        {footer}
+      </button>
+    );
+  }
+  return (
+    <>
+      <span className="pcard-foot">{footer}</span>
+      <button type="button" className="pcard-hit" aria-label={title} onClick={onOpen} />
+    </>
+  );
+}
+
 function LiveFrame({ src, title, id, fallback, size, app }: { src: string; title: string; id: string; fallback: ReactNode; size: 'small' | 'medium'; app: AppPage | null }) {
-  const max = size === 'small' ? SMALL_HEIGHT : MAX_HEIGHT;
+  const sidebar = size === 'small';
+  const max = sidebar ? SMALL_HEIGHT : MAX_HEIGHT;
   // The first address stays while the card is drawn: a renewed token in a later read never reloads the page.
   const [first] = useState(src);
-  const [height, setHeight] = useState<number | null>(() => heights.get(id) ?? null);
+  const heightKey = `${size}:${id}`;
+  const [height, setHeight] = useState<number | null>(() => heights.get(heightKey) ?? null);
   const [heard, setHeard] = useState(false);
   const [failed, setFailed] = useState(false);
   // The address the large view opened with, held while it is open for the same reason.
@@ -145,13 +170,13 @@ function LiveFrame({ src, title, id, fallback, size, app }: { src: string; title
       const h = data?.ticoVisualHeight;
       // 0 is a page laid out out of the flow (fixed to the viewport): it is there, at the smallest size
       if (typeof h !== 'number' || !Number.isFinite(h) || h < 0) return;
-      if (h > 0) heights.set(id, h);
+      if (h > 0) heights.set(heightKey, h);
       setHeight(h);
       setHeard(true);
     };
     window.addEventListener('message', hear);
     return () => window.removeEventListener('message', hear);
-  }, [id]);
+  }, [heightKey]);
 
   useEffect(() => {
     if (heard || failed) return;
@@ -183,15 +208,11 @@ function LiveFrame({ src, title, id, fallback, size, app }: { src: string; title
         fallback
       ) : (
         <div ref={box} className={heard ? 'pcard lpage' : 'pcard lpage is-loading'}>
-          <div className="lpage-view" style={{ height: height === null ? Math.min(LOADING_HEIGHT, max) : clampHeight(height, max) }}>
+          <div className="lpage-view" inert={sidebar} style={{ height: height === null ? Math.min(LOADING_HEIGHT, max) : clampHeight(height, max) }}>
             <iframe ref={cardRef} src={`${first}#tico-view=card&tico-size=${size}`} title={title} sandbox={sandbox} allow={ALLOW} loading="lazy" referrerPolicy="no-referrer" />
             {cut && <span className="lpage-fade" aria-hidden="true" />}
           </div>
-          <span className="pcard-foot">
-            <Icon name="tobar" />
-            <span>{title}</span>
-            <IconButton icon="expand" label="Expand" size="sm" quiet onClick={() => setOpen(src)} />
-          </span>
+          <PageCardFooter title={title} onOpen={() => setOpen(src)} interactive={!sidebar} />
         </div>
       )}
       {open && (

@@ -5,11 +5,10 @@ import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
-import { useCards } from '@/kit/Popover';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
-import { watchKeyboard } from '@/lib/keyboard';
+import { fitText } from '@/lib/fitText';
 import { taskHref } from './parts';
 import { holdsNew, listParams, type Filters, type Pipeline, type TaskItem } from './queries';
 import './tasks.css';
@@ -69,6 +68,8 @@ export function NewTask({
   const router = useRouter();
   const firstOf = (p: string) => pipelines.find((x) => x.id === p)?.stages[0]?.id ?? null;
   const [title, setTitle] = useState(initialTitle);
+  const [openedTitle] = useState(initialTitle);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [about, setAbout] = useState('');
   const [into, setInto] = useState(pipeline);
   const [at, setAt] = useState<string | null>(stage ?? firstOf(pipeline));
@@ -136,40 +137,30 @@ export function NewTask({
 
   // not while it is sent (Cancel, Escape, a press outside): its answer closes it, or keeps the draft
   const close = () => {
-    if (!sending.current) onOpenChange(false);
+    if (sending.current) return;
+    setConfirmDiscard(false);
+    onOpenChange(false);
   };
 
   // The description starts as one line and grows with its words; CSS stops it at three, then it scrolls.
   const area = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
-  }, [about]);
-
-  // A phone's keyboard: the sheet rides on it, its foot (the chips and Add) kept above the keys (--kb, tasks.css).
-  const cards = useCards();
-  const [sheet, setSheet] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    if (!cards || !sheet) return;
-    const stop = watchKeyboard((k) => sheet.style.setProperty('--kb', `${k.up ? Math.max(0, k.kb - k.top) : 0}px`));
-    return () => {
-      stop();
-      sheet.style.removeProperty('--kb');
-    };
-  }, [cards, sheet]);
+  useLayoutEffect(() => fitText(area.current), [about]);
 
   const stages = chosen?.stages ?? [];
+  const unsaved = about.trim() || (title.trim() && title.trim() !== openedTitle.trim());
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
+      onOpenChange={(next) => {
+        if (sending.current) return;
+        if (next) onOpenChange(true);
+        else if (unsaved) setConfirmDiscard(true);
+        else close();
+      }}
       title="New task"
       className="new-sheet"
     >
       <form
-        ref={(el) => setSheet(el?.closest<HTMLElement>('.new-sheet') ?? null)}
         className="new-form"
         onSubmit={(e) => {
           e.preventDefault();
@@ -217,6 +208,18 @@ export function NewTask({
           </Button>
         </div>
       </form>
+      <Dialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        alert
+        title="Discard this task draft?"
+        actions={
+          <>
+            <Button onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+            <Button onClick={close}>Discard</Button>
+          </>
+        }
+      />
     </Dialog>
   );
 }

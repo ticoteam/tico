@@ -3,21 +3,34 @@
    corner of the page: nothing to press goes under them, and the heads move the window. Only tokens; no new values. */
 
 /* moving the window: the ground and every sheet's head; everything pressable in them stays pressable */
-:root[data-desktop="mac"] :is(.shell-frame,.shell-col>.cb),
-:root[data-desktop="mac"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.call-head){-webkit-app-region:drag}
-:root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-bar,.sd-drop),
+:root[data-desktop="mac"] :is(.shell-frame,.shell-col>.call-top),
+:root[data-desktop="mac"] :is(.tico-head,.nav-head,.page-head,.side-head,.cw-head){-webkit-app-region:drag}
+/* the desk (shell/desk/Desk.tsx): its row's gaps are the ground; the rail, Tico, the page and a teammate's view on it are
+   the page's own, so their text selects (a part with no region of its own takes the frame's drag) */
+:root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-bar,.desk-row>*),
 :root[data-desktop="mac"] :is(button,a,input,textarea,select,label,summary,[role="button"],[role="tab"],[role="menuitem"],[role="combobox"],[tabindex],[contenteditable]),
-:root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"]){-webkit-app-region:no-drag}
+:root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"],.desk-modal,.vw,.sup-pop),
+:root[data-desktop="mac"] :is([role="dialog"],.desk-modal,.vw,.sup-pop) :is(.tico-head,.nav-head,.page-head,.side-head,.cw-head){-webkit-app-region:no-drag}
 
 /* The title bar holds the top beside the buttons: the room above the sheets is as tall as they need, the title bar's
    row at its foot, in line with them, the trail right of them, and the sheets start below them. Its ground moves the
    window; its search, companies and you stay pressable. A call's bar on top already holds the frame below them. */
-:root[data-desktop="mac"] .shell-col:not(:has(>.cb))>.shell-frame.has-trail{--frame-top:max(calc(var(--ctl) + 2 * var(--gap-pane)),var(--desktop-inset-top))}
-:root[data-desktop="mac"] .shell-col:not(:has(>.cb))>.shell-frame>.shell-title{padding-left:calc(max(var(--s-4),var(--desktop-inset-left)))}
-:root[data-desktop="mac"] .shell-col>.cb{margin-left:calc(var(--desktop-inset-left))}
+:root[data-desktop="mac"] .shell-col:not(:has(>.call-top))>.shell-frame.has-trail{--frame-top:max(calc(var(--ctl) + 2 * var(--gap-pane)),var(--desktop-inset-top))}
+:root[data-desktop="mac"] .shell-col:not(:has(>.call-top))>.shell-frame>.shell-title{padding-left:calc(max(var(--s-4),var(--desktop-inset-left)))}
+:root[data-desktop="mac"] .shell-col>.call-top{margin-left:calc(var(--desktop-inset-left))}
+
+/* narrow Mac window (<760px, PhoneCards): clear the window buttons at the top and keep a thin drag strip there */
+:root[data-desktop="mac"] .shell-col:not(:has(>.call-top))>.phone{--sat:var(--desktop-inset-top);-webkit-app-region:no-drag}
+:root[data-desktop="mac"] .shell-col:not(:has(>.call-top))>.phone::before{content:"";position:fixed;top:0;left:0;right:0;height:var(--desktop-inset-top);z-index:var(--z-scrim);-webkit-app-region:drag}
+:root[data-desktop="mac"] .shell-col:not(:has(>.call-top))>.phone:not([data-split])>.pg{padding-top:calc(var(--desktop-inset-top))}
+:root[data-desktop="mac"] .shell-col:not(:has(>.call-top))>.phone:not([data-split])>.pg .cw-head{padding-top:var(--s-2h)}
 
 /* the small call window: the head at the top moves right past them */
 :root[data-desktop="mac"] .shell-callwin>.pane>header:first-child{border-left:var(--desktop-inset-left) solid transparent}
+
+/* full-screen viewers (files, pages, pictures, task modals): start below the Mac traffic lights and title bar */
+:root[data-desktop="mac"]:not([data-layout="cards"]) .vw-viewport{padding-top:calc(max(var(--s-4),var(--desktop-inset-top) + var(--s-2)))}
+:root[data-desktop="mac"][data-layout="cards"] .vw{padding-top:calc(max(env(safe-area-inset-top),var(--desktop-inset-top)))}
 
 /* the small call window (/call/<id>?window=1): the call page alone, the whole window */
 .shell-callwin{height:100dvh;display:flex;background:var(--ground)}
@@ -25,5 +38,5 @@
 
 /* The iPhone app (data-desktop="ios"): a long press on its chrome (the heads, the call's controls, buttons, tabs and
    menus) selects nothing and opens no link callout, as a native app's own. Message and document text stay selectable. */
-:root[data-desktop="ios"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.call-head,.win-ctl),
+:root[data-desktop="ios"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.win-ctl),
 :root[data-desktop="ios"] :is(button,[role="button"],[role="tab"],[role="menuitem"],[role="menu"]){-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}

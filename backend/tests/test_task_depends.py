@@ -160,9 +160,25 @@ def test_a_loop_a_dependency_on_an_ended_task_and_on_itself_are_refused(c):
         TR.relate(c, X.ANA, a, a, "depends_on")
     done = task(c, "Done already")
     ended(c, done)
+    # Depending on an already-done task is an already-met no-op, not a refusal.
+    assert TR.relate(c, X.ANA, a, done, "depends_on") is False
+    assert not any(w.requirement_id.endswith(done) for w in W.waiting_on(c, a))
+    assert "already done" in TR.readback(c, a, done, "depends_on", changed=False)[0]
+    # Private done tasks omit their title from the no-edge readback so cached idempotency replays cannot leak it.
+    priv_done = H.task_create(c, X.ANA, "Secret payroll cut", "x", B, private=True, lint=False)["id"]
+    ended(c, priv_done)
+    assert TR.relate(c, X.ANA, a, priv_done, "depends_on") is False
+    priv_line = TR.readback(c, a, priv_done, "depends_on", changed=False)[0]
+    assert "already done" in priv_line and "Secret payroll" not in priv_line
+    # Depending on a closed (dropped) task or from an ended task is still refused.
+    closed = task(c, "Dropped task")
+    E.move(c, closed, E.CLOSED, X.ANA, "Dropped", E.task(c, closed)["version"])
     with pytest.raises(H.Refused) as gone:
-        TR.relate(c, X.ANA, a, done, "depends_on")
+        TR.relate(c, X.ANA, a, closed, "depends_on")
     assert gone.value.rule == "task_ended"
+    with pytest.raises(H.Refused) as ended_later:
+        TR.relate(c, X.ANA, done, b, "depends_on")
+    assert ended_later.value.rule == "task_ended"
     # Taking it off: the task is no longer blocked by it.
     assert TR.relate(c, X.ANA, a, b, "depends_on", remove=True)
     assert not any(D.is_wait(w.requirement_id) for w in W.waiting_on(c, a))
@@ -171,8 +187,8 @@ def test_a_loop_a_dependency_on_an_ended_task_and_on_itself_are_refused(c):
 def test_a_bot_with_only_its_own_task_may_make_it_wait_on_another_owners_main_red_task(c):
     """Nov 13: the Builder, Reviewer, QA Owner and Release Owner templates tell a bot whose checks fail only because main
     is red to make its own task depend on the one open "Main red:" task, which another bot owns. A dependency is the
-    waiting task's alone, so that bot may write it; relating the two any other way changes the main-red task too and is
-    refused, which is why the templates say to comment on it instead."""
+    waiting task's alone, so that bot may write it, and it may say the two are related, since it can read both. Making
+    the main-red task wait on its own is refused: that changes when somebody else's work starts."""
     build(c)
     fixer = X.bot(c, "release-owner")
     main_red = X.new_task(c, X.ANA, "Main red: inboxes.cts, since #3335", "general", assignee=fixer)["id"]
@@ -180,13 +196,10 @@ def test_a_bot_with_only_its_own_task_may_make_it_wait_on_another_owners_main_re
     assert E.task(c, mine)["owner_id"] == B and E.task(c, main_red)["owner_id"] == fixer
     assert TR.relate(c, B, mine, main_red, "depends_on") is True
     assert D.blocked(c, mine)
-    for other_way in (
-        lambda: TR.relate(c, B, mine, main_red, "related"),
-        lambda: TR.relate(c, B, main_red, mine, "depends_on"),
-    ):
-        with pytest.raises(H.Refused) as refused:
-            other_way()
-        assert refused.value.rule == "identity"
+    assert TR.relate(c, B, mine, main_red, "related") is True
+    with pytest.raises(H.Refused) as refused:
+        TR.relate(c, B, main_red, mine, "depends_on")
+    assert refused.value.rule == "identity"
 
 
 def later(minutes):
@@ -545,14 +558,17 @@ def test_a_validate_task_may_depend_on_a_done_task_until_released_but_not_on_one
     merged_pr(c, work, 7, "m7")
     D.on_release(c, "1.1.0", APP)
     ended(c, work)
-    with pytest.raises(H.Refused, match="has ended"):
-        TR.relate(c, X.ANA, check, work, "depends_on")
+    # Plain depends_on an already-done task is an already-met no-op.
+    assert TR.relate(c, X.ANA, check, work, "depends_on") is False
+    assert not D.blocked(c, check)
     assert TR.relate(c, X.ANA, check, work, "depends_on", until="released")
     assert D.blocked(c, check)
     published(c, "v1.2.0", "m7")
     assert D.on_release(c, "1.2.0", APP) == [check]
-    with pytest.raises(H.Refused, match="in production already"):
-        TR.relate(c, X.ANA, late, work, "depends_on", until="released")
+    # Once already in production, until="released" is also an already-met no-op.
+    assert TR.relate(c, X.ANA, late, work, "depends_on", until="released") is False
+    assert not D.blocked(c, late)
+    assert "already in production" in TR.readback(c, late, work, "depends_on", changed=False, until="released")[0]
 
 
 def test_until_released_on_another_products_task_is_refused_with_why(c):
@@ -612,3 +628,130 @@ def test_a_dependency_that_comes_off_because_nothing_merged_here_never_says_in_p
     assert D.on_release(c, "1.2.0", APP) == [check]
     (body,) = bodies(c, check)
     assert "in production" not in body and f"{ref(c, work)} is done" in body and f"merged nothing into {APP}" in body
+
+
+def _dev_board(c):
+    """A Dev-like pipeline: Build -> Rejected (side) -> Bot QA -> Human QA -> Release hold (side) -> Release ready ->
+    Candidate. Bot QA and Human QA unblock when a same-pipeline blocker reaches Bot QA; Release ready unblocks when it
+    reaches Release ready."""
+    X.bot(c, "builder")
+    X.bot(c, "qa")
+    X.bot(c, "releaser")
+    return X.pipeline(
+        c,
+        "dev",
+        "Dev",
+        stages=(
+            {"name": "Build", "owner": B, "requirements": [{"kind": "owner_done"}]},
+            {"name": "Rejected", "owner": B, "side": True, "by_hand": True},
+            {
+                "name": "Bot QA",
+                "owner": "bot:qa",
+                "unblock_when_blocker_at": "Bot QA",
+                "requirements": [{"kind": "owner_done"}],
+            },
+            {
+                "name": "Human QA",
+                "owner": X.ANA,
+                "unblock_when_blocker_at": "Bot QA",
+                "requirements": [{"kind": "owner_done"}],
+            },
+            {"name": "Release hold", "owner": "bot:releaser", "side": True, "by_hand": True},
+            {
+                "name": "Release ready",
+                "owner": "bot:releaser",
+                "by_hand": True,
+                "unblock_when_blocker_at": "Release ready",
+            },
+            {"name": "Candidate", "owner": "bot:releaser", "by_hand": True},
+        ),
+    )
+
+
+def test_stage_blocker_threshold_unblocks_qa_and_reblocks_at_release_ready(c):
+    _dev_board(c)
+    backend = X.new_task(c, X.ANA, "Upsell backend", "dev")["id"]
+    frontend = X.new_task(c, X.ANA, "Upsell frontend", "dev")["id"]
+    E.move(c, frontend, "Bot QA", X.ANA, "Ready for QA")
+    assert TR.relate(c, X.ANA, frontend, backend, "depends_on")
+
+    # Blocker still in Build: frontend stays blocked in Bot QA.
+    assert D.blocked(c, frontend)
+    assert W.turn(c, E.task(c, frontend)) is None
+    assert c.execute(f"SELECT 1 FROM tasks t WHERE t.id=? AND {D.BLOCKED % 't'}", (frontend,)).fetchone() is not None
+
+    # Blocker enters Bot QA: frontend unblocks immediately and QA is woken once.
+    X.settled(c)
+    E.move(c, backend, "Bot QA", X.ANA, "On sandbox3")
+    assert not D.blocked(c, frontend)
+    assert W.turn(c, E.task(c, frontend)) == "bot:qa"
+    assert c.execute(f"SELECT 1 FROM tasks t WHERE t.id=? AND {D.BLOCKED % 't'}", (frontend,)).fetchone() is None
+    (body,) = bodies(c, frontend)
+    assert f"{ref(c, backend)} reached Bot QA" in body
+
+    # Blocker moves onward to Human QA while frontend is still in Bot QA: no duplicate wake.
+    E.move(c, backend, "Human QA", X.ANA, "Bot QA passed")
+    assert len(bodies(c, frontend)) == 1 and not D.blocked(c, frontend)
+
+    # Blocker bounces to Rejected (side stage): frontend re-blocks automatically.
+    E.move(c, backend, "Rejected", X.ANA, "Regression")
+    assert D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) is None
+
+    # Blocker returns to Bot QA: frontend unblocks and wakes QA again.
+    E.move(c, backend, "Bot QA", X.ANA, "Fixed on sandbox3")
+    assert not D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) == "bot:qa"
+    assert len(bodies(c, frontend)) == 2
+
+    # Frontend passes Bot QA -> Human QA (still unblocked) -> Release ready (re-blocks while backend is in Bot QA).
+    X.say_done(c, E.task(c, frontend))
+    assert E.advance(c, frontend)["stage"]["name"] == "Human QA"
+    assert not D.blocked(c, frontend)
+    X.say_done(c, E.task(c, frontend))
+    assert E.advance(c, frontend)["stage"]["name"] == "Release ready"
+    assert D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) is None
+
+    # Backend moves to Release ready: frontend unblocks in Release ready.
+    E.move(c, backend, "Release ready", X.ANA, "Ready to cut")
+    assert not D.blocked(c, frontend)
+
+    # Backend pulled to Release hold (side stage): frontend re-blocks again.
+    E.move(c, backend, "Release hold", X.ANA, "Hold back")
+    assert D.blocked(c, frontend)
+
+    # Cross-pipeline blocker never clears via a same-pipeline threshold.
+    other = X.new_task(c, X.ANA, "Unrelated general task", "general")["id"]
+    E.move(c, backend, "Release ready", X.ANA, "Back in cut")
+    assert not D.blocked(c, frontend)
+    TR.relate(c, X.ANA, frontend, other, "depends_on")
+    assert D.blocked(c, frontend)
+
+
+def test_saving_stage_blocker_threshold_releases_already_waiting_tasks(c):
+    from backend import pipeline_settings as PS
+
+    _dev_board(c)
+    # Remove threshold from Bot QA first, put both tasks in Bot QA with frontend blocked by backend.
+    rec = PS.read(c, "dev")
+    assert rec is not None
+    for stage in rec["stages"]:
+        stage["unblock_when_blocker_at"] = None
+    PS.save(c, X.ANA, rec)
+
+    backend = X.new_task(c, X.ANA, "Backend PR", "dev")["id"]
+    frontend = X.new_task(c, X.ANA, "Frontend PR", "dev")["id"]
+    E.move(c, backend, "Bot QA", X.ANA, "On sandbox3")
+    E.move(c, frontend, "Bot QA", X.ANA, "Ready for QA")
+    TR.relate(c, X.ANA, frontend, backend, "depends_on")
+    assert D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) is None
+
+    # Saving unblock_when_blocker_at on Bot QA immediately unblocks and wakes QA on frontend.
+    X.settled(c)
+    rec = PS.read(c, "dev")
+    assert rec is not None
+    for stage in rec["stages"]:
+        if stage["name"] == "Bot QA":
+            stage["unblock_when_blocker_at"] = stage["id"]
+    PS.save(c, X.ANA, rec)
+    assert not D.blocked(c, frontend)
+    assert W.turn(c, E.task(c, frontend)) == "bot:qa"
+    assert len(bodies(c, frontend)) == 1

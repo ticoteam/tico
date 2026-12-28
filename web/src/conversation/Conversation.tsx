@@ -1,9 +1,8 @@
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { refusalFor } from '@/actions';
 import { haptic } from '@/desktop';
 import { toast } from '@/kit/Toast';
-import { meQuery, useActorIdentity, type ActorIdentity } from '@/data';
+import { meQuery, queryClient, useActorIdentity, useNaming, type ActorIdentity } from '@/data';
 import { DidLine } from '@/kit/DidLine';
 import { Link } from '@/kit/Link';
 import { useFollow, type TimelineView } from '@/live';
@@ -14,27 +13,32 @@ import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { SheetHead } from '@/shell';
 import { fromPage, pageAt, type FromPage } from '@/shell/pageOwner';
 import { usePageName } from '@/tico/pageName';
-import { faultHides, ReadFault } from '@/pagekinds';
+import { faultHides } from '@/pagekinds';
+import { ChatFault, chatGone } from './ChatFault';
 import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
+import { useLanded } from './useLanded';
 import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
-import { Composer, readDraft, writeDraft } from './Composer';
+import { Composer } from './Composer';
 import { clock, dayKey, dayLabel } from './dates';
+import { useToday } from './useToday';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
 import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
-import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
+import { Face, LeftRunningLine, LiveRow, Message, ReplyLine, whoOf } from './Message';
+import { RevealRuleCheck } from './RuleBreaks';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
-import { agentWords, quoteFrom, quoteOf, Replying } from './Quote';
+import { unnamedWords } from '@/lib/actors';
+import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
-import { useReplying, type Answering, type ShownIn } from './replying';
+import { installConversationLive, markRead, placeOf, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
+import { useLeftRunning, useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
-import { dotFor, useDot } from './TicoDot';
+import { useDot } from './TicoDot';
 import { VisibilityChip } from './VisibilityChip';
 
 export { TicoDot } from './TicoDot';
@@ -44,9 +48,15 @@ const READ_PX = 24;
 /** Scrolled up past this, the asks over the box (Tico's chips) fade away. More than their own height, so the room
     they give back cannot bring the chat to its end again. */
 const UP_PX = 120;
+/** When a chat opens anchored on a specific message (`focus`), show Jump to latest once this much sits below the fold
+    so newer updates off the bottom of a short Inbox card are never hidden without a cue. */
+const FOCUS_JUMP_PX = 80;
+/** Same-sender messages this far apart (or with missing/out-of-order timestamps) start a new author/time header. */
+const CONT_GAP_MS = 15 * 60 * 1000;
 /** A row's guess before it is measured. */
 const ROW_PX = 60;
-/** Pages a jump from the Outline loads before it gives up (the old app's 40). */
+/** Pages a jump loads before it asks where its message is: one that is gone stops there, any other is paged back to,
+    however old, and no further than its own place. */
 const JUMP_PAGES = 40;
 /** How long the row a jump or a deep link lands on stays lit. */
 const LIT_MS = 2400;
@@ -70,10 +80,8 @@ export interface ConversationProps {
   from?: FromPage | null;
   /** With no messages yet: words to start with, each a press that puts them in the box (nothing is sent). */
   starters?: readonly string[];
-  /** The Agent bar's: each message goes to the sender's DM with exactly this agent, found by the server as it writes;
-      `onMoved` when that is another thread than this one (the chat then shows that one). */
-  toDm?: string;
-  onMoved?: (thread: string) => void;
+  /** Optional introduction once the whole timeline has loaded with nothing to show. */
+  welcome?: ReactNode;
   /** Above the composer, in the chat's foot: a card the chat is waiting on (a task's answer card). */
   foot?: ReactNode;
   /** What a message draws in place of its text, when it is more than words (a thread's call card). */
@@ -82,12 +90,16 @@ export interface ConversationProps {
   below?: (m: ChatMessage) => ReactNode;
   /** false: the person may read but not write here (an archived, closed or meeting thread): no box. */
   canPost?: boolean;
+  /** Who may write here is still being read: no box yet, its room kept. */
+  boxPending?: boolean;
   /** While `canPost` is false, the one muted line in the box's place that says why ("Archived · read only"). */
   readOnly?: string | null;
   /** The box's own words in place of "Message …": a person's own task, which they write on, not to themself. */
   compose?: string;
   /** Not the thread's own messages, drawn among them by time (a team's updates, through `card`): no reply, no rating. */
   extra?: ChatMessage[];
+  /** `extra` or `asks` still being read: the messages wait a moment for them as the chat first loads (useLanded). */
+  extraPending?: boolean;
   /** Tico's feed: lines that are not messages at all, drawn among them by time (a day's group, a hold with Fix), each
       one quiet line in its day's place that never opens a day of its own. Typed here and nowhere read from a message,
       so no stored message's refs can draw one. */
@@ -103,7 +115,7 @@ export interface ConversationProps {
   /** The only actor ids the box's @ list may name (a direct chat's members). */
   mentionOnly?: readonly string[];
   /** false: the box offers no @ list. A 1:1 chat with an agent needs none: every message reaches it (paradigms P8).
-      Tico's own chat never has one, and nor does the Agent bar's (`toDm`). */
+      Tico's own chat never has one. */
   mentions?: boolean;
   /** A task's chat: each message is a task comment, to `to`'s session when one is named (queries.ts Send.task). */
   task?: TaskSend;
@@ -225,7 +237,7 @@ interface Stream {
 }
 const NO_STREAM: Stream = { placed: [], attached: new Map(), log: false };
 
-function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null, stream: Stream = NO_STREAM): Item[] {
+function itemsOf(today: Date, rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null, stream: Stream = NO_STREAM): Item[] {
   const { placed, attached, log } = stream;
   const out: Item[] = [];
   const left = [...placed];
@@ -270,7 +282,7 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       day = d;
       const n = (met.get(d) ?? 0) + 1;
       met.set(d, n);
-      out.push({ k: 'day', key: n > 1 ? `day:${d}:${n}` : `day:${d}`, label: dayLabel(m.created_at), isNew: false });
+      out.push({ k: 'day', key: n > 1 ? `day:${d}:${n}` : `day:${d}`, label: dayLabel(m.created_at, today), isNew: false });
       last = null;
     }
     if (isNew(m)) {
@@ -284,8 +296,13 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     if (dids.length || m.refs?.fault) last = null;
     if (!saysSomething(m)) continue;
     // a task's comments are a log: each has its author row (where a phone's Reply sits), never run on from the one above;
-    // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it
-    const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
+    // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it; a gap of
+    // CONT_GAP_MS or more (or missing/reversed times) also starts a fresh header so later updates never fuse under an
+    // earlier ask's timestamp.
+    const prevAt = last ? timeOf(last.created_at) : Infinity;
+    const curAt = timeOf(m.created_at);
+    const withinGap = Number.isFinite(prevAt) && Number.isFinite(curAt) && curAt >= prevAt && curAt - prevAt < CONT_GAP_MS;
+    const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via && withinGap;
     const ask = attached.get(m.id);
     out.push({ k: 'msg', key: m.id, m, cont, prev: prevMsg, ...(ask && { ask }) });
     if (ask?.node) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
@@ -404,21 +421,45 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, foot, card, below, canPost: mayPost = true, boxPending = false, readOnly, compose, extra, extraPending = false, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
   const myId = me?.id;
   const timeline = useInfiniteQuery(timelineQuery(id, view));
   const hide = faultHides(timeline);
+  // the box and its starters need me: they land with the messages, not after
+  const laid = useLanded(id, !timeline.isPending, extraPending || !myId);
   const data = hide ? undefined : timeline.data;
+  // nobody writes in a chat that is gone
+  const canPost = mayPost && !(hide && chatGone(timeline.error));
   const comments = !!view && 'comments' in view;
-  // the Agent bar's rows that failed when its DM changed under them, kept by its agent, for Retry here
   // a send that failed stays, with its words, files and Retry, even where a read of the timeline again no longer holds it
   const own = withUnsent(rowsOf(data), useUnsent(id, view));
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
-  const answering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
+  const directBot = variant === 'tico' ? 'bot:tico' : actor?.startsWith('bot:') && !comments ? actor : undefined;
+  // only a DM with its agent stops that agent's turn: a task's session and comments are the task's, not a DM
+  const dm = !!directBot && variant !== 'task';
+  const [sendingBot, setSendingBot] = useState<{ id: string; bot: string } | null>(null);
+  const liveAnswering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
+  const left = useLeftRunning(id).filter((r) => dm && r.actor === directBot && !liveAnswering.some((a) => a.k === 'live' && a.r.bot === r.actor));
+  const hasDirectStatus = !!directBot && liveAnswering.some((a) => (a.k === 'live' ? a.r.bot : a.bot) === directBot);
+  const showDirectWait =
+    !!directBot &&
+    !hasDirectStatus &&
+    (own.some((m) => m.pending === 'sending') || (sendingBot?.id === id && sendingBot.bot === directBot));
+  const answering: Answering[] = showDirectWait
+    ? [
+        ...liveAnswering,
+        {
+          k: 'live',
+          key: `sending:${directBot}`,
+          r: { run: `sending:${directBot}`, bot: directBot, parts: [], typing: null, doing: 'wait', ended: false },
+          text: '',
+        },
+      ]
+    : liveAnswering;
   const shown = withoutReported(own, extra, variant === 'tico');
   const rows = withExtra(own, shown, !!timeline.hasNextPage);
   const extraIds = new Set(shown?.map((m) => m.id));
@@ -454,7 +495,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     ...(lines?.length || alone.length ? placedOf(lines ?? [], alone, windowOf(own, timeline.dataUpdatedAt)) : []),
     ...feedIn(feed, own, !!timeline.hasNextPage),
   ].sort((a, b) => a.at - b.at);
-  const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
+  const today = useToday();
+  const listed = itemsOf(today, rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
   // the folded runs of finished tasks the person opened, by their rows' keys: a run stays open as a new finish joins it
   // and the oldest leaves the lists (its first row, and so its own key, changes); and Tico's quiet days, by their own
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
@@ -463,13 +505,13 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // a day the linked row opened stays open only until it is shut by hand
   const [shutDays, setShutDays] = useState<ReadonlySet<string>>(() => new Set());
   const items: Item[] = foldDone
-    ? foldDoneRuns(listed)
+    ? foldDoneRuns(listed, today)
     : reported
-      ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus) ?? '') ? focus : null)
+      ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus, today) ?? '') ? focus : null, today)
       : listed;
   // a jump to a row in a folded day opens the day: whether it had to (the row is drawn a frame later)
   const openDayOf = useEffectEvent((row: string) => {
-    const day = reported && quietDayOf(reported, row);
+    const day = reported && quietDayOf(reported, row, today);
     if (!day || openRows.has(day)) return false;
     setOpenRows((was) => new Set(was).add(day));
     return true;
@@ -514,14 +556,13 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // message or by itself; an ask with nothing to answer from, its message's
   const askItem = (a: StreamAsk) => (a.message && attached.get(a.message) === a && !a.node ? a.message : `ask:${a.key}`);
   const mate = useActorIdentity(actor);
-  // never a stand-in word for someone: their name, else what they are
-  const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor?.startsWith('bot:') ? 'Agent' : 'Person'));
+  const naming = useNaming();
+  // never a stand-in word for someone: their name, else what they are; nothing while that is still being read
+  const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor && naming ? '' : actor?.startsWith('bot:') ? 'Agent' : 'Person'));
   const here = useHerePage();
   const at = from === undefined ? here : from;
-  // the Agent bar's box keeps its draft by its agent, not by the thread it shows (which may change under it)
-  const draftId = toDm ? `dm:${toDm}` : undefined;
   // each view of a task's thread keeps its own draft: words for one agent never wait in another's box, or the comments'
-  const boxId = draftId ?? (!view ? id : 'session' in view ? `${id}:session:${view.session}` : `${id}:comments`);
+  const boxId = !view ? id : 'session' in view ? `${id}:session:${view.session}` : `${id}:comments`;
 
   /* ---- whom a task's Comments box writes to (`aim`): one the person picked (↩), else the default as it stood when
      they began typing, else the default now; × leaves the draft a plain comment until it is sent. Request changes opens a box
@@ -546,19 +587,20 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const commentAim = !aiming ? null : (held.picked ?? (held.plain ? null : held.typed !== undefined ? held.typed : (aim ?? null)));
   const changes = aiming ? held.changes : null;
   const changesBox = changes?.changes ? `${boxId}:changes:${changes.changes.requirement}:${changes.changes.pin}` : null;
-  const chipFor = (a: Aim | null, name: string, onDrop: () => void) =>
-    a && {
-      text: a.words === undefined ? (a.at ?? `@${name}`) : name ? `↩ ${name}: ${a.words}` : `↩ ${a.words}`,
-      at: a.words === undefined,
-      onDrop,
-    };
+  const chipFor = (a: Aim | null, known: string | undefined, onDrop: () => void) => {
+    if (!a) return null;
+    const name = nameOf(a, known);
+    // an @ token reads by name; what is sent keeps the handle the server reads (`at`)
+    const text = a.words === undefined ? (known || !a.at ? `@${name}` : a.at) : name ? `↩ ${name}: ${a.words}` : `↩ ${a.words}`;
+    return { text, at: a.words === undefined, onDrop };
+  };
   const nameOf = (a: Aim | null, known: string | undefined) =>
-    !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? (a.who.startsWith('bot:') ? agentWords(a.who) : 'Someone'));
+    !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? unnamedWords(a.who, 'Someone'));
   const commentAt = useActorIdentity(commentAim?.who || undefined);
   const changesAt = useActorIdentity(changes?.who || undefined);
   // ×: the draft is a plain comment until it is sent, whatever it was aimed at (never back to the default)
-  const commentChip = chipFor(commentAim, nameOf(commentAim, commentAt?.name), () => keepAims((h) => ({ ...h, picked: null, plain: true })));
-  const changesChip = chipFor(changes, nameOf(changes, changesAt?.name), () => keepAims((h) => ({ ...h, changes: null })));
+  const commentChip = chipFor(commentAim, commentAt?.name, () => keepAims((h) => ({ ...h, picked: null, plain: true })));
+  const changesChip = chipFor(changes, changesAt?.name, () => keepAims((h) => ({ ...h, changes: null })));
   const onText = (text: string) => {
     const typing = !!text.trim();
     if (typing === (held.typed !== undefined)) return;
@@ -569,8 +611,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // box it was pressed for: another chat shown here (another agent's page) never takes them.
   const [filling, setFill] = useState<{ text: string; blank?: boolean; box: string } | null>(null);
   const fill = filling?.box === boxId ? filling : null;
-  // a file goes as a thread message, which carries no session (the task's comment route has no upload yet)
-  const attach = !task?.to;
   // only the thread's own messages count: lines drawn among them (a finished task's ✓) leave the starters
   const empty = !!starters?.length && !!data && !own.some((m) => !m.hidden) && !answering.length;
 
@@ -665,7 +705,13 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const { fetchNextPage } = timeline;
   // Listened for once the first page is in (the list is drawn then, even for an empty page with older ones behind
   // it): a jump that waited for this chat pages back from there.
-  const drawn = !!data;
+  const drawn = laid && !!data;
+  const pagesDrawn = useRef(0);
+  const pageCount = data?.pages.length ?? 0;
+  useLayoutEffect(() => {
+    pagesDrawn.current = pageCount;
+  }, [pageCount]);
+  const undrawn = useEffectEvent(() => pagesDrawn.current < (queryClient.getQueryData<typeof timeline.data>(timelineQuery(id, view).queryKey)?.pages.length ?? 0));
   useEffect(() => {
     if (!drawn) return;
     let live = true;
@@ -678,14 +724,26 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           if (openDayOf(message)) await frame();
           return active() && !!scroller.current?.scrollToKey(message);
         };
-        for (let n = 0; n <= JUMP_PAGES; n++) {
+        // the message's place in time, once it was asked for; the next page's cursor is the place it ends at
+        let place: number | null = null;
+        let older: unknown = null;
+        for (let n = 0; ; n++) {
           if (!active()) return;
           if (await reach()) return setLit(message);
           if (!active()) return;
-          if (n === JUMP_PAGES) break;
+          if (n === JUMP_PAGES) {
+            place = await placeOf(message);
+            if (!active()) return;
+            if (place === null) break;
+          }
+          if (place !== null && older !== null && Number(older) <= place) break;
           const r = await fetchNextPage();
-          if (!active() || faultHides(r)) return;
-          await frame();
+          // a page that failed is said by the read's own line; the jump does not ask for it again and again
+          if (!active() || faultHides(r) || r.isFetchNextPageError) return;
+          older = r.data?.pages.at(-1)?.next_cursor ?? null;
+          // a busy computer draws the page some frames after its read: until then its rows are not there to go to
+          do await frame();
+          while (active() && undrawn());
           if (!active()) return;
           if (!r.hasNextPage && !(await reach())) break;
         }
@@ -713,6 +771,12 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     if (isFetchNextPageError && !hide) toast({ text: "Older messages didn't load", kind: 'failed' });
   }, [isFetchNextPageError, hide]);
 
+  // A failed read of older messages is tried again as the person scrolls at the start, never by itself.
+  const retryOlder = () => {
+    const top = items[0]?.key;
+    if (isFetchNextPageError && hasNextPage && !isFetchingNextPage && top && scroller.current?.inView(top)) void fetchNextPage();
+  };
+
   /* ---- where the person is: scrolled up past UP_PX, the asks over the box fade; up more than a window, Jump to latest
      shows, counting what came in since. Set only when that changes, so scrolling draws nothing. */
   const [place, setPlace] = useState({ id, up: false, far: false, seen: '' });
@@ -722,13 +786,17 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     if (!s) return;
     const off = s.fromEnd();
     const up = off > UP_PX ? true : off <= READ_PX ? false : where.up;
-    const far = off > s.height();
+    const farThreshold = focus ? Math.min(s.height(), FOCUS_JUMP_PX) : s.height();
+    const far = off > farThreshold;
     if (up === where.up && far === where.far) return;
     const newest = items.findLast((it) => it.k === 'msg')?.key ?? '';
     setPlace({ id, up, far, seen: far ? (where.far ? where.seen : newest) : '' });
   };
   const fresh = where.far ? newSince(items, where.seen, myId) : 0;
-  const toLatest = () => scroller.current?.scrollToEnd(motionLevel() !== 'off');
+  const toLatest = () => {
+    go();
+    scroller.current?.scrollToEnd(motionLevel() !== 'off');
+  };
 
   /* ---- read up to the last message shown, while it is in view; a view of a task's thread, or its Comments, never does
      (its page does) */
@@ -767,13 +835,16 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     landed.current = true;
     const g = go();
     frameId.current = requestAnimationFrame(() => {
-      if (g === nav.current && scroller.current?.scrollToKey(focusKey)) setLit(focusKey);
+      if (g === nav.current && scroller.current?.scrollToKey(focusKey)) {
+        setLit(focusKey);
+        followPlace();
+      }
     });
   });
   useEffect(() => land(), [drawn, focusKey, items.length]);
 
   /* ---- the Dot, for Tico's own chat only */
-  useDot(!hide && variant === 'tico' ? dotFor(rows, answering) : null);
+  useDot(!hide && variant === 'tico' ? id : null, own, answering);
 
   const send = (text: string, files: File[], retry?: ChatMessage, answering?: ChatMessage) => {
     if (!myId) return;
@@ -787,26 +858,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     const answers = retry ? retry.in_reply_to : to?.id;
     const quote = retry ? retry.reply_to : to && quoteFrom(to);
     const under = (retry ? subOf(retry) : to && subOf(to)) ?? undefined;
-    const replied = replyTo;
     if (!retry) setReplying(null);
-    // The Agent bar's send that fails (any refusal or fault) keeps no row: its words go back into the box, its draft
-    // kept by the agent (`draftId`), so they stay through the bar reading its DM again; the reason shows; and the
-    // quote stays unless the DM changed under it (what it answered is in the other one). Send again sends it.
-    // Newer words are never written over: with something typed since, the box keeps it and the toast holds the unsent
-    // words until it is closed, so nothing is lost.
-    let failed = false;
-    const onFailed = (e: unknown) => {
-      failed = true;
-      const why = refusalFor(e, 'Not sent').name;
-      const empty = !myId || !draftId || !readDraft(myId, draftId).trim();
-      if (empty) {
-        if (myId && draftId) writeDraft(myId, draftId, text);
-        setFill({ text, box: boxId }); // the box it was sent from, which holds its draft
-        toast({ text: 'Not sent', ...(why && { name: why }), kind: 'failed' });
-      } else toast({ text: why ? `Not sent (${why})` : 'Not sent', name: text, kind: 'failed', timeout: 0 });
-      if (replied && !isDmChanged(e)) setReplying({ id, m: replied, inline: false });
-      onMoved?.('');
-    };
+    if (directBot) setSendingBot({ id, bot: directBot });
     void sendMessage({
       id,
       variant,
@@ -815,41 +868,61 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       // a retry is the same message: it says the page it was first written on
       from: retry ? (retry.refs?.from_page ?? null) : at,
       me: myId,
-      ...(toDm && { toDm, onMoved, onFailed }),
+      box: boxId,
       ...(task && { task }),
       ...(under && { under }),
       ...(view && { view }),
       ...(retry && { retry: retry.id }),
       ...(answers && { replyTo: answers, quote }),
     }).then((sent) => {
-      // the org rules held it: said, as everywhere a message is held
-      if (toDm && !sent && !failed) toast({ text: 'Held for a check' });
+      if (!directBot) return;
+      if (!sent) {
+        setSendingBot((cur) => (cur?.id === id ? null : cur));
+        return;
+      }
+      const targetThread = sent.conversation_id ?? sent.thread_id ?? under ?? id;
+      void queryClient
+        .refetchQueries({ queryKey: waitsKey(rootOf(targetThread)), exact: true })
+        .finally(() => setSendingBot((cur) => (cur?.id === id ? null : cur)));
     });
   };
 
   // the row a jump or a deep link landed on, lit for a moment (an ask's answers light their message too)
   const litClass = (it: Item) => (lit && (it.key === lit || (it.k === 'msg' && it.ask && `ask:${it.ask.key}` === lit)) ? 'is-lit' : undefined);
 
+  const revealRuleCheck = (el: HTMLElement) => {
+    scroller.current?.unpin();
+    requestAnimationFrame(() => {
+      scroller.current?.reveal(el);
+      followPlace();
+    });
+  };
+
   const list = (
     <ChatPlace value={variant === 'tico' ? undefined : (chat ?? `thread:${id}`)}>
-      <VirtualList
-        key={id}
-        ref={scroller}
-        items={items}
-        getKey={(it) => it.key}
-        itemClassName={litClass}
-        estimateSize={ROW_PX}
-        measure
-        anchor="end"
-        role="log"
-        label={`Chat with ${name}`}
-        className={comments ? 'chat-body is-comments' : 'chat-body'}
-        onScroll={() => {
-          readAtEnd();
-          followPlace();
-        }}
+      <RevealRuleCheck.Provider value={revealRuleCheck}>
+        <VirtualList
+          key={id}
+          ref={scroller}
+          items={items}
+          getKey={(it) => it.key}
+          itemClassName={litClass}
+          estimateSize={ROW_PX}
+          measure
+          anchor="end"
+          role="log"
+          label={`Chat with ${name}`}
+          className={comments ? 'chat-body is-comments' : 'chat-body'}
+          onScroll={() => {
+            readAtEnd();
+            followPlace();
+            retryOlder();
+          }}
+          onResize={focus ? followPlace : undefined}
         onReachStart={() => {
-          if (timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
+          // told again on every draw at the start: a read that failed waits for a scroll (retryOlder), and a blank page's
+          // next one is read by the effect above, which a second ask would cancel and start again
+          if (!blank && !isFetchNextPageError && timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
         }}
         renderItem={(it) => {
           if (it.k === 'day')
@@ -888,8 +961,9 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               </DoneRunLine>
             );
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
-          if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
+          if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} queued={it.queued} stoppable={dm && it.r.bot === directBot} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
+          if (it.k === 'deferred') return <ReplyLine key={it.key} bot={it.bot} name={it.name} variant={variant} why="deferred" detail={it.detail} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;
           if (it.k === 'line') return <StreamLineRow line={it.line} />;
           if (it.k === 'ask') {
@@ -918,37 +992,45 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
               card={card}
               below={below}
               onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}
-              // Assistant threads never draw automatic reply quotes; a reply nested under its parent or an automatic
-              // bot reply to the message immediately above needs no quote either (explicit human replies and replies
-              // to older messages still quote what they answer)
-              quote={
-                variant === 'tico' ||
-                (it.under && it.m.in_reply_to === it.under) ||
-                (!!it.m.sender_id?.startsWith('bot:') && !!it.prev && (it.m.in_reply_to === it.prev || it.m.reply_to?.id === it.prev))
-                  ? null
-                  : quoteOf(it.m, byId)
-              }
+              // Assistant threads never draw automatic reply quotes; a reply nested under its parent, an adjacent bot
+              // reply, or an automatic bot turn reply (refs.turn_id) to an inline message (one not itself sent via
+              // Reply) needs no quote either — explicit human replies still quote what they answer
+              quote={(() => {
+                if (variant === 'tico' || (it.under && it.m.in_reply_to === it.under)) return null;
+                const replyTargetId = it.m.in_reply_to || it.m.reply_to?.id;
+                if (it.m.sender_id?.startsWith('bot:') && replyTargetId) {
+                  if (it.prev && replyTargetId === it.prev) return null;
+                  if (it.m.refs?.turn_id) {
+                    const target = byId.get(replyTargetId);
+                    if (!target?.in_reply_to) return null;
+                  }
+                }
+                return quoteOf(it.m, byId);
+              })()}
               onQuote={toQuoted}
             />
           );
           return it.under ? <div className="msg-under">{message}</div> : message;
         }}
       />
+      </RevealRuleCheck.Provider>
     </ChatPlace>
   );
 
-  // Bones while the first page loads; a read that failed says why (the box stays).
-  const body = timeline.isPending ? (
+  // Bones while the first page loads; a read that failed says why (the box stays, unless the chat is gone).
+  const body = !laid && !hide ? (
     <MessageBones />
   ) : hide ? (
-    <ReadFault what="This chat" reads={[timeline]} />
+    <ChatFault read={timeline} />
+  ) : welcome && !items.length && !timeline.hasNextPage && !answering.length ? (
+    <div className="chat-body" role="log" aria-label={`Chat with ${name}`}>{welcome}</div>
   ) : (
     list
   );
 
   // Jump to latest floats over the messages, centred above the box; it rides the foot's top edge.
   const footer = (
-    <footer className="chat-foot" data-dock data-up={where.up || undefined} ref={footRef}>
+    <footer className="chat-foot" data-dock data-up={where.up || undefined} data-posting={canPost || boxPending || undefined} ref={footRef}>
       <div className={!hide && where.far ? 'jump is-on' : 'jump'}>
         <IconButton icon="chevdown" label={!hide && fresh ? `Jump to latest, ${fresh} new` : 'Jump to latest'} onClick={toLatest} />
         {!hide && fresh > 0 && (
@@ -958,8 +1040,9 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
         )}
       </div>
       {foot}
+      {!hide && left.map((r) => <LeftRunningLine key={r.run_id} left={r} />)}
       {canReply && replyTo && myId && <Replying q={quoteFrom(replyTo)} me={myId} onDrop={() => setReplying(null)} />}
-      {myId && canPost && empty && (
+      {myId && canPost && laid && empty && (
         <div className="qchips">
           {starters!.map((words) => (
             <button key={words} type="button" className="qchip" onClick={() => setFill({ text: words.replace(/…$/, ' '), blank: true, box: boxId })}>
@@ -975,7 +1058,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           {readOnly}
         </p>
       )}
-      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} attach={attach} needsText={variant === 'tico'} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide ? undefined : commentChip} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
+      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide || !laid ? undefined : commentChip} waits={aiming && !laid && !hide} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
       {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
           files, for after); words only */}
       {!hide && myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}

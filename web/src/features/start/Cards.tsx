@@ -18,7 +18,11 @@ const Support = () => <>Contact Tico support</>;
 /* Where a sign-in comes back to: the path, and only the search words that pick a page's tab, view or open item, as
    plain ids. Never the fragment, and never anything else in the search (a one-time code, a token): those would ride
    to the sign-in server in its address. */
-const BACK_KEYS = ['tab', 'view', 'panel', 'open', 'chat', 'setup', 'tool', 'skill', 'kind', 'date', 'box', 'who'];
+const BACK_KEYS = [
+  'tab', 'view', 'panel', 'open', 'chat', 'setup', 'kind', 'date', 'box', 'who', 'lane', 'section', 'scope', 'focus',
+  // the one item a page's own address opens: a file (and its version), a message, a goal, a risk, a watch's match
+  'tool', 'skill', 'proposal', 'file', 'v', 'vs', 'revision', 'm', 'goal', 'risk', 'watch', 'match', 'id',
+];
 const PLAIN = /^"?[\w:.-]{1,100}"?$/;
 
 /** The address to come back to after signing in (see BACK_KEYS). */

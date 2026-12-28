@@ -43,6 +43,7 @@ import traceback
 from pathlib import Path
 
 from fastapi import Request
+from starlette.datastructures import MutableHeaders
 
 from . import api_routing, background, hubdb
 from .deps import Injected
@@ -54,16 +55,24 @@ def _now():
     return time.time()
 
 
+def _monotonic():
+    """The monotonic clock: a test replaces this and not time.monotonic for the whole process."""
+    return time.monotonic()
+
+
 LOG = logging.getLogger("tico.flight")
 
 SLOW_MS = 1000  # a request this slow is logged on its own
 SLOW_PER_MINUTE = 50
 SLOW_KEEP = 5000
 TOP_STATEMENTS = 5  # a slow request names its costliest statement shapes, this many
+ERROR_KEYS = 200  # distinct (route, caller, client, status) error answers counted a minute; later new ones as "(other)"
 STATEMENT_KEYS = 400  # distinct statement texts kept per request; later new ones are only counted
 STALL_S = 2.0  # the event loop late by this much is a stall
 STACK_GAP = 60  # every thread's stack with a stall, at most this often
 TICK = 0.25
+DRAIN_TICK = 1.0  # seconds between background sample drains on the default tick (buffer holds 200k samples)
+USAGE_TICK = 1.0  # seconds between routine /proc resource counter reads when no stall is active
 DB_WAIT = 2.0  # seconds the recorder's own database writes wait for the write lock; the file has it all
 PENDING_MAX = 120  # table writes kept for the next try while the lock is busy (about two hours of minutes)
 LONG_HOLD_MS = 5000  # a write transaction holding the lock this long is logged with its route and code site
@@ -345,16 +354,40 @@ def caller_kind(who):
     )
 
 
-def client_of(who):
-    """How a signed-in caller reached the server, for a slow request's record: "token:<label>" for a personal API
-    token (the assistant or script it names), "assistant" for the Assistant acting for a person, "browser" for any
-    other person's sign-in. Empty for bots, runners and service keys, whose actor already says what they are. A
-    person's tag lists came from six accounts at hundreds an hour, and nothing said which of these sent them."""
-    if who is None or getattr(who, "role", "") not in ("owner", "human"):
-        return ""
+# The programs a User-Agent may name in the recorder, first match wins; anything else is "other". A caller writes this
+# header itself, so only these names and a version made of digits and dots are kept, never its text.
+_PROGRAMS = {
+    "bot-desk": "bot-desk",
+    "botdesk": "bot-desk",
+    "tico-client": "tico",
+    "tico-runner": "runner",
+    "tico-hermes-agent": "hermes-agent",
+    "tico-slack-connector": "slack-connector",
+    "python-requests": "python",
+    "python-urllib": "python",
+    "python-httpx": "python",
+    "node": "node",
+    "axios": "node",
+    "curl": "curl",
+    "mozilla": "web",  # last: an app built on a browser names itself after it
+}
+_PRODUCT = re.compile(r"([a-z-]+)(?:/(\d{1,5}(?:\.\d{1,5}){0,3})(?![\w.]))?")
+
+
+def client_of(who, agent=""):
+    """The program behind a request and its version, from the User-Agent it sent: "web", "tico/0.2.1" (the `tico`
+    command), "runner/0.2.1", "bot-desk", "other", or "" when it sent none. "token:" goes before it for a personal API
+    token and "assistant:" for the Assistant acting for a person. Never the token's label, which a person wrote."""
+    sent = dict(_PRODUCT.findall(agent.lower()))
+    known = next((name for name in _PROGRAMS if name in sent), None)
+    program = _PROGRAMS[known] if known else "other" if agent else ""
+    if program == "tico" and getattr(who, "role", "") == "runner":  # both send Tico-Client
+        program = "runner"
+    if known and sent[known] and program != "web":  # every browser says Mozilla/5.0
+        program += "/" + sent[known]
     if getattr(who, "via_token", False):
-        return "token:" + (getattr(who, "token_label", "") or "unnamed")[:40]
-    return "assistant" if getattr(who, "via", "") == "assistant" else "browser"
+        return "token:" + program
+    return "assistant:" + program if getattr(who, "via", "") == "assistant" else program
 
 
 def _pct(values, q):
@@ -449,40 +482,42 @@ def watch(timing, every=0.5):
 
 
 def install_middleware(app, recorder):
-    @app.middleware("http")
-    async def request_timing(request, call_next):
+    app.add_middleware(RequestTiming, recorder=recorder)
+
+
+class RequestTiming:
+    """Pure ASGI middleware: each HTTP request's time, from its arrival until its answer starts (a stream's or a
+    download's body is not the request running), in the answer's Server-Timing header and the app's `timing`, with its
+    SQL time and write-lock wait from `recorder` (None: the flight recorder is off). Anything but HTTP passes untouched."""
+
+    def __init__(self, app, *, recorder):
+        self.app = app
+        self.recorder = recorder
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        timing = request.app.state.timing
         started = time.perf_counter()
         request.state.auth_ms = 0.0
-        app.state.timing.begin()
+        timing.begin()
         # This request's SQL time and write-lock wait, added to by the threads it runs on.
-        cost, cost_token = request_started(request.method, request.scope) if recorder is not None else (None, None)
-        route = request.url.path
-        response = None
-        try:
-            response = await call_next(request)
-            found = request.scope.get("route")
-            route = getattr(found, "path", None) or ("static" if not route.startswith("/api") else "unmatched")
-            total = (time.perf_counter() - started) * 1000
-            extra = getattr(request.state, "server_timing", "")
-            response.headers["Server-Timing"] = (
-                f"auth;dur={request.state.auth_ms:.1f}, app;dur={total:.1f}"
-                + (f", sql;dur={cost[0]:.1f}, wait;dur={cost[1]:.1f}" if cost is not None else "")
-                + (", " + extra if extra else "")
-            )
-            return response
-        finally:
-            found = request.scope.get("route")
-            key = (
-                request.method
-                + " "
-                + (
-                    getattr(found, "path", None)
-                    or ("static" if not request.url.path.startswith("/api") else "unmatched")
-                )
-            )
+        cost, cost_token = request_started(request.method, scope) if self.recorder is not None else (None, None)
+        recorded = False
+
+        def record(headers, status):
+            nonlocal recorded
+            recorded = True
+            found = scope.get("route")
+            # Refused before its route was found: over its client's budget (backend/fair_share.py), or for another reason.
+            refused = "rate-limited" if status == 429 else "unmatched"
+            none = refused if request.url.path.startswith("/api") else "static"
+            key = f"{request.method} {getattr(found, 'path', None) or none}"
             # The recorder's caller kind, status and size; a raised error counts as a 500.
             who = getattr(request.state, "identity", None)
-            size = response.headers.get("content-length") if response is not None else None
+            size = headers.get("content-length") if headers is not None else None
             # Screen long-polls wait for new pixels; retain SQL/lock/processing time, exclude only deliberate sleeps.
             active_ms = max(0, (time.perf_counter() - started) * 1000 - getattr(request.state, "idle_wait_ms", 0))
             if cost is not None and cost[4]:  # a route that names its parts: the sign-in is one of them
@@ -490,17 +525,39 @@ def install_middleware(app, recorder):
                 parts["auth"] = request.state.auth_ms
                 if "before" in parts:
                     parts["before"] = max(0.0, parts["before"] - request.state.auth_ms)
-            app.state.timing.end(
+            timing.end(
                 key,
                 request.state.auth_ms,
                 active_ms,
                 caller_kind(who),
-                response.status_code if response is not None else 500,
+                status,
                 int(size) if size and size.isdigit() else 0,
                 getattr(who, "actor", "") or "",
                 cost,
-                client_of(who),
+                client_of(who, request.headers.get("user-agent", "")) if status >= 400 or active_ms >= SLOW_MS else "",
             )
+
+        async def timed(message):
+            if message["type"] == "http.response.start" and not recorded:
+                total = (time.perf_counter() - started) * 1000
+                extra = getattr(request.state, "server_timing", "")
+                headers = MutableHeaders(scope=message)
+                headers["Server-Timing"] = (
+                    f"auth;dur={request.state.auth_ms:.1f}, app;dur={total:.1f}"
+                    + (f", sql;dur={cost[0]:.1f}, wait;dur={cost[1]:.1f}" if cost is not None else "")
+                    + (", " + extra if extra else "")
+                )
+                record(headers, message["status"])
+                # The request is recorded: what a stream's body runs after this is no longer its cost or its route.
+                _COST.set(None)
+                _ROUTE.set(None)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, timed)
+        finally:
+            if not recorded:
+                record(None, 500)
             if cost_token is not None:
                 request_finished(cost_token)
 
@@ -540,6 +597,7 @@ class Recorder:
 
     def _reset(self):
         self.requests = {}  # (route, caller) -> [n, errors, bytes, total, max, hist, bytes_max, sql, wait]
+        self.errors = {}  # (route, caller, client, status) -> answers of 400 and over
         self.slow = []
         self.wait_sum = 0.0
         self.lag = {}
@@ -627,6 +685,8 @@ class Recorder:
         self.samples.append(("l", lag_ms))
 
     def drain(self, now=None):
+        if not self.samples:
+            return
         hour = int((now or time.time()) // 3600 * 3600)
         edges, fingerprints, find = EDGES, self.fingerprints, bisect.bisect_left
         with self.lock:
@@ -674,6 +734,11 @@ class Recorder:
                     row[6] = max(row[6], nbytes or 0)
                     row[7] += sql_ms
                     row[8] += wait_ms
+                    if status >= 400:
+                        error = (route, caller, client, status)
+                        if error not in self.errors and len(self.errors) >= ERROR_KEYS:
+                            error = ("(other)", "", "", 0)
+                        self.errors[error] = self.errors.get(error, 0) + 1
                     if ms >= SLOW_MS and len(self.slow) < SLOW_PER_MINUTE:
                         top = top_statements(statements, fingerprints)
                         parts = {k: round(v, 1) for k, v in parts.items()} if parts else None
@@ -819,6 +884,11 @@ class Recorder:
                 + ([(minute, "events_dropped", {"n": self.events_dropped})] if self.events_dropped else [])
                 + self.needs
                 + [(at, "needs_dropped", {"n": n}) for at, n in sorted(self.needs_dropped.items())]
+                + (
+                    [(minute, "error_answers", {"rows": [[*k, n] for k, n in self.errors.items()]})]
+                    if self.errors
+                    else []
+                )
             )
             totals = (self.queries, self.sql_ms, self.txns, self.wait_max, self.hold_max, self.hold, self.locked)
             wait_sum = self.wait_sum
@@ -1215,6 +1285,7 @@ def start_event(settings, check=True):
         "commit": settings.release_commit,
         "repository": settings.release_repo,
         "python": sys.version.split()[0],
+        "gil": getattr(sys, "_is_gil_enabled", lambda: True)(),  # Python 3.12 always has the GIL
         "sqlite": sqlite3.sqlite_version,
         "dependencies": dependency_hash(),
         "config": whole,
@@ -1227,6 +1298,14 @@ def _event(c, kind, detail, now=None):
     c.execute(
         "INSERT INTO flight_events(created_at,kind,detail) VALUES(?,?,?)",
         (int(now or time.time()), kind, json.dumps(detail, separators=(",", ":"))),
+    )
+
+
+def _update_start_event(c, at, detail):
+    c.execute(
+        "UPDATE flight_events SET detail=? WHERE rowid="
+        "(SELECT rowid FROM flight_events WHERE kind='start' AND created_at=? ORDER BY rowid DESC LIMIT 1)",
+        (json.dumps(detail, separators=(",", ":")), int(at)),
     )
 
 
@@ -1270,8 +1349,8 @@ SCHEMA = (
     "route TEXT NOT NULL, n INTEGER NOT NULL, hist TEXT NOT NULL, PRIMARY KEY(created_at, span, metric, route)) "
     "WITHOUT ROWID",
 )
-# A new file takes the server database's recorder rows from these last seconds (the hour before an update, which the
-# release comparison reads, with room), two days of the hourly size samples (Health's 24-hour growth), and every start.
+# A new file takes the server database's recorder rows from these last seconds (what the release comparison
+# reads, or most of it), two days of the hourly size samples (Health's 24-hour growth), and every start.
 SEED_SECONDS = 6 * 3600
 SEED_LONGER = {"flight_db": 2 * 86400}
 SEED_BATCH = 1000
@@ -1400,7 +1479,7 @@ def _ensure(target, hub_path=None, timeout=30.0):
 def _seed(target, hub_path, now=None, timeout=30.0):
     """A new flight database starts with the server database's recorder rows from the last SEED_SECONDS (SEED_LONGER
     for the size samples), and every start event, read once from the tables the recorder used before it had its own
-    file. The release comparison (`speed`) then still has the hour before the update, and Health its starts. Nothing
+    file. The release comparison (`speed`) then still has the hours before the update, and Health its starts. Nothing
     when the server's database has no such tables; a failure leaves the new file empty (the comparison reads an empty
     baseline) and is logged."""
     now = int(now or _now())
@@ -1698,16 +1777,80 @@ def worst_drop_minutes(c, since, limit):
 # ---------------------------------------------------------------------------- the database itself
 
 
+def _is_virtual(sql):
+    words = str(sql or "").upper().split()
+    return words[:3] == ["CREATE", "VIRTUAL", "TABLE"]
+
+
+def _segments(low, high):
+    """Non-empty inclusive `[s_i, hi]` rowid segments partitioning `[low, high + 1)` into at most SAMPLE_WINDOWS
+    slices (skipping empty slices when `high == low` or `high - low + 1 < SAMPLE_WINDOWS`)."""
+    span = high - low + 1
+    out = []
+    for i in range(SAMPLE_WINDOWS):
+        s_i = low + (span * i) // SAMPLE_WINDOWS
+        s_next = low + (span * (i + 1)) // SAMPLE_WINDOWS
+        if s_next > s_i:
+            out.append((s_i, s_next - 1))
+    return out
+
+
+def _segment_count(c, q, seg_rows, hi):
+    """Estimated row count inside one `[s_i, hi]` segment: exact when `< SAMPLE_ROWS`, else scaled by local density."""
+    n = len(seg_rows)
+    if n == 0:
+        return 0
+    if n < SAMPLE_ROWS:
+        return n
+    first = seg_rows[0][0]
+    sample_end = seg_rows[-1][0]
+    last_row = c.execute(f"SELECT rowid FROM {q} WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1", (hi,)).fetchone()
+    last = max(sample_end, last_row[0]) if last_row is not None else sample_end
+    return min(last - first + 1, max(SAMPLE_ROWS, round(SAMPLE_ROWS * (last - first + 1) / (sample_end - first + 1))))
+
+
+def _stat1_rows(c, table):
+    """`table`'s row count when ANALYZE last read it, or None. A partial index's statistic counts only its own rows, so
+    it is passed over; a WITHOUT ROWID table's primary key is kept under the table's own name."""
+    try:
+        row = c.execute(
+            "SELECT stat FROM sqlite_stat1 WHERE tbl=? "
+            "AND (idx IS NULL OR idx NOT IN (SELECT name FROM pragma_index_list(?) WHERE partial)) LIMIT 1",
+            (table, table),
+        ).fetchone()
+        return int(str(row[0]).split()[0]) if row else None
+    except (sqlite3.OperationalError, ValueError, IndexError):  # never analysed, or not a count
+        return None
+
+
+def _exact_or_stat1_rows(c, table, q):
+    """Rows of a table whose rowids cannot be sampled: 0 when it is empty now, else its statistics' count, and only
+    without one `count(*)`, which reads every page (28 s on a large read_deps)."""
+    if c.execute(f"SELECT 1 FROM {q} LIMIT 1").fetchone() is None:
+        return 0
+    return _stat1_rows(c, table) or c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+
+
 def _rows(c, table):
-    """About how many rows `table` holds, from its rowid span: exact for a log pruned from its oldest end, a little
-    high for one deleted from the middle. count(*) read every page of a table of millions of rows each hour, for
-    minutes, holding a read snapshot that kept the WAL from resetting. A table without rowids is counted."""
+    """Estimated row count of `table` from per-segment density over SAMPLE_WINDOWS rowid slices: exact when a segment
+    holds fewer than SAMPLE_ROWS rows, and bounded on large tables without scanning every page (which held a read
+    snapshot that kept the WAL from resetting). A table without rowids: `_exact_or_stat1_rows`."""
+    q = _quote(table)
     try:
         # One aggregate per SELECT: SQLite answers min() or max() from the b-tree's end only when it is alone.
-        low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {table}), (SELECT max(rowid) FROM {table})").fetchone()
+        low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
     except sqlite3.OperationalError:
-        return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-    return 0 if high is None else high - low + 1
+        return _exact_or_stat1_rows(c, table, q)
+    if high is None:
+        return 0
+    total = 0
+    for s_i, hi in _segments(low, high):
+        seg_rows = c.execute(
+            f"SELECT rowid FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+            (s_i, hi, SAMPLE_ROWS),
+        ).fetchall()
+        total += _segment_count(c, q, seg_rows, hi)
+    return total
 
 
 def db_stats(store, sizes=True):
@@ -1721,8 +1864,10 @@ def db_stats(store, sizes=True):
     with store.read() as c:
         page_size = c.execute("PRAGMA page_size").fetchone()[0]
         free = c.execute("PRAGMA freelist_count").fetchone()[0] * page_size
-        objects = c.execute("SELECT name, type, tbl_name FROM sqlite_master WHERE type IN ('table','index')").fetchall()
-    present = {name for name, kind, _ in objects if kind == "table"}
+        objects = c.execute(
+            "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE type IN ('table','index')"
+        ).fetchall()
+    present = {name for name, kind, _, _ in objects if kind == "table"}
     if sizes:
         detail["objects"] = _object_sizes(store, page_size, objects)
     for table, column in BIG.items():
@@ -1740,43 +1885,89 @@ def _quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def _sample(c, table):
-    """`(rows, {column: average bytes})` for `table`: `rows` as `_rows` counts them, and the averages from SAMPLE_WINDOWS
-    runs of SAMPLE_ROWS rows spread over its rowid range. Only the values' lengths are read, never sent anywhere."""
-    cols = [r[1] for r in c.execute(f"PRAGMA table_info({_quote(table)})")]
-    rows = _rows(c, table)
+def _sample(c, table, *, exact=False, where=()):
+    """`(rows, {column: average bytes}, shares)` for `table`: `rows` from per-segment density over SAMPLE_WINDOWS runs
+    of SAMPLE_ROWS rows spread over its rowid range (or `_exact_or_stat1_rows` for WITHOUT ROWID and virtual-table
+    `_data` shadow tables, whose rowids are sparse 64-bit block IDs). `shares`: for each SQL condition in `where` (a
+    partial index's WHERE), the share of the sampled rows that meet it, 1.0 for one SQLite cannot evaluate. Only the
+    values' lengths are read, never sent anywhere."""
+    try:
+        return _sample_once(c, table, exact, where)
+    except sqlite3.OperationalError:
+        if not where:
+            raise
+        rows, averages, _ = _sample_once(c, table, exact, ())
+        return rows, averages, [1.0] * len(where)
+
+
+def _sample_once(c, table, exact, where):
     q = _quote(table)
-    exprs = ", ".join(f"coalesce(length(CAST({_quote(col)} AS BLOB)), 0)" for col in cols)
+    cols = [r[1] for r in c.execute(f"PRAGMA table_info({q})")]
+    exprs = ", ".join(
+        [f"coalesce(length(CAST({_quote(col)} AS BLOB)), 0)" for col in cols]
+        + [f"CASE WHEN ({cond}) THEN 1 ELSE 0 END" for cond in where]
+    )
     sample = []
-    if rows and cols:
+    if exact:
+        rows = _exact_or_stat1_rows(c, table, q)
+        if rows and exprs:
+            sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+    else:
         try:
             low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
-            for i in range(SAMPLE_WINDOWS):
-                start = low + (high - low) * i // SAMPLE_WINDOWS
-                sample += c.execute(
-                    f"SELECT {exprs} FROM {q} WHERE rowid >= ? ORDER BY rowid LIMIT ?", (start, SAMPLE_ROWS)
-                ).fetchall()
-        except sqlite3.OperationalError:  # a table without rowids: its first rows
-            sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+        except sqlite3.OperationalError:  # a table without rowids: sample its first rows
+            rows = _exact_or_stat1_rows(c, table, q)
+            if rows and exprs:
+                sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+        else:
+            if high is None:
+                rows = 0
+            else:
+                rows = 0
+                select = f"rowid, {exprs}" if exprs else "rowid"
+                for s_i, hi in _segments(low, high):
+                    seg_rows = c.execute(
+                        f"SELECT {select} FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+                        (s_i, hi, SAMPLE_ROWS),
+                    ).fetchall()
+                    rows += _segment_count(c, q, seg_rows, hi)
+                    if exprs and seg_rows:
+                        sample.extend(r[1:] for r in seg_rows)
     averages = {col: sum(r[i] for r in sample) / len(sample) if sample else 0.0 for i, col in enumerate(cols)}
-    return rows, averages
+    shares = [sum(r[len(cols) + i] for r in sample) / len(sample) if sample else 0.0 for i in range(len(where))]
+    return rows, averages, shares
+
+
+# The WHERE of a partial index's CREATE INDEX: what follows the column list.
+_PARTIAL = re.compile(r"\)\s*WHERE\b(.+)\Z", re.IGNORECASE | re.DOTALL)
 
 
 def _object_sizes(store, page_size, objects):
     """Estimated bytes of the 40 largest tables and indexes, `{name: bytes}`. A table is its rows times its record size
     (the column averages from `_sample`, plus a few header bytes per row). An index is its table's rows times its
-    columns' averages and a rowid, 8 bytes for an expression. Partial indexes count every row, so they read high.
-    Every object is at least one page, as a b-tree always is. Each table and its indexes are one short read."""
+    columns' averages and a rowid, 8 bytes for an expression; a partial index counts only the share of the sampled rows
+    its WHERE keeps (none sampled: one page), where counting every row put a 16 KB index at 1.7 GB.
+    Virtual tables are skipped (their shadow tables hold the bytes), and `<vt>_data` shadow tables use
+    `_exact_or_stat1_rows` so 64-bit FTS block IDs never inflate row counts. Every object is at least one page, as a
+    b-tree always is. Each table and its indexes are one short read."""
     sizes = {}
-    tables = [("sqlite_schema", "table", "sqlite_schema")] + [obj for obj in objects if obj[1] == "table"]
-    for name, _, _ in tables:
+    virtual_tables = {obj[0] for obj in objects if obj[1] == "table" and _is_virtual(obj[3] if len(obj) > 3 else "")}
+    exact_tables = {f"{vt}_data" for vt in virtual_tables}
+    tables = [("sqlite_schema", "table", "sqlite_schema", "")] + [
+        obj for obj in objects if obj[1] == "table" and obj[0] not in virtual_tables
+    ]
+    for obj in tables:
+        name = obj[0]
+        indexes = [idx for idx in objects if idx[1] == "index" and idx[2] == name]
+        partial = {idx[0]: m.group(1).strip() for idx in indexes if (m := _PARTIAL.search(str(idx[3] or "")))}
         with store.read() as c:
-            rows, averages = _sample(c, name)
+            rows, averages, shares = _sample(c, name, exact=name in exact_tables, where=tuple(partial.values()))
+            share = dict(zip(partial, shares, strict=True))
             sizes[name] = rows * (len(averages) + 3 + sum(averages.values()))
-            for index, kind, table in objects:
-                if kind == "index" and table == name:
-                    columns = [r[2] for r in c.execute(f"PRAGMA index_info({_quote(index)})")]
-                    sizes[index] = rows * (5 + sum(averages.get(col, 8) for col in columns))
+            for idx in indexes:
+                index = idx[0]
+                columns = [r[2] for r in c.execute(f"PRAGMA index_info({_quote(index)})")]
+                sizes[index] = rows * share.get(index, 1.0) * (5 + sum(averages.get(col, 8) for col in columns))
     sizes = {name: max(page_size, round(size)) for name, size in sizes.items()}
     return dict(sorted(sizes.items(), key=lambda kv: -kv[1])[:40])
 
@@ -1855,7 +2046,8 @@ def sweep(store, now=None):
         c.execute("DELETE FROM flight_db WHERE created_at<?", (long,))
         c.execute("DELETE FROM flight_events WHERE created_at<? AND kind<>'start'", (long,))
         c.execute(
-            "DELETE FROM flight_events WHERE created_at<? AND kind IN ('needs_request','needs_dropped')", (short,)
+            "DELETE FROM flight_events WHERE created_at<? AND kind IN ('needs_request','needs_dropped','error_answers')",
+            (short,),
         )
         c.execute(
             "DELETE FROM flight_events WHERE kind='start' AND id NOT IN "
@@ -1898,6 +2090,9 @@ def _sweep_web(store, cutoff):
 # ---------------------------------------------------------------------------- the background thread
 
 
+PROVENANCE_DELAY_S = 60  # defer cold-disk code hashing and GitHub provenance check past minute 0
+
+
 class Flight(threading.Thread):
     """Drains the samples, watches for stalls, writes once a minute and sizes the database each hour. Everything goes to
     the flight file first (backend/flight_file.py, its own thread, never waiting); the tables after, each write waiting
@@ -1913,12 +2108,16 @@ class Flight(threading.Thread):
         self.halt = threading.Event()
         self.db_every = 3600
         self.db_next = time.time() + 120  # not on the busy first minutes after a start
+        self.provenance_next: float | None = None
+        self._start_at: int | None = None
+        self._start_event: dict | None = None
         self.folder = folder if folder is not None else flight_file.directory(settings.db_path)
         self.file = flight_file.Writer(self.folder)
         self.usage = flight_file.Usage()
         self.stall_s, self.stack_gap, self.tick_s, self.db_wait = stall_s, stack_gap, tick, db_wait
         self.open_stall = None
         self.last_stacks = float("-inf")
+        self._last_usage = float("-inf")
         self.stalls = 0
         self.db_failed = 0
         self.pending = []  # table writes the lock kept out, oldest first: (minute or None, work)
@@ -1928,7 +2127,7 @@ class Flight(threading.Thread):
         from . import releases
 
         self.file.start()
-        self.recorder.start_drain(self.tick_s)
+        self.recorder.start_drain(DRAIN_TICK if self.tick_s >= TICK else self.tick_s)
         self.file.put(
             {
                 "kind": "start",
@@ -1949,6 +2148,8 @@ class Flight(threading.Thread):
                 if now >= minute + 60:
                     self.flush(minute)
                     minute = int(now // 60 * 60)
+                if self.provenance_next is not None and now >= self.provenance_next:
+                    self.record_provenance()
                 if now >= self.db_next:
                     self.size_db(now)
             except Exception as exc:
@@ -1959,19 +2160,47 @@ class Flight(threading.Thread):
             self.flush(minute)
         self.file.close()
 
-    def record_start(self):
+    def record_start(self, *, check: bool = False):
         try:
-            event = start_event(self.settings)
-            at = _now()  # a write the lock defers keeps the time it happened
+            # Capture the start timestamp before start_event() so cold-disk hashing never skews `start.at`.
+            at = _now()
+            event = start_event(self.settings, check=check)
             self.write_db(lambda c: _event(c, "start", event, at))
+            if not check:
+                self._start_at = int(at)
+                self._start_event = dict(event)
+                self.provenance_next = _now() + PROVENANCE_DELAY_S
         except Exception as exc:
             LOG.warning("Flight recorder start event failed: %s", type(exc).__name__)
 
+    def record_provenance(self):
+        self.provenance_next = None
+        if self._start_at is None or self._start_event is None:
+            return
+        try:
+            version = self._start_event.get("version")
+            if not version:
+                return
+            state = provenance(self.settings, version)
+            if state == self._start_event.get("provenance"):
+                return
+            updated = {**self._start_event, "provenance": state}
+            self._start_event = updated
+            at = self._start_at
+            self.write_db(lambda c: _update_start_event(c, at, updated))
+        except Exception as exc:  # noqa: BLE001 - a provenance check failure must not stop the flight recorder
+            LOG.warning("Flight recorder provenance check failed: %s", type(exc).__name__)
+
     def step(self):
-        self.usage.sample(self.recorder.wait_total)
+        now = _monotonic()
+        beat = self.recorder.beat
+        stalling = self.open_stall is not None or (beat is not None and now - beat >= self.stall_s + 0.5)
+        if not self.usage.ring or stalling or now - self._last_usage >= USAGE_TICK:
+            self.usage.sample(self.recorder.wait_total)
+            self._last_usage = now
         for record in self.recorder.pop_slow():
             self.file.put(record)
-        return self.watch()
+        return self.watch(now=now)
 
     def watch(self, now=None):
         """A stall is the event loop not waking for `stall_s` past its half-second sleep. Each one is a `stall` record
@@ -2182,8 +2411,23 @@ def _requests(c, since, until=None, top=25, caller=None):
         "p95": quantile(every, 0.95),
         "p99": quantile(every, 0.99),
         "routes": ranked[:top],
+        "error_answers": _error_answers(c, since, until, top, caller),
         **({"web_timings": beacon[0]} if caller and beacon else {}),
     }
+
+
+def _error_answers(c, since, until=None, top=25, caller=None):
+    """Answers of 400 and over per route, caller kind, client (`client_of`) and status, most first."""
+    counts = collections.Counter()
+    for (detail,) in c.execute(
+        "SELECT detail FROM flight_events WHERE kind='error_answers' AND created_at>=? AND created_at<?",
+        (since, until if until is not None else 2**62),
+    ):
+        for *key, n in _loads(detail).get("rows") or []:
+            if caller is None or key[1] == caller:
+                counts[tuple(key)] += n
+    names = ("route", "caller", "client", "status")
+    return [{**dict(zip(names, key, strict=True)), "n": n} for key, n in counts.most_common(top)]
 
 
 def _web(c, since, until=None):
@@ -2298,19 +2542,21 @@ def _db(c, now):
     }
 
 
-# GET /api/v2/system/update/speed: each route's requests and p95 since this server took its release, its first
-# SPEED_WARMUP seconds (cold caches, every open page reloading) left out, against the last hour it ran the `base` release
-# (default the one before). Route templates and timings only, never who made a request. The release train compares
-# the two (scripts/release_train.py `speed_check`).
+# GET /api/v2/system/update/speed: each route's requests, p50 and p95 since this server took its release, its first
+# SPEED_WARMUP seconds (cold caches, every open page reloading) left out, against the day up to when it last ran the
+# `base` release (default the one before). A day, not an hour: a quiet hour has too few requests to compare most routes,
+# and makes a busy one after it read as a slowdown. Route templates and timings only, never who made a request. The
+# release train compares the two (scripts/release_train.py `speed_check`).
 SPEED_PATH = "/api/v2/system/update/speed"
-SPEED_BEFORE = 3600
+SPEED_BEFORE = 24 * 3600
 SPEED_WARMUP = 120
 SPEED_ROUTES = 10_000  # every route: a cut per window would drop a route from one side of the comparison
 
 
 def speed(c, since, end, now, warmup=SPEED_WARMUP):
-    """[{route, before: {n, p95}, after: {n, p95}}]: the hour before `end` (only minutes wholly before it) against
-    `since` + `warmup` to `now` (epoch seconds), busiest after first. Empty when the flight database cannot be read."""
+    """[{route, before: {n, p50, p95}, after: {n, p50, p95}}]: the day before `end` (only minutes wholly before it)
+    against `since` + `warmup` to `now` (epoch seconds), busiest after first. Empty when the flight database cannot be
+    read."""
     windows = _read(
         c,
         {"before": [], "after": []},
@@ -2322,8 +2568,9 @@ def speed(c, since, end, now, warmup=SPEED_WARMUP):
     out = {}
     for name, rows in windows.items():
         for r in rows:
-            out.setdefault(r["route"], {"route": r["route"], "before": {"n": 0, "p95": 0}, "after": {"n": 0, "p95": 0}})
-            out[r["route"]][name] = {"n": r["n"], "p95": r["p95"]}
+            none = {"n": 0, "p50": 0, "p95": 0}
+            out.setdefault(r["route"], {"route": r["route"], "before": none, "after": none})
+            out[r["route"]][name] = {k: r[k] for k in none}
     return sorted(out.values(), key=lambda r: (-r["after"]["n"], r["route"]))
 
 
@@ -2398,7 +2645,7 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
                 {"id": r[0], "at": r[1], "kind": r[2], **_loads(r[3])}
                 for r in c.execute(
                     "SELECT id,created_at,kind,detail FROM flight_events WHERE created_at>=? "
-                    "AND kind NOT IN ('needs_request','needs_dropped') ORDER BY id DESC LIMIT 20",
+                    "AND kind NOT IN ('needs_request','needs_dropped','error_answers') ORDER BY id DESC LIMIT 20",
                     (since,),
                 )
             ],
@@ -2588,7 +2835,7 @@ def system_metrics(
 
 @router.get(SPEED_PATH)
 def update_speed(request: Request, deps: Injected, base: str | None = None):
-    """How this server's routes answer since it took its release, against the last hour it ran `base` (`speed`):
+    """How this server's routes answer since it took its release, against the day before it left `base` (`speed`):
     an `update` service key (the release train, docs/service-keys.md), the owner and the admins."""
     from . import releases
 
@@ -2606,7 +2853,7 @@ def update_speed(request: Request, deps: Injected, base: str | None = None):
         since, end, ran = found
         routes = speed(c, since, end, now)
         out = {"release": releases.version(), "since": since, "now": now, "base": ran, "routes": routes}
-        # Nothing recorded for the hour before: say so, rather than let every route read as new.
+        # Nothing recorded for the day before: say so, rather than let every route read as new.
         if not any(r["before"]["n"] for r in routes):
             out["baseline"] = "empty"
         if (found_state := state(c)) != "ok":

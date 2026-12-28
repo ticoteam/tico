@@ -2,9 +2,10 @@
 .github
 node_modules
 web/node_modules
+web/*.tsbuildinfo
 build
 .venv
-__pycache__
+**/__pycache__
 .pytest_cache
 .tmp-*
 .env
@@ -27,3 +28,14 @@ baselines
 e2e
 evals
 docs/images
+# The Python tests, the desktop and iOS apps and the TLA+ models: no image stage reads them. Not **/tests: runner-rs/src
+# has Rust modules named tests, and runner-rs/ and relay-rs/ stay whole (the shipped code checks its binaries'
+# build IDs against their sources: clients/runner_binary.py, backend/screen_binary.py).
+backend/tests
+clients/tests
+runner_support/tests
+setup/tests
+scripts/tests
+desktop
+ios
+formal

@@ -44,7 +44,11 @@ was spent.
 Click a bot on the Usage page to see what explains its spend, under the page's range and filters, from one request
 (`GET /api/v2/usage?bot=<slug>`):
 
-- **A summary**: its API-equivalent cost, runs, tokens and cache rate.
+- **A summary**: its API-equivalent cost, runs, tokens and cache rate, and two counts beside its runs: how many
+  **changed nothing** (made no write; a reviewer's approval with no write counts too) and how many were **cold starts**
+  (resumed a session more than an hour after the bot's last run on the same task settled, measured to the run's start; a run
+  its computer handed back before starting is not a last run; past the provider's 1-hour cache the prompt is likely written to the cache again), each with what those runs cost,
+  and for cold starts the cache-write tokens their runners reported.
 - **Tokens**: one bar split into four parts, with a legend giving each part's count and share of all tokens.
   - **Cache reads**: input the provider read from its prompt cache (`cached_tokens`). On most models these cost about a
     tenth of new input.
@@ -68,7 +72,7 @@ The owner and the admins see every bot. Anyone else sees the bots they own. A bo
 
 ## Limits
 
-**Limits** (`/limits`, in the top-level sidebar) is the single place to see what is currently stopped (**Right now**), change operational **Money** and **Pace** caps, and adjust or release the **Safety net** runaway guard. Legacy links to Usage > Limits (`/company/usage?view=limits`) redirect directly to `/limits`.
+**Budgets** (Alignment › Access & Budgets › Budgets, `/permissions?tab=caps`) is the single place to see what is currently stopped (**Stopped right now**), change operational **Spending** and **Pace** caps, and adjust or release the **Safety net** runaway guard. A provider quota hold shows there until its reset time passes. Old `/limits` links and Usage > Limits (`/company/usage?view=limits`) land there.
 
 Unified API: `GET /api/v2/limits?scope=company|team:<id>|bot:<slug>` (viewer-filtered), `PATCH /api/v2/limits` (delegates to each owning store with person-only / Confirm gates), and `POST /api/v2/limits/release` (targeted runaway-only release with optional `hold_id` incident binding).
 
@@ -106,7 +110,7 @@ On `/limits`, **Money** also surfaces company caps for **Decide**, **Routines** 
   At the cutoff Finance also sets the Gateway key's own spending cap, and clears it when the budget is raised. The cap
   follows the key in use: a new, rotated or environment key, or a new Gateway URL, is capped or cleared within a few
   minutes. A key that is no longer in use keeps the cap it had; if it comes back, Finance sets its cap again.
-- Separate from these cost limits, each bot has a run budget (runs per hour and per day, default 300 and 2500) that stops a runaway loop; see [Run budgets](how-it-works.md).
+- Separate from these cost limits, each bot has a run budget (runs per hour and per day, default 900 and 7500) that stops a runaway loop; see [Run budgets](how-it-works.md).
 - A message is sent once per bot or pool, period and limit, so raising a limit arms it again.
 
 `GET /api/v2/usage/limits`, `PUT /api/v2/usage/limits` (the default), `PUT /api/v2/usage/limits/{bot}` (a field set to null follows the default; one left out stays),
@@ -121,7 +125,7 @@ carrying their messages or reporting their own acts. A run that has already star
 
 ### Strategy > Budget
 
-Strategy > **Budget** (`#/strategy/budget`) shows the same limits as one tree: the company on top, then the groups, people and bots
+Finance > **Budgets** (`/company/finance?tab=budgets`; `#/strategy/budget` opens it) shows the same limits as one tree: the company on top, then the groups, people and bots
 as on Org, with the helpers in their own branch. Each row shows what it spent over the period picked above the list (**7 days**,
 **30 days** or **This month**; a group or person adds up everyone under it), and its limit that binds when one is set, with a thin
 bar. **Near limit** keeps the rows that are near or over a limit, or paused, or that have used up the day's count of a task cap they send. Tapping a row opens a panel (a sheet on a phone) with
@@ -132,7 +136,8 @@ Usage > Limits; the hub decides who may change which, and a row it says is not y
 
 `GET /api/v2/usage?from=&to=&department=&bots=&group=bot|day|hour|routine|task|harness|model|effort|subscription` (UTC dates, default the last 7 days, at most 366) returns `rows` and
 `totals` with `runs`, `input_tokens`, `cached_tokens`, `cache_write_tokens` (NULL runs sum as 0), `output_tokens`, `est_cost_usd` (null when every API-billed run used an unpriced
-model or reported no usage), `subscription_equiv_usd`, `unpriced_runs`, `low_estimate_runs`, and on each row its `share` of the total. `?bot=<slug>` returns that bot's `daily` series and top
+model or reported no usage), `subscription_equiv_usd`, `unpriced_runs`, `low_estimate_runs`, `empty_runs` and `empty_usd` (runs that changed nothing),
+`cold_runs`, `cold_usd` and `cold_cache_write_tokens` (cold starts; `attempts.idle_s` holds each resumed run's idle seconds), and on each row its `share` of the total; a bot's row also has `model`, the one it is set to run on now. `?bot=<slug>` returns that bot's `daily` series and top
 `routines`. The legacy `department` query parameter filters by group; `bots` (slugs, comma separated) narrows to those bots; `group` selects how rows are aggregated (`task`: the top 25 tasks by spend, a private one named only as one, one the reader cannot open only as that, runs with no task together). A group lead also sees the bots in the groups they lead, as `/usage/limits` lists them. See `GET /api/v2/openapi.json`.
 
 `from` and `to` also take exact UTC times (ISO-8601, `2026-11-18T17:00:00Z`; one with no offset is read as UTC): the window then runs

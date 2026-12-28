@@ -34,3 +34,22 @@ def test_a_claim_hands_the_brief_worked_out_after_its_write_and_a_retry_of_it_re
     again = claim()
     assert again["id"] == first["id"] and again["finance"] == first["finance"], "the retry replays the handed lines"
     assert len(worked) == 1, "a replayed claim works nothing out again"
+
+
+def test_on_demand_brief_skips_write_transaction_when_fingerprint_unchanged(api, monkeypatch):
+    """GET /api/v2/finance/brief (`brief.on_demand`) takes no write lock when the computed brief matches the stored one."""
+    monkeypatch.setattr(BR, "compute", lambda c, reader, at: LINES)
+    store = api.app.state.store
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        txns.append(1)
+        return real_txn(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted_txn)
+    first = BR.on_demand(store, "human:ana", at="2026-12-21T12:00:00Z")
+    assert first["lines"] == LINES and len(txns) == 1
+    txns.clear()
+    second = BR.on_demand(store, "human:ana", at="2026-12-21T12:05:00Z")
+    assert second == first and txns == []

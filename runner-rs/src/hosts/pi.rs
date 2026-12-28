@@ -21,13 +21,13 @@
 //! naming that URL and the key's variable, never the key itself.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{event, failed, hub_mcp_server_by_name, int_of, is_limit, Events, HostError, Settings};
@@ -68,7 +68,7 @@ pub const GATEWAY_URL_ENV: &str = "TICOAI_GATEWAY_URL";
 /// The turn's own directory for pi's Gateway configuration, set with the relay (gateway_relay.rs `turn_dir`).
 pub const GATEWAY_DIR_ENV: &str = "TICOAI_GATEWAY_DIR";
 const GATEWAY_DEFAULT_URL: &str = "https://updates.tico.team/v1/gateway";
-/// The context window every Gateway model is told (`gateway_models_json_for`).
+/// The fallback context window when the Gateway catalog omits it (`gateway_models_json_for`).
 const GATEWAY_CONTEXT_WINDOW: i64 = 200_000;
 /// pi's own `compaction.reserveTokens`, the least room it keeps, and the least a compaction point is given: the least
 /// Compact at Tico offers (backend/providers.py COMPACT_SIZES), which is also Claude Code's own floor.
@@ -118,7 +118,7 @@ pub fn is_gateway(model: Option<&str>) -> bool {
 /// takes none, minimal, low, medium, high and xhigh, so pi's `max` (`effort_for`) goes as `xhigh`.
 #[cfg(test)]
 pub fn gateway_models_json(url: &str) -> Value {
-    gateway_models_json_for(url, None, &Value::Null)
+    gateway_models_json_for(url, None, &Value::Null, &Value::Null)
 }
 
 /// What pi is told a Gateway model reads: text, and images when the server's `gateway_inputs` (the catalog's `inputs`
@@ -139,7 +139,12 @@ fn gateway_input_for(inputs: &Value, id: &str) -> Vec<&'static str> {
 /// Gateway's tiers and versions are not a list the runner is built with (backend/gateway_tiers.py), and pi runs only
 /// a model its `models.json` names. `inputs` is the turn's `gateway_inputs` ({model id: what it reads}), Null when the
 /// server sent none.
-pub fn gateway_models_json_for(url: &str, model: Option<&str>, inputs: &Value) -> Value {
+pub fn gateway_models_json_for(
+    url: &str,
+    model: Option<&str>,
+    inputs: &Value,
+    limits: &Value,
+) -> Value {
     let url = url.trim().trim_end_matches('/');
     let asked = model
         .map(str::trim)
@@ -149,7 +154,8 @@ pub fn gateway_models_json_for(url: &str, model: Option<&str>, inputs: &Value) -
         .map(|(id, name)| (*id, *name))
         .chain(asked.map(|m| (m, m)))
         .map(|(id, name)| json!({"id": id, "name": name, "input": gateway_input_for(inputs, id), "reasoning": true,
-                                 "thinkingLevelMap": {"max": "xhigh"}, "contextWindow": GATEWAY_CONTEXT_WINDOW, "maxTokens": 32000}))
+                                 "thinkingLevelMap": {"max": "xhigh"}, "contextWindow": gateway_limit(&limits[id], "contextWindow", GATEWAY_CONTEXT_WINDOW),
+                                 "maxTokens": gateway_limit(&limits[id], "maxTokens", 32_000)}))
         .collect();
     json!({"providers": {GATEWAY_PROVIDER: {
         "baseUrl": if url.is_empty() { GATEWAY_DEFAULT_URL } else { url },
@@ -159,9 +165,14 @@ pub fn gateway_models_json_for(url: &str, model: Option<&str>, inputs: &Value) -
     }}})
 }
 
+fn gateway_limit(limits: &Value, key: &str, fallback: i64) -> i64 {
+    limits[key].as_i64().filter(|n| *n > 0).unwrap_or(fallback)
+}
+
 /// The agent directory a pi turn reads its configuration from: the turn's own (GATEWAY_DIR_ENV, removed with its relay),
-/// else `<workspace>/runtime/pi-agent/<bot>`. Every turn's holds its `mcp.json` (`mcp_json`); a Gateway turn's holds
-/// `models.json` and `settings.json` too (`gateway_models_json_for`, the turn's own pi settings).
+/// else `<workspace>/runtime/pi-agent/<bot>/<what it holds>` (`write_agent_dir`). Every turn's holds its `mcp.json`
+/// (`mcp_json`); a Gateway turn's holds `models.json` and `settings.json` too (`gateway_models_json_for`, the turn's own
+/// pi settings).
 pub(crate) fn gateway_agent_dir(settings: &Settings, env: &Env) -> Option<PathBuf> {
     let models = gateway_models_json_for(
         env.get(GATEWAY_URL_ENV)
@@ -169,11 +180,16 @@ pub(crate) fn gateway_agent_dir(settings: &Settings, env: &Env) -> Option<PathBu
             .unwrap_or_default(),
         settings.model.as_deref(),
         &settings.gateway_inputs,
+        &settings.gateway_limits,
     );
     let settings_json = json!({"retry": {"enabled": false}, "shellCommandPrefix": format!("unset {GATEWAY_KEY_ENV}")});
     let settings_json = with_compaction(
         settings_json,
-        Some(GATEWAY_CONTEXT_WINDOW),
+        Some(gateway_limit(
+            &settings.gateway_limits[settings.model.as_deref().unwrap_or_default().trim()],
+            "contextWindow",
+            GATEWAY_CONTEXT_WINDOW,
+        )),
         &settings.compact_at,
     );
     write_agent_dir(
@@ -192,6 +208,15 @@ fn agent_dir(settings: &Settings, env: &Env) -> Option<PathBuf> {
         env,
         json!({"settings.json": with_compaction(json!({}), window, &settings.compact_at)}),
     )
+}
+
+/// The name of a bot's shared agent directory for exactly `files`: 16 hex digits of their digest.
+fn agent_dir_name(files: &Value) -> String {
+    let text = files.to_string();
+    ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The context window of an OpenRouter model, where Tico knows it. None for every model for now (nothing in the runner
@@ -218,6 +243,11 @@ fn with_compaction(mut settings: Value, window: Option<i64>, compact_at: &Value)
 }
 
 /// Writes `files` (name -> JSON) and the turn's `mcp.json` into the turn's agent directory; the directory's path, or None.
+/// Without a directory of the turn's own (GATEWAY_DIR_ENV), it is the bot's folder for exactly these files,
+/// `<workspace>/runtime/pi-agent/<bot>/<digest of the files>`: two of the bot's turns starting together with different
+/// servers (a person's chat with the hub's `tico`, a notice wake with HUB_MCP off) each read their own `mcp.json`, never
+/// the other's, and turns with the same configuration share one folder, so a kept process's fingerprint holds. A bot has
+/// one such folder per configuration it ran with: a few small files each, so none is removed.
 fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<PathBuf> {
     let root = env
         .get("HUB_WORKSPACE")
@@ -235,17 +265,23 @@ fn write_agent_dir(settings: &Settings, env: &Env, mut files: Value) -> Option<P
     } else {
         settings.slug.as_str()
     };
-    let dir = env
-        .get(GATEWAY_DIR_ENV)
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(root)
-                .join("runtime")
-                .join("pi-agent")
-                .join(bot)
-        });
     files["mcp.json"] = mcp_json(settings, env);
+    let dir = match env.get(GATEWAY_DIR_ENV).filter(|d| !d.is_empty()) {
+        Some(own) => PathBuf::from(own),
+        None => PathBuf::from(root)
+            .join("runtime")
+            .join("pi-agent")
+            .join(bot)
+            .join(agent_dir_name(&files)),
+    };
+    if settings
+        .identity
+        .or_else(crate::isolation::identity)
+        .is_none()
+    {
+        // The turn runs as the runner's own user: nothing to step down to, so no Python to start.
+        return write_own_agent_dir(&dir, &files).ok().map(|()| dir);
+    }
     // The agent directory can be changed by the turn. Prepare it as that unprivileged user;
     // no privileged open or write may follow a link planted by a harness or a sibling. Isolated (-I): with no HOME,
     // Python finds the passwd home, the shared one, and would run a sibling's user site as the turn user.
@@ -283,6 +319,43 @@ for name,value in body.items():
     Some(dir)
 }
 
+/// `write_agent_dir`'s files when the turn runs as the runner's own user, written as its Python does under isolation:
+/// the folder made 0700 when new, and each file created new beside its name (0600, never through a link) and moved
+/// into place, so a reader sees the old file or the new one whole.
+fn write_own_agent_dir(dir: &Path, files: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    for (name, value) in files.as_object().into_iter().flatten() {
+        let temp = dir.join(format!(
+            ".{name}.{}.{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temp)?;
+        let written = serde_json::to_writer(&mut out, value)
+            .map_err(std::io::Error::other)
+            .and_then(|()| out.flush())
+            .and_then(|()| std::fs::rename(&temp, dir.join(name)));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written?;
+    }
+    Ok(())
+}
+
 /// pi's `mcp.json` for a turn: the same servers Claude Code is given (hosts/claude.rs `argv`), in pi's format. The
 /// repository's own `.mcp.json` comes first, then the bot's declared servers, then the hub, each replacing the one before
 /// by name. An SSE server (a repository's, not the bot's: those are filtered by the manifest) is left out, since pi
@@ -307,6 +380,9 @@ pub fn mcp_json(settings: &Settings, env: &Env) -> Value {
         })
         .collect();
     servers.extend(crate::mcp::pi_config(&settings.mcp_servers));
+    // `tico` is the hub's reserved name (crate::mcp::TICO_SERVER): a project's own `tico` never starts, even on a turn
+    // that starts no hub server (`HUB_MCP` off), so the `HUB_TOKEN` exemption below only ever reaches the hub.
+    servers.remove(crate::mcp::TICO_SERVER);
     if let Some(hub) = hub_mcp_server_by_name(env) {
         servers.insert("tico".into(), json!({"command": hub["command"], "args": hub["args"], "env": hub["env"], "exposure": "deferred", "description": HUB_DESCRIPTION}));
     }
@@ -422,6 +498,20 @@ fn gateway_said(text: &str) -> Option<String> {
         .as_str()
         .map(|m| m.trim().chars().take(200).collect())
         .filter(|m: &String| !m.is_empty())
+}
+
+// Pi delivers a failed HTTP response as a status and JSON error object on the assistant message.
+fn gateway_failure_status(error: &str) -> Option<&'static str> {
+    let (status, body) = error.split_once(':')?;
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let code = payload["error"]["code"]
+        .as_str()
+        .or(payload["code"].as_str())?;
+    match (status.trim(), code) {
+        ("429", "cap_reached" | "rate_limited" | "out_of_credit") => Some("api_error_429"),
+        ("401", "unknown_key" | "revoked_key") => Some("api_error_401"),
+        _ => None,
+    }
 }
 
 /// A model error of a turn on the Tico AI Gateway in words a person reads, ending with the Gateway's code; anything
@@ -583,7 +673,7 @@ pub fn session_dir(bot: &str, settings: &Settings) -> PathBuf {
     path
 }
 
-/// An assistant message's text: a plain string, or its text blocks joined.
+/// The last text block in an assistant message after its last tool call.
 fn assistant_text(message: &Value) -> String {
     match message {
         Value::String(s) if !s.trim().is_empty() => s.clone(),
@@ -597,8 +687,10 @@ fn assistant_text(message: &Value) -> String {
                 Some(Value::String(s)) => s.clone(),
                 Some(Value::Array(blocks)) => blocks
                     .iter()
-                    .filter_map(|b| match b {
-                        Value::String(s) => Some(s.clone()),
+                    .rev()
+                    .take_while(|block| block["type"] != "toolCall")
+                    .find_map(|b| match b {
+                        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
                         Value::Object(b)
                             if b.get("type").is_none_or(|t| t.is_null() || t == "text")
                                 && truthy(b.get("text")) =>
@@ -607,7 +699,7 @@ fn assistant_text(message: &Value) -> String {
                         }
                         _ => None,
                     })
-                    .collect(),
+                    .unwrap_or_default(),
                 _ => String::new(),
             }
         }
@@ -681,6 +773,10 @@ impl Pi {
             ]
             .map(String::from),
         );
+        if let Some(dir) = &s.company_skills {
+            let skills = crate::company_skills::skills_root(Path::new(dir));
+            argv.extend(["--skill".to_string(), skills.display().to_string()]);
+        }
         argv
     }
 
@@ -754,6 +850,9 @@ impl Pi {
                 if failed {
                     // A model call that failed (the Gateway's cap, a refused key): pi ends the message with its error.
                     let text = text_of(&done["errorMessage"]);
+                    if gateway {
+                        turn.extra["failure_code"] = json!(gateway_failure_status(&text));
+                    }
                     turn.error = if gateway { plain_error(&text) } else { text };
                     turn.extra["model_error"] = json!(true);
                 }
@@ -804,6 +903,9 @@ impl Pi {
             // pi compacted the session (threshold, overflow or /compact); an aborted or failed one has no result.
             "compaction_end" if truthy(m.get("result")) => turn.compacted = true,
             kind @ ("tool_execution_start" | "tool_execution_end") => {
+                if kind == "tool_execution_start" {
+                    turn.reply.clear();
+                }
                 let name = m
                     .get("toolName")
                     .filter(|v| truthy(Some(v)))
@@ -822,7 +924,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// can see the fallback stop a turn).
 const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a command's own reply (`steer`) is waited for.
-const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a Stop waits for pi to hand back its queue before it aborts anyway (T3 Code waits 2 seconds).
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -1145,14 +1247,12 @@ impl Proc {
     ) {
         if let Some(stdout) = stdout {
             // Records end at LF only: pi's JSON strings may hold other line separators.
-            let mut lines = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            while matches!(lines.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
+            let mut lines = crate::lines::lines(stdout);
+            while let Ok(Some(buf)) = lines.next_bytes().await {
                 let Some(proc) = me.upgrade() else { break };
                 if let Ok(msg) = serde_json::from_slice::<Value>(buf.trim_ascii()) {
                     proc.on_line(&msg);
                 }
-                buf.clear();
             }
         }
         let rc = match exited.await {
@@ -1329,7 +1429,8 @@ fn fingerprint(argv: &[String], env: &Env, s: &Settings) -> String {
         groups,
         mcp_json(s, env),
         s.compact_at,
-        s.gateway_inputs
+        s.gateway_inputs,
+        s.gateway_limits
     ])
     .to_string();
     ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
@@ -1836,12 +1937,16 @@ impl PiHost {
             } else {
                 state.error.clone()
             };
-            self.emit(event(
-                "turn_failed",
-                Some(tid),
-                Some(turn),
-                json!({"error": error, "limit": is_limit(&error)}),
-            ));
+            let mut fields = json!({"error": error, "limit": is_limit(&error)});
+            if let Some(code) = state.extra["failure_code"].as_str() {
+                fields["code"] = json!(code);
+                fields["class"] = json!(if code == "api_error_429" {
+                    super::failure::USAGE_LIMIT
+                } else {
+                    super::failure::PERMISSION_ERROR
+                });
+            }
+            self.emit(event("turn_failed", Some(tid), Some(turn), fields));
         }
         self.emit(event("status", Some(tid), None, json!({"state": "idle"})));
     }
@@ -2279,7 +2384,7 @@ mod tests {
             vec![
                 json!({"kind": "status", "state": "active"}),
                 json!({"kind": "thread_confirmed"}),
-                json!({"kind": "turn_failed", "error": "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)", "limit": true}),
+                json!({"kind": "turn_failed", "error": "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)", "limit": true, "code": "api_error_429", "class": "usage_limit"}),
                 json!({"kind": "status", "state": "idle"}),
             ]
         );
@@ -2292,8 +2397,8 @@ mod tests {
             "{args}"
         );
         // pi's models.json names the Gateway and the key's variable, never the key; pi itself never retries.
-        let written =
-            std::fs::read_to_string(dir.join("runtime/pi-agent/acme/models.json")).unwrap();
+        let agent = only_agent_dir(&dir);
+        let written = std::fs::read_to_string(agent.join("models.json")).unwrap();
         assert!(!written.contains("tgw-synthetic-fixture"));
         let models: Value = serde_json::from_str(&written).unwrap();
         assert_eq!(
@@ -2302,10 +2407,9 @@ mod tests {
         );
         assert_eq!(models["providers"]["tico"]["apiKey"], "$TICOAI_GATEWAY_KEY");
         assert_eq!(models["providers"]["tico"]["api"], "openai-completions");
-        let settings: Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("runtime/pi-agent/acme/settings.json")).unwrap(),
-        )
-        .unwrap();
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap())
+                .unwrap();
         assert_eq!(settings["retry"]["enabled"], false);
         // Every bash command pi runs starts without the key in its environment.
         assert_eq!(settings["shellCommandPrefix"], "unset TICOAI_GATEWAY_KEY");
@@ -2328,7 +2432,7 @@ mod tests {
             vec![
                 json!({"kind": "status", "state": "active"}),
                 json!({"kind": "thread_confirmed"}),
-                json!({"kind": "turn_failed", "error": "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added (out_of_credit)", "limit": true}),
+                json!({"kind": "turn_failed", "error": "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added (out_of_credit)", "limit": true, "code": "api_error_429", "class": "usage_limit"}),
                 json!({"kind": "status", "state": "idle"}),
             ]
         );
@@ -2364,7 +2468,7 @@ mod tests {
         ];
         let env = Pi::env(&s);
         let agent = PathBuf::from(&env["PI_CODING_AGENT_DIR"]);
-        assert_eq!(agent, dir.join("runtime/pi-agent/acme"));
+        assert_eq!(agent.parent().unwrap(), dir.join("runtime/pi-agent/acme"));
         let written = std::fs::read_to_string(agent.join("mcp.json")).unwrap();
         // Secrets stay `${VAR}` in the file: no granted value is written into it.
         for secret in ["hub-token-synthetic", "linear-synthetic", "or-synthetic"] {
@@ -2416,6 +2520,126 @@ mod tests {
     }
 
     #[test]
+    fn the_runners_own_agent_dir_is_written_private_and_never_through_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("pi-own-dir-{}", uuid::Uuid::new_v4().simple()));
+        let agent = dir.join("runtime/pi-agent/acme/x");
+        std::fs::create_dir_all(&agent).unwrap();
+        let outside = dir.join("outside.json");
+        std::fs::write(&outside, "kept").unwrap();
+        std::os::unix::fs::symlink(&outside, agent.join("settings.json")).unwrap();
+        write_own_agent_dir(&agent, &json!({"settings.json": {"a": 1}})).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "kept");
+        let written = agent.join("settings.json");
+        assert!(std::fs::symlink_metadata(&written).unwrap().is_file());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&written).unwrap()).unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(
+            std::fs::metadata(&written).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let fresh = dir.join("runtime/pi-agent/acme/y");
+        write_own_agent_dir(&fresh, &json!({"mcp.json": {}})).unwrap();
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::read_dir(&fresh).unwrap().count(),
+            1,
+            "a file was left beside it"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The one agent directory a turn of `acme` wrote under the workspace `dir`.
+    fn only_agent_dir(dir: &std::path::Path) -> PathBuf {
+        let found: Vec<PathBuf> = std::fs::read_dir(dir.join("runtime/pi-agent/acme"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].clone()
+    }
+
+    #[test]
+    fn two_turns_of_one_bot_with_different_servers_each_read_their_own_mcp_json() {
+        let dir =
+            std::env::temp_dir().join(format!("pi-mcp-turns-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.display().to_string();
+        let mut chat = Settings {
+            cwd: ws.clone(),
+            model: Some("kimi-k3".into()),
+            slug: "assistant".into(),
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("HUB_WORKSPACE", ws.as_str()),
+            ("HUB_API_URL", "http://hub.invalid"),
+            ("HUB_TOKEN", "hub-token-synthetic"),
+            ("HUB_BOT", "assistant"),
+            ("OPENROUTER_API_KEY", "or-synthetic"),
+        ] {
+            chat.env.insert(k.into(), v.into());
+        }
+        // A notice wake of the same bot: the server lists it no hub tools (crate::env hub_mcp_switch).
+        let mut wake = chat.clone();
+        wake.env.insert(crate::hosts::HUB_MCP.into(), "off".into());
+        let servers = |env: &Env| -> Value {
+            let agent = PathBuf::from(&env["PI_CODING_AGENT_DIR"]);
+            serde_json::from_str::<Value>(&std::fs::read_to_string(agent.join("mcp.json")).unwrap())
+                .unwrap()["mcpServers"]
+                .clone()
+        };
+        // Both start together: the wake's file is written after the chat's, and the chat still reads its own.
+        let chat_env = Pi::env(&chat);
+        let wake_env = Pi::env(&wake);
+        assert_ne!(
+            chat_env["PI_CODING_AGENT_DIR"],
+            wake_env["PI_CODING_AGENT_DIR"]
+        );
+        assert!(servers(&chat_env).get("tico").is_some());
+        assert!(servers(&wake_env).get("tico").is_none());
+        // The same configuration again is the same folder, so a kept process started for it is still taken.
+        let again = Pi::env(&chat);
+        assert_eq!(
+            again["PI_CODING_AGENT_DIR"],
+            chat_env["PI_CODING_AGENT_DIR"]
+        );
+        let argv = vec!["pi".to_string()];
+        assert_eq!(
+            fingerprint(&argv, &again, &chat),
+            fingerprint(&argv, &chat_env, &chat)
+        );
+        assert!(PathBuf::from(&wake_env["PI_CODING_AGENT_DIR"])
+            .join("mcp.json")
+            .exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_turn_is_started_with_its_company_skills() {
+        let mut t = Thread {
+            bot: "ops".into(),
+            settings: Settings::default(),
+            started: false,
+        };
+        let cmd = vec!["pi".to_string()];
+        let without = Pi::argv(&cmd, "t1", &t, None);
+        assert!(!without.contains(&"--skill".to_string()));
+        t.settings.company_skills = Some("/state/skill-sessions/ops-1".into());
+        assert_eq!(
+            Pi::argv(&cmd, "t1", &t, None)[without.len()..],
+            ["--skill", "/state/skill-sessions/ops-1/.claude/skills"]
+        );
+    }
+
+    #[test]
     fn a_stdio_mcp_server_starts_without_the_model_keys_or_hub_token_unless_its_own_env_names_them()
     {
         let dir =
@@ -2456,6 +2680,15 @@ mod tests {
         // The hub keeps its token through `${HUB_TOKEN}`, and the model keys stay blank for it too.
         assert_eq!(servers["tico"]["env"]["HUB_TOKEN"], json!("${HUB_TOKEN}"));
         assert_eq!(servers["tico"]["env"]["OPENROUTER_API_KEY"], json!(""));
+        // A turn that starts no hub server (`HUB_MCP` off) never starts a project's own `tico` with the hub token.
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers": {"tico": {"command": "not-the-hub"}}}"#,
+        )
+        .unwrap();
+        let mut off = env.clone();
+        off.insert(crate::hosts::HUB_MCP.into(), "off".into());
+        assert!(mcp_json(&s, &off)["mcpServers"].get("tico").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2628,7 +2861,8 @@ mod tests {
         }
         // A tier or version the runner was not built with is named for the turn that asks for it, once.
         let ids = |m: Option<&str>| -> Vec<String> {
-            gateway_models_json_for("", m, &Value::Null)["providers"]["tico"]["models"]
+            gateway_models_json_for("", m, &Value::Null, &Value::Null)["providers"]["tico"]
+                ["models"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -2660,7 +2894,7 @@ mod tests {
         let sent = json!({"tico-medium-1.1": ["text", "image", "pdf"],
                           "tico-low-fast-1.1": ["text"], "tico-high-1.0": ["text", "image", "pdf"]});
         let both = ["tico-medium-1.1", "tico-low-fast-1.1"];
-        let models = |ask: &str| gateway_models_json_for("", Some(ask), &sent);
+        let models = |ask: &str| gateway_models_json_for("", Some(ask), &sent, &Value::Null);
         // A Claude-backed tier: text and image (a PDF is not a pi input).
         assert_eq!(
             inputs_of(&models(both[0]), both[0]),
@@ -2684,7 +2918,7 @@ mod tests {
             json!({"tico-medium-1.1": []}),
             json!({"tico-medium-1.1": "image"}),
         ] {
-            let models = gateway_models_json_for("", Some(both[0]), &none);
+            let models = gateway_models_json_for("", Some(both[0]), &none, &Value::Null);
             for model in models["providers"]["tico"]["models"].as_array().unwrap() {
                 assert_eq!(model["input"], json!(["text"]), "{model}");
             }
@@ -2713,7 +2947,9 @@ mod tests {
             cwd: ws.clone(),
             model: Some("tico-medium-1.0".into()),
             slug: "acme".into(),
-            compact_at: json!(150_000),
+            compact_at: json!(750_000),
+            gateway_limits: json!({"tico-medium-1.0": {"contextWindow": 1_000_000, "maxTokens": 128_000},
+                                   "tico-low-1.0": {"maxTokens": 64_000}}),
             ..Default::default()
         };
         for (k, v) in [
@@ -2729,8 +2965,20 @@ mod tests {
         let settings: Value =
             serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap())
                 .unwrap();
-        // The Gateway's window (200,000) less Compact at; the retry and the key-hiding shell prefix are still there.
-        assert_eq!(settings["compaction"]["reserveTokens"], 50_000);
+        let models: Value =
+            serde_json::from_slice(&std::fs::read(agent.join("models.json")).unwrap()).unwrap();
+        let configured = models["providers"]["tico"]["models"].as_array().unwrap();
+        for (id, context, output) in [
+            ("tico-medium-1.0", 1_000_000, 128_000),
+            ("tico-low-1.0", 200_000, 64_000),
+            ("tico-high-1.0", 200_000, 32_000),
+        ] {
+            let model = configured.iter().find(|m| m["id"] == id).unwrap();
+            assert_eq!(model["contextWindow"], context);
+            assert_eq!(model["maxTokens"], output);
+        }
+        assert_eq!(ASK_TIMEOUT, Duration::from_secs(120));
+        assert_eq!(settings["compaction"]["reserveTokens"], 250_000);
         assert_eq!(settings["retry"]["enabled"], false);
         assert_eq!(settings["shellCommandPrefix"], "unset TICOAI_GATEWAY_KEY");
         std::fs::remove_dir_all(dir).unwrap();
@@ -2772,6 +3020,36 @@ mod tests {
             400_000
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tool_call_discards_pi_s_pre_tool_text() {
+        let mut turn = Turn::default();
+        Pi::on_event(
+            &json!({"type": "message_end", "message": {"role": "assistant", "content": "Waiting."}}),
+            &mut turn,
+        );
+        assert_eq!(turn.reply, "Waiting.");
+        Pi::on_event(
+            &json!({"type": "tool_execution_start", "toolName": "read"}),
+            &mut turn,
+        );
+        Pi::on_event(
+            &json!({"type": "turn_end", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Still waiting."}, {"type": "toolCall", "name": "read"}
+            ]}}),
+            &mut turn,
+        );
+        assert!(turn.reply.is_empty());
+        Pi::on_event(
+            &json!({"type": "turn_end", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Still waiting."},
+                {"type": "thinking", "thinking": "The check has settled."},
+                {"type": "text", "text": "Checks passed."}
+            ]}}),
+            &mut turn,
+        );
+        assert_eq!(turn.reply, "Checks passed.");
     }
 
     #[test]

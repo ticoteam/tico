@@ -600,7 +600,7 @@ def kept(api, thread_id):
 
 def test_the_retention_worker_runs_every_fifteen_minutes_from_its_last_start(api):
     # Its own loop (backend/loops.py) looks every 10 s, as the scheduler's beat did; a run starts once 15 minutes have
-    # passed since the last one started (Settings > Routines' record), as the scheduler's fixed-cadence jobs do.
+    # passed since the last one started (Automations > Routines' record), as the scheduler's fixed-cadence jobs do.
     store = api.app.state.store
     worker = thread_retention.Retention(store)
     periodic = worker.periodic()
@@ -649,7 +649,7 @@ def test_a_failed_retention_run_is_recorded_and_goes_on_the_schedulers_health_ro
             c.execute("ALTER TABLE gone_conversations RENAME TO conversations")
     with store.read() as c:
         failed = c.execute("SELECT result FROM system_runs WHERE job='thread_retention' AND ok=0").fetchall()
-    assert len(failed) == 1, "Settings > Routines shows the failed run"
+    assert len(failed) == 1, "Automations > Routines shows the failed run"
     scheduler = Scheduler(store, api.app.state.execution)
     scheduler.retention = worker
     scheduler.tick()
@@ -789,6 +789,22 @@ def test_a_person_posting_still_lets_every_capped_wake_go(api, monkeypatch):
     thread, posted = capped_thread(api, monkeypatch, rounds=5)
     say(api, thread["id"], "Carry on")
     assert {delivery(api, m["id"], "bot:ops")["state"] for m in posted} == {"pending"}
+
+
+def test_the_twentieth_bot_wake_passes_and_a_recent_human_post_opens_the_guard(api, monkeypatch):
+    assert threads.LOOP_GUARD_PER_HOUR == 20
+    thread, posted = capped_thread(api, monkeypatch, rounds=21, limit=20)
+    assert delivery(api, posted[19]["id"], "bot:ops")["state"] == "pending"
+    say(api, thread["id"], "Carry on")
+    fresh = bot_post(api, "bot:assistant", thread["id"], "@ops another step")
+    assert delivery(api, fresh["id"], "bot:ops")["state"] == "pending"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE messages SET created_at='2020-01-01T00:00:00Z' WHERE conversation_id=? AND sender_id='human:ana'",
+            (thread["id"],),
+        )
+    next_post = bot_post(api, "bot:assistant", thread["id"], "@ops next step")
+    assert delivery(api, next_post["id"], "bot:ops")["state"] == "capped"
 
 
 def test_the_schedulers_own_tick_lets_a_capped_wake_go(api, monkeypatch):

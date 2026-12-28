@@ -8,7 +8,8 @@ Who may act:
 - Every call: the actor is on the roster and may read the task (a private task reads as "not found" to anyone else).
 - A call that works the task (done, move, close, reassign, ask, snooze, try again): the actor can work it, the same
   rule a field edit uses, plus the pipeline's manager and owner. `mover` is the caller saying a person may move any
-  task (the company's owner; a route knows).
+  task (the company's owner; a route knows). A direct teammate can also move a company task they can read, and so can
+  a bot a person put on it in a role; neither finishes, closes or reopens it.
 - An answer: whoever the engine says the requirement is asked of, so a bot or a person named on an OK answers it
   without being on the task.
 - Giving an ask away or sending it back with a note: who it waits on, whoever asked it, or someone who can work the
@@ -85,7 +86,7 @@ def _task_write(
         def run(conn: "sqlite3.Connection", actor: str, ident: str, *args: P.args, **kwargs: P.kwargs) -> T:
             H = _h()
             task_id = _task_of(conn, of, ident)
-            row: Row | None = H.task(conn, task_id) if task_id else None
+            row: Row | None = H.task_untagged(conn, task_id) if task_id else None
             private = bool(row and H.task_private(conn, row))
             token = H.PRIVATE_WRITE.set(H.PRIVATE_WRITE.get() or private)
             about = H.REFUSAL_TASK.set((row or {}).get("id") or H.REFUSAL_TASK.get())
@@ -125,7 +126,7 @@ def _open(conn: "sqlite3.Connection", actor: str, task_id: str, mover: bool | No
     """The task's row, once the actor is known, may read it and (with `work`) can work it."""
     H = _h()
     H._writer(conn, actor, task_id=task_id)
-    row: Row | None = H.task(conn, task_id)
+    row: Row | None = H.task_untagged(conn, task_id)
     if not row:
         _refuse(conn, actor, "not-found", "No such task")
     if actor != SYSTEM and not H.task_private_readable(conn, actor, row):
@@ -197,7 +198,7 @@ def done_note(conn: "sqlite3.Connection", actor: str, task_id: str, note: str | 
     from . import task_followers
 
     followers: Any = task_followers
-    if not followers.thread_id(conn, H.task(conn, task_id)):
+    if not followers.thread_id(conn, H.task_untagged(conn, task_id)):
         return
     key = f"{task_id}:{visit_id}:done:{actor}"
     found = conn.execute("SELECT id, deleted_at FROM messages WHERE wake_key=?", (key,)).fetchone()
@@ -206,7 +207,9 @@ def done_note(conn: "sqlite3.Connection", actor: str, task_id: str, note: str | 
     if found:
         H.task_comment_edit(conn, actor, task_id, found[0], text)
         return
-    made = H.task_comment(conn, actor, task_id, text, wake=False, extra_refs={"no_mentions": True}, checked=False)
+    made = H.task_comment(
+        conn, actor, task_id, text, wake=False, extra_refs={"no_mentions": True}, checked=False, turn_post=True
+    )
     conn.execute("UPDATE messages SET wake_key=? WHERE id=?", (key, made["id"]))
 
 
@@ -236,6 +239,10 @@ def task_done(
         _refuse(conn, actor, "not-found", "No such task")
     if row["status"] == "done":
         return row
+    if row["status"] == "closed":
+        E.check_version(conn, actor, row, seen_version)
+        row = E.reopen_for_write(conn, row, actor)
+        seen_version = row["version"]
     if row["status"] == "open":
         if row["stage"].get("side"):
             _refuse(
@@ -247,14 +254,19 @@ def task_done(
                 task_id,
             )
     leaving: str | None = str(cast_row(row.get("visit")).get("id") or "") or None if row["status"] == "open" else None
-    own = next((s for s in R.standings(conn, row) if s.requirement["kind"] == "owner_done" and not s.met), None)
     pipe: Row = row.get("pipeline") or {}
     says = is_human(actor) or actor in (row.get("owner_id"), pipe.get("manager_id"), SYSTEM)
-    if own and row["status"] == "open" and says:
+    own: Row | None = None
+    visit = cast_row(row.get("visit"))
+    if row["status"] == "open" and says and visit:
+        # Only the owner's own "done" is judged here: the answer and the move below judge everything the stage needs,
+        # under the same write lock.
+        asked = [r for r in R.for_visit(conn, visit) if r["kind"] == "owner_done"]
+        answers: dict[str, Row] = R.newest_answers(conn, visit["id"]) if asked else {}
+        own = next((r for r in asked if not R.standing(conn, row, r, answers.get(r["id"])).met), None)
+    if own:
         with task_effects.because(actor):
-            answered = A.answer(
-                conn, task_id, own.requirement["id"], actor, "done", note or None, seen_version=seen_version
-            )
+            answered = A.answer(conn, task_id, own["id"], actor, "done", note or None, seen_version=seen_version)
         done_note(conn, actor, task_id, note, leaving)
         return answered
     if row["status"] == "open" and says:
@@ -283,25 +295,26 @@ def task_move(
     *,
     mover: bool | None = None,
     undo_close: bool = False,
+    reason_is_probe: bool = False,
 ) -> Row:
     """Move a task: forward, push past, back, done, close or reopen. `to` is a stage id or name, or NEXT, DONE, CLOSED
-    or REOPEN. A bot does not reopen a task a person closed. `undo_close` on a reopen: the Undo of the caller's own
+    or REOPEN. `undo_close` on a reopen: the Undo of the caller's own
     close a moment ago (task_engine.move)."""
     from . import task_engine as E
 
     H = _h()
-    row = _open(conn, actor, task_id, mover)
-    closer = row.get("closed_by_id")
-    if row.get("status") == "closed" and is_bot(actor) and is_human(closer) and str(to) not in (CLOSED,):
-        _refuse(
-            conn,
-            actor,
-            "task_needs_person",
-            f"{H.actor_name(conn, closer)} closed this task, so it stays closed. Add anything new as a comment.",
-            task_id,
-        )
+    row = _open(conn, actor, task_id, mover, work=False)
+    if not can_work(conn, actor, row, mover):
+        # Stage collaboration does not grant authority to finish, close or reopen someone else's task.
+        if not H.company_task_stage_mover(conn, actor, row) or row["status"] != "open":
+            _may_work(conn, actor, row, mover)
+        current = E.task(conn, task_id)
+        if current is None or E.move_target(conn, actor, current, to)[1] in (DONE, CLOSED):
+            _may_work(conn, actor, row, mover)
     with task_effects.because(actor):
-        return E.move(conn, task_id, str(to), actor, why, seen_version, undo_close=undo_close)
+        return E.move(
+            conn, task_id, str(to), actor, why, seen_version, undo_close=undo_close, reason_is_probe=reason_is_probe
+        )
 
 
 @_task_write()
@@ -316,10 +329,11 @@ def task_move_to(
     *,
     mover: bool | None = None,
     batch: str | None = None,
+    reason_is_probe: bool = False,
 ) -> Row:
-    """Move a task to a stage of another pipeline (`task_engine.refile`): `to` names the stage (none: the first), and a
-    Done or Closed task lands in that pipeline's Done or Closed. Anyone who reads the task may (docs/pipelines-v3.md,
-    "Who may move"): anyone may add tasks to any pipeline, a private one too. A bot says why. `to_pipeline` naming the
+    """Move a task to another pipeline (`task_engine.refile`). For a Done or Closed task, leaving `to` out keeps
+    its status. Naming a work stage reopens it with the same authority as an explicit reopen. See docs/pipelines-v3.md
+    ("Who may move"): anyone may add tasks to any pipeline, a private one too. A bot says why. `to_pipeline` naming the
     task's own pipeline is a move inside it (`task_move`)."""
     from . import task_engine as E
 
@@ -327,9 +341,18 @@ def task_move_to(
     pipe = E.pipeline_named(conn, actor, to_pipeline, task_id)
     if pipe["id"] == row.get("pipeline_id"):
         first = next((str(s["id"]) for s in E.stages(conn, str(pipe["id"])) if E.is_main_work(s)), "")
-        return task_move(conn, actor, task_id, str(to or "").strip() or first, why, seen_version, mover=mover)
+        return task_move(
+            conn,
+            actor,
+            task_id,
+            str(to or "").strip() or first,
+            why,
+            seen_version,
+            mover=mover,
+            reason_is_probe=reason_is_probe,
+        )
     with task_effects.because(actor):
-        return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch)
+        return E.refile(conn, task_id, str(pipe["id"]), to, actor, why, seen_version, batch=batch, mover=mover)
 
 
 @_task_write()
@@ -407,10 +430,12 @@ def task_reassign(
     *,
     mover: bool | None = None,
     set_anyway: bool = False,
+    assignee_from: str | None = None,
 ) -> Row:
     """Give the task to another owner for this stage. Checked as any hand-over is: the actor reaches the new owner,
     the new owner takes tasks, the General Manager stays in the department, and a bot's hand-over to a person passes the
-    strategy rules. `set_anyway`: a person overturns the stage rule that blocks this owner (E.reassign)."""
+    strategy rules. `set_anyway`: a person overturns the stage rule that blocks this owner (E.reassign). `assignee_from`:
+    the task's assignee moves to the new owner too when it is this one (an archived bot's hand-over)."""
     from . import task_engine as E
 
     H = _h()
@@ -436,18 +461,16 @@ def task_reassign(
                     task_id,
                 )
         if is_human(target):
-            from . import person_only
-
             H.review_finding_route(conn, actor, task_id, target)
-            acts: Any = person_only
-            acts.gate(conn, actor, "person_task", f"give {acts.TASK} to {H.person_name(conn, target)}", task_id=task_id)
         from . import task_relations
 
         relations: Any = task_relations
         H._takes_tasks(conn, actor, target, row.get("title"), relations.parent_of(conn, task_id), task=task_id)
         H._learner(conn, actor)
         H._learning(conn, actor, target)
-    return E.reassign(conn, task_id, target, actor, why, seen_version, set_anyway=set_anyway)
+    return E.reassign(
+        conn, task_id, target, actor, why, seen_version, set_anyway=set_anyway, assignee_from=assignee_from, mover=mover
+    )
 
 
 # ----------------------------------------------------------------------------- asks and answers
@@ -475,13 +498,10 @@ def task_ask(
     seen_version: int | str | None = None,
     mover: bool | None = None,
     for_action: bool = False,
-    from_plan: bool = False,
 ) -> Row:
     """Ask someone on the task for an OK of what it shows (a question is a comment that @mentions them, and
     task_engine.add_requirement refuses any other kind). The task stays in its stage until they answer, the ask is
-    withdrawn, or someone pushes past it. `from_plan`: the line is the server's, projected from an action plan's own
-    fields (an amount, a payee, an account; finance.store.tico.ok_line), not a bot's words: it keeps the shared checks
-    (a bound, no key) but not the bot-words one. The result carries `requirement_id`."""
+    withdrawn, or someone pushes past it. The result carries `requirement_id`."""
     from . import task_engine as E
 
     H = _h()
@@ -489,11 +509,8 @@ def task_ask(
     target = H._reach(conn, actor, person)
     if is_bot(actor):
         # An ask writes to the one it names, so a bot's ask keeps to its reach as its messages do (reach.check: the
-        # person who handed it the task is always in it). Refused before anything is written. An ended task is
-        # refused first, so its refusal is never reach's advice. A stage ask also reaches the task's person
+        # person who handed it the task is always in it). A stage ask also reaches the task's person
         # assignee (reach.assignee_of); an action's approval (`for_action`, a budget raise) keeps the plain reach.
-        if row["status"] != "open":
-            _refuse(conn, actor, "task_ended", "The task has ended: a stage ask is for an open task.")
         from types import SimpleNamespace
 
         from . import reach as reach_module
@@ -503,9 +520,8 @@ def task_ask(
         reach.check(conn, who, target, "task", task_id=task_id, ask=not for_action)
     bring_in(conn, actor, row, target)
     if is_bot(actor) and is_human(target):
-        # What a bot puts in front of a person carries nothing only the bot can read (paths, ids, hashes) and no key.
-        # Every path that asks a person comes through here; whether it is clear is the org rule check's to judge.
-        plain = H.plain_ask_refusal(line, plan=from_plan)
+        # Whether the ask is clear is the org rule check's to judge.
+        plain = H.plain_ask_refusal(line)
         if plain:
             H.refuse(conn, actor, "lint", plain)
     return E.add_requirement(
@@ -577,7 +593,9 @@ def task_answer(
     from . import task_engine as E
 
     leaving: str | None = (
-        str(cast_row(cast_row(E.task(conn, task_id)).get("visit")).get("id") or "") or None if value == "done" else None
+        str(cast_row(cast_row(E.task(conn, task_id)).get("visit")).get("id") or "") or None
+        if A.normalize_for_requirement(conn, requirement_id, value) == A.DONE
+        else None
     )
     with task_effects.because(actor):
         answered = A.answer(
@@ -756,10 +774,10 @@ def savepoint(conn: "sqlite3.Connection") -> Generator[None]:
 
 # ----------------------------------------------------------------------------- reads
 def task_waits(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> "dict[str, list[W.Wait]]":
-    """What each task waits on, headline first, by task id."""
+    """What each task waits on as its readers are shown it (waiting_on.of `shown`), headline first, by task id."""
     from . import waiting_on as W
 
-    return W.waiting_on_many(conn, task_ids)
+    return W.waiting_on_many(conn, task_ids, shown=True)
 
 
 def _may(
@@ -831,7 +849,7 @@ def _page_of(conn: "sqlite3.Connection", visit_id: str, requirement: Row) -> Row
 def earlier_page(conn: "sqlite3.Connection", task_id: str, visit_id: str, requirement: Row) -> Row | None:
     """What a stage's OK that names nothing to show shows instead (#3784): the page that counted last on an earlier
     visit of its task (the QA page at OK release), {file_id, version, ref, stage_id, stage, source}, or None. Only for
-    a stage's own OK with no `shows` and nothing bound to it; a bot's ask says what it shows. `source` is the page:
+    a stage's own OK with no `shows` and nothing bound to it. `source` is the page:
     files.readable_page_refs takes this alone out of the entry for a reader who may not open it, never the ask."""
     from . import task_asks
     from . import task_engine as E
@@ -1133,9 +1151,31 @@ def _leave_entry(
         **({"page": page} if page else {}),
         **({"earlier": earlier} if earlier else {}),
         **({"approval": approval} if approval else {}),
+        **({"via": via} if (via := _written_via(conn, requirement, shows)) else {}),
         "answer": _answer_view(conn, task_id, answer, private) if answer else None,
         "may": _may(conn, row, standing, answer, str(viewer), works) if viewer else [],
     }
+
+
+def _written_via(conn: "sqlite3.Connection", requirement: Row, shows: list[Any]) -> str | None:
+    """The agent that wrote what an OK lets go, when it wrote it for the person in their own chat: the shared Assistant,
+    for an email it queued as them (`outbound_email.via` "assistant"), on the OK the send gate asked for it (its
+    `approval_id`), never another OK that only shows the email. The OK is asked as the person, who sends it (the
+    send gate uses an OK only from whoever queued it), so its asker is them; this names the chat its card goes in
+    (views_needs.needs_actor). None for anything else, and for a reader who may not see what the OK shows."""
+    if requirement["kind"] != "ok":
+        return None
+    sends = [ref[len("email:") :] for ref in shows if isinstance(ref, str) and ref.startswith("email:")]
+    if not sends:
+        return None
+    from . import hubdb_task_access
+
+    found = conn.execute(
+        "SELECT 1 FROM outbound_email WHERE id IN (SELECT value FROM json_each(?)) AND approval_id=? "
+        "AND via='assistant' LIMIT 1",
+        (json.dumps(sends), str(requirement["id"])),
+    ).fetchone()
+    return str(hubdb_task_access.assistant_actor(conn)) if found else None
 
 
 def _approval_of(row: Row, standing: Any, page: Row | None) -> Row | None:
@@ -1220,7 +1260,7 @@ def task_view(
     # A task this one filed may be private to people who can read this one: its title is not theirs to see, here or
     # in the line that says what this task waits on, nor its id, nor why it was closed (waiting_on.unnamed).
     # So may any other task a wait or a standing names (one it depends on, one it merges after), as task_reads.brief.
-    raw_waits = W.of(conn, row, standings=standings) if live else []
+    raw_waits = W.of(conn, row, standings=standings, shown=True) if live else []
     hidden = hidden_named(conn, row, viewer, [x.about for x in (*raw_waits, *standings)], visible_sql)
     shown: Callable[[str], bool] = lambda task_id: task_id not in hidden
     said_waits = W.with_shots(conn, task_id, raw_waits)  # with paid shots to reconcile, keys and names: Details
@@ -1252,14 +1292,23 @@ def task_view(
     from . import stage_inputs
 
     # What earlier stages handed on (the Spec page, the PR, each Review page), as far as `viewer` may read the task
-    # that filed this one and the tasks this one filed.
+    # that filed this one (at most one: links_to is unique) and the tasks this one filed, on this visit or an earlier
+    # one (`hidden` knows only this visit's).
+    may_read_filed: Callable[[str], bool] = lambda filed_id: filed_id in children
     handed = (
-        stage_inputs.of(conn, row, shown, lambda filer: _readable(conn, viewer, filer["id"], visible_sql))
+        stage_inputs.of(
+            conn,
+            row,
+            may_read_filed,
+            lambda filer: filer["id"] == filed_by,
+            has_filer=bool(filed_by),
+            has_filed=bool(links),
+        )
         if live and inputs
         else []
     )
     # The repositories the work is in (a filed Engineering task's from the start), for `tico task show`.
-    repos = stage_inputs.repositories(conn, task_id, shown) if inputs else []
+    repos = stage_inputs.repositories(conn, task_id, may_read_filed) if inputs else []
     snooze: Row | None = row.get("snooze")
     # A page several people approve is each approver's turn: `viewer` sees it as theirs (waiting_on.head_for).
     # `turn_for`: the person the read is for (waiting_on.turn_viewer), apart from `viewer`, who decides access.

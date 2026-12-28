@@ -25,6 +25,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import islice
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -41,6 +42,7 @@ from . import bot_home_merge
 from . import file_details
 from . import file_library
 from . import read_cache
+from . import row_clock
 from . import task_privacy as privacy
 from . import task_wakes
 from .api_contract import api_v2, error
@@ -104,7 +106,7 @@ def _published(imported):
 PUBLISHED, IMPORTED = _published(False), _published(True)
 
 
-# pinned / unpinned: a page put on or taken off an agent's sidebar (backend/cards.py), with the place in its detail.
+# pinned / unpinned: a page put on or taken off an agent's sidebar (backend/pins.py), with the place in its detail.
 # reviewed: a verdict on one version from an answer to a review question (backend/file_reviews.py), in its detail.
 ACTIONS = (
     "created",
@@ -283,6 +285,51 @@ def refused(exc):
 VERSIONS_SQL = "SELECT blob_id,attempt_id FROM bot_file_versions WHERE file_id=?"
 
 
+# bot_home_merge.scope_home's one-room read. Seeding it by its text can only save a read: a text that no longer matches
+# leaves that read to run on its own.
+_MOVED = (
+    "m.home_id, m.bot_id, h.closed_at, h.archived_at FROM home_merges m "
+    "LEFT JOIN conversations h ON h.id=m.home_id WHERE m.conversation_id"
+)
+MOVED_SQL = f"SELECT {_MOVED}=?"
+
+
+def _scope_rooms(rows):
+    return sorted({row["scope"][13:] for row in rows if row["scope"].startswith("conversation:")} - {""})
+
+
+def _prime_rooms(c, rows):
+    """The rooms these files are scoped to, as _origin_readable reads them: where each moved to (scope_home), and that
+    room with its root, its task and its meeting provenance."""
+    cids = _scope_rooms(rows)
+    if not cids:
+        return
+    moved = dict.fromkeys(cids)
+    try:
+        for part in H.chunks(cids):
+            for cid, *home in c.execute(f"SELECT m.conversation_id, {_MOVED} IN ({','.join('?' * len(part))})", part):
+                moved[cid] = tuple(home)
+        read_cache.prime(c, MOVED_SQL, {(cid,): home for cid, home in moved.items()})
+    except sqlite3.OperationalError as exc:
+        _no_table(exc)  # a database from before migration 0067
+    H.prime_conversations(c, cids)
+    privacy.prime_rooms(c, {home[0] if home else cid for cid, home in moved.items()})
+
+
+def prime_reader(c, auth, who, rows):
+    """After prime_visible, what depends on who asks: whether they are a member of each room these files are read in. A
+    list asks it for all its rows at once, and threads.denial still decides each room."""
+    if read_cache.cache(c) is None or who.role not in ("owner", "human", "bot"):
+        return
+    rooms = {bot_home_merge.scope_home(c, cid) for cid in _scope_rooms(rows)}
+    if not rooms:
+        return
+    from . import thread_views, threads
+
+    roots = {row["root_id"] or row["id"] for row in H.conversation_rows(c, rooms).values()}
+    thread_views.prime_viewer_members(c, threads.Viewer(auth, who), roots)
+
+
 def prime_visible(c, rows):
     """Read what file_visible checks for all of `rows` together: their tasks, versions and blobs. A Files page
     decides every active file to count the ones the caller may see, and one file at a time was thousands of
@@ -295,23 +342,28 @@ def prime_visible(c, rows):
     if not rows:
         return
     primed.update(dict.fromkeys((row["id"] for row in rows), True))
+    fids = sorted({row["id"] for row in rows})
+    page_audience_rows(c, fids)
+    owned = owned_page_rows(c, fids)
+    inherited = [row for row in rows if row["id"] not in owned]
+    if not inherited:
+        return
     H.prime_tasks(
         c,
-        {row["task_id"] for row in rows if row["task_id"]}
-        | {row["scope"][5:] for row in rows if row["scope"].startswith("task:")},
+        {row["task_id"] for row in inherited if row["task_id"]}
+        | {row["scope"][5:] for row in inherited if row["scope"].startswith("task:")},
+        with_tags=False,  # no visibility check reads a task's tags
     )
-    H.prime_conversations(c, {row["scope"][13:] for row in rows if row["scope"].startswith("conversation:")})
-    versions = {row["id"]: [] for row in rows}
+    _prime_rooms(c, inherited)
+    versions = {row["id"]: [] for row in inherited}
     for part in H.chunks(sorted(versions)):
         for v in c.execute(
             "SELECT file_id,blob_id,attempt_id FROM bot_file_versions WHERE file_id IN (%s)"
             % ",".join("?" * len(part)),
             part,
         ):
-            versions[v["file_id"]].append(v)
+            versions[v["file_id"]].append(read_cache.projected(v, ("blob_id", "attempt_id")))
     read_cache.prime_rows(c, VERSIONS_SQL, {(fid,): found for fid, found in versions.items()})
-    page_audience_rows(c, sorted(versions))
-    owned_page_rows(c, sorted(versions))
     privacy.prime_blobs(c, {v["blob_id"] for found in versions.values() for v in found})
     privacy.prime_attempts(c, {v["attempt_id"] for found in versions.values() for v in found})
 
@@ -322,6 +374,7 @@ def visible_rows(c, auth, who, sql, params):
     cache = {}
     while rows := cursor.fetchmany(50):
         prime_visible(c, rows)
+        prime_reader(c, auth, who, rows)
         yield from (row for row in rows if file_visible(c, auth, who, row, cache))
 
 
@@ -524,23 +577,45 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
     private-task run). Used both by inherited pages (`own_permissions=0`) and to ensure `pages.may_manage`
     never lets Owner/Admin/bot-manager silently bypass a private container or private-task run on an owned
     page whose explicit `audience` does not name them."""
+    from . import visibility
+
+    # All of `who` that an answer kept in `cache` depends on, and this connection's writes: a pin's write and the list
+    # it answers with share one cache (pins.Ctx).
+    viewer_id = (
+        c.total_changes,
+        who.actor,
+        who.role,
+        visibility.is_direct_human(who),
+        *(getattr(who, k, "") for k in ("task_actor", "attempt_id", "via", "confirmed", "email", "support", "agent")),
+    )
     if auth is not None:
-        if row["task_id"] and not privacy.task_readable(c, who, H.task(c, row["task_id"])):
-            return False
-        # `cache` lives for one read: a run's tasks are read once, however many files it made.
-        for version in read_cache.rows(c, VERSIONS_SQL, (row["id"],)):
-            if not privacy.blob_readable(c, privacy.actor(who), version["blob_id"], memo=cache):
+        if tid := row["task_id"]:
+            key = ("task_readable", viewer_id, tid)
+            if key not in cache:
+                cache[key] = privacy.task_readable(c, who, H.task_untagged(c, tid))
+            if not cache[key]:
                 return False
-            if version["attempt_id"] and not privacy.attempt_readable(
-                c, privacy.actor(who), version["attempt_id"], memo=cache
-            ):
+        # `cache` lives for one read: a run, and a blob from its own root, is decided once, however many files share it.
+        principal = privacy.actor(who)
+        for version in read_cache.rows(c, VERSIONS_SQL, (row["id"],)):
+            key = ("blob_readable", viewer_id, version["blob_id"])
+            if key not in cache:
+                cache[key] = privacy.blob_readable(c, principal, version["blob_id"], memo=cache)
+            if not cache[key]:
+                return False
+            if not version["attempt_id"]:
+                continue
+            key = ("attempt_readable", viewer_id, version["attempt_id"])
+            if key not in cache:
+                cache[key] = privacy.attempt_readable(c, principal, version["attempt_id"], memo=cache)
+            if not cache[key]:
                 return False
     if who.role == "bot" and H.actor_id(who.actor) != row["bot_id"] and not row["scope"].startswith("task:"):
         return False
     kind, _, ident = row["scope"].partition(":")
     if auth is None:
         if kind == "task" and ident:
-            return privacy.task_readable(c, who, H.task(c, ident))
+            return privacy.task_readable(c, who, H.task_untagged(c, ident))
         if kind == "conversation" and ident:
             from . import threads
 
@@ -548,12 +623,11 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
             return bool(threads.readable(c, threads.viewer(None, who), cid))
         return True
     # A bot-wide file is its bot's: one cache serves files of many bots (a task's latest pages).
-    viewer_id = (who.actor, who.role, getattr(who, "task_actor", ""), getattr(who, "attempt_id", None))
     key = ("bot", viewer_id, row["bot_id"]) if row["scope"] == "bot" else ("scope", viewer_id, row["scope"])
     if key not in cache:
         try:
             if kind == "task":
-                auth.task(c, who, ident)
+                auth.task(c, who, ident, tags=False)
             elif kind == "conversation":
                 auth.conversation(c, who, bot_home_merge.scope_home(c, ident))
             elif not auth.bot_access(c, who, row["bot_id"])["read"]:
@@ -564,14 +638,52 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
     return cache[key]
 
 
+def _plan_above_bot(c, viewer, file_id, cache) -> bool:
+    """Whether `file_id` is linked as `role='plan'` to `company:company` or an ancestor above `viewer` on the org
+    chart. Only called when `audience.get('everyone')` is already true, so private or Listed plans never widen."""
+    key = ("plan_above", viewer.actor, file_id)
+    if key in cache:
+        return cache[key]
+    targets = [
+        r[0]
+        for r in c.execute(
+            "SELECT target FROM page_links WHERE page_id=? AND role='plan' AND target NOT LIKE 'task:%'",
+            (file_id,),
+        )
+    ]
+    if not targets:
+        cache[key] = False
+        return False
+    if "company:company" in targets:
+        cache[key] = True
+        return True
+    try:
+        from . import goals as G, views
+
+        resolved = H.resolve_bot(c, H.actor_id(viewer.actor))
+        actor = "bot:" + (resolved["id"] if resolved else H.actor_id(viewer.actor))
+        above = set(G.above(actor, views.roster(c), views.entries(c), H.archived_bots(c), True))
+        allowed = set(above)
+        for item in above:
+            if H.is_bot(item):
+                b = H.resolve_bot(c, item[4:])
+                if b:
+                    allowed.add("bot:" + b["id"])
+        ans = any(t in allowed for t in targets)
+    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
+        ans = False
+    cache[key] = ans
+    return ans
+
+
 def _audience_allows_viewer(c, auth, viewer, row, audience, cache) -> bool:
     """Whether `viewer` is admitted by `audience` directly, or by `pages.may_manage` when `viewer` also has
     standing in `row`'s origin container/provenance (never bypassing a private DM/task/run)."""
     from . import pages, teammate_access
 
     if viewer.role == "bot" and isinstance(audience, dict) and audience.get("everyone"):
-        # `Everyone` on a page means every person in the company, its own bot, Rules Owner copies, or bots
-        # working on its task — never arbitrary unrelated bots reading another bot's company-wide page.
+        # `Everyone` on a page means every person in the company, its own bot, Rules Owner copies, bots
+        # working on its task, or bots reading the Company / an ancestor's Plan — never unrelated peer bots.
         if H.actor_id(viewer.actor) == row["bot_id"]:
             if teammate_access.in_audience(c, viewer, audience, auth):
                 return True
@@ -580,6 +692,8 @@ def _audience_allows_viewer(c, auth, viewer, row, audience, cache) -> bool:
         elif row["scope"].startswith("task:") and teammate_access.in_audience(c, viewer, audience, auth):
             if _origin_readable(c, auth, viewer, row, cache):
                 return True
+        elif _plan_above_bot(c, viewer, row["id"], cache=cache):
+            return True
     elif teammate_access.in_audience(c, viewer, audience, auth):
         return True
     return pages.may_manage(c, auth, viewer, row) and _origin_readable(c, auth, viewer, row, cache)
@@ -681,31 +795,47 @@ def _identities(c, wanted=None):
     """{identity: page file ids}: a page's own id, any version's blob, poster, thumb, digest or source digest, and the
     aliases a purge kept (page_identities). With `wanted`, only those identities, each through an index; without it,
     every page (page_graph)."""
-    if wanted is None:
-        found, arg = {}, ()
+    found = {identity: set() for identity in wanted or ()}
 
-        def where(column):
-            return f"{column} IS NOT NULL AND {column}<>''"
-    else:
-        found, arg = {identity: set() for identity in wanted}, (json.dumps(wanted),)
-
-        def where(column):
-            return f"{column} IN {ANY_OF}"
+    def where(column):
+        return f"{column} IN {ANY_OF}"
 
     try:
-        parts = [
-            f"SELECT f.id,f.id FROM bot_files f JOIN pages p ON p.file_id=f.id WHERE {where('f.id')}",
-            *(
-                f"SELECT v.{key},v.file_id FROM bot_file_versions v JOIN pages p ON p.file_id=v.file_id "
-                f"WHERE {where('v.' + key)}"
-                for key in IDENTITY_COLUMNS
-            ),
-            f"SELECT identity,file_id FROM page_identities WHERE {where('identity')}",
-        ]
-        for r in c.execute(" UNION ALL ".join(parts), arg * len(parts)):
-            found.setdefault(r[0], set()).add(r[1])
+        if wanted is None:
+            # CROSS JOIN keeps pages outermost: a file that is no page's, or its versions, is never read.
+            rows = {
+                r["id"]: dict(r)
+                for r in c.execute(
+                    "SELECT f.id,f.state,f.task_id,f.bot_id,f.scope,f.conversation_id "
+                    "FROM pages p CROSS JOIN bot_files f ON f.id=p.file_id"
+                )
+            }
+            found.update((fid, {fid}) for fid in rows if fid)
+            columns = ",".join(f"v.{key}" for key in IDENTITY_COLUMNS)
+            for fid, *values in c.execute(
+                f"SELECT v.file_id,{columns} FROM pages p CROSS JOIN bot_file_versions v ON v.file_id=p.file_id"
+            ):
+                for identity in filter(None, values):
+                    found.setdefault(identity, set()).add(fid)
+            for identity, fid in c.execute(
+                "SELECT identity,file_id FROM page_identities WHERE identity IS NOT NULL AND identity<>''"
+            ):
+                found.setdefault(identity, set()).add(fid)
+        else:
+            arg = (json.dumps(wanted),)
+            parts = [
+                f"SELECT f.id,f.id FROM bot_files f JOIN pages p ON p.file_id=f.id WHERE {where('f.id')}",
+                *(
+                    f"SELECT v.{key},v.file_id FROM bot_file_versions v JOIN pages p ON p.file_id=v.file_id "
+                    f"WHERE {where('v.' + key)}"
+                    for key in IDENTITY_COLUMNS
+                ),
+                f"SELECT identity,file_id FROM page_identities WHERE {where('identity')}",
+            ]
+            for r in c.execute(" UNION ALL ".join(parts), arg * len(parts)):
+                found.setdefault(r[0], set()).add(r[1])
+            rows = page_rows(c, {fid for ids in found.values() for fid in ids})
         # A digest describes bytes, not a deleted identity. A live file in the same context wins.
-        rows = page_rows(c, {fid for ids in found.values() for fid in ids})
         digests = [
             identity
             for identity, ids in found.items()
@@ -732,16 +862,37 @@ def _identities(c, wanted=None):
                         found[identity].discard(fid)
     except sqlite3.OperationalError as exc:
         _no_table(exc)
+        return {identity: set() for identity in wanted or ()}
     return found
 
 
+def _build_page_identities(c):
+    return MappingProxyType({identity: frozenset(ids) for identity, ids in _identities(c).items() if ids})
+
+
+def all_page_identities(c):
+    """The compact {identity: frozenset(file_ids)} map for every page, shared across requests via row_clock
+    until pages, versions, files or aliases change."""
+    return row_clock.page_identities(c, _build_page_identities)
+
+
 def page_identities(c, identities):
-    """The page file ids each identity names, including purged versions' aliases, for only these identities. Each
-    identity's answer depends on it alone, so it is kept for the rest of this read snapshot (a write starts over)."""
-    memo = _memo(c, "page_identities")
-    if wanted := _missing(memo, identities):
-        memo.update(_identities(c, wanted))
-    return {i: memo[i] for i in identities if isinstance(i, str) and memo.get(i)}
+    """The page file ids each identity names, including purged versions' aliases, for only these identities.
+    Backed by row_clock's shared compact map across requests. A connection that is writing shares no map it builds, so
+    where none is shared at its count (its own write to a page moved it) it looks up these identities alone, through
+    their indexes: the whole map was every page in the database, read again under the write lock at each call."""
+    wanted = [i for i in dict.fromkeys(identities) if isinstance(i, str) and i]
+    if not wanted:
+        return {}
+    if row_clock._written(c):
+        found = row_clock.page_identities(c, lambda _c: None)
+        if found is None:
+            found = _memo(c, "page_identities")
+            if missing := _missing(found, wanted):
+                found.update((i, frozenset(ids)) for i, ids in _identities(c, missing).items())
+    else:
+        found = all_page_identities(c)
+    return {i: found[i] for i in wanted if found.get(i)}
 
 
 def page_graph(c):
@@ -760,7 +911,7 @@ def page_graph(c):
         _no_table(exc)
     rows[WHOLE] = True
     identities.clear()
-    identities.update(_identities(c))
+    identities.update(all_page_identities(c))
     identities[WHOLE] = True
     try:
         deleted.update(
@@ -1059,9 +1210,12 @@ def _collect(part, explicit, found, names):
         for candidate, ids in candidates:
             names.append((candidate, explicit if ids is None else ids))
     elif isinstance(part, dict):
-        ids = frozenset(fid for key in ("file", "file_id", "page", "page_id") if (fid := page_reference(part.get(key))))
+        if part.get("file") or part.get("file_id") or part.get("page") or part.get("page_id"):
+            ids = (page_reference(part.get(key)) for key in ("file", "file_id", "page", "page_id"))
+            explicit = frozenset(fid for fid in ids if fid) or explicit
         for child in part.values():
-            _collect(child, ids or explicit, found, names)
+            if child is not None:
+                _collect(child, explicit, found, names)
     elif isinstance(part, (list, tuple)):
         for child in part:
             _collect(child, explicit, found, names)
@@ -1074,15 +1228,19 @@ def _names(value, file_ids=None):
     return found, names
 
 
-def page_references(value, c=None, *, file_ids=None):
+def page_references(value, c=None, *, file_ids=None, seen=None):
     """Resolve file, version, blob and digest identities through one recognizer on every transport. Every candidate in
-    `value` is gathered first and looked up in one batch, so a response naming many pages costs no more statements."""
+    `value` is gathered first and looked up in one batch, so a response naming many pages costs no more statements.
+    The candidates are added to the set `seen`, for a caller that needs them too."""
     if c is not None and _primed_names_none(c, value):
         return set()
     found, names = _names(value, file_ids)
     if c is None or not names:
         return found
-    aliases = page_identities(c, {candidate for candidate, _ in names})
+    candidates = {candidate for candidate, _ in names}
+    if seen is not None:
+        seen |= candidates
+    aliases = page_identities(c, candidates)
     if not aliases:
         return found
 
@@ -1191,7 +1349,10 @@ def _primed_names_none(c, value):
 def page_ref_denials(c, auth, who, refs, cache=None):
     """{page id: its placeholder label} for each page `refs` name that `who` may not open. `cache` is file_visible's, for
     one read by `who` (a page of messages)."""
-    ids = page_references(refs, c)
+    return _denied_pages(c, auth, who, page_references(refs, c), cache)
+
+
+def _denied_pages(c, auth, who, ids, cache):
     if not ids:
         return {}
     from . import relationship_runs, teammate_access
@@ -1240,17 +1401,57 @@ def _marked(value):
                 part.get("removed") is True
                 and part.get("label") in REMOVED_LABELS
                 or isinstance(part.get("answers"), dict)
-                or any(
+                or (options := part.get("options"))
+                and any(
                     not option.get("source") and not option.get("file")
-                    for option in part.get("options") or []
+                    for option in options
                     if isinstance(option, dict)
                 )
             ):
                 return True
+            part = part.values()
+        elif not isinstance(part, list):
+            continue
+        for child in part:
+            if isinstance(child, (dict, list)):
+                stack.append(child)
+    return False
+
+
+def _may_change(value, denied, denied_names):
+    """Whether readable_page_refs' `clean` could change `value`, one item of a list: it names a denied page, or holds
+    what `clean` reads by more than the names in it (a placeholder, labels that may be a hidden page's title, and
+    stored JSON, spaces before it included). False only when `clean` would give an equal copy."""
+    stack = [value]
+    while stack:
+        part = stack.pop()
+        if isinstance(part, str):
+            if part.startswith(("{", "[", " ", "\t", "\n", "\r")):
+                return True
+            if not denied:
+                continue
+            named, names = (_cached_string_names if len(part) <= CACHED_LENGTH else _string_names)(part)
+            if not denied.keys().isdisjoint(named) or any(candidate in denied_names for candidate, _ in names):
+                return True
+        elif isinstance(part, dict):
+            if part.get("removed") is True or part.get("options") or part.get("recommend"):
+                return True
+            if isinstance(part.get("answers"), dict):  # an empty one too: `clean` reads the `not` beside it
+                return True
             stack.extend(part.values())
-        elif isinstance(part, list):
+        elif isinstance(part, (list, tuple)):
             stack.extend(part)
     return False
+
+
+def _removed_page(value):
+    if isinstance(value, dict):
+        return (
+            value.get("removed") is True
+            and value.get("label") in REMOVED_LABELS
+            or any(_removed_page(v) for v in value.values())
+        )
+    return isinstance(value, list) and any(_removed_page(v) for v in value)
 
 
 def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
@@ -1258,16 +1459,8 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
     file_visible's, for one read by `who`."""
     original = refs
     refs = H._json(refs, {}) if isinstance(refs, str) else refs
-    denied = page_ref_denials(c, auth, who, refs, cache)
-
-    def removed_page(value):
-        if isinstance(value, dict):
-            return (
-                value.get("removed") is True
-                and value.get("label") in REMOVED_LABELS
-                or any(removed_page(v) for v in value.values())
-            )
-        return isinstance(value, list) and any(removed_page(v) for v in value)
+    seen = set()
+    denied = _denied_pages(c, auth, who, page_references(refs, c, seen=seen), cache)
 
     if not denied and not _marked(refs):
         return original
@@ -1319,11 +1512,26 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             c, ("hidden_page_titles", who.actor, who.role, getattr(who, "task_actor", ""), tid, auth is not None), build
         )
 
-    def rejected(value):
-        return removed_page(value) or bool(page_references(value, c) & denied.keys())
+    # Every identity in `refs` that names a denied page, looked up once: `clean` checks each string of a task list (tens
+    # of thousands), and only a value holding one of these needs page_references to say which page it names.
+    aliases = page_identities(c, seen) if denied else {}
+    denied_names = {candidate for candidate, ids in aliases.items() if ids & denied.keys()}
 
-    def clean(value, parent="", tid=task_id, context=None):
-        direct = page_references(value, c, file_ids=context) & denied.keys() if isinstance(value, str) else set()
+    def denied_in(value, file_ids=None):
+        """The denied pages `value` names: page_references(value) & denied, without its lookup when there are none."""
+        if not denied:
+            return set()
+        found, names = _names(value, file_ids)
+        if denied.keys().isdisjoint(found) and denied_names.isdisjoint(candidate for candidate, _ in names):
+            return set()
+        return page_references(value, c, file_ids=file_ids) & denied.keys()
+
+    def rejected(value):
+        return _removed_page(value) or bool(denied_in(value))
+
+    # It is handed itself: a function that names itself is a cycle, and would keep this read's rows until the cyclic
+    # collector ran.
+    def clean(clean, value, parent="", tid=task_id, context=None):
         if isinstance(value, dict):
             carried = H._json(value.get("refs"), {}) or {}
             carried = carried if isinstance(carried, dict) else {}
@@ -1344,17 +1552,11 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
                 and value.get("do") in hidden_titles(tid)
             ):
                 return None if parent == "recommend" else {"removed": True, "label": "A page you can't open"}
-            direct = (
-                page_references(
-                    {k: v for k, v in value.items() if isinstance(v, str) and not v.startswith(("{", "["))},
-                    c,
-                    file_ids=context,
-                )
-                & denied.keys()
-            )
-            if direct:
+            plain = {k: v for k, v in value.items() if isinstance(v, str) and not v.startswith(("{", "["))}
+            if direct := denied_in(plain, context):
                 return {"removed": True, "label": denied[sorted(direct)[0]]}
-            shown = {k: clean(v, k, tid, context) for k, v in value.items()}
+            # The plain strings were all checked just above, in this same context.
+            shown = {k: v if k in plain else clean(clean, v, k, tid, context) for k, v in value.items()}
             if isinstance(value.get("label_sources"), dict):
                 shown["label_sources"] = {
                     qid: {label: source for label, source in sources.items() if not rejected(source)}
@@ -1379,9 +1581,12 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             answer = carried.get("answer", {})
             shown_refs = H._json(shown.get("refs"), {}) or {}
             shown_answer = shown_refs.get("answer", {}) if isinstance(shown_refs, dict) else {}
+            # Looked up in full, not by denied_in: JSON after leading spaces is read here but not by the scan behind it.
+            carried_sources = carried.get("body_sources")
             if (
                 rejected(value.get("body_sources"))
-                or rejected(carried.get("body_sources"))
+                or carried_sources
+                and (_removed_page(carried_sources) or page_references(carried_sources, c) & denied.keys())
                 or answer.get("answers") != shown_answer.get("answers")
                 or answer.get("not") != shown_answer.get("not")
             ):
@@ -1390,14 +1595,17 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
                         shown[key] = "A page you can't open"
             return shown
         if isinstance(value, list):
-            return [clean(v, parent, tid, context) for v in value]
+            return [clean(clean, v, parent, tid, context) for v in value]
         if isinstance(value, str) and value.startswith(("{", "[")):
             return readable_page_refs(c, auth, who, value, task_id=tid, cache=cache)
-        if direct:
+        if isinstance(value, str) and (direct := denied_in(value, context)):
             return {"removed": True, "label": denied[sorted(direct)[0]]}
         return value
 
-    shown = clean(refs)
+    if isinstance(refs, list):  # an item `clean` would only copy is returned as it is
+        shown = [clean(clean, v) if _may_change(v, denied, denied_names) else v for v in refs]
+    else:
+        shown = clean(clean, refs)
     return encode(shown) if isinstance(original, str) else shown
 
 
@@ -1633,7 +1841,7 @@ def task_listing_query(task_id, all_pages, file_id=None):
 
 def edit_file_version(c, auth, who, task_id, fid, number, body):
     """Whoever added a file version changes its note. A question about it is an ask on the task (`tico task ask`)."""
-    auth.task(c, who, task_id)
+    auth.task(c, who, task_id, tags=False)
     H._writer(c, who.actor, task_id=task_id)
     version = file_version(c, task_id, fid, number, auth=auth, who=who)
     if version["actor"] != who.actor:
@@ -1722,14 +1930,14 @@ class Files:
             acting = (
                 who if who.role == "bot" else Identity("bot:" + bot, "bot", runner_id=who.runner_id, attempt_id=attempt)
             )
-            self.auth.task(c, acting, task)
+            self.auth.task(c, acting, task, tags=False)
             H._writer(c, self.actor_of(who, bot), task_id=task, attempt_id=attempt)
         if wanted == "bot":
             if (
                 (task or turn_task)
-                and H.task_private(c, H.task(c, task or turn_task))
+                and H.task_private(c, H.task_untagged(c, task or turn_task))
                 or attempt
-                and any(H.task_private(c, H.task(c, tid)) for tid in privacy.attempt_tasks(c, attempt))
+                and privacy.private_tasks(c, privacy.attempt_tasks(c, attempt))
             ):
                 raise Problem("privacy", "Private task files stay on their task", 403)
             if conversation and not turn_task and not task:
@@ -1786,6 +1994,8 @@ class Files:
             "task_id,conversation_id,first_activity_at,last_activity_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,'ready',?,?,?,?)",
             (fid, bot, scope, identity, title[:300], kind, mime, locator, url, provider, task, conversation, now, now),
         )
+        # Found by its name at once; the background pass reads the words of a version whose caller does not index it.
+        file_library.index(c, fid, 0, title[:300], "", later=True)
         return c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone(), True
 
     def add_version(
@@ -1979,7 +2189,7 @@ class Files:
         """Compatibility hook for attachment upload paths, including streaming uploads."""
         from .views import default_bot
 
-        task = H.task(c, task_id)
+        task = H.task_untagged(c, task_id)
         actors = (who.actor, task["owner_id"], task["requester_id"])
         bot = next((H.actor_id(a) for a in actors if H.is_bot(a)), None) or default_bot(c, self.store.settings)
         if who.role == "bot":
@@ -2038,6 +2248,9 @@ class Files:
             "UPDATE bot_files SET current_version=?,mime=?,last_activity_at=? WHERE id=?",
             (number, item["content_type"], H.now(), row["id"]),
         )
+        # Found by its name at once, and the old version's words gone; the background pass reads the new ones.
+        title = c.execute("SELECT title FROM bot_files WHERE id=?", (row["id"],)).fetchone()["title"]
+        file_library.index(c, row["id"], number, title, "", later=True)
         self.activity(
             c, row["id"], who.actor, "created" if created else "modified", task=task_id, version=number, digest=digest
         )
@@ -2168,7 +2381,7 @@ class Files:
         key = row["task_id"] if task_scoped(row) else ""
         if key not in memo:
             memo[key] = (
-                self.participant(c, who, H.task(c, key))
+                self.participant(c, who, H.task_untagged(c, key))
                 if key
                 else who.role in ("owner", "human") and bool(self.auth.bot_admin(who))
             )
@@ -2181,7 +2394,7 @@ class Files:
         fid, task_id = stored["id"], stored["task_id"]
         if not self.visible(c, who, stored, {}):
             raise Problem("not_found", "File not found", 404)
-        task = self.auth.task(c, who, task_id)
+        task = self.auth.task(c, who, task_id, tags=False)
         H._writer(c, who.actor, task_id=task["id"])
         self.may_archive(c, who, task)
         if not self.page_rights(c, who, stored):
@@ -2236,7 +2449,7 @@ class Files:
     def task_listing(self, c, who, task_id, *, all_pages=False, latest=False, file_id=None):
         """`latest`: each file with its current version alone, for a task's first read. `file_id`: that one file of the
         task's alone, as an open file reads its versions."""
-        self.auth.task(c, who, task_id)
+        self.auth.task(c, who, task_id, tags=False)
         from . import page_links
 
         limit = 200
@@ -2391,7 +2604,7 @@ class Files:
 
             page_rights(c, self.auth, who, task_id)
         else:
-            self.auth.task(c, who, task_id)
+            self.auth.task(c, who, task_id, tags=False)
         return task_id
 
     def page_for_role(self, c, who, task, role):
@@ -2507,6 +2720,11 @@ class Files:
             **(extra_body or {}),
         }
 
+        # The words a search finds, read before the write: a large page takes seconds, and nobody should wait for the
+        # lock behind it. Video and audio have none (their bytes are never read back here), PDF and Word are read by the
+        # background pass.
+        text = "" if failed or staged or file_library.reads_later(mime) else file_library.extract(mime, data)
+
         def work(c):
             existing_page = None
             page_who, linked_task = who, ""
@@ -2617,13 +2835,13 @@ class Files:
             if page_publish and changed and not fields.get("title"):
                 row = adopt_title(c, row, data, actor)  # before it is indexed and returned
             if changed:
-                # Video and audio have no text to search; their bytes are never read back here.
                 file_library.index(
                     c,
                     row["id"],
                     row["current_version"],
                     row["title"],
-                    "" if staged else file_library.extract(mime, data),
+                    text,
+                    later=file_library.reads_later(mime),  # PDF and Word: the words in the background, never here
                 )
             elif fields.get("title"):
                 file_library.retitle(c, row["id"], row["title"])
@@ -2725,7 +2943,7 @@ class Files:
                 self.require_manager(who)
                 scope, task, conversation, attempt = "bot", None, None, ""
                 if body.task:
-                    self.auth.task(c, who, body.task)
+                    self.auth.task(c, who, body.task, tags=False)
                     task = body.task
             else:
                 bot = self.writer_bot(c, who, body.bot)
@@ -2794,13 +3012,11 @@ class Files:
     def private_source(c, fid, tasks):
         """Whether the file is on a private task (its task now, or the one an edit moves it to) or any of its versions
         was written by a run that worked on one: such a file stays on its task and is never made bot-wide."""
-        from . import task_privacy
-
         found = {task for task in tasks if task}
         sql = "SELECT DISTINCT attempt_id FROM bot_file_versions WHERE file_id=? AND attempt_id IS NOT NULL"
         for v in c.execute(sql, (fid,)).fetchall():
-            found |= task_privacy.attempt_tasks(c, v["attempt_id"])
-        return any(H.task_private(c, H.task(c, task)) for task in found)
+            found |= privacy.attempt_tasks(c, v["attempt_id"])
+        return bool(privacy.private_tasks(c, found))
 
     def require_manager(self, who):
         if not (who.role in ("owner", "human") and self.auth.bot_admin(who)):
@@ -2830,7 +3046,7 @@ class Files:
                 linked = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (fid,)).fetchall()
                 if not linked:
                     raise Problem("not_found", "File not found", 404)
-                tasks = [self.auth.task(c, who, task["task_id"]) for task in linked]
+                tasks = [self.auth.task(c, who, task["task_id"], tags=False) for task in linked]
                 for row in tasks:
                     H._writer(c, who.actor, task_id=row["id"])
                     self.may_archive(c, who, row)
@@ -2840,6 +3056,7 @@ class Files:
                     row = self.task_file_row(
                         c, tasks[0]["id"], self.task_bot(c, who, tasks[0]), blob["name"], blob["content_type"], blob
                     )
+                    file_library.index(c, row["id"], 1, row["title"], "", later=True)  # found again once restored
                     return self.archive_task_file(c, who, row, True)
                 c.execute("DELETE FROM task_assets WHERE blob_id=?", (fid,))
                 for task in linked:
@@ -2866,12 +3083,12 @@ class Files:
                 fields["title"] = body.title
             # The file's scope names the task it is kept on, whatever its task column says now.
             kind, _, scope_task = str(row["scope"]).partition(":")
-            kept_private = kind == "task" and bool(scope_task) and H.task_private(c, H.task(c, scope_task))
+            kept_private = kind == "task" and bool(scope_task) and H.task_private(c, H.task_untagged(c, scope_task))
             if kept_private and (body.task is not None or body.promote):
                 raise Problem("privacy", "Private task files stay on their task", 403)
             if body.task is not None:
                 if body.task:
-                    self.auth.task(c, who, body.task)
+                    self.auth.task(c, who, body.task, tags=False)
                     H._writer(c, actor, task_id=body.task)
                 fields["task_id"] = body.task or None
             if body.promote:
@@ -2940,7 +3157,7 @@ class Files:
             return None
         if task_id not in cache:
             try:
-                task = self.auth.task(c, who, task_id)
+                task = self.auth.task(c, who, task_id, tags=False)
                 # Being worked on: open, with a live run of its owner's (a bot's).
                 working = task["status"] == "open" and task_wakes.live_run(c, dict(task), task["owner_id"])
                 cache[task_id] = {"title": task["title"], "status": task["status"], "working": working}
@@ -3057,6 +3274,29 @@ class Files:
                 found.add(r["id"])
         return found
 
+    @staticmethod
+    def _view_ahead(c, rows):
+        """Batch-load current version and latest activity rows for `rows` so `view` avoids per-file queries."""
+        ids = list(dict.fromkeys(r["id"] for r in rows))
+        if not ids:
+            return {}, {}
+        versions, last = {}, {}
+        for part in H.chunks(ids):
+            marks = ",".join("?" * len(part))
+            for v in c.execute(
+                "SELECT v.* FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id "
+                f"AND v.version=f.current_version WHERE f.id IN ({marks})",
+                part,
+            ):
+                versions[v["file_id"]] = v
+            for a in c.execute(
+                "SELECT file_id,actor,action,created_at FROM bot_file_activity WHERE id IN (SELECT MAX(id) "
+                f"FROM bot_file_activity WHERE file_id IN ({marks}) GROUP BY file_id)",
+                part,
+            ):
+                last[a["file_id"]] = a
+        return versions, last
+
     def made_recently(self, who, bot, limit):
         """The agent page's Made recently: the bot's newest `limit` stored pictures and videos on tasks the caller may
         read (MEDIA_SQL), through the same checks as its whole list. It reads newest first in chunks and stops as soon
@@ -3069,24 +3309,7 @@ class Files:
             caches, out = {"task": {}, "repo": {}}, []
             rows = visible_rows(c, self.auth, who, MEDIA_SQL + " LIMIT ?", (bot, MEDIA_SCAN))
             while len(out) < limit and (batch := list(islice(rows, limit - len(out)))):
-                ids = [r["id"] for r in batch]
-                marks = ",".join("?" * len(ids))
-                versions = {
-                    v["file_id"]: v
-                    for v in c.execute(
-                        "SELECT v.* FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id "
-                        f"AND v.version=f.current_version WHERE f.id IN ({marks})",
-                        ids,
-                    )
-                }
-                last = {
-                    a["file_id"]: a
-                    for a in c.execute(
-                        "SELECT file_id,actor,action,created_at FROM bot_file_activity WHERE id IN (SELECT MAX(id) "
-                        f"FROM bot_file_activity WHERE file_id IN ({marks}) GROUP BY file_id)",
-                        ids,
-                    )
-                }
+                versions, last = self._view_ahead(c, batch)
                 for row in batch:
                     item = self.view(c, who, row, caches, False, (versions.get(row["id"]), last.get(row["id"])))
                     if item["task_id"]:  # its task, which the caller may read, is a click away
@@ -3105,7 +3328,7 @@ class Files:
         (file_library.KINDS); `q` keeps the files whose name, text (Library search, file_library) or path in the bot's
         checkout holds every word. Each narrows the same list, so the order, the cursor and the total stay its own."""
         kind_sql, kind_args = file_library.kind_filter(kind)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
             self.bot_row(c, who, bot)
             cache, caches = {}, {"task": {}, "repo": {}}
@@ -3123,6 +3346,7 @@ class Files:
                 found = self.matching(c, bot, q, kind_sql, kind_args, rows)
                 rows = [r for r in rows if r["id"] in found]
             prime_visible(c, rows)
+            prime_reader(c, self.auth, who, rows)
             rows = [r for r in rows if self.visible(c, who, r, cache)]
             start = 0
             if cursor:
@@ -3140,9 +3364,10 @@ class Files:
                 if more and page
                 else None
             )
+            versions, last = self._view_ahead(c, page)
             return {
                 "bot_id": bot,
-                "files": [self.view(c, who, r, caches) for r in page],
+                "files": [self.view(c, who, r, caches, ahead=(versions.get(r["id"]), last.get(r["id"]))) for r in page],
                 "total": len(rows),
                 "next_cursor": nxt,
                 "has_more": more,
@@ -3161,22 +3386,25 @@ class Files:
             name = path.rsplit("/", 1)[-1]
             if name and len(path) <= 300:
                 wanted[text] = (path, name)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
             self.bot_row(c, who, bot)
             out = {}
             if not wanted:
                 return {"bot": bot, "files": out}
             rows = c.execute(
-                "SELECT f.*,v.repo_path AS repo_path,v.name AS version_name FROM bot_files f "
+                "SELECT f.*,v.repo_path AS repo_path,v.name AS version_name,p.file_id IS NOT NULL AS is_page "
+                "FROM bot_files f LEFT JOIN pages p ON p.file_id=f.id "
                 "JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
                 "WHERE f.bot_id=? AND f.archived=0 AND f.locator='tico_blob' "
                 "AND v.name IN (SELECT value FROM json_each(?))",
                 (bot, json.dumps(sorted({name for _, name in wanted.values()}))),
             ).fetchall()
             prime_visible(c, rows)
+            prime_reader(c, self.auth, who, rows)
             cache, caches = {}, {"task": {}, "repo": {}}
             rows = [r for r in rows if self.visible(c, who, r, cache)]
+            matched = []
             for text, (path, name) in wanted.items():
                 named = [r for r in rows if r["version_name"] == name]
                 if "/" in path:
@@ -3188,7 +3416,10 @@ class Files:
                         and (r["repo_path"].endswith("/" + path) or path.endswith("/" + r["repo_path"]))
                     ]
                 if len(named) == 1:
-                    out[text] = self.view(c, who, named[0], caches)
+                    matched.append((text, named[0]))
+            versions, last = self._view_ahead(c, [row for _, row in matched])
+            for text, row in matched:
+                out[text] = self.view(c, who, row, caches, ahead=(versions.get(row["id"]), last.get(row["id"])))
             return {"bot": bot, "files": out}
 
     def visible_file(self, c, who, fid):
@@ -3259,7 +3490,7 @@ class Files:
             return {"file": fid, "versions": out}
 
     def activity_log(self, who, fid):
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             file_row = self.visible_file(c, who, fid)
             from . import pages as pages_mod
 
@@ -3268,13 +3499,13 @@ class Files:
             raw_rows = list(
                 c.execute("SELECT * FROM bot_file_activity WHERE file_id=? ORDER BY id DESC LIMIT 500", (fid,))
             )
-            H.prime_tasks(c, {r["task_id"] for r in raw_rows})
+            H.prime_tasks(c, {r["task_id"] for r in raw_rows}, with_tags=False)  # who may read each, which no tag says
             ref_cache = {}
             rows = []
             for r in raw_rows:
                 if r["action"] in manager_only and not manager:
                     continue
-                if r["task_id"] and not privacy.task_readable(c, who, H.task(c, r["task_id"])):
+                if r["task_id"] and not privacy.task_readable(c, who, H.task_untagged(c, r["task_id"])):
                     continue
                 data = H._json(r["detail"], {}) if isinstance(r["detail"], str) else r["detail"]
                 if isinstance(data, dict) and (
@@ -3567,7 +3798,7 @@ def edit_version(request: Request, fid: str, number: int, body: M.FileVersionEdi
             row = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (fid,)).fetchone()
         if not row or not row["task_id"]:
             raise Problem("not_found", "Task file not found", 404)
-        auth.task(c, who, row["task_id"])
+        auth.task(c, who, row["task_id"], tags=False)
         return row["task_id"]
 
     mutate(

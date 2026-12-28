@@ -207,7 +207,7 @@ def ring(c: Any, auth: Any, who: Any, call_id: str, actor: str) -> tuple[Row, Ro
     payload: Row = {
         "title": H.actor_name(c, who.actor),
         "body": "# " + str(row["title"]),
-        "url": f"/#/thread/{urllib.parse.quote(row['thread_id'])}?call={urllib.parse.quote(call_id)}",
+        "url": f"/call/{urllib.parse.quote(call_id)}",
         "tag": "call-" + call_id,
     }
     return {"actor": target, "added": added}, payload

@@ -7,6 +7,24 @@
         "startColumn": 64,
         "endColumn": 78,
         "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 18,
+        "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 74,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 14,
+        "endColumn": 19,
+        "lineCount": 1
       }
     ]
   }

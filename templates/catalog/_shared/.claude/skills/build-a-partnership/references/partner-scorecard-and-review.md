@@ -13,7 +13,7 @@ Every figure from a Tool, with its date range. A figure that could not be read i
 | Customers won, influenced | Existing opportunities the partner helped close, by the written definition | CRM notes |
 | Revenue from partner customers | Payments received from those customers in the period | Billing Tool, `tico finance` |
 | Fees owed and paid | From the agreement and the payments above; paid on time, yes or no | Finance |
-| Retention of partner customers | Still paying at 90 days and 12 months, against other customers from the same period | `tico growth cohort`, billing |
+| Retention of partner customers | Still paying at 90 days and 12 months, against other customers from the same period | The billing Tool |
 | For integrations: connected customers | Customers with the integration active | Product Tool |
 | The partner's side | What they did that they said they would: people trained, leads passed, content published | The 30-60-90 plan and their updates |
 

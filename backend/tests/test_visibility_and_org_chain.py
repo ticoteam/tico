@@ -19,7 +19,6 @@ from backend import (
     needs_cache,
     rooms,
     shared_reads,
-    sql as hubsql,
     teammate_access as TA,
     threads,
     visibility,
@@ -28,9 +27,14 @@ from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.bot_access import bot as make_bot
+from backend.visibility import readable as vis_readable
 
 
 def _setup_org(api):
+    _seed_org(api.app.state.store)
+
+
+def _seed_org(store):
     """Build a multi-level company org chart:
     - ana (owner, top)
     - ben (admin, reports_to ana)
@@ -39,7 +43,6 @@ def _setup_org(api):
     - eve (peer IC, reports_to ana)
     - departed (offboarded hidden=1, formerly reports_to mgr)
     """
-    store = api.app.state.store
     with store.transaction() as c:
         people = [
             {"id": "ana", "name": "Ana", "email": "ana@acme.example", "reports_to": "", "hidden": False},
@@ -83,25 +86,25 @@ def _setup_org(api):
         )
         c.execute("UPDATE humans SET teams=? WHERE id IN ('mgr','cara')", (json.dumps(["eng"]),))
 
-    # Register live browser sessions (direct_human=True) AND non-browser identities (direct_human=False)
+    # Register direct browser and API credentials alongside delegated and Support identities.
     ids = store.settings.test_identities
     ids["ana-browser"] = Identity("human:ana", "owner", "ana@acme.example", via_proxy=True, direct_human=True)
     ids["ben-browser"] = Identity("human:ben", "human", "ben@acme.example", via_proxy=True, direct_human=True)
     ids["mgr-browser"] = Identity("human:mgr", "human", "mgr@acme.example", via_proxy=True, direct_human=True)
     ids["cara-browser"] = Identity("human:cara", "human", "cara@acme.example", via_proxy=True, direct_human=True)
     ids["eve-browser"] = Identity("human:eve", "human", "eve@acme.example", via_proxy=True, direct_human=True)
-    ids["ana-token"] = Identity("human:ana", "owner", "ana@acme.example", via_token=True, direct_human=False)
-    ids["mgr-token"] = Identity("human:mgr", "human", "mgr@acme.example", via_token=True, direct_human=False)
-    ids["ben-token"] = Identity("human:ben", "human", "ben@acme.example", via_token=True, direct_human=False)
+    ids["ana-token"] = Identity("human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True)
+    ids["mgr-token"] = Identity("human:mgr", "human", "mgr@acme.example", via_token=True, direct_human=True)
+    ids["ben-token"] = Identity("human:ben", "human", "ben@acme.example", via_token=True, direct_human=True)
     ids["mgr-assistant"] = Identity("human:mgr", "human", "mgr@acme.example", via="assistant", via_token=True)
     ids["support-app"] = Identity("human:tico-support", "human", "", support="app", direct_human=False)
     ids["support-full"] = Identity("human:tico-support", "owner", "", support="full", direct_human=False)
 
 
 def _sql_ids(api, table, token):
-    r = api.post("/api/v2/sql", json={"sql": f"SELECT id FROM {table}"}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return {row[0] for row in r.json()["rows"]}
+    from backend.tests.helpers.sql import query as sql_query
+
+    return {row[0] for row in sql_query(api, f"SELECT id FROM {table}", token=token)["rows"]}
 
 
 # ----------------------------------------------------------------------------- 1. Surgical acl_epoch
@@ -181,8 +184,8 @@ def test_acl_epoch_triggers_and_cache_invalidation(api):
     assert built is not None and built.acl_epoch == e3
 
 
-# ----------------------------------------------------------------------------- 2. Guard S4: direct_human=True browser-only
-def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_path):
+# ----------------------------------------------------------------------------- 2. Guard S4: direct human credentials
+def test_guard_s4_direct_human_stamped_for_browser_sessions_and_personal_tokens(api, tmp_path):
     _setup_org(api)
     auth = api.app.state.auth
     store = api.app.state.store
@@ -217,7 +220,7 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
     bearer_who = auth.authenticate({"authorization": f"Bearer {secret}"}, "/api/v2/tasks", "GET")
     assert bearer_who.direct_human is False and not visibility.is_direct_human(bearer_who)
 
-    # 3. Personal API token (tico_pt_*) -> direct_human=False
+    # 3. Personal API token (tico_pt_*) -> direct_human=True
     pt_raw = "tico_pt_" + "a" * 40
     with store.transaction() as c:
         c.execute(
@@ -225,7 +228,7 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
             (H.new_id(), "mgr", "cli", AuthMod.digest(pt_raw), "human:mgr", H.now()),
         )
     pt_who = auth.authenticate({"authorization": f"Bearer {pt_raw}"}, "/api/v2/tasks", "GET")
-    assert pt_who.via_token is True and pt_who.direct_human is False and not visibility.is_direct_human(pt_who)
+    assert pt_who.via_token is True and pt_who.direct_human is True and visibility.is_direct_human(pt_who)
 
     # 4. Proxy browser session -> direct_human=True
     orig_proxy = auth.proxy
@@ -248,14 +251,16 @@ def test_guard_s4_direct_human_stamped_only_for_live_browser_sessions(api, tmp_p
     bot_tok = post(api, "bots/s4-bot/agent-credential", {}, token="ana-browser")["token"]
     bot_who = auth.authenticate({"authorization": f"Bearer {bot_tok}"}, "/api/v2/tasks", "GET")
     assert bot_who.role == "bot" and bot_who.direct_human is False and not visibility.is_direct_human(bot_who)
-    for key in ("support-app", "support-full", "mgr-assistant", "mgr-token", "ana-token"):
+    for key in ("support-app", "support-full", "mgr-assistant"):
         assert not visibility.is_direct_human(store.settings.test_identities[key]), key
 
-    # Even if someone manually sets direct_human=True alongside via/via_token/support, is_direct_human rejects it.
-    spoofed_token = Identity("human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True)
+    # Even if someone manually sets direct_human=True alongside scope/via/support, is_direct_human rejects it.
+    scoped_token = Identity(
+        "human:ana", "owner", "ana@acme.example", via_token=True, direct_human=True, scope="skills-device"
+    )
     spoofed_support = Identity("human:ana", "owner", "ana@acme.example", support="full", direct_human=True)
     spoofed_via = Identity("human:ana", "owner", "ana@acme.example", via="assistant", direct_human=True)
-    assert not visibility.is_direct_human(spoofed_token)
+    assert not visibility.is_direct_human(scoped_token)
     assert not visibility.is_direct_human(spoofed_support)
     assert not visibility.is_direct_human(spoofed_via)
 
@@ -374,10 +379,10 @@ def test_guard_s1_sticky_taint_on_personal_mail_calendar_granola_not_shared_mail
     view_before = get(api, f"threads/{rid}", "cara-browser")
     assert view_before["personal_tainted"] is False
     assert view_before["visibility_label"] == visibility.CHAIN_READ_VISIBLE_LABEL
-    for tok in ("mgr-browser", "ben-browser", "ana-browser"):
+    for tok in ("mgr-browser", "ben-browser", "ana-browser", "mgr-token", "ana-token"):
         assert api.get(f"/api/v2/threads/{rid}", headers=headers(tok)).status_code == 200, tok
-    # Non-browser tokens, support, and peers cannot read it!
-    for tok in ("mgr-token", "ana-token", "eve-browser", "mgr-assistant"):
+    # Peers and delegated turns cannot read it.
+    for tok in ("eve-browser", "mgr-assistant"):
         assert api.get(f"/api/v2/threads/{rid}", headers=headers(tok)).status_code == 404, tok
     # Support sessions cannot chain-read untainted Assistant chats (401/403/404 depending on live session gate).
     for tok in ("support-app", "support-full"):
@@ -572,9 +577,9 @@ def test_cross_surface_parity_and_guards_s3_s11(api):
         ),  # Manager + direct_human -> reads active report Cara, NOT departed (S11)!
         "cara-browser": (True, True, False, False),  # Direct owner of her own items only
         "eve-browser": (False, False, False, False),  # Peer -> denied everything private
-        "ana-token": (False, False, False, False),  # Guard S4: API token denied chain-only reads!
-        "ben-token": (False, False, False, False),  # Guard S4: API token denied chain-only reads!
-        "mgr-token": (False, False, False, False),  # Guard S4: API token denied chain-only reads!
+        "ana-token": (True, True, True, True),
+        "ben-token": (True, True, True, True),
+        "mgr-token": (True, True, False, False),
         "mgr-assistant": (False, False, False, False),  # Guard S4: Assistant turn denied chain-only reads!
         ops_tok: (False, False, False, False),  # Guard S4: Real bot agent credential denied chain-only reads!
     }
@@ -587,25 +592,9 @@ def test_cross_surface_parity_and_guards_s3_s11(api):
         assert (api.get(f"/api/v2/threads/{cdid}", headers=headers(tok)).status_code == 200) is exp_cd, (tok, "REST cd")
         assert (api.get(f"/api/v2/threads/{ddid}", headers=headers(tok)).status_code == 200) is exp_dd, (tok, "REST dd")
 
-        # SQL parity (tico sql; delegated assistant is refused /api/v2/sql by person_only, so check hubsql directly)
-        if tok == "mgr-assistant":
-            assert (
-                api.post("/api/v2/sql", json={"sql": "SELECT id FROM tasks"}, headers=headers(tok)).status_code == 403
-            )
-            with store.read() as sc:
-                tconn = hubsql.connect(store.settings.db_path, sc, auth, who, statement="SELECT id FROM tasks")
-                try:
-                    sql_tasks = {r[0] for r in hubsql.run(tconn, "SELECT id FROM tasks", [], 1000, 5.0)["rows"]}
-                finally:
-                    tconn.close()
-                cconn = hubsql.connect(store.settings.db_path, sc, auth, who, statement="SELECT id FROM conversations")
-                try:
-                    sql_convs = {r[0] for r in hubsql.run(cconn, "SELECT id FROM conversations", [], 1000, 5.0)["rows"]}
-                finally:
-                    cconn.close()
-        else:
-            sql_tasks = _sql_ids(api, "tasks", tok)
-            sql_convs = _sql_ids(api, "conversations", tok)
+        # SQL parity includes the Assistant's public query route.
+        sql_tasks = _sql_ids(api, "tasks", tok)
+        sql_convs = _sql_ids(api, "conversations", tok)
         assert (ctid in sql_tasks) is exp_ct, (tok, "SQL ct")
         assert (dtid in sql_tasks) is exp_dt, (tok, "SQL dt")
         assert (cdid in sql_convs) is exp_cd, (tok, "SQL cd")
@@ -762,11 +751,8 @@ def test_meetings_visibility_company_vs_private_and_guest_scoped_to_meetings_onl
 
 
 # ----------------------------------------------------------------------------- 8. Round 1 Review Regressions (Blockers 1-11 & Should-fix 1-7)
-def test_blocker1_and_sf1_owner_token_support_participants_bot_chain_and_oidc_st(api, tmp_path):
-    """Blocker 1 + Should-fix 1:
-    - Owner API token & Full Support NEVER bypass `direct_human` on `participants` threads or bot-chain private tasks.
-    - OIDC `tico_st_` interactive browser session token sets `direct_human=True` (distinct from `tico_pt_*` and local bearer).
-    """
+def test_direct_credentials_and_support_on_participant_threads_and_private_tasks(api, tmp_path):
+    """Chain reads distinguish a person's direct API or OIDC credential from Support and local bearer credentials."""
     _setup_org(api)
     store = api.app.state.store
     auth = api.app.state.auth
@@ -782,17 +768,11 @@ def test_blocker1_and_sf1_owner_token_support_participants_bot_chain_and_oidc_st
     prid = part_room["id"]
     btid = bot_task["id"]
 
-    # Browser owner/manager reads both; API tokens & Support are denied across REST, SQL, and SSE!
-    assert api.get(f"/api/v2/threads/{prid}", headers=headers("ana-browser")).status_code == 200
-    assert prid in _sql_ids(api, "conversations", "ana-browser")
-    assert api.get(f"/api/v2/tasks/{btid}", headers=headers("mgr-browser")).status_code == 200
-    assert btid in _sql_ids(api, "tasks", "mgr-browser")
-
-    for tok in ("ana-token", "mgr-token"):
-        assert api.get(f"/api/v2/threads/{prid}", headers=headers(tok)).status_code == 404, tok
-        assert prid not in _sql_ids(api, "conversations", tok), tok
-        assert api.get(f"/api/v2/tasks/{btid}", headers=headers(tok)).status_code == 404, tok
-        assert btid not in _sql_ids(api, "tasks", tok), tok
+    for tok in ("ana-browser", "mgr-browser", "ana-token", "mgr-token"):
+        assert api.get(f"/api/v2/threads/{prid}", headers=headers(tok)).status_code == 200, tok
+        assert prid in _sql_ids(api, "conversations", tok), tok
+        assert api.get(f"/api/v2/tasks/{btid}", headers=headers(tok)).status_code == 200, tok
+        assert btid in _sql_ids(api, "tasks", tok), tok
     for tok in ("support-app", "support-full"):
         who = store.settings.test_identities[tok]
         with store.read() as c:
@@ -966,15 +946,12 @@ def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_g
             "SELECT 1 FROM changes WHERE topic='threads' AND kind='tainted' AND subject_id=?", (cara_rid,)
         ).fetchone()
         assert chg is not None
-    # SQL `events` view hides `conversation.personal_tainted` from Owner (`ana-browser`) and Manager (`mgr-browser`), shows to Cara!
+    # Guarded SQL `events` view hides `conversation.personal_tainted` from Owner (`ana-browser`) and Manager (`mgr-browser`), shows to Cara!
+    from backend.tests.helpers.sql import query as sql_query
+
     for tok, expect in (("ana-browser", False), ("mgr-browser", False), ("cara-browser", True)):
-        r_ev = api.post(
-            "/api/v2/sql",
-            json={"sql": "SELECT target FROM events WHERE action='conversation.personal_tainted'"},
-            headers=headers(tok),
-        )
-        assert r_ev.status_code == 200, r_ev.text
-        seen = {row[0] for row in r_ev.json()["rows"]}
+        r_ev = sql_query(api, "SELECT target FROM events WHERE action='conversation.personal_tainted'", token=tok)
+        seen = {row[0] for row in r_ev["rows"]}
         assert (cara_rid in seen) is expect, (tok, seen)
     # Sub-thread created under tainted root inherits `personal_tainted=1`!
     with store.transaction() as c:
@@ -995,6 +972,7 @@ def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_g
     from backend.modules.channels.mail import mail as mail_mod
 
     monkeypatch.setattr(mail_mod, "usable_addresses", lambda c, who: ["mgr@acme.example"])
+    monkeypatch.setattr(mail_mod.gmail_live.google_tokens, "token", lambda c, mailbox, service, write=False: "t")
 
     def _flip_then_bytes(c, addr, mid, ref):
         # Simulate concurrent share/conversion while Gmail fetch is in flight!
@@ -1185,6 +1163,7 @@ def test_blocker7_and_sf5_bulk_chain_read_audits_sql_sse_needs_you_and_resolve_t
     _setup_org(api)
     store = api.app.state.store
     auth = api.app.state.auth
+    monkeypatch.setattr(vis_readable, "CHAIN_READ_WINDOW", 0)  # each path audits its own read of the same task
 
     with store.transaction() as c:
         ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
@@ -1218,17 +1197,11 @@ def test_blocker7_and_sf5_bulk_chain_read_audits_sql_sse_needs_you_and_resolve_t
         resolved = auth.resolve_task(c, store.settings.test_identities["mgr-browser"], f"#{cnum}")
         assert resolved == ctid
 
-    # 2. Blocker 7a: SQL `SELECT id` AND aggregate `SELECT COUNT(*)` audit chain-only reads!
-    wm = _watermark()
+    # 2. HTTP POST /api/v2/sql is removed; internal guarded views still respect visibility.
     assert ctid in _sql_ids(api, "tasks", "mgr-browser")
     assert cdid in _sql_ids(api, "conversations", "mgr-browser")
-    objs = _chain_objs_since(wm)
-    assert f"task:{ctid}" in objs and f"thread:{cdid}" in objs
-
-    wm = _watermark()
     r_cnt = api.post("/api/v2/sql", json={"sql": "SELECT COUNT(*) FROM tasks"}, headers=headers("mgr-browser"))
-    assert r_cnt.status_code == 200 and r_cnt.json()["rows"][0][0] >= 1
-    assert f"task:{ctid}" in _chain_objs_since(wm)
+    assert r_cnt.status_code in (404, 405), r_cnt.text
 
     # 3. Blocker 7b: SSE `_View.prime` and `_tasks` audit chain-only reads!
     wm = _watermark()
@@ -1564,9 +1537,9 @@ def test_round2_sf2_descendant_taint_and_scoped_sse_eviction(api):
         # Unrelated peer (`eve-browser`) never had access -> receives NOTHING (zero existence leak)!
         eve_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["eve-browser"]), rows)
         assert eve_out == []
-        # Non-browser manager (`mgr-token`) never had chain access -> receives NOTHING!
+        # A manager using a personal API token also loses chain access at taint time.
         tok_out = E._threads(E._Viewer(c, auth, store.settings.test_identities["mgr-token"]), rows)
-        assert tok_out == []
+        assert tok_out == mgr_out
 
 
 def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeypatch):
@@ -1675,9 +1648,8 @@ def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeyp
         media.authorized(c, r2_who, "gr-bot")
     assert get(api, f"threads/{r2_id}", "cara-browser")["personal_tainted"] is True
 
-    # 3. B3c: `POST /api/v2/sql` querying `meetings` during an Assistant turn (with `attempt_id`) taints!
+    # 3. B3c: HTTP POST /api/v2/sql is removed, so an Assistant turn can never query `meetings` via HTTP SQL.
     r3_id, _, r3_who = _turn("cara", "b3-sql")
-    # Simulate a delegated/runner-forwarded SQL call carrying `attempt_id` + `task_actor='bot:assistant'` (without `via='assistant'` middleware block).
     r3_sql_who = Identity(
         "human:cara",
         "human",
@@ -1691,9 +1663,7 @@ def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeyp
     resp_sql = api.post(
         "/api/v2/sql", json={"sql": "SELECT id FROM meetings"}, headers=headers("r2-cara-b3-sql-direct")
     )
-    assert resp_sql.status_code == 200, resp_sql.text
-    assert resp_sql.json()["row_count"] >= 1
-    assert get(api, f"threads/{r3_id}", "cara-browser")["personal_tainted"] is True
+    assert resp_sql.status_code in (404, 405), resp_sql.text
 
     # 4. B3d: Calendar search (extra personal Google calendar) AND calendar listing taint!
     from backend.modules.channels.calendar import calendar_api as cal_mod
@@ -1813,26 +1783,12 @@ def test_round2_b6_b7_b9_b11_sf4_reparent_derived_sql_deliveries_and_guest_appro
                 )
             }
 
-    # B7a: Aliased `id AS aliased_id` from `tasks` still audits chain-only task!
-    wm = _wm()
-    r_alias = api.post(
+    # B7a/B7b: HTTP POST /api/v2/sql is removed.
+    assert api.post(
         "/api/v2/sql",
         json={"sql": f"SELECT id AS aliased_id FROM tasks WHERE id='{ct['id']}'"},
         headers=headers("mgr-browser"),
-    )
-    assert r_alias.status_code == 200 and r_alias.json()["row_count"] == 1
-    assert f"task:{ct['id']}" in _chain_objs(wm)
-
-    # B7b: Derived view `human_touches_v` audits chain-only task!
-    wm = _wm()
-    r_dv = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT person_id, kind FROM human_touches_v"},
-        headers=headers("mgr-browser"),
-    )
-    assert r_dv.status_code == 200, r_dv.text
-    assert r_dv.json()["row_count"] >= 1, r_dv.json()
-    assert f"task:{ct['id']}" in _chain_objs(wm)
+    ).status_code in (404, 405)
 
     # B7c: SSE `_Viewer.prime` on `audience='task'` thread audits `task:<tid>`!
     wm = _wm()
@@ -2049,25 +2005,12 @@ def test_round3_b2_b3_b7_b9_b11_sf2_sf6_edge_cases(api, monkeypatch):
         == 403
     )
 
-    # --- B7: Spoofed SQL alias `SELECT '<own_id>' AS task_id, title FROM tasks` still audits `ct`! ---
-    with store.transaction() as c:
-        own_t = H.task_create(c, "human:mgr", "Mgr own task", "body", "human:mgr", private=False)
-    with store.read() as c:
-        wm = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
-    r_spoof = api.post(
+    # --- B7: HTTP POST /api/v2/sql is removed (no SQL alias spoofing door). ---
+    assert api.post(
         "/api/v2/sql",
-        json={"sql": f"SELECT '{own_t['id']}' AS task_id, title FROM tasks"},
+        json={"sql": "SELECT title FROM tasks"},
         headers=headers("mgr-browser"),
-    )
-    assert r_spoof.status_code == 200 and r_spoof.json()["row_count"] >= 2
-    with store.read() as c:
-        objs = {
-            r[0]
-            for r in c.execute(
-                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm,)
-            )
-        }
-    assert f"task:{ct['id']}" in objs
+    ).status_code in (404, 405)
 
     # --- SF6: Custom Group Write policy excluding an `eng` member blocks that member from posting! ---
     with store.transaction() as c:
@@ -2400,6 +2343,7 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
     assert "mtg-priv-edit" not in _sql_ids(api, "meetings", "eve-browser")
 
     # --- CR #1: `resolve_task` ambiguous-prefix (409) & near-match (404) audit disclosed chain-only tasks ---
+    monkeypatch.setattr(vis_readable, "CHAIN_READ_WINDOW", 0)  # each path audits its own read of the same task
     with store.transaction() as c:
         t1 = H.task_create(c, "human:cara", "Cara Secret Alpha", "body", "human:cara", private=True)
         t2 = H.task_create(c, "human:cara", "Cara Secret Beta", "body", "human:cara", private=True)
@@ -2460,31 +2404,21 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
     store.settings.test_identities["guest-vip"] = Identity("guest:vip@ext.example", "guest", "vip@ext.example")
     assert api.get("/api/v2/meetings/mtg-imp-guest", headers=headers("guest-vip")).status_code == 200
 
-    # --- CR #12: Public-only SQL query (`WHERE private=0`) records ZERO false-positive chain audits! ---
-    with store.transaction() as c:
-        H.task_create(c, "human:mgr", "Public Task", "public", "human:mgr", private=False)
-    with store.read() as c:
-        wm_pub = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
-    r_pub_sql = api.post(
+    # --- CR #10 / CR #12: HTTP POST /api/v2/sql is removed. ---
+    assert api.post(
         "/api/v2/sql",
         json={"sql": "SELECT COUNT(*) FROM tasks WHERE private = 0"},
         headers=headers("mgr-browser"),
-    )
-    assert r_pub_sql.status_code == 200 and r_pub_sql.json()["rows"][0][0] >= 1
-    with store.read() as c:
-        pub_objs = {
-            r[0]
-            for r in c.execute(
-                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm_pub,)
-            )
-        }
-    assert pub_objs == set(), pub_objs
+    ).status_code in (404, 405)
 
-    # --- CR #10: Non-Granola SQL meeting read leaves Assistant untainted; Granola SQL read taints! ---
+    # --- CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` ---
+    import base64
+    from backend.modules.channels.mail import mail as mail_mod
+
     with store.transaction() as c:
         c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
         msg = H._write_message(
-            c, "human:cara", "bot:assistant", "SQL check", tainted_room, "say", {"assistant": True}, None, None
+            c, "human:cara", "bot:assistant", "Draft check", tainted_room, "say", {"assistant": True}, None, None
         )
         jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
         jid = jrow[0] if jrow else H.new_id()
@@ -2505,52 +2439,8 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
         c.execute(
             "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
             "VALUES(?,?,?,?,?,1,'running',?,?,?)",
-            (att_sql, jid, "assistant", "r1", "cr10", H.shift(H.now(), seconds=300), "h-cr10", H.now()),
+            (att_sql, jid, "assistant", "r1", "cr8", H.shift(H.now(), seconds=300), "h-cr8", H.now()),
         )
-        for mid, src in (("mtg-non-granola", "tico"), ("mtg-granola-cr10", "granola")):
-            c.execute(
-                "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
-                "VALUES(?,?,'cara@acme.example','live',?,'','',?,?)",
-                (
-                    mid,
-                    mid,
-                    json.dumps(
-                        {"id": mid, "kind": "meeting", "source": src, "private": False, "owner": "cara@acme.example"}
-                    ),
-                    H.now(),
-                    H.now(),
-                ),
-            )
-    store.settings.test_identities["cr10-sql"] = Identity(
-        "human:cara",
-        "human",
-        "cara@acme.example",
-        via_token=True,
-        runner_id="r1",
-        task_actor="bot:assistant",
-        attempt_id=att_sql,
-    )
-    r_ng = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT id FROM meetings WHERE id='mtg-non-granola'"},
-        headers=headers("cr10-sql"),
-    )
-    assert r_ng.status_code == 200 and r_ng.json()["row_count"] == 1
-    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is False
-    r_gr = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT COUNT(*) FROM meetings"},
-        headers=headers("cr10-sql"),
-    )
-    assert r_gr.status_code == 200 and r_gr.json()["rows"][0][0] >= 2
-    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is True
-
-    # --- CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` ---
-    import base64
-    from backend.modules.channels.mail import mail as mail_mod
-
-    with store.transaction() as c:
-        c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
     store.settings.test_identities["cr8-turn"] = Identity(
         "human:cara",
         "human",
@@ -2653,3 +2543,203 @@ def test_a_pinned_voice_session_outside_an_assistant_room_taints_its_persons_mai
             )
         H.event(c, H.TICO_ACTOR, rooms.CALL_LEASE, "no-such-attempt", {"person": "human:ana"})
         assert visibility.readable.assistant_root_for_attempt(c, "no-such-attempt") == "z-main"
+
+
+def test_a_chain_read_is_audited_once_a_window_per_reader_and_item_and_leaves_no_event(api, monkeypatch):
+    """A manager's lists read the same private items every few seconds: one audit row per reader and item per
+    CHAIN_READ_WINDOW (a later read in it writes nothing), and no event repeats the row."""
+    from dataclasses import replace
+
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+    with store.transaction() as c:
+        ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
+    obj = f"task:{ct['id']}"
+    mgr = replace(store.settings.test_identities["mgr-browser"], direct_human=True)
+
+    def read():
+        with store.read() as c:
+            return visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj)
+
+    def written():
+        with store.read() as c:
+            audits = c.execute(
+                "SELECT count(*) FROM audit_log WHERE object=? AND actor=? AND via='org_chain'", (obj, mgr.actor)
+            ).fetchone()[0]
+            events = c.execute("SELECT count(*) FROM events WHERE action='visibility.chain_read'").fetchone()[0]
+        return audits, events
+
+    assert (read(), read()) == (True, False)
+    assert written() == (1, 0)
+    monkeypatch.setattr(vis_readable, "CHAIN_READ_WINDOW", 0)  # the window has passed
+    assert read() is True
+    assert written() == (2, 0)
+
+
+def test_a_chain_read_in_a_rolled_back_transaction_is_audited_again_on_retry(api):
+    """The once-a-window mark waits for the audit row's commit: a read whose transaction rolls back leaves no row and
+    no mark, so the retry writes the private-access audit."""
+    from dataclasses import replace
+
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+    with store.transaction() as c:
+        ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
+    obj = f"task:{ct['id']}"
+    mgr = replace(store.settings.test_identities["mgr-browser"], direct_human=True)
+
+    with pytest.raises(RuntimeError), store.transaction() as c:
+        assert visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj) is True
+        raise RuntimeError("the request failed after the read")
+
+    def audits():
+        with store.read() as c:
+            return c.execute(
+                "SELECT count(*) FROM audit_log WHERE object=? AND actor=? AND via='org_chain'", (obj, mgr.actor)
+            ).fetchone()[0]
+
+    assert audits() == 0
+    with store.transaction() as c:
+        assert visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj) is True
+    assert audits() == 1
+    with store.read() as c:  # committed this time: the window holds
+        assert visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj) is False
+    assert audits() == 1
+
+
+def _private_tasks(store, count):
+    """The store, the manager, and `count` of Cara's private tasks only the chain lets the manager read."""
+    from dataclasses import replace
+
+    _seed_org(store)
+    with store.transaction() as c:
+        ids = [
+            H.task_create(c, "human:cara", f"Cara private {n}", "secret", "human:cara", private=True)["id"]
+            for n in range(count)
+        ]
+    return store, replace(store.settings.test_identities["mgr-browser"], direct_human=True), ids
+
+
+def _chain_audits(store, ids):
+    with store.read() as c:
+        marks = ",".join("?" * len(ids))
+        return sorted(
+            r[0]
+            for r in c.execute(
+                f"SELECT object FROM audit_log WHERE via='org_chain' AND actor='human:mgr' AND object IN ({marks})",
+                ["task:" + i for i in ids],
+            )
+        )
+
+
+def test_a_snapshots_chain_reads_are_one_write_committed_before_the_answer(api, monkeypatch):
+    """Each private item a request opens used to wait for the write lock on its own, inside the request."""
+    store, mgr, ids = _private_tasks(api.app.state.store, 3)
+    auth, writes, transaction = api.app.state.auth, [], store.transaction
+
+    def counted(*args, **kwargs):
+        writes.append(1)
+        return transaction(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted)
+    with store.read_transaction() as c:
+        for tid in (*ids, ids[0]):
+            auth.task(c, mgr, tid)
+        assert writes == []  # nothing waits while the snapshot is open
+    assert len(writes) == 1
+    assert _chain_audits(store, ids) == sorted("task:" + i for i in ids)
+    with store.read_transaction() as c:
+        auth.task(c, mgr, ids[0])
+    assert len(writes) == 1  # the hour's mark holds
+
+
+def test_a_snapshot_that_ends_in_an_error_still_audits_what_it_read(api):
+    store, mgr, ids = _private_tasks(api.app.state.store, 1)
+    with pytest.raises(AuthMod.Problem), store.read_transaction() as c:
+        row = api.app.state.auth.task(c, mgr, ids[0])
+        raise AuthMod.Problem("ambiguous_id", row["title"], 409)  # an error's text can name what was read
+    assert _chain_audits(store, ids) == ["task:" + ids[0]]
+
+
+def test_a_snapshot_whose_audit_fails_gives_no_answer(api, monkeypatch):
+    from backend import audit_log
+
+    store, mgr, ids = _private_tasks(api.app.state.store, 1)
+
+    def answer():
+        with store.read_transaction() as c:
+            return api.app.state.auth.task(c, mgr, ids[0])
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(audit_log, "write", refuse)
+        with pytest.raises(RuntimeError):
+            answer()
+    assert _chain_audits(store, ids) == []
+    assert answer()["id"] == ids[0]  # and no mark was left: the retry audits it
+    assert _chain_audits(store, ids) == ["task:" + ids[0]]
+
+
+def test_a_snapshot_that_never_began_leaves_nothing_on_its_connection(company):
+    """The connection goes back to the pool: a list left on it would swallow the audits of whoever reads on it next."""
+    store, mgr, ids = _private_tasks(company, 1)
+    store.retire_pool()
+    with store.read() as connection:
+        # Inject the SQLite failure without registering a caller-owned hook that retires the connection.
+        sqlite3.Connection.set_authorizer(
+            connection,
+            lambda action, operation, *_: (
+                sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_TRANSACTION and operation == "BEGIN"
+                else sqlite3.SQLITE_OK
+            ),
+        )
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"), store.read_transaction():
+            pytest.fail("The snapshot opened despite SQLite denying BEGIN")
+    finally:
+        sqlite3.Connection.set_authorizer(connection, None)
+
+    assert getattr(connection, "_deferred_chain_audits", None) is None
+    auth = AuthMod.Auth(store)
+    with store.read() as c:
+        assert c is connection
+        assert auth.task(c, mgr, ids[0])["id"] == ids[0]
+    assert _chain_audits(store, ids) == ["task:" + ids[0]]
+
+
+def test_two_snapshots_that_read_the_same_item_at_once_audit_it_once(api, monkeypatch):
+    """The second waits for the write lock while the first writes the row: the hour's mark is checked again in it."""
+    from contextlib import contextmanager
+
+    store, mgr, ids = _private_tasks(api.app.state.store, 1)
+    transaction, other = store.transaction, [True]
+
+    def read():
+        with store.read_transaction() as c:
+            api.app.state.auth.task(c, mgr, ids[0])
+
+    @contextmanager
+    def after_another_reader(*args, **kwargs):
+        if other:
+            other.clear()
+            read()
+        with transaction(*args, **kwargs) as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", after_another_reader)
+    read()
+    assert _chain_audits(store, ids) == ["task:" + ids[0]]
+
+
+def test_a_chain_read_for_a_new_reason_or_owner_is_audited_within_the_window():
+    """The window's mark names the reason and target owner: a change in either is audited at once."""
+    store = type("S", (), {})()
+    vis_readable._mark_audited(store, [("human:mgr", "task:t1", "org_chain", "human:cara")])
+    assert vis_readable._audited_lately(store, ("human:mgr", "task:t1", "org_chain", "human:cara"))
+    assert not vis_readable._audited_lately(store, ("human:mgr", "task:t1", "admin", "human:cara"))
+    assert not vis_readable._audited_lately(store, ("human:mgr", "task:t1", "org_chain", "human:dan"))

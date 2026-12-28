@@ -46,7 +46,10 @@ refused (403 `rule_blocked`, naming the rules) and nothing is sent. Twilio and C
 sends on record integrations must go through [Outbound actions](outbound-actions.md#sms). A token
 is signed by the server, names one tool and one bot, and works only while the run it was made for is leased or running
 (a watcher's while its bot is assigned to that computer, for at most 12 hours); taking the level away stops the next
-call. The proxy sends only to a public https address: it resolves the tool's name at each call, refuses it when any
+call. A run's token stays with its runner (runner-rs/src/tool_relay.rs): the key's variable holds a stand-in, the same
+for every run of the bot's conversation, and `TICO_TOOL_<ID>_URL` names the runner's relay on 127.0.0.1, which puts the
+running attempt's token in the stand-in's place and passes the call to the proxy. Between runs the stand-in opens
+nothing, so a harness kept for the conversation's next message holds no live token and is started the same way. The proxy sends only to a public https address: it resolves the tool's name at each call, refuses it when any
 address it resolves to is not public (a cell's metadata service, this machine, a private network), and connects to the
 address it checked, keeping the name for Host and TLS (backend/egress.py). **Computer** is the older way, and what every tool stored before Tools had: the value goes to the run's
 environment as above, so whoever controls that computer can read it. Tools lists those under Needs you with
@@ -57,7 +60,7 @@ grant (clients/tool_call.py `not_proxied`). The MCP tool `tico_tool_call` runs i
 Tico's own variables only, so it cannot see a key in the agent's shell: with none of its own it says how to look
 (a Python line that prints the `JIRA_` names, never values) and what to do either way. One exception holds a bot at Read to reads on a computer tool too: a bot granted Read gets the tool's
 read key when there is one, else (only a Read and write key) a proxy token as for a proxied tool, so its calls go through
-the proxy's Read rules; a tool with no API address cannot be held to reads, and Who can use it marks that bot's row.
+the proxy's Read rules; a tool with no API address cannot be held to reads, and Who may use it marks that bot's row.
 
 **Write keys of ads, payments and CRM tools live in the proxy** (Meta Ads, Stripe, Brex, Mercury, Close, HubSpot,
 Pipedrive, Attio: `tool_services.GATED`, known by a vendor's id, an explicit alias or its API's exact host, never a
@@ -88,7 +91,8 @@ path needs a scope the key was not given (a restricted ElevenLabs or Calendly ke
 permission is missing (`missing_permissions`, `insufficient_scope`, read from the WWW-Authenticate challenge and the
 first 2 KB of the reply, nothing kept). Any other 401 is **Key rejected** (and the 403 a known service answers a bad key
 with: Vercel's); anything else is **Check failed**. A proxied tool's real calls outrank its check: any 2xx in the last
-24 hours makes it Working whatever the check said, and only 3 calls in a row answered 401, with no 2xx since, make it
+24 hours makes it Working whatever the check said, until a check that used to pass has failed twice in a row since
+that call: the tool stopped, and reads as its check does. Only 3 calls in a row answered 401, with no 2xx since, make it
 Key rejected. The proxy reads a real call's 401 the same way and records only that it named a missing permission (never
 the reply's text), so calls a restricted key may not make never count toward Key rejected, and the newest such call
 ends the count as a 2xx would. A status counts only the checks that would run today: an id stored as a key is never checked, and a tool
@@ -123,7 +127,8 @@ run (its key or proxy token, its settings, its MCP server), while the tool's swi
 use it is on: on for every tool by default, a credential administrator turns it off (event `tool.everyone_reads_changed`).
 Only where Read can be held to reads: the tool has a stored Read key, or the proxy can call it. A tool with only a Read
 and write key on computers and no API address (a database URL, an SSH key, a file) never reads by default, and has no
-Everyone row; nor does an Only listed tool, a website login, or the Tools page's owner. An explicit grant always wins:
+Everyone row; nor does an Only listed tool, a website login, or the Tools page's owner. Nor is an OpenRouter key on computers
+ever given this way: it pays for a bot's model, so only the bots granted it get it. An explicit grant always wins:
 a bot granted the tool uses that grant, and a variable an explicit grant gives is never given again by default. A
 variable several such tools would give (two PostHog projects) is given by none of them: the bot's Tools tab lists it
 as several to choose from until a person grants one. The bot's Tools tab marks a tool it reads this way
@@ -156,7 +161,7 @@ answer. A template with no ways signs on the computer (AWS SigV4; Google Ads, wh
 library on the computer for now), so its keys go to computers together. A check sends the Read and write keys together
 by the first way they fill, as one row.
 
-**Paste.** Tools > Add > API's Keys box and Keys > Paste on a tool take every value at once (lines `NAME=value`,
+**Paste.** Library > Apps > Add tool > API's Keys box and Keys > Paste on a tool take every value at once (lines `NAME=value`,
 `NAME: value`, or bare values). `POST /api/v2/tool-templates/classify` names each as a known template's field by its
 name or its shape (an `AC…` value is Twilio's Account SID) or, for any other vendor, marks it secret, id or setting by
 the rules above, and answers no secret's value; `POST /api/v2/api-tools/<id>/paste` stores the same text in one click:
@@ -179,7 +184,7 @@ account; both variables keep reaching runs until it confirms no bot reads them.
 
 ### MCP servers
 
-**Tools → Add → MCP server** connects a remote MCP server (streamable HTTP) by its address. Tico asks the server first,
+**Library > Apps > Add tool > MCP server** connects a remote MCP server (streamable HTTP) by its address. Tico asks the server first,
 from the server and under the proxy's address rules: an `initialize` with no sign-in. A 401 or 403 means it needs one:
 a pasted token always works, and when the server names an OAuth authorization server (`WWW-Authenticate: Bearer
 resource_metadata=…`, RFC 9728, or `/.well-known/oauth-protected-resource`) **Sign in** is offered too.
@@ -234,7 +239,7 @@ here to every computer is refused with that address. A key there gives no bot ac
 
 ## Website logins
 
-A **website tool** (Tools → Add → Website) is a site the company signs in to: its sites (a host such as
+A **website tool** (Library > Apps > Add tool > Website) is a site the company signs in to: its sites (a host such as
 `app.example.com`; its subdomains count; plain `http://` only when written so) and its accounts. Each account is a
 login Credential: a username, a password and, optionally, a **2FA key** (the setup key or `otpauth://` link the site
 shows when 2FA is turned on). The password and the 2FA key are sealed like every other value. The username and the
@@ -242,7 +247,7 @@ password may be left blank for a site a person signs in to by hand (Google or SS
 passkey): a bot's fill or copy of the missing value is refused with `no_password` (or `no_username`), and the bot asks a
 person to sign in through the live view; **Replace login** adds a password later.
 
-- **Shared** account: used by the people, bots and groups it is shared with (**Who can use it**, the same grants as any
+- **Shared** account: used by the people, bots and groups it is shared with (**Who may use it**, the same grants as any
   Credential). Credential administrators add one. A new shared account is used by nobody until you choose in **Who can
   use it**: **All bots** reaches every bot, including bots added later. People always need their own grant (or a group).
   Existing accounts keep their saved access. All bots is a website-account grant, not permission to reveal a password
@@ -263,7 +268,7 @@ What leaves the vault, and to whom:
   own clipboard for 30 s with `tico login copy`). The computer types it only on the tool's own sites over https, and
   only into a password box. It is masked in every run's output on that computer.
 - The 2FA key never leaves the server. The server works out the current code when a fill, copy or code is asked for and
-  sends only the 6 to 8 digits. At most 20 successful fills, copies and codes an hour per account; a refused fill does not count.
+  sends only the 6 to 8 digits. At most 100 successful fills, copies and codes an hour per account; a refused fill does not count.
 - A bot never sees a password or a 2FA key: no environment variable, no file, no list, no event. Login Credentials
   never go to `credential-runtime` or a computer's secrets.
 - A person who can use the account sees the current code (**Show code**) and may reveal the password (**Reveal
@@ -312,15 +317,22 @@ services:
       - ./aws-credentials:/run/aws/credentials:ro
 ```
 
-**Settings > General > Health > Details** shows a **Credential encryption** check that reports whether the data key is wrapped with the requested KMS key.
+**Settings > Status > Health > Details** shows a **Credential encryption** check that reports whether the data key is wrapped with the requested KMS key.
 Before the first credential save, or until a local key is wrapped on its next use, it warns that KMS is not active yet.
 If saving fails, check the container's AWS credentials, region and key permissions; existing encrypted values stay intact.
 
 ## Store a new Credential
 
-Open **Tools → Add → Key**. Set the type, value and **Bot variable name**
-(the exact variable its Tool needs), then save. In the Credential's **Access** dialog, choose
-the bot under **Grant access to** and press **Grant access**. Storing alone does not grant it.
+From your own shell ([profiles](cli.md#which-company-profiles)), with the value in a file only you can read:
+
+```sh
+tico credential add 'Linear (Ops)' --env LINEAR_API_KEY --from-file ./linear.key --kind api_key
+tico credential grant LINEAR_API_KEY --to <bot>
+```
+
+`--env` is the exact variable its Tool needs, and `--kind` is `api_key`, `token`, `password` or `connection`.
+Storing alone does not grant it; `--for-bot <bot>` on the first command does both. A key for an API or MCP tool goes in
+as you add that tool, in **Library > Apps > Add tool**.
 Agent Ops can instead request a Credential card in a thread and store and grant it with your rights; the Tools Owner
 opens the same card for the bot that needs it, and you save it.
 Use file import only to migrate a value already in an older install; never set up a new bot by
@@ -459,7 +471,7 @@ Tools Owner and people name the bot with `--for`). It never files a task for it.
   grant it and read that task (and the task that first asked, if any) gets a card too, and the task waits on theirs.
   One open request per bot, resource and level.
 - A request closes itself the moment the access exists, whoever gives it and however: the card, Tools, the Tools
-  Owner, the API, Everyone can read turning on, Settings > General › Repositories. The task it was asked on waits on it
+  Owner, the API, Everyone can read turning on, Settings > General > Repositories. The task it was asked on waits on it
   (Paused) and is woken once, with "granted" or "declined"; deleting the tool closes it at once and wakes the task
   with "the tool was removed". An hourly pass closes what no write announced, and old
   free-text access tasks whose title names one bot, one level and resources that exist, once that access exists.
@@ -468,13 +480,12 @@ Tools Owner and people name the bot with `--for`). It never files a task for it.
 
 ## Keys dropped in the Tools chat
 
-Tools has its owner's chat at the right (the built-in Tools Owner by default, else an IT Support Specialist the company
-hired; Settings > General > Page owners). A company with
-neither has the General Manager's chat there, which stays an ordinary chat: no key guard and no key cards. In that
-chat's composer, and no other, a paste, dropped text or typed words are scanned in the browser before they reach the
-text box, with the rules in `backend/secret_rules.json` (vendor prefixes, PEM blocks, logins in addresses, values after
-words like password or token, `.env`, JSON and YAML lines, Bearer and Basic headers, JWTs, and long random strings as a
-"looks like a key" suspect). Each one becomes a locked item showing its kind, a variable name you can change and a
+The Tools chat is a person's chat with the Tools page's owner (the built-in Tools Owner by default, else an IT Support
+Specialist the company hired; Settings > General > Page owners). In a company with neither, the General Manager stands
+in, and the chat with it stays an ordinary chat: no key guard and no key cards. In the Tools chat's composer, and no
+other, a paste, dropped text or typed words are scanned in the browser before they reach the text box, with the
+credential formats in `backend/secret_rules.json`, including vendor key prefixes, PEM private key
+blocks, JWTs and passwords in URLs. Each match becomes a locked item showing its kind, a variable name you can change and a
 preview (first 3 and last 3 of a key, dots for a password); the words go in as text and nothing is kept as a draft. On
 Send each value goes straight to this vault (`POST /api/v2/credentials`, source `tools-chat`), and only then does the
 message go, with `[saved NAME]` in each value's place: the bot reads names, never values. Only a credential admin can

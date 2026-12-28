@@ -164,13 +164,15 @@ def assign(api, r, bot, generation=0, operator="ana-test"):
     )
 
 
-def ready(api, r, bots, capabilities=()):
+def ready(api, r, bots, capabilities=(), capacity=None):
     # A runner reports readiness per bot id (the assignment's bot), so a slug given here is named by its id.
     with api.app.state.store.read() as c:
         ids = {bot: (H.resolve_bot(c, bot) or {}).get("id", bot) for bot in bots}
     body = {"version": "test", "platform": "test", "readiness": {ids[bot]: True for bot in bots}}
     if capabilities:
         body["capabilities"] = list(capabilities)
+    if capacity is not None:
+        body["capacity"] = capacity
     return post(api, "runners/heartbeat", body, token=r["token"])
 
 

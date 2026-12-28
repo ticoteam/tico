@@ -279,3 +279,57 @@ def test_merge_checks_and_comment_do_not_leak_bound_ok_private_line(api):
         assert any(task_asks.PRIVATE_LINE in b for b in bodies)
 
     read(api, check_public_comments)
+
+
+def test_private_merge_refuses_widening_audience(api):
+    # Private task A readable by {ana, cara}; private task B owned by cara with reader ben ({cara, ben}).
+    # Merging A into B would copy A's confidential body into B where ben can read it.
+    secret = task(
+        api,
+        "Private board compensation",
+        owner="cara",
+        body="Confidential $900k details",
+        private=True,
+        token="ana-test",
+    )
+    wider = task(
+        api,
+        "Cara private task",
+        owner="cara",
+        body="Routine notes",
+        private=True,
+        readers=["human:ben"],
+        token="cara-test",
+    )
+    assert api.get(f"/api/v2/tasks/{secret['id']}", headers=headers("ben-test")).status_code == 404
+    seen = get(api, f"tasks/{secret['id']}/merge?into={wider['id']}", token="cara-test")
+    assert seen["merge"] and "readers" in seen["merge"]
+    post(api, f"tasks/{secret['id']}/merge", {"into": wider["id"]}, token="cara-test", expected=409)
+    assert read(api, lambda c: H.task(c, secret["id"])["status"]) == "open"
+    assert api.get(f"/api/v2/tasks/{secret['id']}", headers=headers("ben-test")).status_code == 404
+
+    # Reassigning owner during merge also refuses if the post-reassign target audience widens beyond A.
+    same_owner = task(
+        api,
+        "Ana only secret",
+        owner="ana",
+        body="Ana secret body",
+        private=True,
+        token="ana-test",
+    )
+    target_with_cara = task(
+        api,
+        "Ana and Cara private",
+        owner="ana",
+        body="Shared with Cara",
+        private=True,
+        readers=["human:cara"],
+        token="ana-test",
+    )
+    post(
+        api,
+        f"tasks/{same_owner['id']}/merge",
+        {"into": target_with_cara["id"], "owner": "human:ana"},
+        token="ana-test",
+        expected=409,
+    )

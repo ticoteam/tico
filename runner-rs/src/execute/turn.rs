@@ -25,8 +25,8 @@ use super::{
     adopted_key, capacity_continue, clear_epoch, count, drop_session, first_turn_key, keep_session,
     mask, replacement_prompt, reply_parent, scrub_changes, scrub_reply, served, serves_session,
     session_key, source_continue, start_refusal, stateless_chat, thread_updates, tools_settled,
-    unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter, CONTINUE_LOST,
-    OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
+    unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter, CHECKOUT_TIMEOUT,
+    CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
 };
 
 #[cfg(test)]
@@ -64,6 +64,7 @@ impl Runner {
         let flags = Arc::new(Flags {
             lost: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             stop_reason: Mutex::new(None),
             done: AtomicBool::new(false),
             harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -126,13 +127,18 @@ impl Runner {
         let mut voice_scope = None;
         let mut capture: Option<Arc<crate::capture::Capture>> = None;
         let mut started_at = String::new();
-        let mut memory_before = String::new();
         let mut segments: Vec<Segment> = vec![];
         let mut carried: BTreeMap<String, Value> = BTreeMap::new();
+        // Steers their host has not recorded yet, kept here so no way a drive ends loses them (`settle_steers`).
+        let mut steered: BTreeMap<String, Value> = BTreeMap::new();
         let mut auth_rejected: Option<(String, String)> = None;
         let mut selected: Option<Profile> = None;
         let mut subscription_unavailable: Option<Value> = None;
         let mut fallback: Option<String> = source_resume.as_ref().map(|s| s.harness.clone());
+        // A call would drop, and a chat that keeps no session would start over: both get the longer limit too.
+        if fallback.is_some() || fresh_chat {
+            self.drain.cannot_resume(&aid);
+        }
         let mut source_saved = source_resume.clone();
         // How this turn's session began: resumed, or new and why (crate::continuity). Sent with the result.
         let mut session: Option<crate::continuity::Session> = None;
@@ -197,7 +203,7 @@ impl Runner {
             // A lane runs one turn at a time. A main-lane turn holds the bot's checkout for the whole turn; a task
             // lane works in its own worktree and takes the checkout only to refresh it (sessions.rs).
             let lanes = self.during_drain(&aid, self.pre_start_lock(&attempt, &flags, async {
-                self.enter_lanes(&attempt, &flags.lost).await.map_err(Fail::runtime)
+                self.enter_lanes(&attempt, &flags.ended).await.map_err(Fail::runtime)
             })).await?;
             if let Some(repository) = &burst_repository {
                 if !crate::readiness::burst_checkout_ready(&lanes.main_path, repository).await {
@@ -210,9 +216,8 @@ impl Runner {
             execution_path = p.main_path.clone();
             // Lanes taken within PRE_START_GRACE kept the place; a longer wait gave it back and asks again.
             self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
-            // A turn that will run Claude or Codex reads its company skills while it is placed (company_skills::early);
-            // dropped unused if it runs on anything else.
-            let mut early_skills = (held.is_none() && matches!(runtime.as_str(), "claude" | "codex"))
+            // The turn's company skills are read while it is placed (company_skills::early).
+            let mut early_skills = held.is_none()
                 .then(|| crate::company_skills::early(&self.client, &self.state.directory, &aid, &bot));
             segments.push(Segment {
                 meter: Meter::default(),
@@ -426,7 +431,7 @@ impl Runner {
                 // Task placement can wait for git, retry its worktree, then wait indefinitely for the checkout.
                 // Keep the delivery lease and all lane/checkout locks, but hold no start place during that wait.
                 self.pre_start_lock(&start_attempt, &flags, async {
-                    self.place_turn(p, &mut attempt, place_env, &flags.lost).await.map_err(Fail::runtime)
+                    self.place_turn(p, &mut attempt, place_env, &flags.ended).await.map_err(Fail::placement)
                 }).await
             }).await?;
             conv.push_str(placed);
@@ -460,13 +465,10 @@ impl Runner {
                 Ok(false) => {}
                 Err(e) => log(&format!("Tico runner: {bot}: could not bring its instruction file up to date: {e}")),
             }
-            // git off the async threads: it can take a moment on a large checkout.
-            memory_before = {
-                let path = execution_path.clone();
-                tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default()
-            };
             if redactor.is_some() {
-                started_at = memory_before.clone();
+                // git off the async threads: it can take a moment on a large checkout.
+                let path = execution_path.clone();
+                started_at = tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default();
             }
             let mut cleared = false;
             self.state.fence_session(&bot, &conv, session_fence)?;
@@ -482,6 +484,9 @@ impl Runner {
             // task-model fallback runs in a side session of its own, started from the task's checkpoint (prompt()
             // supplies it), and never touches the thread this runtime saved: the turns that use that thread resume it.
             side_run = key.starts_with("task:") && truthy(config.get("task_model_fallback"));
+            if side_run {
+                self.drain.cannot_resume(&aid);
+            }
             // The side session is kept apart from the conversation's own, one per model: the task's next fallback turn
             // on the same model resumes it, so its prompt cache is read again instead of written anew.
             let side_conv = crate::continuity::side_session(&conv, model.as_deref().unwrap_or_default());
@@ -495,6 +500,10 @@ impl Runner {
                         Some(old) => self.state.session(&bot, &old, &runtime)?.is_some(),
                         None => false,
                     };
+                // Its thread is not saved: its next turn would resume the conversation's older one, without its work.
+                if one_off {
+                    self.drain.cannot_resume(&aid);
+                }
             }
             // Legacy keys only hold threads from before computer fences were tracked.
             let can_adopt = session_fence.unwrap_or_default() == 0 && !(side_run || binding_changed || fresh_chat || release_run);
@@ -619,14 +628,10 @@ impl Runner {
                 h.start().await?;
                 mark("harness_started", &aid);
             }
-            // The bot's company skills, in a folder of this turn's own that Claude is given with --add-dir and Codex as
-            // its extra skill root. A failure runs the turn without them.
-            let company_skills = if matches!(h, Host::Claude(_) | Host::Codex(_)) {
-                crate::company_skills::prepare_with(&self.client, &self.state.directory, &aid, &bot, early_skills.take()).await
-            } else {
-                None
-            };
-            drop(early_skills.take());
+            // The bot's company skills, whichever harness runs the turn: one that is told to use a skill it was not
+            // given searches the whole computer for it. A failure runs the turn without them.
+            let company_skills =
+                crate::company_skills::prepare_with(&self.client, &self.state.directory, &aid, &bot, early_skills.take()).await;
             mark("skills_ready", &aid);
             let settings = Settings {
                 identity: turn_identity,
@@ -638,6 +643,7 @@ impl Runner {
                 slug: bot.clone(),
                 compact_at: config.get("compact_at").cloned().unwrap_or(Value::Null),
                 gateway_inputs: config.get("gateway_inputs").cloned().unwrap_or(Value::Null),
+                gateway_limits: config.get("gateway_limits").cloned().unwrap_or(Value::Null),
                 add_dirs: crate::company_skills::with_dir(p.add_dirs.clone(), company_skills.as_deref()),
                 company_skills: company_skills.as_ref().map(|d| d.display().to_string()),
                 mcp_servers: self.mcp_servers(&aid, &execution_path, &env, &vault, &runtime),
@@ -943,7 +949,8 @@ impl Runner {
             if let Some(line) = crate::afterwatch::still_running(&bot, &key) {
                 tail = format!("{tail}\n\n{line}");
             }
-            let prompt = crate::prompt::before_header(&attempt, &built.text, &tail);
+            let sent = if h.instructions(&th, &built.standing_lines) { &built.turn_text } else { &built.text };
+            let prompt = crate::prompt::before_header(&attempt, sent, &tail);
             #[cfg(test)]
             tests::kill_kept_at(h).await;
             // A resumed session that turns out to be missing restarts as a new one under its id (hosts::Host::full_prompt),
@@ -970,12 +977,23 @@ impl Runner {
                 // Held only until the sign-in this turn triggers has landed, not for the length of the turn: the
                 // others follow a few seconds behind, warm.
                 let t = self.start_turn(&aid, &bot, h, &th, &prompt, effort.as_deref(), &refs, &attempt, &mut goal, &own).await?;
-                let warm_by = Instant::now() + Duration::from_secs(CLAUDE_COLD_START_HOLD_S);
-                while Instant::now() < warm_by && crate::profiles::claude_token_cold(selected.as_ref()) {
-                    if self.stopping() || flags.lost.load(Ordering::SeqCst) {
-                        break;
+                let wait_for_sign_in = async {
+                    let warm_by = Instant::now() + Duration::from_secs(CLAUDE_COLD_START_HOLD_S);
+                    while Instant::now() < warm_by && crate::profiles::claude_token_cold(selected.as_ref()) {
+                        if self.stopping() || flags.lost.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                };
+                if let Host::Claude(claude) = &*h {
+                    // Leave the host's failure event (with its drained stderr) for drive to settle.
+                    tokio::select! {
+                        _ = wait_for_sign_in => {},
+                        _ = claude.wait_for_process_exit(&t) => {},
+                    }
+                } else {
+                    wait_for_sign_in.await;
                 }
                 t
             } else {
@@ -993,7 +1011,7 @@ impl Runner {
             }
             turn = Some(t.clone());
             let d = Drive { limit_name: &limit_name, aid: &aid, host: h, thread: &th, effort: effort.as_deref(), limit, flags: &flags, wake: &wake, redactor: redactor.as_ref(), runtime: &runtime, bot: &bot, session: &key, fresh: fresh.as_ref() };
-            drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut auth_rejected, &mut goal)).await?;
+            drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut steered, &mut auth_rejected, &mut goal)).await?;
             turn = Some(drove.turn.clone());
             h.compaction_refresh(&th, None);
             if resumed && drove.outcome == "failed" && !drove.acted
@@ -1157,6 +1175,22 @@ impl Runner {
                     &mut subscription_unavailable,
                 );
                 unavailable = false;
+            } else if let Some((f, why)) = crate::hosts::failure::codex_requirement(&e.text) {
+                // Codex's managed requirements refuse the approval policy or sandbox every start asks for: the turn
+                // fails once with the reason, and neither a retry nor a fallback asks again (backend/run_failures.py
+                // terminal).
+                let _ = self.state.append(&aid, "error", &json!({"error": why}));
+                drove.outcome = "failed".into();
+                drove.reply = why;
+                drove.retryable = false;
+                drove.failure = Some(
+                    json!({"kind": f.class, "code": f.code, "retryable": f.retryable, "capacity": false}),
+                );
+                unavailable = false;
+            } else if crate::hosts::failure::codex_routing_refused(&e.text) {
+                // The plan's sign-in was refused before the turn began; a fallback still runs it.
+                self.sign_in_refused(&aid, &mut drove);
+                unavailable = true;
             } else {
                 self.report_failure(
                     &aid,
@@ -1167,7 +1201,10 @@ impl Runner {
                     &token,
                     "execution interrupted",
                 );
-                unavailable = !OWN_INTERRUPT.iter().any(|p| e.text.contains(p));
+                // A checkout out of time goes back unstarted, and the server ends it when it keeps happening
+                // (backend/run_diagnostics.py stuck): a fallback harness would run in the shared folder instead.
+                unavailable =
+                    e.kind != CHECKOUT_TIMEOUT && !OWN_INTERRUPT.iter().any(|p| e.text.contains(p));
             }
         }
         let native_control = truthy(refs.get("command"))
@@ -1251,6 +1288,10 @@ impl Runner {
         let mut start_refused = false;
         // Whether the last fallback's turn failed: its agy is never kept (below).
         let mut hop_failed = false;
+        // A fallback Codex's managed requirements refused to start, in plain words (hosts::failure::codex_requirement).
+        let mut hop_refused: Option<String> = None;
+        // Whether the last fallback's own sign-in was refused before its turn: the turn ended on that login.
+        let mut hop_signed_out = false;
         while let (Some(hop), true, Some(base)) = (pending.take(), prepared, base_env.clone()) {
             tried.push(crate::fallback::slot(&hop.runtime, &hop.model));
             uses.push(hop.runtime.clone());
@@ -1259,9 +1300,17 @@ impl Runner {
             // checkpoint or what the prompt replays, and the next turn on the primary resumes its own.
             if let Some(h) = &host {
                 self.stop_host(h, &aid).await;
+                // One the primary never read goes to the fallback.
+                let _ = self
+                    .settle_steers(&aid, h, &mut steered, &mut carried, true)
+                    .await;
             }
             fallback = Some(hop.harness.clone());
-            drove = Drove::interrupted();
+            self.drain.cannot_resume(&aid);
+            // What the turn came to before this hop: it stands again when the hop never started (below).
+            let before_hop = std::mem::replace(&mut drove, Drove::interrupted());
+            hop_refused = None;
+            hop_signed_out = false;
             let primary = Some(text_of(&config["harness"]))
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| runtime.clone());
@@ -1355,11 +1404,7 @@ impl Runner {
                 }
                 let (limit, limit_name) = self.run_deadline(&aid, &config, vault.relay.as_ref())?;
                 h.start().await?;
-                let company_skills = if matches!(h, Host::Claude(_) | Host::Codex(_)) {
-                    crate::company_skills::prepare(&self.client, &self.state.directory, &aid, &bot).await
-                } else {
-                    None
-                };
+                let company_skills = crate::company_skills::prepare(&self.client, &self.state.directory, &aid, &bot).await;
                 let settings = Settings {
                     identity: turn_identity,
                     cwd: execution_path.display().to_string(),
@@ -1370,6 +1415,7 @@ impl Runner {
                     slug: bot.clone(),
                     compact_at: crate::fallback::compact_at(&config, &hop),
                     gateway_inputs: config.get("gateway_inputs").cloned().unwrap_or(Value::Null),
+                    gateway_limits: config.get("gateway_limits").cloned().unwrap_or(Value::Null),
                     add_dirs: crate::company_skills::with_dir(place.as_ref().map(|p| p.add_dirs.clone()).unwrap_or_default(), company_skills.as_deref()),
                     company_skills: company_skills.as_ref().map(|d| d.display().to_string()),
                     mcp_servers: self.mcp_servers(&aid, &execution_path, &hop_env, &vault, &hop.runtime),
@@ -1429,9 +1475,9 @@ impl Runner {
                     crate::continuity::Session::new(crate::continuity::FALLBACK_SIDE, None)
                 });
                 self.note_session(&aid, &bot, session.as_ref());
-                if held.is_some() {
-                    // The primary never started (its login was held by the server), so this host
-                    // acknowledges the turn instead, before it acts.
+                if held.is_some() || !flags.start_acknowledged.load(Ordering::SeqCst) {
+                    // The primary never started (its login was held by the server, or refused before the start), so
+                    // this host acknowledges the turn instead, before it acts.
                     unstopped(&flags)?;
                     self.start_fallback(&attempt, &flags, &th).await?;
                     acked = true;
@@ -1467,10 +1513,16 @@ impl Runner {
                     resuming["_repo_rules_changed"] = json!(true);
                     let after = self.state.cursor(&th, None).map_err(Fail::runtime)?;
                     let built = crate::prompt::build(&resuming, &names, after.as_deref(), true, "", &side_seen, "");
-                    let text = crate::prompt::before_header(&resuming, &built.text, &format!("\n\n{note}\n\n{}", crate::continuity::SIDE_RESUMED));
+                    let sent = if h.instructions(&th, &built.standing_lines) { &built.turn_text } else { &built.text };
+                    let text = crate::prompt::before_header(&resuming, sent, &format!("\n\n{note}\n\n{}", crate::continuity::SIDE_RESUMED));
                     (text, format!("{}\n{}", built.pipeline_notes, built.stage_notes), built.restore)
                 } else {
-                    (fresh_text.clone(), format!("{}\n{}", fresh.pipeline_notes, fresh.stage_notes), String::new())
+                    let text = if h.instructions(&th, &fresh.standing_lines) {
+                        crate::prompt::before_header(&attempt, &fresh.turn_text, &format!("\n\n{note}"))
+                    } else {
+                        fresh_text.clone()
+                    };
+                    (text, format!("{}\n{}", fresh.pipeline_notes, fresh.stage_notes), String::new())
                 };
                 h.compaction_refresh(&th, Some(side_restore.clone()).filter(|r| !r.is_empty()));
                 let _ = h.compacted(&th);
@@ -1525,7 +1577,7 @@ impl Runner {
                     // Its confirmed thread belongs to the job, never to the primary conversation.
                     fresh: fallback_fresh.as_ref(),
                 };
-                drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut auth_rejected, &mut goal)).await?;
+                drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut steered, &mut auth_rejected, &mut goal)).await?;
                 if side_refresh && drove.outcome == "completed" {
                     h.history_told(&th);
                 }
@@ -1596,6 +1648,18 @@ impl Runner {
                         &mut auth_rejected,
                         &mut subscription_unavailable,
                     );
+                } else if let Some((_, why)) = crate::hosts::failure::codex_requirement(&e.text) {
+                    let _ = self.state.append(&aid, "error", &json!({"error": why}));
+                    self.diagnose(
+                        &aid,
+                        &format!("The fallback {} did not start: {why}", hop.harness),
+                    );
+                    hop_refused = Some(why);
+                } else if crate::hosts::failure::codex_routing_refused(&e.text) {
+                    // After the note naming the hop, so the server holds this login and not the primary's
+                    // (backend/login_holds.py chain).
+                    self.sign_in_refused(&aid, &mut drove);
+                    hop_signed_out = true;
                 } else {
                     self.diagnose(
                         &aid,
@@ -1636,13 +1700,35 @@ impl Runner {
                 );
                 pending = crate::gateway_relay::admit(next, vault.relay.is_some());
             }
+            // The primary's sign-in was refused before the start, and this fallback never started either: a run that
+            // only says it was interrupted would lose the refusal, and the next one would meet it again.
+            let never_ran = hop_failed
+                && !hop_signed_out
+                && !start_refused
+                && !flags.start_acknowledged.load(Ordering::SeqCst)
+                && before_hop.failure.is_some();
+            if (hop_refused.is_some() || never_ran) && held.is_none() && pending.is_none() {
+                // The fallback never started, so the turn is what it was before the hop: the primary's limit decides
+                // when it runs again, and the refusal is told in the run's errors above.
+                drove = before_hop;
+                fallback = None;
+                if never_ran {
+                    (auth_rejected, subscription_unavailable) = (None, None);
+                }
+            }
         }
-        if let (Some(_), false, Some(f)) = (&held, acked, fallback.clone()) {
+        // A fallback its managed requirements refused ran nothing, whether or not its thread had come up.
+        // One whose own sign-in was refused ends the turn on that login, as a refusal mid-turn does.
+        let ended_there = hop_signed_out || acked && hop_refused.is_none();
+        if let (Some(_), false, Some(f)) = (&held, ended_there, fallback.clone()) {
             // Sent away from a held login, its fallback failed before it acknowledged the turn: nothing ran. It ends
             // like a turn with no fallback ready, so the server settles it unstarted and the bot waits out the hold
             // instead of the job being leased to the same fallback again and again.
             // A start the server refused for good stays interrupted, so the server settles it as skipped.
-            let why = format!("{runtime} login held (usage limit); its fallback {f} did not start on this computer");
+            let why = match &hop_refused {
+                Some(refused) => format!("{runtime} login held (usage limit); its fallback {f} did not start: {refused}"),
+                None => format!("{runtime} login held (usage limit); its fallback {f} did not start on this computer"),
+            };
             let (ended, error) = std::mem::replace(&mut drove, Drove::interrupted())
                 .unacked_fallback(start_refused, why);
             drove = ended;
@@ -1660,8 +1746,12 @@ impl Runner {
             && (fallback.is_none() && !side_run || source_saved.is_some())
             && capacity_continue();
         // Generic drain interruptions resume the primary. Other fallback interruptions need the explicit
-        // saved-source contract; the primary session does not contain their work.
-        let resumable = fallback.is_none() && !side_run;
+        // saved-source contract; the primary session does not contain their work. A chat that keeps no session, and
+        // a run beside the conversation's saved one, have no thread to continue either. A call is taken up again.
+        let resumable = fallback.is_none()
+            && !side_run
+            && !one_off
+            && (voice_call || !stateless_chat(&attempt));
         // An interrupted turn queued to continue at an update drain's cap ran and may have acted; when it cannot
         // resume, a fresh thread could repeat that, so it is held for review like any interrupt. A claim the drain
         // returned before it started did nothing and still goes back in the queue.
@@ -1830,6 +1920,12 @@ impl Runner {
                 Host::Claude(claude) => claude.release(kept, hold).await,
                 _ => {}
             }
+            // What this turn left running shows in the app, where a person can stop it, from the next heartbeat.
+            if let Some(thread) = thread.as_deref().filter(|_| kept) {
+                if self.keeper.ran(thread, &aid) {
+                    self.events.ask(&["heartbeat"]);
+                }
+            }
             if let Host::Pi(pi) = h {
                 // A primary pi on a leased user is kept with that user and its relay; a fallback's never is.
                 let held = if fallback.is_none() && !relationship {
@@ -1844,6 +1940,11 @@ impl Runner {
                 vault.turn_user = vault.turn_user.take().or(back.user);
                 vault.relay = vault.relay.take().or(back.relay);
             }
+            // The host has said all it will: a steer it never recorded is reported undelivered with the result, whether
+            // the turn ended, was stopped, ran out of time or was cut off by a drain.
+            let _ = self
+                .settle_steers(&aid, h, &mut steered, &mut carried, true)
+                .await;
         }
         // A barrier settles final stderr before last_seq is frozen; cleanup's process exits are discarded.
         for (tx, rx) in &mut receivers {
@@ -1868,10 +1969,14 @@ impl Runner {
         if let Some(mut exit) = vault.model_exit.take() {
             exit.stop().await;
         }
+        // The turn's tool stand-ins open nothing from here: scrubbing, publishing and a kept harness hold dead ones.
+        vault.tool_leases.clear();
         if let Some(user) = &mut vault.turn_user {
             user.permit_reuse();
         }
         vault.remove_files();
+        // An Antigravity plan's usage is read from a copy of its sign-in, taken while the turn still holds it.
+        crate::agy_usage::after_turn(&self.config.state_dir(), &vault.subscriptions, &aid);
         // The subscription homes' sign-in files go now; a login Codex refreshed is masked in all that follows (the
         // reply, the changes, the result) before it is sent back.
         let refreshed = crate::model_subscriptions::finish(&mut vault.subscriptions);
@@ -2237,9 +2342,8 @@ impl Runner {
                             .iter()
                             .map(|f| Path::new(f).strip_prefix(&execution_path).map_or_else(|_| f.clone(), |r| r.display().to_string()))
                             .collect();
-                        // A task lane's commits carry their run's trailer; other lanes' commits sit beside them.
-                        let own = !crate::sessions::is_shared(&config) && p.session_path.is_none();
-                        self.after_completed(&attempt, &execution_path, pushed, &relative, &memory_before, own).await;
+                        // Its reports and artifacts as Tico files.
+                        crate::files_publish::after_turn(&self.state, &self.client, &attempt, &execution_path, pushed, &relative).await;
                         if closed {
                             self.drop_place(p, &env).await;
                         }
@@ -2248,7 +2352,7 @@ impl Runner {
                 }
                 Err(e) if !e.retryable => {
                     // This computer holds the only copy of the result until the cloud takes it: say so out loud.
-                    log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this Mac only", drove.outcome, describe(&e)));
+                    log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this computer only", drove.outcome, describe(&e)));
                     let id = aid.clone();
                     self.state.off(move |s| s.phase(&id, "historical")).await?;
                     if drove.outcome == "completed" && (e.code == "escape" || e.code == "privacy") {

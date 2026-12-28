@@ -75,7 +75,17 @@ function syncHidden(): void {
   document.documentElement.toggleAttribute('data-hidden', document.hidden);
 }
 
+function syncFocused(focused = typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : true): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.toggleAttribute('data-unfocused', !focused);
+}
+
 reduceQuery()?.addEventListener?.('change', () => apply());
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncHidden);
+if (typeof window !== 'undefined') {
+  window.addEventListener('blur', () => syncFocused(false));
+  window.addEventListener('focus', () => syncFocused(true));
+}
 apply();
 syncHidden();
+syncFocused();

@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { announce } from '@/kit/Drag';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
+import { isComposing } from '@/lib/keyboard';
 import type { TreeGoal } from '@/features/company/exports';
 import { COLOUR_NAME, isColour, nextColour, stepGoal, type MoveTarget } from './model';
 import { usePress } from './parts';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* A list of goals as Alignment draws them, the company's and each teammate's alike: a dot that changes colour on a tap,
-   a title that edits in place, "⋯" with Mark done, Move to, Archive and Auto, and `+ Add goal` at the end. A goal
+   a title that edits in place, "⋯" with Mark done, Move to, Archive and Auto, and `+ Add goal` at the end (a quiet `+`
+   on a chart row). A goal
    drags to a new place, or to a new owner when the viewer may hand it on; Alt+ArrowUp and Alt+ArrowDown move it on the
    keyboard, and Move to hands it on from the keyboard or a phone. */
 
@@ -24,9 +28,12 @@ export interface GoalListProps {
   addLabel?: string;
   /** The lists a goal the viewer may hand on can go to (Move to), this one left out. */
   targets?: readonly MoveTarget[];
+  /** A chart row's list, named for its owner: a quiet `+` stands for Add goal, on its own line only while the list is
+      empty and otherwise tucked beside the last goal, shown on hover or focus. */
+  quietAdd?: string;
 }
 
-export function GoalList({ owner, goals, drag, mayAdd, selected, addLabel = 'Add goal', targets = [] }: GoalListProps) {
+export function GoalList({ owner, goals, drag, mayAdd, selected, addLabel = 'Add goal', targets = [], quietAdd }: GoalListProps) {
   const order = goals.map((g) => g.id);
   const elsewhere = targets.filter((t) => t.owner !== owner);
   return (
@@ -34,7 +41,7 @@ export function GoalList({ owner, goals, drag, mayAdd, selected, addLabel = 'Add
       {goals.map((g) => (
         <GoalLine key={g.id} g={g} owner={owner} order={order} arrange={mayAdd} targets={elsewhere} drag={drag} selected={g.id === selected} />
       ))}
-      {mayAdd && <AddGoal owner={owner} label={addLabel} />}
+      {mayAdd && <AddGoal owner={owner} label={addLabel} quiet={quietAdd} tucked={quietAdd !== undefined && goals.length > 0} />}
     </ul>
   );
 }
@@ -54,6 +61,7 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
   const press = usePress();
   const [editing, setEditing] = useState(false);
   const kept = useRef(false);
+  const { hold, release } = useKeyboardHold();
   // Enter or Escape hands the focus back to the title; Tab out of the box goes on as usual.
   const back = useRef(false);
   const title = useRef<HTMLButtonElement>(null);
@@ -107,8 +115,13 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
           defaultValue={g.title}
           maxLength={300}
           autoFocus
-          onBlur={(e) => save(e.currentTarget.value)}
+          onFocus={release}
+          onBlur={(e) => {
+            const v = e.currentTarget.value;
+            if (!hold(() => save(v))) save(v);
+          }}
           onKeyDown={(e) => {
+            if (isComposing(e)) return;
             if (e.key === 'Enter') {
               back.current = true;
               e.currentTarget.blur();
@@ -145,10 +158,20 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
   );
 }
 
-function AddGoal({ owner, label }: { owner: string; label: string }) {
+function AddGoal({ owner, label, quiet, tucked }: { owner: string; label: string; quiet?: string; tucked: boolean }) {
   const press = usePress();
   const [open, setOpen] = useState(false);
   const kept = useRef(false);
+  const { hold, release } = useKeyboardHold();
+  if (!open && quiet !== undefined)
+    return (
+      <li className={tucked ? 'al-add is-tucked' : 'al-add'}>
+        <button type="button" className="al-add-quiet" aria-label={`Add goal for ${quiet}`} title="Add goal" onClick={() => setOpen(true)}>
+          <Icon name="plus" />
+          <span className="al-add-word">Goal</span>
+        </button>
+      </li>
+    );
   if (!open)
     return (
       <li className="al-add">
@@ -171,8 +194,13 @@ function AddGoal({ owner, label }: { owner: string; label: string }) {
         placeholder="New goal"
         maxLength={300}
         autoFocus
-        onBlur={(e) => add(e.currentTarget.value)}
+        onFocus={release}
+        onBlur={(e) => {
+          const v = e.currentTarget.value;
+          if (!hold(() => add(v))) add(v);
+        }}
         onKeyDown={(e) => {
+          if (isComposing(e)) return;
           if (e.key === 'Enter') e.currentTarget.blur();
           if (e.key === 'Escape') {
             e.stopPropagation();

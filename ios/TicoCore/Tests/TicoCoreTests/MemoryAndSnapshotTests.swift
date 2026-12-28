@@ -64,7 +64,7 @@ final class MemoryPoolTests: XCTestCase {
 final class AppGroupSnapshotTests: XCTestCase {
     let model = CompanyStoreModel(active: "ctidy", companies: [
         Company(id: "ctidy", origin: "https://tidy.tico.team", storeUUID: UUID(), name: "TIDY", email: "dana@tidy.example", signedOut: false),
-        Company(id: "chotmic", origin: "https://hotmic.tico.team", storeUUID: UUID(), name: "hotMic", email: "dana@personal.example", signedOut: true),
+        Company(id: "cgamma", origin: "https://gamma.tico.team", storeUUID: UUID(), name: "gamma", email: "dana@personal.example", signedOut: true),
         Company(id: "cnew", origin: "https://secret-host.example", storeUUID: UUID(), name: "", email: ""),
     ])
 
@@ -72,7 +72,7 @@ final class AppGroupSnapshotTests: XCTestCase {
         let entries = AppGroupSnapshot.entries(from: model)
         XCTAssertEqual(entries, [
             SnapshotEntry(id: "ctidy", name: "TIDY", initial: "T", signedOut: false, order: 0),
-            SnapshotEntry(id: "chotmic", name: "hotMic", initial: "H", signedOut: true, order: 1),
+            SnapshotEntry(id: "cgamma", name: "gamma", initial: "G", signedOut: true, order: 1),
             SnapshotEntry(id: "cnew", name: "Company", initial: "C", signedOut: true, order: 2),
         ])
         let json = String(decoding: AppGroupSnapshot.encode(entries), as: UTF8.self)
@@ -90,7 +90,7 @@ final class AppGroupSnapshotTests: XCTestCase {
         try AppGroupSnapshot.write(entries, to: dir)
         XCTAssertEqual(AppGroupSnapshot.read(from: dir), entries)
         // a removed company leaves the snapshot
-        try AppGroupSnapshot.write(AppGroupSnapshot.entries(from: model.removing("chotmic")), to: dir)
+        try AppGroupSnapshot.write(AppGroupSnapshot.entries(from: model.removing("cgamma")), to: dir)
         XCTAssertEqual(AppGroupSnapshot.read(from: dir).map(\.id), ["ctidy", "cnew"])
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         XCTAssertEqual(leftovers, [AppGroupSnapshot.fileName])
@@ -106,7 +106,7 @@ final class AppGroupSnapshotTests: XCTestCase {
     func testRedactsANameThatGivesAwayTheHostOriginOrEmail() {
         let leaky = CompanyStoreModel(active: "c1", companies: [
             Company(id: "c1", origin: "https://tidy.tico.team", storeUUID: UUID(), name: "TIDY.tico.team"),
-            Company(id: "c2", origin: "https://hotmic.tico.team", storeUUID: UUID(), name: "dana@hotmic.example", email: "dana@hotmic.example"),
+            Company(id: "c2", origin: "https://gamma.tico.team", storeUUID: UUID(), name: "dana@gamma.example", email: "dana@gamma.example"),
             Company(id: "c3", origin: "https://acme.tico.team", storeUUID: UUID(), name: "Acme", email: "dana@acme.example"),
         ])
         let entries = AppGroupSnapshot.entries(from: leaky)

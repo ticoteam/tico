@@ -27,7 +27,16 @@ SCHEMAS.update(
         "PipelineSettingsInput": obj(
             {
                 "settings_version": {"type": ["integer", "null"]},
-                "stages": items(obj({"side": STAGE_SIDE, "skip_rule": STAGE_SKIP_RULE}, required=[])),
+                "stages": items(
+                    obj(
+                        {
+                            "side": STAGE_SIDE,
+                            "unblock_when_blocker_at": {"type": ["string", "null"]},
+                            "skip_rule": STAGE_SKIP_RULE,
+                        },
+                        required=[],
+                    )
+                ),
             },
             required=[],
         ),
@@ -40,9 +49,21 @@ SCHEMAS.update(
                 "side": STAGE_SIDE,
                 "by_hand": "b",
                 "requests_move_on": "b",
+                "unblock_when_blocker_at": {"type": ["string", "null"]},
                 "on_enter": "o",
                 "requirements": items("o"),
-            }
+            },
+            required=[
+                "id",
+                "name",
+                "purpose",
+                "owner",
+                "side",
+                "by_hand",
+                "requests_move_on",
+                "on_enter",
+                "requirements",
+            ],
         ),
         "PipelineSettings": obj(
             {
@@ -102,6 +123,54 @@ SCHEMAS.update(
                     "description": "Where this page ended: pass it as `after` later to read only newer visits",
                 },
             }
+        ),
+        "PipelineEvents": obj(
+            {
+                "events": items(
+                    obj(
+                        {
+                            "id": "s",
+                            "task_id": "s",
+                            "number": {"type": ["integer", "null"]},
+                            "at": "s",
+                            "actor_id": "n",
+                            "kind": "s",
+                            "old": "n",
+                            "new": "n",
+                        }
+                    )
+                ),
+                "tasks": {
+                    "type": "object",
+                    "description": "Lean task summaries keyed by task_id when `include=tasks` is requested",
+                    "additionalProperties": obj(
+                        {
+                            "id": "s",
+                            "number": {"type": ["integer", "null"]},
+                            "title": "s",
+                            "status": "s",
+                            "stage_id": "n",
+                            "owner_id": "n",
+                            "assignee_id": "n",
+                            "requester_id": "n",
+                            "created_at": "n",
+                            "note": "s",
+                            "links": items("o"),
+                            "roles": "o",
+                        },
+                        required=["id"],
+                    ),
+                },
+                "next_after": {
+                    "type": ["string", "null"],
+                    "description": "The next page's `after` while there is more; null on the last page",
+                },
+                "cursor": {
+                    "type": ["string", "null"],
+                    "description": "Where this page ended: pass it as `after` later to read only newer events",
+                },
+            },
+            required=["events", "next_after", "cursor"],
         ),
         "CompanyFloor": obj(
             {

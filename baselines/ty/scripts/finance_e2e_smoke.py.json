@@ -163,6 +163,12 @@
         "startColumn": 69,
         "endColumn": 80,
         "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 103,
+        "endColumn": 109,
+        "lineCount": 1
       }
     ]
   }

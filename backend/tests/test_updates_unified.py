@@ -7,7 +7,7 @@ from pathlib import Path
 
 from backend import updates
 from backend.store import H
-from backend.tests.helpers.api import restrict
+from backend.tests.helpers.api import headers, restrict
 from backend.tests.helpers.bot_contact import bot
 
 DAY = "2026-09-29"  # a Tuesday
@@ -335,8 +335,6 @@ def test_a_retry_asks_only_for_the_post_and_never_the_cleanup_again(api):
 
 
 def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
-    from backend import automation_actions
-
     day = updates.today()
     older, newer = H.shift(H.now(), minutes=-20), H.shift(H.now(), minutes=-10)
     with api.app.state.store.transaction() as c:
@@ -348,7 +346,6 @@ def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
                 "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES(?,'ops',?,?,'x',?,?,?)",
                 (uid, kind, day, body, at, at),
             )
-        assert "Synthetic weekly" in automation_actions._pointer(c, "ops", "Synthetic briefing")
         assert "What you posted then:\n- Synthetic weekly" in updates.request_text(c, "ops", day, redo=True)
         assert updates.post(c, "ops", "- Synthetic new words", day=day)["id"] == "w1"
         assert updates.day_update(c, "ops", day, "id")["id"] == "w1"
@@ -371,3 +368,15 @@ def test_a_requests_window_starts_at_the_latest_post_but_never_past_the_cadence(
         c.execute("UPDATE updates SET created_at=?, updated_at=? WHERE id='u-new'", (old_at, old_at))
         floor = updates.window(c, "ops", every_hours=24)
         assert old_at < floor <= H.now() and floor >= H.shift(H.now(), hours=-24, seconds=-5)
+
+
+def test_a_weekly_update_can_be_posted_without_slides(api):
+    from backend.tests.helpers.task_moves_routes import as_bot
+
+    r = api.post(
+        "/api/v2/updates",
+        json={"kind": "weekly", "body": "- Reviewed the launch wording."},
+        headers=headers(as_bot(api)),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["update"]["body"] == "- Reviewed the launch wording."

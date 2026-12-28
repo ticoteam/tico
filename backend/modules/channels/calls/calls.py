@@ -604,22 +604,25 @@ class Calls:
         person in, a leave takes them out, and the sweep sets both from who LiveKit has in the room."""
         return bool(participant["in_call"]) and row["state"] == "live"
 
-    def provider_fields(self, c, row, who, *, address=None):
+    def provider_fields(self, c, row, who, *, address=None, live_count=None, joined=None):
         """What a call view adds for its provider and for this viewer (docs/dev/meet-calls-contract.md): the Meet link
-        as they open it, the status source's count, whether the call rings them and its messages. A list passes the
-        viewer's `address` once for all its rows."""
+        as they open it, the status source's count, whether the call rings them and its messages. A list passes what
+        it read once for all its rows: the viewer's `address`, how many are in a Tico Meet call (`live_count`) and
+        whether the viewer ever `joined` it."""
         google = _google(row)
         if google and address is None:
             address = google_workspace.google_address(c, who.actor) or ""
         if google:
             live_count = int(row["live_count"] or 0) if row["state"] == "live" else 0
-        else:
+        elif live_count is None:
             live_count = c.execute(
                 "SELECT COUNT(*) FROM call_participants WHERE call_id=? AND in_call=1", (row["id"],)
             ).fetchone()[0]
-        joined = c.execute(
-            "SELECT 1 FROM call_participants WHERE call_id=? AND actor=?", (row["id"], who.actor)
-        ).fetchone()
+        ringing = row["state"] == "live" and who.actor in _ring_list(row)
+        if ringing and joined is None:
+            joined = c.execute(
+                "SELECT 1 FROM call_participants WHERE call_id=? AND actor=?", (row["id"], who.actor)
+            ).fetchone()
         return {
             "provider": row["provider"],
             "meet_uri": row["meet_uri"],
@@ -628,7 +631,7 @@ class Calls:
             "status_source": row["status_source"],
             "seen_at": row["meet_seen_at"],
             "duration_s": _duration(row),
-            "ring": row["state"] == "live" and who.actor in _ring_list(row) and not joined,
+            "ring": ringing and not joined,
             "card_message_id": row["card_message_id"],
             "transcript_message_id": row["transcript_message_id"],
         }
@@ -1098,7 +1101,7 @@ class Calls:
             )
         return {"calls": found}
 
-    def next_scheduled(self, c, who, thread_id):
+    def next_scheduled(self, c, who, thread_id, *, address=None):
         """The thread's soonest scheduled call, for its header (one indexed read), or None. `can_edit`: whether the
         viewer may change its time or cancel it (`_may_change`)."""
         row = c.execute(
@@ -1108,7 +1111,9 @@ class Calls:
         if row is None:
             return None
         edit = who.actor == row["connector_actor"] or threads.can_manage(c, threads.viewer(self.auth, who), thread_id)
-        return {**_summary(row), **self.provider_fields(c, row, who), "can_edit": bool(edit)}
+        # Nobody is in a call that is still scheduled: its first join makes it live (`_go_live`).
+        fields = self.provider_fields(c, row, who, address=address, live_count=0, joined=False)
+        return {**_summary(row), **fields, "can_edit": bool(edit)}
 
     def _go_live(self, c, who, row):
         """The first join of a scheduled call starts it: from here it is a call like any other, with the bots it was
@@ -1185,7 +1190,7 @@ class Calls:
         payload = {
             "title": caller,
             "body": "# " + str(name),
-            "url": f"/#/thread/{urllib.parse.quote(row['thread_id'])}?call={urllib.parse.quote(call_id)}",
+            "url": f"/call/{urllib.parse.quote(call_id)}",
             "tag": "call-" + call_id,
         }
         call_ring.ring(self.app, call_id, actors, payload)
@@ -2747,18 +2752,31 @@ def list_calls(request: Request, thread_id: str, deps: Injected, limit: int = 25
     auth.domain(who)
     size = min(max(limit, 1), LIST_LIMIT)
     at, _, call_id = before.partition("|")
-    with store.read() as c:
+    with store.read_transaction() as c:
         threads.require(c, threads.viewer(auth, who), thread_id)
         offered = calls.providers(c, who)
         address = google_workspace.google_address(c, who.actor) or ""
+        rows = c.execute(
+            "SELECT * FROM calls WHERE thread_id=? AND (?='' OR started_at<? OR (started_at=? AND id<?)) "
+            "ORDER BY started_at DESC, id DESC LIMIT ?",
+            (thread_id, before, at, at, call_id, size + 1),
+        ).fetchall()
+        people = {}
+        if rows:
+            people = {
+                r[0]: {"live_count": r[1], "joined": bool(r[2])}
+                for r in c.execute(
+                    "SELECT call_id, SUM(in_call=1), MAX(actor=?) FROM call_participants WHERE call_id IN (%s) "
+                    "GROUP BY call_id" % ",".join("?" * len(rows)),
+                    (who.actor, *(r["id"] for r in rows)),
+                )
+            }
+        nobody = {"live_count": 0, "joined": False}
         found = [
-            {**_summary(r), **calls.provider_fields(c, r, who, address=address)}
-            for r in c.execute(
-                "SELECT * FROM calls WHERE thread_id=? AND (?='' OR started_at<? OR (started_at=? AND id<?)) "
-                "ORDER BY started_at DESC, id DESC LIMIT ?",
-                (thread_id, before, at, at, call_id, size + 1),
-            )
+            {**_summary(r), **calls.provider_fields(c, r, who, address=address, **people.get(r["id"], nobody))}
+            for r in rows
         ]
+        upcoming = calls.next_scheduled(c, who, thread_id, address=address)
     shown, used = [], 256
     for item in found[:size]:
         cost = len(json.dumps(item).encode()) + 1
@@ -2767,8 +2785,6 @@ def list_calls(request: Request, thread_id: str, deps: Injected, limit: int = 25
         used += cost
         shown.append(item)
     more = len(found) > len(shown)
-    with store.read() as c:
-        upcoming = calls.next_scheduled(c, who, thread_id)
     return {
         "calls": shown,
         "next_before": f"{shown[-1]['started_at']}|{shown[-1]['id']}" if more else None,

@@ -28,7 +28,7 @@ investor at year end.
 
 - **The same numbers, in the same order, every time.** A reader compares this update with the last in ten seconds.
   Definitions do not change quietly. When one must, the old and new values are both shown once.
-- **Every figure is from the books or a KPI, and has been tied to a second source.** A figure that cannot be tied is
+- **Every figure is from the books or a named source, and has been tied to a second source.** A figure that cannot be tied is
   written "not supplied". It is never estimated to fill the table.
 - **Bad news is in the update, in plain words, early.** Investors forgive a miss. They do not forgive learning about it
   late or finding it softened. A lowlight says what happened, why, and what is being done.
@@ -48,7 +48,7 @@ one numbered message, save the answers there with the date, and work on the defa
    the month's books close. Quarterly instead once the company is profitable or has more than about 18 months of
    runway and is not raising. See `references/formats.md`.
 2. **Which numbers are the fixed table?** Default: cash, net burn, runway in months, revenue (monthly recurring revenue
-   for a subscription business), growth against last month, the North Star KPI, and number of customers. Six to eight
+   for a subscription business), growth against last month, the North Star, and number of customers. Six to eight
    rows.
 3. **What must never go in?** Default: customer names without their permission, the cap table, the terms or valuation
    of a round, anyone's pay, anything under a confidentiality agreement, details of a legal dispute, unfixed security
@@ -78,8 +78,7 @@ one numbered message, save the answers there with the date, and work on the defa
 4. **Pull every number and build the figure sheet.** Follow `references/figure-check.md`. Sources:
    - `tico finance metric cash`, `burn`, `runway_months`, `revenue`;
    - `tico finance report pnl`, `balance_sheet`, `cash_flow`, `budget_vs_actual` for the period;
-   - `tico kpi show <kpi>` for the North Star and other KPIs, with the reading's period and quality;
-   - `tico growth numbers` for customers, growth and retention.
+   - the billing Tool for customers, growth and retention, with the period each covers.
    For each figure: read it from the source yourself; tie it to a second source; confirm the definition matches last
    period's; compute the change; and find the reason, in the records, for any move over 20%. A figure that fails any
    check is "not supplied", with the reason on the sheet.
@@ -195,7 +194,7 @@ February in one line: revenue grew 6% but we lost our second-largest customer, w
 | Paying customers | 212 | 201 | +11 |
 | Weekly active teams | not supplied | 148 | |
 
-Weekly active teams is not supplied: the product database and the KPI disagreed by 9 and we have not found why.
+Weekly active teams is not supplied: the product database and the billing Tool disagreed by 9 and we have not found why.
 
 **Asks.** (1) An introduction to an operations lead at a regional property manager with 500 or more units. (2) A
 finance contractor who has set up usage billing; ten hours.

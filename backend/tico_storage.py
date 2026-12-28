@@ -102,7 +102,7 @@ KEY_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 LABEL = "Tico file hosting"
 PAUSED = (
     "Gateway credits have run out, so new files go to the company's own storage, and it can't take this one "
-    "right now ({reason}). Add Gateway credits, or fix the company's storage in Settings › General, and try again."
+    "right now ({reason}). Add Gateway credits, or fix the company's storage, and try again."
 )
 # How often HQ is asked while the company has file hosting, and how long before its keys expire.
 REFRESH, EARLY = 300, 600
@@ -508,8 +508,12 @@ def edge_link(blobs, digest, size, mime, now=None):
     return _signed(found, "/" + blobs.key(digest), now)
 
 
+def _signing_time():
+    return time.time()
+
+
 def _signed(found, path, now=None):
-    expires = int(now if now is not None else time.time()) + LINK_SECONDS
+    expires = int(now if now is not None else _signing_time()) + LINK_SECONDS
     mac = hmac.new(found["secret"].encode(), f"{found['address']}\n{path}\n{expires}".encode(), hashlib.sha256)
     sig = base64.urlsafe_b64encode(mac.digest()).rstrip(b"=").decode()
     return f"https://{found['address']}{path}?" + urllib.parse.urlencode({"e": expires, "k": found["key_id"], "s": sig})
@@ -1134,7 +1138,7 @@ def storage_tico_check(request: Request, deps: Injected):
     _owner(request, deps.auth)
     result = sync(store, vault, blobs)
     if result is None:
-        raise Problem("no_gateway", "Connect the Tico AI Gateway first (Settings › Computers)", 409)
+        raise Problem("no_gateway", "Connect the Tico AI Gateway first (Settings > Providers)", 409)
     return result
 
 

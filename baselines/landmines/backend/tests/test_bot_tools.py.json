@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_bot_tools.py": {
+    "or-assert": 2
+  }
+}

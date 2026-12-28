@@ -36,14 +36,13 @@ def _engineering(c, review1=None):
 
 
 def _private(c, pipeline="eng", by=RULES, readers=(BEN,)):
-    """#326's shape: a bot files a private task for the Builder (its owner in Build, so never listed under Who can
-    see) and shares it with one person."""
+    """The pipeline names Builder for Build. The filer keeps the task assignment."""
     row = H.task_create(
         c,
         by,
         "Delete call recordings after 30 days",
         "From the contract.",
-        BUILDER,
+        by,
         lint=False,
         pipeline=pipeline,
         private=True,
@@ -236,3 +235,102 @@ def test_with_no_private_task_a_bot_still_changes_a_stage_owner(c):
             stage["owner"] = R3
     saved = PS.save(c, MANAGER, record, record["settings_version"])
     assert next(s for s in saved["stages"] if s["name"] == "Review 1")["owner"] == R3
+
+
+def test_assigning_a_bot_adds_it_as_a_reader_and_preserves_access_after_it_leaves(c):
+    _engineering(c)
+    row = _private(c)
+    given = H.task_reassign(c, RULES, row["id"], R3, "Hand over the build.", row["version"])
+    assert given["owner_id"] == R3 and H.task_readers(H.task(c, row["id"])) == [BEN, R3]
+    assert _done(c, row, R3)["owner_id"] == R1
+    assert _reads(c, R3, row["id"])
+
+
+def test_pipeline_manager_with_read_access_alone_cannot_give_a_bot_private_access(c):
+    _engineering(c)
+    row = _private(c, readers=[MANAGER])
+    assert _reads(c, MANAGER, row["id"]) and not _reads(c, R3, row["id"])
+    with pytest.raises(H.Refused, match="task_not_shared"):
+        H.task_reassign(c, MANAGER, row["id"], R3, "Hand over the build.", row["version"])
+    assert H.task(c, row["id"])["owner_id"] == BUILDER
+    assert H.task_readers(H.task(c, row["id"])) == [MANAGER] and not _reads(c, R3, row["id"])
+
+
+def test_pipeline_manager_can_restore_the_named_holder_without_granting_permanent_access(c):
+    _engineering(c)
+    row = _private(c, readers=[MANAGER])
+    task_id = row["id"]
+    given = H.task_reassign(c, RULES, task_id, R3, "Hand over the build.", row["version"])
+    assert not _reads(c, BUILDER, task_id)
+    restored = H.task_reassign(c, MANAGER, task_id, BUILDER, "Return to Builder.", given["version"])
+    assert restored["owner_id"] == BUILDER and _reads(c, BUILDER, task_id)
+    assert H.task_readers(H.task(c, task_id)) == [MANAGER, R3]
+    assert _done(c, row, BUILDER)["owner_id"] == R1
+    assert not _reads(c, BUILDER, task_id)
+
+
+@pytest.mark.parametrize("assignment", ["named", "picked", "delayed"])
+def test_private_builder_keeps_access_through_review_and_gets_the_task_back(c, assignment):
+    build = {"name": "Build", "owner": BUILDER, "requirements": DONE}
+    if assignment != "named":
+        build.update(owner="pick", pick={"bots": [BUILDER], "how": "turns", "owns_task": True})
+    X.pipeline(
+        c,
+        "eng",
+        "Engineering",
+        (
+            build,
+            {"name": "Review", "owner": R1, "requirements": DONE},
+            {"name": "Fixes", "owner": "assignee", "requirements": DONE},
+        ),
+        manager=MANAGER,
+    )
+    if assignment == "delayed":
+        c.execute("DELETE FROM assignments WHERE bot='builder'")
+    row = H.task_create(
+        c,
+        RULES,
+        "Fix the export",
+        "Change the report.",
+        BUILDER if assignment == "named" else RULES,
+        pipeline="eng",
+        unassigned=assignment != "named",
+        private=True,
+        lint=False,
+    )
+    task_id = row["id"]
+    if assignment == "delayed":
+        assert row["owner_id"] is None
+        X.place(c, "builder")
+        assert E.pick_again(c, task_id)
+    assert H.task_readers(H.task(c, task_id)) == [BUILDER]
+    assert _done(c, row, BUILDER)["owner_id"] == R1
+    assert _reads(c, BUILDER, task_id)
+    fixed = _done(c, row, R1)
+    assert (fixed["stage"]["name"], fixed["owner_id"]) == ("Fixes", BUILDER)
+    assert not _reads(c, R1, task_id)
+
+
+def test_automatic_move_adds_the_assignee_when_the_current_holder_can_share(c):
+    _engineering(c, {"name": "Review 1", "owner": "assignee", "requirements": DONE})
+    row = _private(c, by=BUILDER)
+    # A legacy assignee set before it was added to the task's readers.
+    c.execute("UPDATE tasks SET assignee_id=? WHERE id=?", (R3, row["id"]))
+    assert not _reads(c, R3, row["id"])
+    moved = _done(c, row, BUILDER)
+    assert moved["stage"]["name"] == "Review 1" and moved["owner_id"] == R3
+    assert H.task_readers(H.task(c, row["id"])) == [BEN, R3]
+
+
+def test_automatic_move_waits_if_the_current_holder_cannot_write_readers(c):
+    _engineering(c, {"name": "Review 1", "owner": "assignee", "requirements": DONE})
+    row = _private(c, by=BUILDER)
+    task_id = row["id"]
+    c.execute("UPDATE tasks SET assignee_id=? WHERE id=?", (R3, task_id))
+    X.say_done(c, row)
+    H.quarantine(c, "builder", "Wrote outside its task")
+    assert E.advance(c, task_id) is None
+    assert H.task(c, task_id)["stage_id"] == row["stage_id"] and not _reads(c, R3, task_id)
+    H.status_set(c, ANA, "builder", state="active", reason="Reviewed")
+    assert E.advance(c, task_id)["owner_id"] == R3
+    assert H.task_readers(H.task(c, task_id)) == [BEN, R3]

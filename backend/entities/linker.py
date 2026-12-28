@@ -392,8 +392,13 @@ def run_pass(
     if not moved:  # an idle beat takes no write lock
         return {"texts": 0, "linked": 0, "suggested": 0}
     with write() as w:
-        for text, rows in zip(outputs, plans, strict=True):
-            ES.replace_link_mentions(w, text.mentionable_type, text.mentionable_id, text.revision, rows)
+        ES.replace_link_batch(
+            w,
+            (
+                (text.mentionable_type, text.mentionable_id, text.revision, rows)
+                for text, rows in zip(outputs, plans, strict=True)
+            ),
+        )
         for source in moved:
             _save_cursor(w, source, cursors[source])
     return {"texts": len(outputs), **tally([row for rows in plans for row in rows])}

@@ -25,6 +25,7 @@ undo (backend/source_actions.py).
 """
 
 import json
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
@@ -292,33 +293,36 @@ def merged_work(conn: "sqlite3.Connection", task_id: str) -> bool:
     return any(link["metadata"] and link["metadata"]["state"] == "merged" for link in GS.prs_of(conn, task_id))
 
 
-def undo(conn: "sqlite3.Connection", task: Row, by: str, note: str, *, sub_tasks: bool = True) -> None:
-    """Undo what the task's open visit did on entering: close the tasks filed in it that are still open, except one
-    whose PR already merged. `sub_tasks=False` (a move to another pipeline, task_engine.refile) closes only the hand-offs
-    the stage filed on entering: the sub-tasks stay open in their own pipelines, linked as they were."""
+def tasks_to_close(conn: "sqlite3.Connection", visit_id: str, by: str, *, sub_tasks: bool = True) -> Iterator[str]:
+    """Open tasks that undoing this visit would close, including only handoffs when refiling."""
     from . import task_engine
 
-    visit = task.get("visit")
-    if not visit:
-        return
-    from . import source_actions
-
-    source_actions.undo_stage(conn, task)
-    handoffs: set[str] = (
-        set()
+    handoffs = (
+        None
         if sub_tasks
         else {
             str(row[0])
             for row in conn.execute(
-                "SELECT to_task_id FROM links WHERE visit_id=? AND kind='handoff'", (visit["id"],)
+                "SELECT to_task_id FROM links WHERE visit_id=? AND kind='handoff'", (visit_id,)
             ).fetchall()
         }
     )
-    for filed in filed_open(conn, visit["id"]):
-        if (
-            merged_work(conn, filed)
-            or not (sub_tasks or filed in handoffs)
-            or task_engine.kept_for_person(conn, by, filed)
-        ):
+    for filed in filed_open(conn, visit_id):
+        if handoffs is not None and filed not in handoffs:
             continue
+        if not merged_work(conn, filed) and not task_engine.kept_for_person(conn, by, filed):
+            yield filed
+
+
+def undo(conn: "sqlite3.Connection", task: Row, by: str, note: str, *, sub_tasks: bool = True) -> None:
+    """Undo what the task's open visit did on entering: close the tasks filed in it that are still open, except one
+    whose PR already merged. `sub_tasks=False` (a move to another pipeline, task_engine.refile) closes only the hand-offs
+    the stage filed on entering: the sub-tasks stay open in their own pipelines, linked as they were."""
+    from . import source_actions, task_engine
+
+    visit = task.get("visit")
+    if not visit:
+        return
+    source_actions.undo_stage(conn, task)
+    for filed in tasks_to_close(conn, visit["id"], by, sub_tasks=sub_tasks):
         task_engine.move(conn, filed, task_engine.CLOSED, by, note, cascade=True)

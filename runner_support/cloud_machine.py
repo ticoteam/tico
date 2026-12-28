@@ -16,13 +16,17 @@ every machine made from the snapshot would be the same runner.
 
 `base` also installs the tools every bot's computer needs, so they are in the snapshot and no boot waits for them
 (`tools()`): Google Chrome stable (Chromium on any other architecture), the computer screen's Xvfb, x11vnc and matchbox
-(the runner starts them on :99 and up when the screen is on), fonts, and Node.js 22 or newer with npm. Anything else a
-bot needs it installs itself with sudo, and that stays on the machine's disk across stops (on the shared machine, for every
-member bot).
+(the runner starts them on :99 and up when the screen is on), fonts, Node.js 22 or newer with npm, and common CLI and
+build tools (`rg`, `fd`, `jq`, `gh`, `git-lfs`, `tmux`, `build-essential`, `sqlite3`, `ffmpeg`, `imagemagick`). It also
+writes `/etc/sysctl.d/90-tico-cloud.conf` to raise inotify/memory-map ceilings and unblock browser user-namespace
+sandboxes, and gives Docker's containers a memory limit of their own (`ensure_docker_slice`, which each boot and each
+runner start repeat, so machines from older images get it too). Anything else a bot needs it installs itself with sudo,
+and that stays on the machine's disk across stops (on the shared machine, for every member bot).
 
 `boot` is that service, at every boot. Without the marker it does nothing, so it can never act on another computer.
-Not enrolled and both variables found: it moves the checkout to the hub's release (`catch_up`: a saved image ships the
-release it was built on, which the hub may refuse), enrolls once to that hub and runs `scripts/tico-computer install` (the
+Not enrolled and both variables found: it moves the checkout to the server's release (`catch_up`: a saved image ships
+the release it was built on, which the hub may refuse; HQ passes the release as TICO_RUNNER_RELEASE, read from the same
+places, and without it the hub's /healthz says), enrolls once to that hub and runs `scripts/tico-computer install` (the
 systemd user units, which then start at every boot by themselves). Enrolled: it starts those units. Not enrolled and no code (the
 base sandbox itself): nothing. A failed enroll exits 1, and systemd tries again in 30 seconds; a retry with the same
 code gets the same runner back (the server derives the runner token from the code), so an answer lost on the way
@@ -35,6 +39,11 @@ and ~/.profile. Files are parsed, never sourced. The code never reaches a log or
 from a 0600 file that is removed right after, every printed line has it masked, and once the runner is enrolled every
 line that sets TICO_ENROLL_TOKEN is taken out of those files (on every boot, in case boat writes its block again).
 The code is single-use and lasts 15 minutes, so one that survives somewhere still enrolls nothing.
+
+`sandbox` is the entry command of a provider's sandbox, which has no systemd: the same catch-up and enroll, then it runs
+the runner itself, as the user it was started as, and starts it again after an update or a crash. With
+TICO_IDLE_EXIT_SECS set, a runner that found no work for that long exits 0 and so does this command, so the provider
+can stop the sandbox.
 """
 
 from __future__ import annotations
@@ -46,14 +55,19 @@ import platform
 import pwd
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN, HUB, FILE = "TICO_ENROLL_TOKEN", "TICO_HUB_URL", "TICO_BOOT_ENV_FILE"
+RELEASE = "TICO_RUNNER_RELEASE"  # the release the server asked HQ to start this machine on (backend/cloud_machines.py)
+RELEASE_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 MARKER = Path("/etc/tico/cloud-machine.json")
 SUDOERS = Path("/etc/sudoers.d/tico-runner")
 UNIT = "tico-cloud-machine.service"
@@ -64,13 +78,55 @@ UNIT_DIR = Path("/etc/systemd/system")
 # with a boot unit that still names `runner.cloud_machine` the machine cannot boot again, and Computers shows it as
 # starting through the old package until a runner's start moves the unit (move_at_start).
 ENTRY_FILE = Path("tico") / "boot-entry"
+SYSCTL_FILE = Path("sysctl.d") / "90-tico-cloud.conf"
+SYSCTL = Path("/etc") / SYSCTL_FILE
 APT = Path("/etc/apt")
+# Docker's containers share one memory limit, which the runner takes off what turns and jobs may use
+# (runner-rs/src/turn_limits.rs DOCKER_SLICE). systemd puts `tico-docker.slice` inside `tico.slice`.
+DOCKER_SLICE = "tico-docker.slice"
+DOCKER_SLICE_FILE = Path("systemd") / "system" / DOCKER_SLICE
+DOCKER_SLICE_CGROUP = Path("tico.slice") / DOCKER_SLICE
+# Turns and jobs get the rest of 90%, so 62%: over the 60% one turn may use, so a runaway turn ends at its own limit and
+# not at the one it shares. backend/compute_jobs.py DOCKER_SHARE is the same number.
+DOCKER_SHARE = "28%"
+DOCKER_SLICE_TEXT = f"""[Unit]
+Description=Tico Docker containers
+[Slice]
+MemoryAccounting=yes
+MemoryMax={DOCKER_SHARE}
+MemorySwapMax=0
+TasksMax=8192
+"""
+DAEMON_FILE = Path("docker") / "daemon.json"
+# Docker's `cgroup-parent` for each cgroup driver: a slice's name for systemd, a path for cgroupfs. With the other
+# driver's form no container starts in the slice.
+CGROUP_PARENTS = {"systemd": DOCKER_SLICE, "cgroupfs": f"/{DOCKER_SLICE_CGROUP}"}
 # The computer screen's programs (runner-rs/src/screen.rs, docs/install.md): the same packages, so one set of tools.
 DISPLAY_PACKAGES = ("xvfb", "x11vnc", "matchbox-window-manager")
-FONT_PACKAGES = ("fonts-liberation", "fonts-noto-color-emoji")
+FONT_PACKAGES = ("fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji", "fonts-dejavu-core")
+# Everyday CLI, archive, media and build tools baked into the base snapshot so fresh machines (especially overflow)
+# do not spend turns discovering missing tools or repeating apt-get installs.
+CLI_PACKAGES = (
+    "ripgrep",
+    "fd-find",
+    "jq",
+    "gh",
+    "git-lfs",
+    "tmux",
+    "build-essential",
+    "pkg-config",
+    "unzip",
+    "zip",
+    "sqlite3",
+    "ffmpeg",
+    "imagemagick",
+    "dnsutils",
+    "file",
+)
 NODE_MAJOR = 22
 CHROME_KEY_URL = "https://dl.google.com/linux/linux_signing_key.pub"
 NODE_KEY_URL = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+GH_KEY_URL = "https://cli.github.com/packages/githubcli-archive-keyring.gpg"
 JOBS = (
     "bot",
     "close-calls",
@@ -85,6 +141,11 @@ ATTEMPTS, BACKOFF_S = 5, 5
 # tries a refused update this many times, this far apart (six minutes, inside the enroll code's 15), before it enrolls
 # and leaves the update to the runner.
 CATCH_UP_TRIES, CATCH_UP_WAIT_S = 12, 30
+IDLE_EXIT = "TICO_IDLE_EXIT_SECS"
+# What the runner exits with when it wants a new one (runner-rs/src/sandbox.rs), so 0 can mean "let the sandbox sleep".
+RESTART_CODE = 75
+# A runner that ends sooner than this did not work: the next start waits, twice as long each time, up to the maximum.
+STEADY_S, RESTART_MAX_S = 60, 60
 
 
 class Refused(Exception):
@@ -136,6 +197,14 @@ def inputs(environ: dict[str, str], files: list[Path]) -> tuple[str, str, str]:
     return found[TOKEN], found[HUB], ", ".join(where)
 
 
+def boot_release(environ: dict[str, str], files: list[Path]) -> str:
+    """TICO_RUNNER_RELEASE from the first place that has it, the same places as the enroll code, when it is a plain
+    X.Y.Z release; "" otherwise (none given, or anything else, which is never passed on to a command)."""
+    places = [environ] + [parse(read(p)) for p in files]
+    value = next((v for v in ((place.get(RELEASE) or "").strip() for place in places) if v), "")
+    return value if RELEASE_RE.fullmatch(value) else ""
+
+
 def mask(text: str, secret: str) -> str:
     return text.replace(secret, "[enroll code]") if secret else text
 
@@ -183,9 +252,12 @@ class Machine:
         say=print,
         sleep=time.sleep,
         etc: Path = Path("/etc"),
+        which=shutil.which,
+        cgroups: Path = Path("/sys/fs/cgroup"),
     ):
         self.user, self.home, self.uid, self.gid, self.root = user, home, uid, gid, root
-        self.run, self.say, self.sleep, self.etc = run, say, sleep, etc
+        self.run, self.say, self.sleep, self.etc, self.which = run, say, sleep, etc, which
+        self.cgroups = cgroups
 
     @classmethod
     def for_user(cls, user: str, root: Path, **kw) -> "Machine":
@@ -315,20 +387,54 @@ def hub_release(hub: str, opener=None) -> str:
     return release if re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", release) else ""
 
 
-def catch_up(m: Machine, hub: str, opener=None) -> None:
-    """Before the runner enrolls, move the image's checkout to the hub's release (#648): a saved image ships the release
-    it was built on, and a hub refuses runners older than its minimum, so nothing below it ever enrolls. The same updater
-    the runner uses does the move (`release_update --pid 0`: forward only, nothing restarted). A refusal (changed files
-    while a restored disk settles, a checkout that moved under it) is tried again every CATCH_UP_WAIT_S for
-    CATCH_UP_TRIES tries, well inside the enroll code's 15 minutes; after that the runner, which follows the hub by
-    itself, keeps trying."""
-    want = hub_release(hub, opener)
+def release_key(release: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in release.split(".")) if RELEASE_RE.fullmatch(release) else ()
+
+
+def baked_release(m: Machine) -> str:
+    """The release this image was saved on: the marker's (`base` writes it), else the tag its checkout is on, else ""."""
+    try:
+        data = json.loads(marker_path(m.etc).read_text())
+    except (OSError, ValueError):
+        data = {}
+    release = str(data.get("release") or "").lstrip("v") if isinstance(data, dict) else ""
+    return release if RELEASE_RE.fullmatch(release) else checkout_release(m.root, run=m.run)
+
+
+def catch_up(m: Machine, hub: str, opener=None, release: str = "") -> None:
+    """Before the runner enrolls, move the image's checkout to the server's release (#648): a saved image ships the
+    release it was built on, and a hub refuses runners older than its minimum, so nothing below it ever enrolls. That
+    release is `release` (TICO_RUNNER_RELEASE, which the server sends HQ with the machine), or the hub's own (its
+    /healthz) when none came; an image already on `release` or past it stays as it is. The same updater the runner uses
+    does the move (`release_update --pid 0`: fetch, check out the tag and build its Rust runner, forward only, nothing
+    restarted). A refusal (changed files while a restored disk settles, a checkout that moved under it) is tried again
+    every CATCH_UP_WAIT_S for CATCH_UP_TRIES tries, well inside the enroll code's 15 minutes; after that, or when the
+    update cannot run at all, it enrolls on the image's release and the runner, which follows the hub by itself, keeps
+    trying (a release the server no longer works with is paused, and says so, until it updates)."""
+    if release:
+        baked = baked_release(m)
+        if release_key(baked) >= release_key(release):
+            m.say(f"already on release {baked}, at or past {release}, the one asked for: nothing to move")
+            return
+        want, whose = release, "the one asked for"
+    else:
+        want, whose = hub_release(hub, opener), "the hub's"
     if not want:
         m.say("could not read the hub's release: the runner will update itself once it starts")
         return
+    try:
+        moved = _move_to(m, want, whose)
+    except (OSError, subprocess.SubprocessError) as exc:
+        moved = False
+        m.say(f"the update to release {want} could not run ({type(exc).__name__})")
+    if not moved:
+        m.say(f"could not move to release {want} now: the runner will keep trying once it starts")
+
+
+def _move_to(m: Machine, want: str, whose: str) -> bool:
     state = m.config.parent / "first-boot-update"
     m.as_user("mkdir", "-p", str(state), timeout=30)  # as the user, so ~/.config stays theirs
-    m.say(f"moving this computer to release {want}, the hub's, before it enrolls")
+    m.say(f"moving this computer to release {want}, {whose}, before it enrolls")
     command = (str(m.python), "-m", "runner_support.release_update", "--version", want, "--state-dir", str(state))
     for attempt in range(1, CATCH_UP_TRIES + 1):
         done = m.as_user(*command, timeout=600)
@@ -340,12 +446,12 @@ def catch_up(m: Machine, hub: str, opener=None) -> None:
         result = result if isinstance(result, dict) else {}
         if not done.returncode and result.get("state") == "healthy":
             m.say(f"on release {want}")
-            return
+            return True
         if result.get("state") != "blocked" or attempt == CATCH_UP_TRIES:
             break
         m.say(f"the update was refused (try {attempt} of {CATCH_UP_TRIES}); trying again shortly")
         m.sleep(CATCH_UP_WAIT_S)
-    m.say("could not move to the hub's release now: the runner will keep trying once it starts")
+    return False
 
 
 def installed(m: Machine) -> bool:
@@ -498,6 +604,202 @@ def move_at_start(
         say(f"Tico runner: could not move the boot unit to runner_support: {type(exc).__name__}")
 
 
+# -- Docker's memory limit ---------------------------------------------------------------------------------------------
+
+
+def docker_installed(etc: Path, which=shutil.which) -> bool:
+    """Whether this machine runs Docker itself. Without it the slice would only take memory from turns and jobs."""
+    units = (etc / "systemd" / "system", Path("/usr/lib/systemd/system"), Path("/lib/systemd/system"))
+    return bool(which("docker")) and (
+        (etc / "docker").is_dir() or any((folder / "docker.service").exists() for folder in units)
+    )
+
+
+def docker_settings(etc: Path) -> dict | None:
+    """What daemon.json says: {} when there is none, None when it cannot be read as Docker's settings."""
+    try:
+        text = (etc / DAEMON_FILE).read_text()
+        doc = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def answer(m: Machine, *args: str, timeout: int = 30) -> str | None:
+    """What a system command prints, or None when it failed or did not end in time."""
+    try:
+        done = m.system(*args, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else (done.stdout or "").strip()
+
+
+def cgroup_parent(m: Machine, settings: dict) -> str:
+    """The `cgroup-parent` for the cgroup driver Docker uses; when Docker does not answer, for the one it is set to."""
+    driver = answer(m, "docker", "info", "--format", "{{.CgroupDriver}}")
+    if driver not in CGROUP_PARENTS:
+        options = settings.get("exec-opts")
+        told = isinstance(options, list) and "native.cgroupdriver=cgroupfs" in options
+        driver = "cgroupfs" if told else "systemd"
+    return CGROUP_PARENTS[driver]
+
+
+def start_docker_slice(m: Machine) -> bool:
+    path = m.etc / DOCKER_SLICE_FILE
+    changed = read(path) != DOCKER_SLICE_TEXT
+    if changed:
+        write_root_file(path, DOCKER_SLICE_TEXT, 0o644)
+    if not changed and answer(m, "systemctl", "is-active", DOCKER_SLICE) is not None:
+        return True
+    if not reloaded(m) or answer(m, "systemctl", "start", DOCKER_SLICE) is None:
+        m.say(f"{DOCKER_SLICE} did not start: Docker's settings stay as they are")
+        return False
+    m.say(f"started {DOCKER_SLICE}: Docker's containers may use {DOCKER_SHARE} of the memory together")
+    return True
+
+
+def docker_has_read(m: Machine, path: Path) -> bool:
+    """Whether the Docker that runs now started after its settings were last written: it reads them only then."""
+    unit = "/org/freedesktop/systemd1/unit/docker_2eservice"
+    service = "org.freedesktop.systemd1.Service"
+    said = answer(m, "busctl", "get-property", "org.freedesktop.systemd1", unit, service, "ExecMainStartTimestamp")
+    started = (said or "").removeprefix("t ")  # `t <microseconds since 1970>`, 0 when it never started
+    return started.isdecimal() and int(started) >= path.stat().st_mtime_ns // 1000
+
+
+def restart_idle_docker(m: Machine) -> bool | None:
+    """Restart Docker so it reads its settings: whether it came back, or None when it was left alone. A restart stops
+    every container, so it happens only when Docker says it runs none; no answer is not that."""
+    running = answer(m, "docker", "ps", "-q")
+    if running is None or running:
+        why = "Docker does not answer" if running is None else "containers are running"
+        m.say(f"warning: {why}, so Docker is not restarted and its containers have no limit yet")
+        return None
+    return answer(m, "systemctl", "restart", "docker.service", timeout=60) is not None
+
+
+def stop_empty_docker_slice(m: Machine) -> None:
+    """Give the slice's memory back to turns and jobs while Docker does not use it. systemd stops whatever is in a slice
+    along with it, so one that holds a container stays: that container has its limit."""
+    cgroup = m.cgroups / DOCKER_SLICE_CGROUP
+    if cgroup.exists() and "populated 0" not in read(cgroup / "cgroup.events"):
+        return
+    answer(m, "systemctl", "stop", DOCKER_SLICE)
+
+
+def ensure_docker_slice(m: Machine) -> bool:
+    """Give Docker's containers a memory limit of their own, as root: the slice first, then Docker's `cgroup-parent`,
+    then a restart of Docker if it has not read that and runs no container. Safe to run again: with all of it in place
+    it changes nothing. The slice takes its memory from turns and jobs, so it does not stay up empty beside a Docker
+    that does not use it. A Docker that does not come back gets its old settings again. False when something is still
+    missing; every caller goes on without it, since a machine without the limit still works, and the next runner start
+    tries again."""
+    if not docker_installed(m.etc, m.which):
+        return True
+    path = m.etc / DAEMON_FILE
+    try:
+        settings = docker_settings(m.etc)
+        if settings is None:
+            m.say(f"warning: {path} is not readable as a JSON object: left as it is, so containers have no limit")
+            return False
+        if not start_docker_slice(m):
+            return False
+        parent = cgroup_parent(m, settings)
+        if settings.get("cgroup-parent") != parent:
+            before = path.read_text() if path.exists() else None
+            write_root_file(path, json.dumps({**settings, "cgroup-parent": parent}, indent=2) + "\n", 0o644)
+            m.say(f"Docker's containers start in {parent} from its next start ({path})")
+        elif docker_has_read(m, path):
+            return True
+        else:
+            before = json.dumps({k: v for k, v in settings.items() if k != "cgroup-parent"}, indent=2) + "\n"
+        restarted = restart_idle_docker(m)
+        if restarted:
+            return True
+        if restarted is False:
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_root_file(path, before, 0o644)
+            answer(m, "systemctl", "restart", "docker.service", timeout=60)
+            m.say(f"warning: Docker did not restart with {DOCKER_SLICE}: its old settings are back")
+        stop_empty_docker_slice(m)
+    except OSError as exc:
+        m.say(f"warning: could not set up {DOCKER_SLICE}: {exc.strerror or type(exc).__name__}")
+    return False
+
+
+def docker_slice_ready(etc: Path, cgroups: Path) -> bool:
+    """Whether the limit is in place, from files the runner's user can read. A cgroup Docker made by itself, before
+    systemd started the slice, says `max`: no limit."""
+    settings = docker_settings(etc) or {}
+    return (
+        read(etc / DOCKER_SLICE_FILE) == DOCKER_SLICE_TEXT
+        and settings.get("cgroup-parent") in CGROUP_PARENTS.values()
+        and read(cgroups / DOCKER_SLICE_CGROUP / "memory.max").strip() not in ("", "max")
+    )
+
+
+def ensure_docker_slice_if_needed(
+    env=None,
+    *,
+    etc: Path = Path("/etc"),
+    cgroups: Path = Path("/sys/fs/cgroup"),
+    run=subprocess.run,
+    which=shutil.which,
+    python: str | None = None,
+    root: Path = ROOT,
+    say=warn,
+) -> None:
+    """At a runner's start, before the Rust runner sizes `tico-work.slice` by what Docker has: run `docker-slice` as
+    root on a cloud machine that lacks any of it. For the same runners as move_at_start. Never raises: the runner
+    starts either way."""
+    from runner_support import release_update
+
+    try:
+        if not release_update.systemd_unit(os.environ if env is None else env) or not marker_path(etc).exists():
+            return
+        if not docker_installed(etc, which) or docker_slice_ready(etc, cgroups):
+            return
+        command = ["sudo", "-n", python or sys.executable, "-m", "runner_support.cloud_machine", "docker-slice"]
+        done = run(command, cwd=str(root), capture_output=True, text=True, timeout=240)
+        for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
+            if line.strip():
+                say(f"Tico runner: {line}")
+        if done.returncode:
+            say(f"Tico runner: Docker's memory limit is not set up (exit {done.returncode})")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        say(f"Tico runner: Docker's memory limit is not set up: {type(exc).__name__}")
+
+
+def enroll_here(m: Machine, environ: dict[str, str], files: list[Path]) -> bool | None:
+    """Enrolls with the code and hub found here: None when there is nothing usable to enroll with, False on a failure."""
+    code, hub, where = inputs(environ, files)
+    if not code or not hub:
+        m.say("not enrolled, and no enroll code here yet: nothing to do")
+        return None
+    if not CODE_RE.match(code) or not URL_RE.match(hub):
+        m.say(f"the enroll code or hub URL from {where} is not well formed: nothing to do")
+        return None
+    catch_up(m, hub, release=boot_release(environ, files))
+    m.say(f"enrolling with {hub} (the code from {where})")
+    if not enroll(m, code, hub):
+        return False
+    m.say("enrolled")
+    return True
+
+
+def scrub_all(m: Machine, files: list[Path]) -> None:
+    for path in files:
+        try:
+            if scrub(path):
+                m.say(f"took the enroll code out of {path}")
+        except OSError as exc:
+            m.say(f"could not take the enroll code out of {path}: {exc.strerror or type(exc).__name__}")
+
+
 def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) -> int:
     """One boot's work; 0 when there is nothing left to do, 1 to have systemd try again."""
     if m is None:
@@ -511,26 +813,13 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
     except OSError as exc:
         m.say(f"could not record how this boot started: {exc.strerror or type(exc).__name__}")
     move_boot_unit(m, unit_dir)
+    ensure_docker_slice(m)
     files = env_files(m.home, environ, m.etc / "environment")
     if not m.config.exists():
-        code, hub, where = inputs(environ, files)
-        if not code or not hub:
-            m.say("not enrolled, and no enroll code here yet: nothing to do")
-            return 0
-        if not CODE_RE.match(code) or not URL_RE.match(hub):
-            m.say(f"the enroll code or hub URL from {where} is not well formed: nothing to do")
-            return 0
-        catch_up(m, hub)
-        m.say(f"enrolling with {hub} (the code from {where})")
-        if not enroll(m, code, hub):
-            return 1
-        m.say("enrolled")
-    for path in files:
-        try:
-            if scrub(path):
-                m.say(f"took the enroll code out of {path}")
-        except OSError as exc:
-            m.say(f"could not take the enroll code out of {path}: {exc.strerror or type(exc).__name__}")
+        enrolled = enroll_here(m, environ, files)
+        if enrolled is not True:
+            return 0 if enrolled is None else 1
+    scrub_all(m, files)
     if environ.get(TOKEN):
         m.system("systemctl", "unset-environment", TOKEN)
     if not installed(m):
@@ -543,6 +832,87 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
     return 1 if done.returncode else 0
 
 
+# -- a sandbox without systemd ----------------------------------------------------------------------------------------
+
+
+class Sandbox(Machine):
+    """A provider's sandbox, where this command already runs as the user the bots run as."""
+
+    def as_user(self, *args: str, timeout: int = 900, secret: str = "") -> subprocess.CompletedProcess:
+        done = self.run([*self.user_env(), *args], cwd=str(self.root), capture_output=True, text=True, timeout=timeout)
+        for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
+            if line.strip():
+                self.say("  " + mask(line, secret))
+        return done
+
+
+def sandbox_env(m: Machine, environ: dict[str, str]) -> dict[str, str]:
+    """The runner's environment: this command's, without the enroll code, and told who supervises it."""
+    env = {k: v for k, v in environ.items() if k != TOKEN}
+    path = env.get("PATH") or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    return env | {
+        "HOME": str(m.home),
+        "PATH": f"{m.home}/.local/bin:{path}",
+        "TICO_ROOT": str(m.root),
+        "TICO_RUNNER_PYTHON": str(m.python),
+        "TICO_RUNNER_KIND": "linux",  # a checkout that updates itself, also where the provider's sandbox is a container
+        "TICO_SUPERVISED": "1",
+        "TICO_RESTART_EXIT_CODE": str(RESTART_CODE),
+        "TICO_SIDE_JOBS": "1",  # no units here for the importers and close-calls: the runner runs them
+    }
+
+
+def sleeps_when_idle(environ: dict[str, str]) -> bool:
+    value = (environ.get(IDLE_EXIT) or "").strip()
+    return value.isdecimal() and int(value) > 0
+
+
+def supervise(m: Machine, env: dict[str, str], start=subprocess.Popen, clock=time.monotonic) -> int:
+    """Runs the runner until it has been idle long enough to sleep, or this command is told to stop: 0 for both.
+    Anything else it ends with (an update's restart, a crash) starts it again."""
+    stop = threading.Event()
+    child = None
+
+    def asked_to_stop(number, _frame):
+        stop.set()
+        if child is not None and child.poll() is None:
+            child.send_signal(number)
+
+    before = {number: signal.signal(number, asked_to_stop) for number in (signal.SIGTERM, signal.SIGINT)}
+    wait = 1
+    try:
+        while not stop.is_set():
+            began = clock()
+            child = start([str(m.python), "-m", "runner_support", "run"], cwd=str(m.root), env=env)
+            if stop.is_set():  # the signal came before there was a child to pass it to
+                child.send_signal(signal.SIGTERM)
+            code = child.wait()
+            if stop.is_set():
+                break
+            if code == 0 and sleeps_when_idle(env):
+                m.say("the runner is idle: letting this sandbox sleep")
+                break
+            if clock() - began >= STEADY_S:
+                wait = 1
+                if code == RESTART_CODE:
+                    continue
+            m.say(f"the runner ended ({code}); starting it again in {wait} s")
+            stop.wait(wait)
+            wait = min(wait * 2, RESTART_MAX_S)
+        return 0
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def sandbox(m: Machine, environ: dict[str, str], run=supervise) -> int:
+    files = env_files(m.home, environ, m.etc / "environment")
+    if not m.config.exists() and not enroll_here(m, environ, files):
+        return 1
+    scrub_all(m, files)
+    return run(m, sandbox_env(m, environ))
+
+
 # -- base -------------------------------------------------------------------------------------------------------------
 
 
@@ -551,6 +921,25 @@ def sudoers_text(user: str) -> str:
         f"# Tico cloud machine (runner_support/cloud_machine.py base): its bots are one trust group, so its runner may "
         f"use sudo.\n"
         f"{user} ALL=(ALL) NOPASSWD:ALL\n"
+    )
+
+
+def sysctl_path(etc: Path = Path("/etc")) -> Path:
+    return etc / SYSCTL_FILE
+
+
+def sysctl_text() -> str:
+    """Kernel limits for parallel coding agents and dev servers, plus unprivileged user namespaces for browser and
+    Electron sandboxes on Ubuntu AppArmor kernels. Applied with `sysctl -e -p` so kernels without the Ubuntu AppArmor
+    keys skip them cleanly."""
+    return (
+        "# Tico cloud machine (runner_support/cloud_machine.py base): raise watcher and memory-map limits for\n"
+        "# parallel coding agents and dev servers, and allow browser/Electron/Playwright user-namespace sandboxes.\n"
+        "fs.inotify.max_user_watches = 524288\n"
+        "fs.inotify.max_user_instances = 1024\n"
+        "vm.max_map_count = 1048576\n"
+        "kernel.apparmor_restrict_unprivileged_userns = 0\n"
+        "kernel.apparmor_restrict_unprivileged_unconfined = 0\n"
     )
 
 
@@ -597,8 +986,9 @@ def browser_package(arch: str) -> str:
 
 
 def tool_files(arch: str, apt: Path = APT) -> dict[Path, str]:
-    """The apt sources for Node.js and (only where Google builds it) Chrome. Written only once their signing keys are on
-    disk: apt refuses a repository whose Signed-By key is missing, and the whole `apt-get update` with it."""
+    """The apt sources for Node.js, GitHub CLI and (only where Google builds it) Chrome. Written only once their
+    signing keys are on disk: apt refuses a repository whose Signed-By key is missing, and the whole `apt-get update`
+    with it."""
     sources, keyrings = apt / "sources.list.d", apt / "keyrings"
     files = {
         sources / "nodesource.sources": (
@@ -607,7 +997,14 @@ def tool_files(arch: str, apt: Path = APT) -> dict[Path, str]:
             "Suites: nodistro\n"
             "Components: main\n"
             f"Signed-By: {keyrings / 'nodesource.asc'}\n"
-        )
+        ),
+        sources / "github-cli.sources": (
+            "Types: deb\n"
+            "URIs: https://cli.github.com/packages\n"
+            "Suites: stable\n"
+            "Components: main\n"
+            f"Signed-By: {keyrings / 'githubcli-archive-keyring.gpg'}\n"
+        ),
     }
     if arch == "x86_64":
         files[sources / "google-chrome.sources"] = (
@@ -629,20 +1026,36 @@ def tool_commands(arch: str, apt: Path = APT) -> list[tuple[str, list[str] | dic
     keyrings = apt / "keyrings"
     get = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get"]
     install = [*get, "install", "-y", "-q", "--no-install-recommends"]
-    keys = [("NodeSource's signing key", ["curl", "-fsSL", NODE_KEY_URL, "-o", str(keyrings / "nodesource.asc")])]
+    keys = [
+        ("NodeSource's signing key", ["curl", "-fsSL", NODE_KEY_URL, "-o", str(keyrings / "nodesource.asc")]),
+        (
+            "GitHub CLI's signing key",
+            ["curl", "-fsSL", GH_KEY_URL, "-o", str(keyrings / "githubcli-archive-keyring.gpg")],
+        ),
+    ]
     if arch == "x86_64":
         keys.insert(
             0, ("Google's signing key", ["curl", "-fsSL", CHROME_KEY_URL, "-o", str(keyrings / "google-chrome.asc")])
         )
-    packages = [browser_package(arch), *DISPLAY_PACKAGES, *FONT_PACKAGES, "nodejs"]
+    packages = [browser_package(arch), *DISPLAY_PACKAGES, *FONT_PACKAGES, *CLI_PACKAGES, "nodejs"]
+    sources_label = "the apt sources of NodeSource, GitHub CLI" + (" and Google" if arch == "x86_64" else "")
     return [
         ("the package lists", [*get, "update", "-qq"]),
         ("curl and ca-certificates", [*install, "ca-certificates", "curl"]),
         ("the apt keyring directory", ["install", "-d", "-m", "0755", str(keyrings)]),
         *keys,
-        ("the apt sources of NodeSource" + (" and Google" if arch == "x86_64" else ""), tool_files(arch, apt)),
+        (sources_label, tool_files(arch, apt)),
         ("the package lists with the new repositories", [*get, "update", "-qq"]),
         (" ".join(packages), [*install, *packages]),
+        # Debian/Ubuntu package fd-find installs `/usr/bin/fdfind`; expose `fd` when nothing already holds it.
+        (
+            "the fd symlink",
+            [
+                "sh",
+                "-c",
+                "test ! -x /usr/bin/fdfind || test -e /usr/local/bin/fd || ln -s /usr/bin/fdfind /usr/local/bin/fd",
+            ],
+        ),
         # boat's image ships Node 24 ahead of apt's 22 on PATH, so the check is a floor, not an exact match
         (
             f"Node.js {NODE_MAJOR} or newer",
@@ -655,9 +1068,8 @@ def tool_commands(arch: str, apt: Path = APT) -> list[tuple[str, list[str] | dic
 def tools(m: Machine, *, arch: str, apt: Path = APT) -> None:
     """The tools every bot's computer needs, installed as root by `base` (see the module docstring). Node stays because
     the runner installs each harness its bots use (Claude Code, Codex, Pi, Gemini, Grok) with npm, even over a copy the
-    image left on PATH (runner-rs/src/harness_tools.rs, runner-rs/harnesses/*.toml). Nothing else is here: a bot that needs
-    ffmpeg or a toolchain installs it itself. A failed step refuses the base."""
-    m.say(f"installing the tools bots need: {browser_package(arch)}, Xvfb, Node.js {NODE_MAJOR} or newer")
+    image left on PATH (runner-rs/src/harness_tools.rs, runner-rs/harnesses/*.toml). A failed step refuses the base."""
+    m.say(f"installing the tools bots need: {browser_package(arch)}, Xvfb, Node.js {NODE_MAJOR} or newer, CLI tools")
     for what, argv in tool_commands(arch, apt):
         m.say(f"installing {what}")
         if isinstance(argv, dict):
@@ -742,6 +1154,14 @@ def base(
         if m.as_user(*command).returncode:
             raise Refused(f"installing {what} failed (above)")
     tools(m, arch=arch or platform.machine(), apt=apt)
+    sysctl_file = sysctl_path(m.etc)
+    write_root_file(sysctl_file, sysctl_text(), 0o644)
+    done = m.system("sysctl", "-e", "-p", str(sysctl_file))
+    if done.returncode:
+        detail = (done.stderr or done.stdout or "").strip()
+        raise Refused(f"sysctl -e -p {sysctl_file} failed{f': {detail}' if detail else ''}")
+    m.say(f"applied cloud machine sysctl limits ({sysctl_file})")
+    ensure_docker_slice(m)
     fd, tmp = tempfile.mkstemp(prefix="tico-sudoers.")
     with os.fdopen(fd, "w") as handle:
         handle.write(sudoers_text(m.user))
@@ -776,8 +1196,15 @@ def main(argv=None) -> int:
     b = sub.add_parser("base", help="prepare the sandbox a base snapshot is saved from (as root, once)")
     b.add_argument("--user", default=DEFAULT_USER, help=f"the user the runner runs as (default {DEFAULT_USER})")
     sub.add_parser("boot", help="the boot service: enroll once, then start the runner")
+    sub.add_parser("sandbox", help="a sandbox without systemd: enroll once, then keep the runner running (not as root)")
     sub.add_parser("move-unit", help="point the boot unit at runner_support now (a runner's start runs it)")
+    sub.add_parser("docker-slice", help="give Docker's containers a memory limit now (a runner's start runs it)")
     args = parser.parse_args(argv)
+    if args.cmd == "sandbox":
+        if os.geteuid() == 0:
+            print("sandbox runs as the user the bots run as, never as root", file=sys.stderr)
+            return 2
+        return sandbox(Sandbox.for_user(pwd.getpwuid(os.geteuid()).pw_name, ROOT), dict(os.environ))
     if os.geteuid() != 0:
         print(f"{args.cmd} runs as root (sudo python3 -m runner_support.cloud_machine {args.cmd})", file=sys.stderr)
         return 2
@@ -789,6 +1216,9 @@ def main(argv=None) -> int:
         if args.cmd == "move-unit":
             m = load()
             return 0 if m is None else move_unit_now(m)
+        if args.cmd == "docker-slice":
+            m = load()
+            return 0 if m is None or ensure_docker_slice(m) else 1
         return boot(load(), dict(os.environ))
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -1,35 +1,42 @@
 """First run: the catalog people pick bots from, and the record of what they chose.
 
-A company starts with four built-in bots: the assistant, which is each person's private Assistant
+A company starts with its required built-in bots: the assistant, which is each person's private Assistant
 chat (backend/assistant.py) and works in the background (Slack routing, meetings' Auto delivery),
 Agent Ops, which builds every other bot, the Librarian, which answers questions from the company's
-docs (backend/librarian.py), and the Strategy Owner, which keeps the KPIs (docs/goals-and-kpis.md). Onboarding
+docs (backend/librarian.py), and the General Manager, Rules Owner, Tools Owner and Loop Agent. Onboarding
 names the company, asks the first-run questions, and on completion defines the built-in bots. Every other teammate
 is added later from scratch on the org chart. A starter is created at once, `needs_setup`, and its repository is
 materialized by the computer; every other template is still a task for Agent Ops. Nothing here reaches a machine: it
 writes definitions and tasks.
 """
 
+import ipaddress
 import json
+import logging
 import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import yaml
 
+from clients import doc_fetch as F
 from clients.manifest import manifest_path, routines_of
 from . import area_hooks
-from . import goals as G
 from . import models as M
-from . import providers, runner_online
+from . import providers, runner_online, setup_tools
 from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions
 from .config import ASSISTANT_NAME
-from . import strategy_bot, lifecycle, rooms, routines, statuses
+from . import lifecycle, rooms, routines, statuses
 from . import access as Access
 from . import groups as Groups
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
+from . import read_cache
+from .execution_machines import can_run
+
+log = logging.getLogger(__name__)
 
 KEY = "onboarding"
 # A module's own fields on the first-run page, fn(c, settings, who) -> dict: Support's feedback question and whether
@@ -42,9 +49,57 @@ def register_page_fields(fields):
         PAGE_FIELDS.append(fields)
 
 
+def normalize_url(value):
+    """A website as typed ("acme.example", "https://acme.example/") as an http(s) address, "" for none. Raises
+    ValueError for anything that is not one."""
+    text = "".join(str(value or "").split())
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname or ""
+        _ = parts.port  # "acme.example:abc" raises here
+    except ValueError:
+        parts, host = None, ""
+    if (
+        not parts
+        or parts.scheme.lower() not in ("http", "https")
+        or "@" in parts.netloc
+        or ("." not in host and not _literal(host))
+    ):
+        raise ValueError("a website is an http or https address, like https://acme.example")
+    return text
+
+
+def _literal(host):
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def refuse_unsafe(url):
+    """The refusals that need no DNS, answered at once: a scheme, port or user name doc_fetch never fetches, and a
+    host that is this computer or an internal address."""
+    try:
+        _, host, _ = F.Fetcher(env={}).check_url(url)
+    except F.FetchError as exc:
+        raise Problem("validation", exc.message, 422, extra={"reason": exc.code}) from None
+    internal = host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+    if internal or (_literal(host) and not F.public_address(host.strip("[]"))):
+        raise Problem(
+            "validation",
+            "That address is this computer or an internal one; give the team's public website",
+            422,
+            extra={"reason": "private_address"},
+        )
+
+
 AGENT_OPS = "botops"
 LIBRARIAN = "librarian"
-STRATEGY_OWNER = G.STRATEGY_OWNER  # keeps the KPIs and sets goals' automatic colours (docs/goals-and-kpis.md)
 ASSISTANT_TEMPLATE_SLUG = "assistant"
 CARD_FILE = "card.yaml"
 INSTRUCTIONS_FILE = "AGENTS.md"
@@ -321,26 +376,56 @@ def _mtime(path):
 SETUP_HAND_OFF = "Set up my company."
 
 
-def hand_off(c, settings, auth):
+def assistant_ready(c, settings):
+    """Whether the Assistant has a model of the company's own that can run its turns: a plan or API key
+    (model_subscriptions.plan_ready); a model that runs on a key of its own it was given (pi's OPENROUTER_API_KEY); or
+    an outside agent with a live credential (OpenClaw or Hermes, which bring their model, a local one included). Tico
+    Gateway alone never counts."""
+    from . import agents, harnesses, model_subscriptions, readiness
+
+    if model_subscriptions.plan_ready(c):
+        return True
+    bot = settings.assistant_bot
+    if agents.external_harness(c, bot):
+        paired = agents.row(c, bot)
+        return bool(paired and not paired["revoked_at"])
+    row = BS.one(c, bot)
+    config = _json(row["config"], {}) if row else {}
+    runtime, model = providers.bot_choice(c, settings, config)
+    if not harnesses.bot_keyed(runtime) or providers.gateway_model(model):
+        return False
+    key = harnesses.bot_key({"harness": config.get("harness") or runtime}, runtime)
+    return key in readiness._held(c, bot)
+
+
+def hand_off(c, settings, auth, build=None):
     """The owner's "Set up my company." in their Assistant chat, as the owner: its turn runs Tico's setup playbook
     (templates/catalog/assistant/skills/set-up-the-company). One self-contained step any caller just calls (the end of a
-    completion, every start, an enrollment, a move onto cloud machines, a plan or key saved): it reads the setup record
-    in this write and says it only while the app's first run owes it (`hand_off_owed`), the Assistant is active, and the
-    company has a plan or key that can run it (model_subscriptions.plan_ready, never Gateway); otherwise it stays owed.
-    The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them."""
-    from . import assistant, model_subscriptions
+    completion, every start, an enrollment, a move onto cloud machines, a plan or key saved, a key given to the Assistant,
+    its model changed, its outside agent paired): it reads the setup record in this write and says it only while the
+    app's first run owes it (`hand_off_owed`), the Assistant is active, and it has a model that can run it
+    (`assistant_ready`, never Gateway alone); otherwise it stays owed.
+    The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them.
+    A company given a brief has it built first (`build`, Onboarding.build_brief), so Tico confirms it; built or not,
+    the hand-off is said. Only a caller with no builder (none in the app) leaves a pending brief's hand-off owed."""
+    from . import assistant, setup_brief_apply
 
     record = load(c)
     bot = settings.assistant_bot
     owner = auth.owner_id(c)
     if not record["hand_off_owed"] or not owner or (H.bot(c, bot) or {}).get("state") != "active":
         return None
-    if not model_subscriptions.plan_ready(c):
+    if not assistant_ready(c, settings):
         return None
+    if setup_brief_apply.pending(c):
+        if build is None:
+            return None
+        build(c)
     actor = "human:" + owner
     room = assistant.ensure_room(c, actor, bot)
     H.say(c, actor, "bot:" + bot, SETUP_HAND_OFF, conversation_id=room["id"], kind="say", refs={"assistant": True})
-    Onboarding._store(c, {**record, "hand_off_owed": False}, actor)
+    # Read again: the build may have saved the brief's company name and site to the record.
+    Onboarding._store(c, {**load(c), "hand_off_owed": False}, actor)
     return True
 
 
@@ -363,6 +448,8 @@ def load(c):
         # A setup file made the company and its owner has not gone live in the app yet. Only an install from before
         # setup files were retired holds it; the owner's finish clears it (`Onboarding.complete`).
         "live_owed": bool(stored.get("live_owed")),
+        # Setup's "What tools do you use?" step: the names, and what finishing made of them (backend/setup_tools.py).
+        "tools": setup_tools.held(stored),
         "updated_at": stored.get("updated") or "",
         "updated_by": stored.get("updated_by") or "",
     }
@@ -479,7 +566,16 @@ def config_view(c, settings, who=None):
         value["readiness_trust"] = True
         # And Chrome for website tools (`browser`, runner-rs/src/fallback.rs server_takes_browser).
         value["readiness_browser"] = True
+        # And a clean-up's volumes, blockers and measured gains (runner-rs/src/fallback.rs server_takes_cleanup_details).
+        value["readiness_disk_cleanup_details"] = True
         value["readiness_relationship_lanes"] = True
+        # And the models a CLI lists itself (`listed_models`, runner-rs/src/fallback.rs server_takes_listed_models).
+        value["readiness_listed_models"] = True
+        # And a listed model's `legacy` (runner-rs/src/fallback.rs server_takes_listed_legacy).
+        value["readiness_listed_legacy"] = True
+        # And what it proved about Pool jobs, with the jobs it holds and the newer capability (`compute`,
+        # `compute_running`, `compute_jobs_v2`; runner-rs/src/fallback.rs server_takes_compute_jobs).
+        value["readiness_compute_jobs"] = True
         # Where a bucket's objects open (TICO_S3_VIEW_URLS): the UI links s3:// URIs, `hub` rewrites them before sending.
         value["s3_view_urls"] = dict(settings.s3_view_urls)
         # Pages and SVG from Tico file hosting: the desktop app follows a frame to this origin, only on its signed
@@ -572,6 +668,7 @@ class Onboarding:
         self.store, self.auth, self.admin = store, auth, settings_admin
         self.execution, self.models = execution, models
         self.settings = store.settings
+        self.files = None  # the Files service, set once media is wired (backend/app.py): a brief's pages need it
 
     # ------------------------------------------------------------------ access
     @staticmethod
@@ -616,12 +713,16 @@ class Onboarding:
 
     # ------------------------------------------------------------------ reads
     def view(self, c, who):
+        from . import setup_brief_apply
+
         record = load(c)
         owner = self.auth.owner_id(c)
         # Where every department head reports: the owner, at the top of the chart.
         home = "human:" + owner if owner and H.human(c, owner) else ""
         return {
             **record,
+            "tools": setup_tools.shown(record),
+            "brief": setup_brief_apply.summary(c),
             "home": home,
             "bots": self._bots(c),
             "machine": self._machine(c, self.settings),
@@ -631,9 +732,7 @@ class Onboarding:
     def _bots(self, c):
         rows = []
         labels = {r["id"]: r["slug"] for r in c.execute("SELECT id,slug FROM bots")}  # one read: a manager's label
-        for row in c.execute(
-            f"SELECT bot,{BS.CONFIG} AS config,onboarding_state,reports_to FROM bot_config bc {BS.JOIN} ORDER BY bot"
-        ).fetchall():
+        for row in sorted(read_cache.configs(c), key=lambda r: r["bot"]):
             declared = _json(row["config"], {}) or {}
             bot = H.bot(c, row["bot"]) or {}
             if bot.get("state") == "archived":  # the assistant a company chose not to have
@@ -688,7 +787,11 @@ class Onboarding:
             )
         ]
         # A Tico Cloud company's bots get a cloud computer each, so setup asks for none.
-        return {"runners": runners, "enrolled": bool(runners), "cloud": bool(cloud_machines.offered(c, settings))}
+        return {
+            "runners": runners,
+            "enrolled": bool(runners),
+            "cloud": bool(cloud_machines.hosted_offered(c, settings)),
+        }
 
     # ------------------------------------------------------------------ writes
     def save(self, c, who, body):
@@ -712,8 +815,6 @@ class Onboarding:
         else:
             names["team_domain"] = record["names"].get("team_domain") or ""  # a client that never asks keeps it
         if "website" in body.names.model_fields_set:
-            from .strategy_setup import normalize_url, refuse_unsafe
-
             try:
                 names["website"] = normalize_url(names["website"])
             except ValueError as exc:
@@ -730,14 +831,6 @@ class Onboarding:
         )
         if "regions" not in body.answers.model_fields_set:  # a client that never asks keeps where the company serves
             answers["regions"] = record["answers"].get("regions") or []
-        if (
-            not names["website"]
-            and not answers["building"]
-            and (record["names"].get("website") or record["answers"].get("building"))
-        ):
-            from .strategy_setup import stop_running
-
-            stop_running(c, {"code": "cleared", "message": "The website and the line were cleared"})
         record.update(names=names, answers=answers, selected=selected)
         # The owner's name goes on their roster entry (first run only knew their email).
         owner = self.auth.owner_id(c)
@@ -745,6 +838,30 @@ class Onboarding:
             Access.rename_person(c, rooms.roster(c), owner, body.names.owner_name)
         self._store(c, record, who.actor)
         H.event(c, who.actor, "onboarding.saved", "", {"selected": sorted(selected)})
+        return self.view(c, who)
+
+    def refuse_tool_keys(self, who, body):
+        """Before `name_tools`' write starts: a key among the names (setup_tools.refuse_keys), told to the owner alone."""
+        self._owner(who)
+        if not body.skip:
+            setup_tools.refuse_keys([item.model_dump() for item in body.named])
+
+    def name_tools(self, c, who, body):
+        """Setup's "What tools do you use?" step: Done with the names, or Skip (backend/setup_tools.py)."""
+        self._owner(who)
+        record = load(c)
+        saved = setup_tools.save(record, [item.model_dump() for item in body.named], body.skip)
+        if saved is not record:
+            self._store(c, saved, who.actor)
+            H.event(c, who.actor, "onboarding.tools", "", {"named": [t["id"] for t in saved["tools"]["named"]]})
+        return self.view(c, who)
+
+    def give_brief(self, c, who, brief):
+        """The owner's onboarding brief, kept for setup (setup_brief_apply.give)."""
+        from . import setup_brief_apply
+
+        self._owner(who)
+        setup_brief_apply.give(c, who.actor, brief)
         return self.view(c, who)
 
     def _reports_to_valid(self, c, slug, reports_to):
@@ -758,7 +875,7 @@ class Onboarding:
             raise Problem("hierarchy", "A bot cannot report to itself", 422)
 
     def complete(self, c, who, hand_off=False):
-        """Deploy what setup picked (docs/onboarding.md): the built-ins (Agent Ops, the Librarian, the Strategy Owner,
+        """Deploy what setup picked (docs/onboarding.md): the built-ins (Agent Ops, the Librarian,
         the Assistant and the helpers) are created as bots, Active from day one. Every other teammate is added later, on
         the org chart, from scratch. A pick whose template the catalog no longer has (a retired role) makes no bot.
         Every completion ends with what a start does to complete a company (complete_company), so nothing waits for a
@@ -773,6 +890,8 @@ class Onboarding:
         if record["completed"] and record["live_owed"]:
             # A setup file already made the team: the owner's finish only says they are live; nothing is laid out again.
             record["live_owed"] = False
+            # The tools the owner named in this first run still get their Connect tasks and rule (backend/setup_tools.py).
+            record = setup_tools.finish(c, self.auth, who, record)
             self._store(c, record, who.actor)
             H.event(c, who.actor, "onboarding.live", "", {})
             return self.view(c, who)
@@ -838,47 +957,12 @@ class Onboarding:
         if hand_off and first:
             record["hand_off_owed"] = True  # said to Tico once it runs (`hand_off`, a step of complete_company)
         self._wire(c, record, who.actor)
+        # The tools the owner named: a Connect task each and the Tasks-tool rule, made once (backend/setup_tools.py).
+        record = setup_tools.finish(c, self.auth, who, record)
         self._store(c, record, who.actor)
-        self._market_task(c, who, record)
         H.event(c, who.actor, "onboarding.completed", "", {"bots": sorted(plan)})
         self.complete_company(c)  # what the next start would do, now
         return self.view(c, who)
-
-    def _market_task(self, c, who, record):
-        """Setup gave the team's website: the Librarian's "Set up the market map" is filed from it now, once, unless
-        the owner already filed it from the Market page (backend/librarian_setup.py). Its playbook reads the strategy for
-        the rest (templates/catalog/librarian/playbooks/market-setup.md)."""
-        from . import getting_started as GS
-        from . import librarian_setup as LS
-
-        website = str(record["names"].get("website") or "").strip()
-        librarian = H.bot(c, LIBRARIAN) if website else None
-        if not librarian or librarian["state"] == "archived":
-            return None
-        state = LS._load(c, who.actor, LS.MARKET_KEY)
-        if state.get("task_id"):
-            return None
-        building = str(record["answers"].get("building") or record["answers"].get("what_we_do") or "").strip()
-        answers = {**{key: "" for key in LS.QUESTIONS}, "sell": "\n".join(x for x in (website, building) if x)}
-        # Best effort: finishing setup never fails because the Librarian could not be handed the task.
-        c.execute("SAVEPOINT setup_market_task")
-        try:
-            task = GS._task(
-                c,
-                self.auth,
-                who,
-                LIBRARIAN,
-                GS._market_title(c, "bot:" + LIBRARIAN, who.actor),
-                LS.market_text(answers, record["answers"].get("regions") or []),
-            )
-        except (H.Refused, Problem):
-            c.execute("ROLLBACK TO setup_market_task")
-            c.execute("RELEASE setup_market_task")
-            return None
-        c.execute("RELEASE setup_market_task")
-        LS._save(c, who.actor, LS.MARKET_KEY, {**state, "answers": answers, "task_id": task["id"], "skipped": False})
-        H.event(c, who.actor, "getting_started.market_requested", LIBRARIAN, {"task": task["id"], "setup": True})
-        return task
 
     def _make_starter(self, c, who, slug, template, rank=None):
         """A starter template's bot, as first run creates it: it records the template and its version,
@@ -1039,10 +1123,10 @@ class Onboarding:
         who = self.auth.owner_identity(c)
         placed = []
         computer = c.execute(
-            "SELECT owner_id,accepts_member_bots FROM runners WHERE id=? AND revoked_at IS NULL", (runner_id,)
+            "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
         ).fetchone()
         for row in c.execute(
-            f"SELECT bc.bot,{BS.CONFIG} AS config,bc.owner_id FROM bot_config bc {BS.JOIN} "
+            f"SELECT bc.bot,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} "
             "LEFT JOIN bots b ON b.id=bc.bot WHERE COALESCE(b.state,'active')<>'archived' "
             "ORDER BY bc.bot"
         ).fetchall():
@@ -1052,12 +1136,11 @@ class Onboarding:
                 continue  # a bot a person already placed is never moved
             if c.execute("SELECT 1 FROM cloud_machines WHERE bot=? AND mode='cloud'", (row["bot"],)).fetchone():
                 continue  # it runs on a cloud machine (backend/cloud_machines.py)
-            if self.auth.member_bot(c, row["bot"]) and not (
-                computer and (computer["accepts_member_bots"] or computer["owner_id"] == row["owner_id"])
-            ):
-                continue  # a member's bot goes on its member's computer, or one open to members' bots
+            if not computer or not can_run(c, row["bot"], computer, automatic=True):
+                continue  # a member's bot on a computer closed to it, another Pool's bot, or a private computer
             try:
-                self.execution.assign(c, who, row["bot"], SimpleNamespace(runner_id=runner_id, expected_generation=0))
+                asked = SimpleNamespace(runner_id=runner_id, expected_generation=0)
+                self.execution.assign(c, who, row["bot"], asked, automatic=True)
             except Problem as refusal:
                 if refusal.code not in ("inbox_isolation", "shared_runner", "browser_host"):
                     raise
@@ -1097,15 +1180,92 @@ class Onboarding:
         return True
 
     def hand_off(self, c):
-        """The first run's hand-off to Tico (module `hand_off`)."""
-        return hand_off(c, self.settings, self.auth)
+        """The first run's hand-off to Tico (module `hand_off`), the setup brief built first."""
+        return hand_off(c, self.settings, self.auth, self.build_brief)
+
+    def key_granted(self, c, who, bot, env):
+        """A key given to the Assistant may be the model it waits for. When an admin gives it, the key's own provider is
+        turned on, as saving a plan does, so its models can be picked; what the company's other bots run on stays, since
+        only the Assistant holds the key. Then the hand-off."""
+        from . import harnesses, model_subscriptions, readiness
+
+        if bot != self.settings.assistant_bot:
+            return
+        runtime = harnesses.bot_key_runtime(env)
+        held = runtime and env in readiness._held(c, bot)  # a grant may come before the key's value
+        if held and self.auth.bot_admin(who):
+            model_subscriptions.tick_provider(c, self.settings, who.actor, runtime, "agent key", keep_default=True)
+            self._leave_gateway(c, who, bot, runtime)
+        self.hand_off(c)
+
+    def _leave_gateway(self, c, who, bot, runtime):
+        """An Assistant whose first run is still owed and that runs on Tico Gateway only because nobody chose its model
+        moves to the recommended model its new key pays for: the hand-off never runs on Gateway alone. One a person put
+        on a model, or whose first run is over, stays where it is."""
+        from . import harnesses, plan_models
+
+        config = BS.read(c, bot)
+        was = providers.bot_choice(c, self.settings, config)[1]
+        if (
+            not load(c)["hand_off_owed"]
+            or not providers.gateway_model(was)
+            or plan_models.set_by_person(c, bot)
+            or not (choice := providers.recommended(providers.runtime_provider(runtime), runtime))
+        ):
+            return
+        model, harness = choice["id"], harnesses.harnesses_for_runtime(runtime)[0]
+        effort = self.admin._effort(choice, None, config.get("reasoning_effort"))
+        moved = {"model": model, "runtime": runtime, "harness": harness, "reasoning_effort": effort}
+        BS.write(c, bot, {**config, **moved})
+        c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
+        c.execute("UPDATE bots SET effort=? WHERE id=?", (effort, bot))
+        reset = self.admin.reset_sessions(c, bot)
+        H.event(
+            c,
+            who.actor,
+            "bot.model_changed",
+            bot,
+            {
+                "from": was,
+                "to": model,
+                "runtime": runtime,
+                "harness": harness,
+                "effort": effort,
+                "sessions_reset": reset,
+                "why": "agent key",
+            },
+        )
+
+    def model_changed(self, c, bot):
+        """The Assistant moved onto another model, which may be the one its hand-off waits for."""
+        if bot == self.settings.assistant_bot:
+            self.hand_off(c)
+
+    def build_brief(self, c, manager_first=False):
+        """The company built from its setup brief, once (setup_brief_apply.apply), in its own savepoint: a failure is
+        logged, rolled back and marked failed for good (`failed_at`: never built later onto a company already set up; GET
+        /api/v2/setup says `applied: false`), never the hand-off or the step that called it.
+        `manager_first`: wait for the General Manager (complete_company); the hand-off builds it with or without one."""
+        from . import setup_brief_apply
+
+        c.execute("SAVEPOINT build_brief")
+        try:
+            built = setup_brief_apply.apply(self, c, manager_first)
+        except Exception:  # the brief never breaks the hand-off or the setup: logged, left unbuilt
+            c.execute("ROLLBACK TO build_brief")
+            log.exception("The setup brief was not built")
+            setup_brief_apply.mark_failed(c)
+            built = None
+        c.execute("RELEASE build_brief")
+        return built
 
     def complete_company(self, c, failed=None):
         """What makes a set-up company whole once its bots can run: the built-ins it is missing (`_ensure_builtin`: the
-        Librarian, the Strategy Owner, the General Manager, the Rules Owner, the Design Owner, the Tools Owner, the Loop Agent, and the Finance Owner
+        Librarian, the General Manager, the Rules Owner, the Tools Owner, the Loop Agent, and the Finance Owner
         once Finance is set up), the constitution at the root of Rules (org_rules.ensure_constitution), the Assistant's
         routines it never had, General's manager once the General Manager exists
         (pipeline_settings.ensure_presets), the models of the bots that follow the company's plans (plan_models.follow),
+        the company the onboarding brief describes, once, after the General Manager's team (setup_brief_apply.apply),
         and the hand-off to Tico the app's first run owes (`hand_off`). Every start
         runs it (start_jobs), and so do the end of every first run (complete(), a company file's import) and a
         computer's enrollment, so none of it waits for the next start. Each step is idempotent and leaves
@@ -1118,15 +1278,14 @@ class Onboarding:
         # In order: a later step reads a bot an earlier one makes (General's manager is the General Manager).
         steps = (
             ("librarian", self.ensure_librarian),
-            ("goal_manager", self.ensure_goal_manager),
             ("general_manager", self.ensure_general_manager),
             ("counsel", self.ensure_counsel),
             ("constitution", lambda c: org_rules.ensure_constitution(c) if load(c)["completed"] else None),
-            ("brand_owner", self.ensure_brand_owner),
             ("tools_owner", self.ensure_tools_owner),
             ("loop_agent", self.ensure_loop_agent),
             ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
+            ("brief", lambda c: self.build_brief(c, manager_first=True)),
             ("builtin_routines", self.ensure_builtin_routines),
             ("seat_routines", self.arm_live_seats),
             ("seat_repositories", self.seat_repositories),
@@ -1155,10 +1314,6 @@ class Onboarding:
         keeps it paused: only a missing or unplaced one is touched."""
         return self._ensure_builtin(c, LIBRARIAN, "Librarian", "librarian.turned_on")
 
-    def ensure_goal_manager(self, c):
-        """The same for the Strategy Owner: a company from before it was built in gets it once it can run it."""
-        return self._ensure_builtin(c, STRATEGY_OWNER, strategy_bot.name(c), "goal_manager.turned_on")
-
     def ensure_general_manager(self, c):
         """The same for the General Manager (docs/general-manager.md): a company from before it was built in gets it once it can
         run it. Its team and lines are `ensure_general_team`'s."""
@@ -1173,13 +1328,6 @@ class Onboarding:
         """The same for the Rules Owner (docs/dev/rules-plan.md §5): the helper that reads documents for Rules. A company from before it
         was built in gets it once it can run it, and it is outside the org chart."""
         return self._ensure_builtin(c, H.RULES_OWNER, "Rules Owner", "counsel.turned_on")
-
-    def ensure_brand_owner(self, c):
-        """The same for the Design Owner: a company from before it was built in gets it once it can run it. It sits outside
-        the org chart like the other built-ins. A company that already hired a bot
-        under its slug (a Brand Manager) keeps that bot as it is and gets no second one (`_ensure_builtin`). Its monthly
-        audit starts off and goes on when its setup is done (`onboarded`)."""
-        return self._ensure_builtin(c, H.DESIGN_OWNER, "Design Owner", "brand_owner.turned_on")
 
     def ensure_tools_owner(self, c):
         """The same for the Tools Owner: a company from before it was built in gets it once it can run it, and
@@ -1317,8 +1465,6 @@ class Onboarding:
                 M.BotDefinitionUpdate(status="active", expected_revision=self.admin._config(c, slug)["revision"]),
             )
         self._seed_routines(c, who, slug, template)
-        if slug == STRATEGY_OWNER:
-            G.arm_pass(c)  # KPIs already exist: its daily pass may start
         H.event(c, who.actor, event, slug, {"restored": restored, "placed": placed})
         return {"bot": slug, "state": H.bot(c, slug)["state"], "restored": restored, "placed": placed}
 
@@ -1492,9 +1638,9 @@ class Onboarding:
         """Setting a bot up turns on the routines its template came with: the template seeds them off, and starting the
         setup (Start setup, go-live) is the go-ahead, so nobody approves them separately. Once per bot, and only a
         routine nobody has changed since it was made (routines.untouched): one a person turned off, edited or left as a
-        draft stays as it is. A built-in bot's routines are started by the server's own rules (the Strategy Owner's KPI
-        pass once a KPI exists), so going live starts none of them, unless it is a starter (the Design Owner). Returns the
-        routines it turned on, `{id, name}` each (the id is the template's key)."""
+        draft stays as it is. A built-in bot's routines are started by the server's own rules, so going live starts none
+        of them, unless it is a starter (the Design Owner). Returns the routines it turned on, `{id, name}` each (the id
+        is the template's key)."""
         declared = self._declared(c, slug)
         template = declared.get("template")
         if declared.get("routine_armed") or not template:
@@ -1578,7 +1724,7 @@ class Onboarding:
         and the bootstrap bots are activated on them. Nothing until HQ has listed its sizes (`on_cloud_offered`)."""
         from . import cloud_machines
 
-        if not cloud_machines.offered(c, self.settings):
+        if not cloud_machines.hosted_offered(c, self.settings):
             return False
         for found in c.execute(
             "SELECT bc.bot FROM bot_config bc JOIN bots b ON b.id=bc.bot LEFT JOIN "
@@ -1678,7 +1824,8 @@ class Onboarding:
         provider's recommended model. With no provider chosen it is None, never a vendor: the
         bot follows the company default and runs once one is chosen."""
         company = providers.load(c, self.settings)
-        named = self.models.get(str(card.get("model") or ""))
+        models = providers.accepted(c)
+        named = models.get(str(card.get("model") or ""))
         own = {}
         if named and not named.get("deprecated") and named.get("provider") in company["enabled"]:
             own = {"model": named["id"], "runtime": named["runtime"]}
@@ -1686,7 +1833,8 @@ class Onboarding:
             runtime, model = providers.resolve(company, own, what="Onboarding")
         except providers.NoProvider:
             return None
-        choice = self.models[model]
+        # A company default on a model only a harness reported, since unreported, still saves as it is.
+        choice = models.get(model) or {"id": model}
         effort = str(card.get("reasoning_effort") or "").strip().lower()
         return choice["id"], (
             effort if effort in tuple(choice.get("efforts") or ()) else choice.get("default_effort") or ""
@@ -1696,9 +1844,6 @@ class Onboarding:
         """Create the bot, or bring an existing definition up to the chosen name. A bot that
         is already running is never demoted back to planned."""
         summary = str(card.get("summary") or "")
-        if slug == STRATEGY_OWNER:
-            # "Strategy Owner", or the owner's name for it: never back
-            choice = {**choice, "display_name": strategy_bot.name(c)}
         found = H.resolve_bot(c, slug)
         bot_id = (found or {}).get("id", slug)
         existing = c.execute("SELECT revision FROM bot_config WHERE bot=?", (bot_id,)).fetchone()
@@ -1708,7 +1853,7 @@ class Onboarding:
             # No provider yet: a stand-in model satisfies the definition, then the bot is left to follow the company default.
             model, effort = picked or next(
                 (row["id"], row.get("default_effort") or "")
-                for row in self.models.values()
+                for row in providers.accepted(c).values()
                 if row.get("provider") and not row.get("deprecated")
             )
             self.admin.create_bot(

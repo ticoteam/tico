@@ -9,15 +9,21 @@
         "lineCount": 1
       },
       {
-        "rule": "missing-union-attribute",
-        "startColumn": 39,
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 42,
         "endColumn": 50,
         "lineCount": 1
       },
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 55,
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 80,
+        "endColumn": 88,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 98,
+        "endColumn": 109,
         "lineCount": 1
       },
       {

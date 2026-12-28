@@ -31,7 +31,11 @@ def convert(work):
     else:  # run as a script: the __main__ block has put this folder on sys.path
         import docs_import
     try:
-        text, guess = docs_import.to_markdown(request["filename"], (root / "input").read_bytes())
+        if request.get("mode") == "text":  # Files search: plain words, cut to the length the index keeps
+            text, guess = docs_import.to_text(request["filename"], (root / "input").read_bytes()), ""
+            text = text[: request["max_chars"]]
+        else:
+            text, guess = docs_import.to_markdown(request["filename"], (root / "input").read_bytes())
     except ValueError as exc:
         return {"status": "refused", "message": str(exc)}
     except MemoryError:

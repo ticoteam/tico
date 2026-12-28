@@ -125,6 +125,8 @@ SCHEMAS.update(
             }
         ),
         # skill_proposal: `diff_latest` only when the skill moved on since the version it was based on (`stale`).
+        # `can_approve_unscreened`: the server has no model to screen it with, so an owner or admin may approve it with
+        # `acknowledged`. False when a model is set up but failed: that screen is still owed.
         "SkillProposalDetail": obj(
             {
                 "proposal": ref("SkillProposal"),
@@ -133,8 +135,9 @@ SCHEMAS.update(
                 "diff_latest": "s",
                 "stale": "b",
                 "screening": nullable("SkillScreening"),
+                "can_approve_unscreened": "b",
             },
-            required=["proposal", "files", "diff", "stale", "screening"],
+            required=["proposal", "files", "diff", "stale", "screening", "can_approve_unscreened"],
         ),
         # skills._install_view: `desired` is null while the skill has no version to give; `staged` until the target
         # reports it has one.

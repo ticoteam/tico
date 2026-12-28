@@ -9,7 +9,9 @@ accessor), so a test that patches `execution.<name>` or `Execution.<name>` still
 imports execution at load.
 """
 
+import functools
 import json
+from contextlib import nullcontext
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -218,6 +220,86 @@ def run_usage(self: "Execution", c: Any, row: Any, body: Any):
     return result
 
 
+def settle_inputs(c: Any, aid: Any, turn_task: Any, actor: str, since: Any, ending: str) -> None:
+    """End the job of each message a run took in, as its turn ends. One about another task that is still open, which
+    `actor` neither noted nor finished since the turn began, goes back to the queue for a run of its own; any other
+    ends as the turn did (`ending`). All of it is read before the first write: a write ends the snapshot the reads
+    share, and each message would then be read on its own while the write lock is held."""
+    from . import execution as E
+
+    taken = [r[0] for r in c.execute("SELECT message_id FROM attempt_inputs WHERE attempt_id=?", (aid,))]
+    if not taken:
+        return
+    E.H.prime_messages(c, taken)
+    messages = [m for mid in taken if (m := E.H.message(c, mid, include_deleted=True))]
+    E.H.prime_conversations(c, [m["conversation_id"] for m in messages if not m["deleted_at"]])
+    about: dict[str, Any] = {
+        m["id"]: E.work_task_id(m, E.H.conversation(c, m["conversation_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
+        for m in messages
+        if not m["deleted_at"]
+    }
+    others = {task for task in about.values() if task and task != turn_task}
+    E.H.prime_tasks(c, others, with_tags=False)
+    still_open = [
+        tid for tid in sorted(others) if (E.H.task_untagged(c, tid) or {}).get("status") in E.H.ACTIVE_STATUSES
+    ]
+    deferred = set(still_open)
+    if still_open:
+        dealt_with = c.execute(
+            "SELECT t.value FROM json_each(?) t WHERE EXISTS(SELECT 1 FROM history_events WHERE subject_type='task' "
+            "AND subject_id=t.value AND actor_id=? AND created_at>=? AND (kind='note' OR (kind='move' AND new IN "
+            "(SELECT id FROM stages WHERE kind IN ('done','closed')))))",
+            (json.dumps(still_open), actor, since),
+        )
+        deferred -= {r[0] for r in dealt_with}
+    ended: list[tuple[str, bool, str, Any]] = []
+    for mid in (m["id"] for m in messages):
+        if mid not in about:
+            # Taken back mid-turn: nothing is left to answer, defer or hold for review, so its job ends with
+            # the turn. A deleted comment's queued job is canceled the same way (H.task_comment_delete).
+            ended.append(("completed" if ending == "completed" else "canceled", False, mid, aid))
+        elif about[mid] in deferred:
+            ended.append(("queued", True, mid, aid))
+        else:
+            ended.append((ending, False, mid, aid))
+    c.executemany(
+        "UPDATE jobs SET state=?,attempt_id=CASE WHEN ? THEN NULL ELSE attempt_id END "
+        "WHERE message_id=? AND attempt_id=?",
+        ended,
+    )
+
+
+def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, next_step: str, state: str) -> None:
+    """Tell the person who sent the message. A queued retry can fail again without adding another notice."""
+    from . import execution as E
+
+    if (
+        not conv
+        or conv.get("archived_at")
+        or not source
+        or source["deleted_at"]
+        or not E.H.is_human(source["sender_id"])
+    ):
+        return
+    if c.execute(
+        "SELECT 1 FROM messages WHERE in_reply_to=? AND kind='notice' AND sender_id=? "
+        "AND json_extract(refs,'$.start_failure.bot')=? AND json_extract(refs,'$.start_failure.state')=? LIMIT 1",
+        (source["id"], E.H.TICO_ACTOR, actor, state),
+    ).fetchone():
+        return
+    E.H._write_message(  # pyright: ignore[reportPrivateUsage] - system notices use the same thread write as replies
+        c,
+        E.H.TICO_ACTOR,
+        source["sender_id"],
+        f"{E.H.actor_name(c, actor)} couldn't answer your message. {reason} {next_step}",
+        conv,
+        "notice",
+        {"start_failure": {"bot": actor, "state": state}},
+        source["id"],
+        None,
+    )
+
+
 def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None):  # pyright: ignore[reportUnknownParameterType] - returns dicts that hold a bare {}, no declared type
     """`rule_check`: the org rule check of the reply (backend/org_rule_check.py), made before this write."""
     from . import execution as E
@@ -311,20 +393,24 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         return self.hand_back(c, row, body, burst_return=True)
     if planned and (row["stop_requested_at"] or not E.planned_yield_available(c, row)):
         body = body.model_copy(update={"yielded": False})
-    # The one turn that ends before it starts: a Tico model on a runner that can't run one (clients/gateway.py
-    # NOT_ISOLATED). Settled now, so the bot says why once rather than its lease lapsing into a retry.
+    # A provider sign-in refusal, or a Tico model on a runner that can't run one (clients/gateway.py NOT_ISOLATED),
+    # can fail while leased. Settle it now so the person sees what happened.
     # Likewise a turn sent away from a held login (`primary_held`) that found no fallback ready after all: nothing
     # ran, and it goes back to wait out the hold (backend/login_holds.py after_turn).
     # And a turn stopped while it waited before it started, failed or interrupted: either settles the Stop.
     # A task done or closed meanwhile (`skipped`) also ends its waiting turn.
     skipped = body.outcome == "interrupted" and not row["stop_requested_at"] and E.held_before_start(c, row)
+    # Read once, and only by a turn that did not complete: nothing below changes a failed turn's error events.
+    limit_errors = functools.cache(lambda: E.limit_errors(c, aid))
     unstarted = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         row["state"] == "leased"
         and checkout
         or row["state"] == "leased"
         and body.outcome == "failed"
         and (
-            any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
+            body.auth_rejected is not None
+            or E.login_holds.shared_failure(body.failure)
+            or any(E.gateway.run_code(error) == E.gateway.NOT_ISOLATED for error in limit_errors())  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
             or body.primary_held
             and body.limited
             and not body.fallback
@@ -363,11 +449,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         if held_late:
             body = body.model_copy(update={"text": held_late})
         filed = self.file_result(c, row, body, held=bool(held_late))
+        # Inputs the runtime never received go back in the queue, as they do for a turn that settles.
+        self.release_filed(c, aid, body.undelivered)
         if row["stop_requested_at"] and not benched and self.holds(c, who, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row from Execution.attempt
             # The Stop stands over the answer, and over a second run of the request too: the job ends as a
-            # stopped one would, rather than waiting uncertain for `auto_reconcile` to resume it. Inputs the runtime
-            # never received go back in the queue, as they do for a Stop the runner heard.
-            self.release_undelivered(c, aid, body.undelivered)
+            # stopped one would, rather than waiting uncertain for `auto_reconcile` to resume it.
             c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["job_id"],))
             msg = E.H.message(
                 c,
@@ -386,26 +472,34 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     self.release_undelivered(c, aid, body.undelivered)
     # A message its author took back during the turn (H.task_comment_delete) still started it: read its row.
-    msg = E.H.message(
-        c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0], include_deleted=True
-    )
+    job_row = c.execute("SELECT message_id,slot FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+    msg = E.H.message(c, job_row["message_id"], include_deleted=True)
     conv = E.H.conversation(c, msg["conversation_id"])
     actor = "bot:" + row["bot_id"]  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     # A turn on a check subtask ran on the check's model, not the bot's (backend/check_models.py).
     # Decided by what the claim handed out: a check handed to another bot mid-turn still ran on the check's model.
     check_task, check = E.check_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out
-    reply, held = None, False
+    reply, held, privacy_refused = None, False, False
     # Nothing is posted under a comment taken back mid-turn: the reply would stand where it was and could
     # restate it. The turn's own result is still recorded below.
     # A turn a carrier started answers the message it carries (reply_source): its sender, in its thread.
     source = E.reply_source(c, msg)  # pyright: ignore[reportUnknownMemberType] - untyped execution.reply_source
     carried = source is not None and source["id"] != msg["id"]
+    assistant_follow_up = (
+        source is not None
+        and source["deleted_at"] is None
+        and source["sender_id"] == E.H.TICO_ACTOR
+        and (conv or {}).get("scope") == "personal"
+        and (conv or {}).get("room_key") == "assistant"
+        and (E.H._json(source.get("refs"), {}) or {}).get("wake") == "assistant_follow_up"
+    )
+    follow_up_source = source if assistant_follow_up else None
     # A turn's reply goes past the request guard: a certain-tier key in it that no grant scrubbed (scrub_attempt
     # takes out only values granted in the attempt) is kept as a mark, in the post and on the run alike, with one
     # audit row; the rest of the reply stays as written (backend/task_text_keys.py).
     if body.text:
         work = E.work_task_id(source, conv) if source is not None else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
-        on = (E.H.task(c, work) or {}).get("id") if work else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.task and execution.work_task_id results
+        on = (E.H.task_untagged(c, work) or {}).get("id") if work else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.task and execution.work_task_id results
         on = on or (E.task_text_keys.task_of_thread(c, conv["id"]) if conv else None)  # pyright: ignore[reportUnknownVariableType] - on holds the untyped hubdb.task result
         kept = E.task_text_keys.mask_on_task(c, on, actor, body.text)  # pyright: ignore[reportUnknownArgumentType] - on and actor come from untyped hubdb.task and the attempt row
         if kept != body.text:
@@ -413,6 +507,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # Keep-warm turns are gone. One still out on a computer at the upgrade answers its hidden notice ("ok"): nothing
     # is posted for it, and its text stays on the run.
     kept_warm = row["purpose"] == "keep warm"  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
+    # An explicit post by this attempt counts even when it did not notify anyone. The final text stays on the run.
+    posted = bool(
+        conv
+        and (assistant_follow_up or (body.text and body.outcome == "completed" and not kept_warm))
+        and E.turn_wrote(c, aid, conv["id"], actor)
+    )
     if (
         body.text
         and not kept_warm
@@ -422,31 +522,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         and source["deleted_at"] is None
     ):
         text, notices = E.split_runner_notices(body.text)
-        already = c.execute(
-            "SELECT id FROM messages WHERE sender_id=? AND in_reply_to IN (?,?)", (actor, msg["id"], source["id"])
-        ).fetchone()
-        # Tool sends need not name in_reply_to. Their authenticated mutation receipt,
-        # unlike caller-supplied refs or matching historical text, proves this attempt sent it.
-        same = c.execute(
-            "SELECT m.id FROM idempotency i JOIN messages m "
-            "ON m.id=coalesce(json_extract(i.response,'$.id'),json_extract(i.response,'$.message.id')) "
-            "WHERE i.binding IS NULL AND i.actor=? AND i.operation IN (?,?,?) "
-            "AND m.conversation_id=? AND m.sender_id=? AND m.body=?",
-            (
-                actor + ":" + aid,
-                "/api/v2/messages",
-                "/api/v2/conversations/" + conv["id"] + "/messages",
-                "/api/v2/threads/" + conv["id"] + "/messages",
-                conv["id"],
-                actor,
-                text,
-            ),
-        ).fetchone()
-        task = E.H.task(c, E.work_task_id(source, conv)) if E.work_task_id(source, conv) else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
-        # A reply the turn already sent (a tool message) is not posted again; the rule check's verdict on the final
-        # text still applies (held, the run keeps only the note), so `posting` decides only the post.
-        posting = not already and not same
-        if source["kind"] in ("say", "ask", "steer") or task:
+        task = E.H.task_untagged(c, E.work_task_id(source, conv)) if E.work_task_id(source, conv) else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
+        posting = not posted
+        if source["kind"] in ("say", "ask", "steer") or task or assistant_follow_up:
             target = source["sender_id"]
             # A bot is answered only when it asked (a message flagged needs_action; an ask before step 6c), except
             # where the thread's wake rule chose to start this run for its message (a carrier): the loop guard,
@@ -470,25 +548,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 # reads (Nov 18: a codex check finished its task and its findings were only on the run).
                 own_check = bool(check and check_task == task["id"] and target == actor)  # pyright: ignore[reportUnknownArgumentType] - untyped check_models.handed_out and hubdb.task results
                 # A task in the bot's chat room always delivers, and so does one filed from a chat into
-                # its own room (H.task_from_chat). Any other dedicated task thread hears its owner's turn: on
-                # the open task; once the owner marked the work done; or, for a finished turn that came in after
-                # its lease lapsed, once the task was closed under it: no later turn will answer that room. On
-                # its own open task, a turn that already reached someone from that room (a mention, a Reply)
-                # posts nothing more, wherever the room is; a plain comment reached nobody, so it answers nobody.
-                wrote = (  # pyright: ignore[reportUnknownVariableType] - untyped execution_retry_facts.turn_wrote
-                    actor == task["owner_id"]
-                    and task["status"] == "open"
-                    and E.turn_wrote(c, aid, (conv or {}).get("id"), actor, reached=True)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation result and attempt row
-                )
+                # its own room (H.task_from_chat). Other task threads take their owner's reply on an open or done
+                # task, or a late reply if the task was closed during the turn.
                 if conv.get("kind") == "chat" or (
                     conv.get("task_id") == task["id"] and E.H.task_from_chat(c, task["id"])
                 ):
-                    replyable = (target not in (E.H.TICO_ACTOR, actor) or own_check) and not wrote
+                    replyable = target not in (E.H.TICO_ACTOR, actor) or own_check
                 else:
                     replyable = actor == task["owner_id"] and (  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.task result and attempt row
-                        task["status"] == "done"
-                        or (late and task["status"] == "closed")
-                        or (task["status"] == "open" and not wrote)
+                        task["status"] in ("open", "done") or (late and task["status"] == "closed")
                     )
                 # Woken by Tico on a task finished before it started, a turn that wrote nothing has no news: the
                 # person would only read "nothing changed" again. Its text stays on the run (Dev 359).
@@ -501,6 +569,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         aid,
                         {"bot": row["bot_id"], "task": task["id"], "to": target, "reason": "no_change"},
                     )
+                # Woken by Tico on a task still asking a person, a turn that changed nothing and names only them has no
+                # news either: "@ana hasn't answered yet" in her Inbox again. Its text stays on the run.
+                elif posting and replyable and E.waiting_recheck(c, aid, body, task, msg, text, conv, actor):
+                    replyable = False
+                    E.H.event(
+                        c,
+                        E.H.TICO_ACTOR,
+                        "reply.withheld",
+                        aid,
+                        {"bot": row["bot_id"], "task": task["id"], "to": target, "reason": "still_waiting"},
+                    )
                 # Woken by Tico's notice alone, a turn whose text is for nobody (told_only) keeps it on the run.
                 elif posting and replyable and E.told_only(c, aid, msg, text, task, conv, actor):
                     replyable = False
@@ -511,17 +590,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         aid,
                         {"bot": row["bot_id"], "task": task["id"], "to": target, "reason": "notice_only"},
                     )
-            elif (
-                replyable
-                and task
-                and task["status"] == "open"
-                and (conv or {}).get("task_id") == task["id"]  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.conversation and hubdb.task results
-                and E.turn_wrote(c, aid, conv["id"], actor, reached=True)
-            ):
-                # Any turn on an open task that already reached someone from its room (a mention, a Reply)
-                # posts nothing more: an agent woken on a task never posts twice. A post that reached nobody (a
-                # plain comment with files) is no answer: the person who started the turn still gets one.
-                replyable = False
+            elif assistant_follow_up:
+                target = (conv or {}).get("owner_id") or target
             # A turn a Stop reached after its task was closed (end_task_work) files its answer on the run
             # instead: the closed room takes no more posts from work that was stopped.
             if task and task["status"] == "closed" and row["stop_requested_at"]:
@@ -530,6 +600,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             reaches = replyable  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             replyable = replyable and posting  # pyright: ignore[reportUnknownVariableType] - replyable reads untyped task and attempt rows
             if target not in (E.H.TICO_ACTOR, actor) or own_check:
+                warning_only = []
+                if reaches and posted:
+                    # If the runner returned only notices, the splitter leaves the first one in the reply.
+                    warning_only = ([text.strip()] if E.RUNNER_NOTICE.fullmatch(text.strip()) else []) + notices
                 refs = {
                     "turn_id": aid,
                     **({"task": task["id"]} if task else {}),
@@ -537,7 +611,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 }
                 refused = False
                 try:
-                    if replyable and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
+                    if (replyable or warning_only) and E.privacy.make_page_actor(c, actor, msg) != target:  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped task_privacy.make_page_actor
                         E.privacy.require_destination(  # pyright: ignore[reportUnknownMemberType] - untyped task_privacy.require_destination
                             c,
                             E.Identity(actor, "bot", attempt_id=aid),  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
@@ -550,6 +624,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     if refusal.code != "privacy":
                         raise
                     refused = True
+                    privacy_refused = True
                     # The run is done; only its reply may not go here. The result stays on the
                     # run, which only the private task's own parties can read, and the person
                     # who expected the reply is told, with nothing from the task named.
@@ -604,11 +679,27 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     elif rule_gate and rule_gate.get("warn"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                         text = org_rule_check.warned_text(rule_gate, text)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped org_rule_check.warned_text
                         body = body.model_copy(update={"text": org_rule_check.warned_text(rule_gate, body.text)})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped org_rule_check.warned_text
+                if warning_only and not refused and not held:
+                    E.H._write_message(  # pyright: ignore[reportPrivateUsage] - same authorized destination as the reply
+                        c,
+                        E.H.TICO_ACTOR,
+                        None if own_check else target,
+                        "\n\n".join(warning_only),
+                        conv,
+                        "notice",
+                        {"quiet": True, "turn_id": aid, **({"task": task["id"]} if task else {})},
+                        source["id"],
+                        None,
+                    )
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
-                        # On a task's own thread the reply is the agent's session message (hubdb.session_stamp).
-                        with E.H.session_of(actor, actor):
+                        # A reply during quarantine needs the same attempt identity as its tool calls.
+                        hold = E.H.typed_by_person(msg) and (
+                            E.H.quarantine_hold(c, row["bot_id"])
+                            or E.task_quarantine.for_task(c, row["bot_id"], task["id"] if task else conv.get("task_id"))
+                        )
+                        with E.H.RUN.set(aid) if hold else nullcontext(), E.H.session_of(actor, actor):
                             sent = self._say_reply(  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType] - private, untyped Execution._say_reply, called as before the move
                                 c,
                                 actor,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
@@ -669,7 +760,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     credit_refused_before_work = False
     if body.outcome in ('failed', 'interrupted') and not row['stop_requested_at']:
         failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.classify
-        errors = E.limit_errors(c, aid)
+        errors = limit_errors()
         notice_only = E.only_a_notice(c, aid, row, body)
         if notice_only and body.continues and errors and all(E.login_holds.capacity(e) for e in errors):  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
             # The runner took the busy notice for work and kept the thread; the turn never ran, so it just waits.
@@ -704,6 +795,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if token_gap:
         body = body.model_copy(update={"outcome": "interrupted", "auth_rejected": None, "retryable": True})
+    # What the claim handed the turn, not what the bot is set to now. Read before `forget` drops it.
+    gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
     c.execute(
         "UPDATE attempts SET state=?,finished_at=?,final_text=?,result=? WHERE id=?",
         (
@@ -728,7 +821,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     # own, so this is what tells Runs and Health that it ran on something else.
                     **(
                         {"waiting_for_sign_in": unsigned}
-                        if (unsigned := E.gateway_connection.handed(c, aid).get("waiting_for_sign_in"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
+                        if (unsigned := gateway_handed.get("waiting_for_sign_in"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
                         else {}
                     ),
                 }
@@ -759,8 +852,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     stopped = bool(row["stop_requested_at"]) and body.outcome != "completed" or skipped  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     # A quarantine's Stop is no choice to drop the work: what it held back waits for review, not canceled.
     held_back = bool(benched) and not E.quarantine_stops.requeues(c, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeues
-    # A provider limit inside any error is the usage limit's, whatever the runner flagged; a prompt too large to
-    # send starts the next run in a fresh session (backend/run_failures.py).
+    # Report the run's failure class. A prompt too large to send can start the next run in a fresh session.
     if body.outcome == "failed" and not stopped:
         E.H.hook(
             c,
@@ -779,12 +871,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # run, so Health and a check's next model never count it as quota. Only a refusal before the bot did anything
     # is a turn that never ran; after a message or a tool it may have acted, and a replay could repeat that, so it
     # is saved for review like any other failed run, whatever an older runner reported.
-    errors = E.limit_errors(c, aid)
+    errors = limit_errors() if body.outcome != "completed" and not stopped else []
     busy = (
-        body.outcome != "completed"
-        and not stopped
-        and bool(errors)
-        and all(E.login_holds.capacity(error) for error in errors)  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
+        bool(errors) and all(E.login_holds.capacity(error) for error in errors)  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
     )
     busy_acted = (
         busy
@@ -797,7 +886,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # Unless the runner kept its thread (`continues`): then the job goes back in the queue, and after the capacity
     # hold its next turn continues that thread, which knows what it did. Once only: a continuation the model's
     # capacity stops again is held for review, even before it acts (capacity_continuation).
-    continuing = E.continuation_thread(c, row["job_id"])
+    continuing = E.continuation_thread(c, row["job_id"]) if body.outcome != "completed" and not stopped else None
     repeated_capacity = busy and bool(continuing)
     continues = busy_acted and body.continues and bool(row["thread_id"]) and not continuing  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     if busy and (body.limited or continues):
@@ -812,9 +901,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             "'$.capacity_continue',json('true')) WHERE id=?",
             (aid,),
         )
-    source = body.source_continuation
+    continuation = body.source_continuation
     saved_source = (
-        (source_pause or continues) and source and body.fallback and source.harness == body.fallback and not notice_only
+        (source_pause or continues)
+        and continuation
+        and body.fallback
+        and continuation.harness == body.fallback
+        and not notice_only
     )
     if saved_source:
         c.execute("UPDATE attempts SET result=json_set(result,'$.source_continue',json('true')) WHERE id=?", (aid,))
@@ -862,34 +955,39 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # unavailable model is worth a retry.
     tico_code, tico_error = "", ""
     if body.outcome == "failed" and not stopped and body.auth_rejected is None:
-        tico_error = next((error for error in E.limit_errors(c, aid) if E.gateway.run_code(error)), "")  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
-        if tico_error and E.gateway_connection.ran_tico(E.gateway_connection.handed(c, aid), body):  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.ran_tico and gateway_connection.handed
+        tico_error = next((error for error in limit_errors() if E.gateway.run_code(error)), "")  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
+        if tico_error and E.gateway_connection.ran_tico(gateway_handed, body):  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.ran_tico and gateway_connection.handed
             tico_code = E.gateway.run_code(tico_error)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
-    # What the claim handed the turn, not what the bot is set to now: whether it started on a Tico model, and
-    # whether a Tico model ended it. Its limit, or its success, is the Gateway login's (login_holds.after_turn).
-    gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
+    # Whether the turn started on a Tico model, and whether a Tico model ended it. Its limit, or its success, is the
+    # Gateway login's (login_holds.after_turn).
     started_gateway = E.gateway_connection.is_tico(gateway_handed.get("model"))  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.is_tico and gateway_connection.handed result
     ran_gateway = E.gateway_connection.ran_tico(gateway_handed, body)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.ran_tico and gateway_connection.handed result
     E.gateway_connection.forget(c, aid)  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
-    silent = False
-    # A continuation already acted in its earlier turn: a quiet missing-session failure is held, never retried.
-    if body.outcome == "failed" and not limited and not retryable and not stopped and not continuing:
+    no_work = False
+    if body.outcome in ("failed", "interrupted") and not limited and not stopped and not continuing:
         kinds = {r[0] for r in c.execute("SELECT DISTINCT kind FROM attempt_events WHERE attempt_id=?", (aid,))}
+        no_work = notice_only or (kinds <= E.SILENT_KINDS and not E.positive_effect(c, aid, body))
+    silent = False
+    # Notify even after the time for a safe retry has passed. A continuation already acted in its earlier turn.
+    if body.outcome == "failed" and no_work and not retryable:
         tries = E.retry_attempts(c, row["job_id"])
-        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
+        quick = (row["started_at"] or row["created_at"]) >= E.H.shift(E.H.now(), seconds=-E.NO_EFFECT_WITHIN)  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
         silent = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row and clients.gateway.run_code
-            (kinds <= E.SILENT_KINDS or notice_only)
-            and (quick or tico_code == E.gateway.UNAVAILABLE)
+            (quick or tico_code == E.gateway.UNAVAILABLE)
             and tries < E.NO_EFFECT_TRIES
             and tico_code not in E.gateway.FINAL
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
             and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
         )
-        if silent and not notice_only and E.positive_effect(c, aid, body):
-            silent = False
-    # A refused key or sign-in blocks this profile until its credential changes.
-    # Only runs with no evidence of actions may wait queued rather than held for review.
-    rejection = body.auth_rejected if body.outcome == "failed" and not stopped else None
+    # New structured 401s take a timed login hold. An explicit account-verification step and legacy
+    # credential-repair reports still go through sign-in repair.
+    rejection = (
+        body.auth_rejected
+        if body.outcome == "failed"
+        and not stopped
+        and (not E.login_holds.shared_failure(body.failure) or E.verify_link(c, aid) is not None)
+        else None
+    )
     rejected = rejection is not None
     if retryable and body.subscription_unavailable:
         from .repositories import save_metadata  # pyright: ignore[reportUnknownVariableType] - untyped repositories.save_metadata
@@ -909,13 +1007,19 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     # A refused sign-in invalidates readiness even mid-turn. Model output or tools
     # mean the run may have acted; signing in cannot make replay safe.
-    rejected_acted = (
-        rejected
-        and c.execute(
-            "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind IN ('delta','message','tool','tokens') LIMIT 1",
-            (aid,),
-        ).fetchone()
-        is not None
+    rejected_acted = rejected and (
+        bool(continuing)
+        or (
+            not notice_only
+            and (
+                E.positive_effect(c, aid, body)
+                or c.execute(
+                    "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind IN ('delta','message','tool','tokens') LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                is not None
+            )
+        )
     )
     if rejected:
         silent = False
@@ -931,7 +1035,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         config_row = E.BS.one(c, row['bot_id'])
         hold.setdefault('failed_fallback', {})[row['bot_id']] = E.fallback_mark(json.loads(config_row[0] or '{}'))
         E.login_holds._save(c, hold)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - private, untyped login_holds._save, called as before the move
-    timeout_cut = E.run_limit_minutes(c, aid)
+    timeout_cut = E.run_limit_minutes(c, aid) if body.outcome == "interrupted" and not stopped else None
     requeue = (  # pyright: ignore[reportUnknownVariableType] - reads silent and limits built from the untyped attempt row
         not rejected_acted if rejected else limited or retryable or silent or yielded or reset_wait or voice_restart
     )
@@ -959,32 +1063,57 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         requeue = False  # a yield or limit flag cannot turn unknown fallback effects into a safe retry
     if repeated_capacity:
         requeue = False
-    c.execute(
-        "UPDATE jobs SET state=? WHERE id=?",
-        (
-            "completed"
-            if body.outcome == "completed"
-            else "uncertain"
-            if held_back or recovery
-            else "queued"
-            if benched
-            else "canceled"
-            if stopped
-            else "queued"
-            if requeue
-            else "uncertain",
-            row["job_id"],
-        ),
+    # A request the harness said fails the same way again (a Codex start its managed requirements refuse, an HTTP 413)
+    # that did nothing ends here: an uncertain job would be resumed by the recovery sweep and fail again. Its text is the
+    # reason it failed, not work, so only the rest of positive_effect counts.
+    terminal = (
+        body.outcome == "failed"
+        and not stopped
+        and not continuing
+        and E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
+        and {r[0] for r in c.execute("SELECT DISTINCT kind FROM attempt_events WHERE attempt_id=?", (aid,))}
+        <= E.SILENT_KINDS
+        and not E.positive_effect(c, aid, body.model_copy(update={"text": ""}))
     )
-    acted = (
-        c.execute(
+    job_state = (
+        "completed"
+        if body.outcome == "completed"
+        else "failed"
+        if terminal and not (held_back or recovery or requeue)
+        else "uncertain"
+        if held_back or recovery
+        else "queued"
+        if benched
+        else "canceled"
+        if stopped
+        else "queued"
+        if requeue
+        else "uncertain"
+    )
+    c.execute("UPDATE jobs SET state=? WHERE id=?", (job_state, row["job_id"]))
+    if not row["started_at"] and job_state in ("canceled", "failed"):
+        E.bot_stops.clear_claim(c, row["job_id"], "Its held run ended before it started.")
+    if (
+        follow_up_source is not None
+        and job_state != "queued"
+        and not held
+        and not privacy_refused
+        and reply is None
+        and not posted
+    ):
+        from . import task_effects
+
+        task_effects.fallback_follow_up(c, follow_up_source, conv)
+    if (
+        limited
+        and requeue
+        and not (held_back or recovery or benched)
+        and not c.execute(
             "SELECT 1 FROM attempts WHERE id=? AND (coalesce(writes,0)>0 OR EXISTS("
             "SELECT 1 FROM attempt_events WHERE attempt_id=attempts.id AND kind='tool'))",
             (aid,),
         ).fetchone()
-        is not None
-    )
-    if limited and requeue and not (held_back or recovery or benched or acted):
+    ):
         from . import limits as rate_limits
 
         # A usage-limited turn that did nothing: the run it was charged (turn_budgets.charge) is given back, so a
@@ -1013,7 +1142,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 body.text if body.outcome == "completed" else "",
                 body.outcome,
-                requeued=requeue,
+                requeued=requeue or job_state == "queued",
                 attempt_id=aid,
                 may_have_acted=(
                     body.outcome == "completed"
@@ -1025,52 +1154,21 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 ),
             )
     turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
-    for incoming in c.execute(
-        "SELECT i.message_id,m.kind FROM attempt_inputs i JOIN messages m ON m.id=i.message_id WHERE i.attempt_id=?",
-        (aid,),
-    ).fetchall():
-        message = E.H.message(c, incoming["message_id"], include_deleted=True)
-        if message["deleted_at"]:
-            # Taken back mid-turn: nothing is left to answer, defer or hold for review, so its job ends with
-            # the turn. A deleted comment's queued job is canceled the same way (H.task_comment_delete).
-            c.execute(
-                "UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=?",
-                ("completed" if body.outcome == "completed" else "canceled", incoming["message_id"], aid),
-            )
-            continue
-        task_id = E.work_task_id(message, E.H.conversation(c, message["conversation_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id and hubdb.message result
-        deferred = False
-        if task_id and task_id != turn_task:
-            task = E.H.task(c, task_id)
-            outcome = c.execute(
-                "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? AND actor_id=? "
-                "AND created_at>=? AND (kind='note' OR (kind='move' AND new IN "
-                "(SELECT id FROM stages WHERE kind IN ('done','closed')))) LIMIT 1",
-                (task_id, actor, row["started_at"] or row["created_at"]),
-            ).fetchone()
-            deferred = bool(task and task["status"] in E.H.ACTIVE_STATUSES and not outcome)
-        state = (
-            "queued"
-            if deferred
-            else "completed"
-            if body.outcome == "completed"
-            else "uncertain"
-            if held_back
-            else "queued"
-            if benched
-            else "canceled"
-            if stopped
-            else "queued"
-            if requeue
-            else "uncertain"
-        )
-        c.execute(
-            "UPDATE jobs SET state=?,attempt_id=CASE WHEN ? THEN NULL ELSE attempt_id END "
-            "WHERE message_id=? AND attempt_id=?",
-            (state, deferred, incoming["message_id"], aid),
-        )
-    slotted = E.card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (row["job_id"],)).fetchone())
-    if body.outcome == "completed" and not slotted:  # a card slot's run settles its own job alone
+    ending = (
+        "completed"
+        if body.outcome == "completed"
+        else "uncertain"
+        if held_back
+        else "queued"
+        if benched
+        else "canceled"
+        if stopped
+        else "queued"
+        if requeue
+        else "uncertain"
+    )
+    settle_inputs(c, aid, turn_task, actor, row["started_at"] or row["created_at"], ending)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+    if body.outcome == "completed" and not E.card_slot.of(job_row):  # a card slot's run settles its own job alone
         # Notices that queued in this turn's conversation before it was claimed were in the
         # room page it was given, so the turn has read them. Leaving their jobs queued costs
         # one more run each to read the same thing again: a bot could accumulate
@@ -1080,13 +1178,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
         # A task's turn is more than news: unless this run was one, it keeps its own run (inputs).
         works = E.stage_wake(msg.get("refs"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped execution.stage_wake
-        for extra in c.execute(
+        extras = c.execute(
             "SELECT j.id,j.message_id FROM jobs j JOIN messages m ON m.id=j.message_id "
             "WHERE j.bot_id=? AND j.state='queued' AND m.kind='notice' AND j.slot IS NULL "
             "AND m.conversation_id=? AND m.created_at<=? AND j.id<>?",
             (row["bot_id"], conv["id"], row["created_at"], row["job_id"]),
-        ).fetchall():
-            queued = E.H.message(c, extra["message_id"])
+        ).fetchall()
+        # Read together, before the first write below ends the snapshot they share.
+        E.H.prime_messages(c, [extra["message_id"] for extra in extras])
+        for extra, queued in [(extra, E.H.message(c, extra["message_id"])) for extra in extras]:
             if E.work_task_id(queued, conv) != turn_task or (E.stage_wake(queued.get("refs")) and not works):  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id result and execution.work_task_id
                 continue
             c.execute("UPDATE jobs SET state='completed',attempt_id=? WHERE id=?", (aid, extra["id"]))
@@ -1120,16 +1220,16 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     turn_task_id = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
     lane_task = row["lane"][len("task:") :] if turn_task_id and str(row["lane"] or "").startswith("task:") else ""  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType] - untyped attempt row from Execution.attempt
     if lane_task and lane_task != turn_task_id:
-        root = E.H.task(c, lane_task)
+        root = E.H.task_untagged(c, lane_task)
         checkpoint_task = root if root and root["owner_id"] == "bot:" + row["bot_id"] else None
     else:
-        checkpoint_task = E.H.task(c, turn_task_id) if turn_task_id else None
+        checkpoint_task = E.H.task_untagged(c, turn_task_id) if turn_task_id else None
+    config = E.BS.one(c, row["bot_id"])
     if checkpoint_task:
-        bot_config = E.BS.one(c, row["bot_id"])
         # The followed config, as the turn's runner keyed it (a branch's session keys come from its original).
         from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped shared_bots.follow
 
-        followed_config = follow(c, row["bot_id"], json.loads(bot_config[0]) if bot_config else {})  # pyright: ignore[reportUnknownArgumentType] - untyped shared_bots.follow
+        followed_config = follow(c, row["bot_id"], json.loads(config[0]) if config else {})  # pyright: ignore[reportUnknownArgumentType] - untyped shared_bots.follow
         own = (  # pyright: ignore[reportUnknownVariableType] - untyped sessions.session_key
             E.sessions.session_key(  # pyright: ignore[reportUnknownMemberType] - untyped clients.sessions.session_key and shared_bots.follow result
                 followed_config,
@@ -1154,12 +1254,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if (body.outcome == "completed" or yielded or source_pause) and not notice_only and body.text and checkpoint_task:
         # Where the task stood after this turn: a later turn that cannot resume this session
         # starts from it (runner prompt). It is not the task's activity, so `updated_at` stays.
-        started = (
-            c.execute(
-                "SELECT created_at FROM attempts WHERE id=? AND (job_id IS NULL OR trigger IS NOT NULL)", (aid,)
-            ).fetchone()
-            or [None]
-        )[0]
+        started = row["created_at"] if row["job_id"] is None or row["trigger"] is not None else None  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         c.execute(
             "UPDATE tasks SET checkpoint=?,checkpoint_at=?,checkpoint_by_id=?,checkpoint_state=? WHERE id=?",
             (
@@ -1172,7 +1267,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     E.usage_limits.after_run(c, row["bot_id"], self.store.settings.owner_email)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped usage_limits.after_run and Store.settings.owner_email
     E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
-    config = E.BS.one(c, row["bot_id"])
     runtime, model = E.providers.bot_choice(c, self.store.settings, json.loads(config[0]) if config else {})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
     # A turn on the bot's task model ran on that model (backend/task_models.py): its usage and limit are that login's.
     ran = None if check else E.task_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out result and task_models.handed_out
@@ -1267,6 +1361,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         if rejected
         else None
     )
+    # A rejected plan is skipped on the next claim. Backing off the whole bot would also delay its spare plans.
+    plan_rejected = requeue and subscription and E.model_subscriptions.owned(subscription["kind"])
     if rejected:
         if not subscription:
             self.mark_rejected(  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
@@ -1293,7 +1389,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         refused_by = body.auth_rejected.runtime if body.auth_rejected else ""
         if link is not None:
             # The account the login (or the company subscription it was handed) signs in with needs a person to
-            # verify it: a card with the provider's link, and the task waits for them.
+            # verify it. The card stays open even when a spare can take the queued retry.
             E.reconnects.verify_needed(  # pyright: ignore[reportUnknownMemberType] - untyped reconnects.verify_needed and Store.settings
                 c,
                 self.store.settings,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Store.settings
@@ -1316,6 +1412,53 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 turn_task_id,
                 body.profile_used or "",
             )
+        from .bot_tools import HARNESS_NAMES
+
+        provider = HARNESS_NAMES.get(rejection.runtime, "The AI provider")
+        notice_state, next_step = "held", "The run is saved for review."
+        if job_state == "queued":
+            notice_state = "auth_queued"
+            next_step = "Your message will be retried automatically when the connection works again."
+            if plan_rejected:
+                next_step = "Your message is queued to retry when an eligible plan can run."
+                if turn_task_id and source and E.H.is_human(source["sender_id"]):
+                    from .shared_bots import follow
+
+                    bot = row["bot_id"]  # pyright: ignore[reportUnknownVariableType] - untyped attempt row
+                    job = c.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+                    followed = follow(c, bot, json.loads(config[0] or "{}") if config else {})
+                    wanted = E.check_models.of(c, turn_task_id, bot)
+                    retry_config, payment = E.queued_payer(
+                        c, self.store.settings, self.runner(c, who), job, followed, msg, conv, turn_task_id, wanted
+                    )
+                    payer = payment.subscription if payment else None
+                    if E.reconnects.verify_waits(c, turn_task_id, runtime=retry_config["runtime"], payer=payer):
+                        notice_state = "auth_verify_wait"
+                        next_step = "Your message will wait for verification unless another eligible plan can run it."
+                    elif payer and retry_config["runtime"] == refused_by and payer["id"] != subscription["id"]:
+                        notice_state = "auth_spare_queued"
+                        next_step = "Your message is queued to retry on another plan."
+        tell_start_failure(c, source, conv, actor, f"{provider} rejected its sign-in.", next_step, notice_state)
+    elif (
+        not stopped
+        and not limited
+        and not token_gap
+        and not yielded
+        and not reset_wait
+        and not voice_restart
+        and (no_work or body.outcome == "failed" and (retryable or unstarted))
+    ):
+        tell_start_failure(
+            c,
+            source,
+            conv,
+            actor,
+            "The model failed before it could respond.",
+            "Your message is queued to try again automatically."
+            if job_state == "queued"
+            else "The run is saved for review.",
+            job_state,
+        )
     elif body.outcome == "completed" and not check and not body.fallback:
         # A run that completed on the bot's own login (not a fallback's) shows that profile's login works, or
         # the subscription it was handed.
@@ -1405,7 +1548,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # the bot's own work, its status and its Health finding to its own provider.
         hit = E.H.now()
         retry = E.H.shift(hit, seconds=E.reset_cooldown(c, aid, hit, E.LIMIT_COOLDOWN, body.limit_resets_at))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
-        E.check_models.hold(c, check_task, runtime, retry)  # pyright: ignore[reportUnknownMemberType] - untyped check_models.hold
+        given = E.model_subscriptions.handed(c, aid, runtime)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped model_subscriptions.handed
+        plan_hold = (  # pyright: ignore[reportUnknownVariableType] - untyped login_holds.get
+            E.login_holds.get(c, "", E.login_holds.subscription_login(given["subscription_id"]), runtime)  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.get
+            if given and E.login_holds.sign_in_refused(body.failure)
+            else {}
+        )
+        if plan_hold:
+            # A plan whose sign-in was refused is held itself (after_turn above). That hold ends at a reconnect, and
+            # another plan ready for the check is taken at once; a time of the check's own would outlast both.
+            retry = plan_hold["until"]  # pyright: ignore[reportUnknownVariableType] - untyped login_holds.get
+        E.check_models.hold(c, check_task, runtime, hit if plan_hold else retry)  # pyright: ignore[reportUnknownMemberType] - untyped check_models.hold
         E.settle_status(
             c,
             row["bot_id"],
@@ -1476,7 +1629,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         hit = E.H.now()
         retry = login_hold.get("until") or E.H.shift(hit, seconds=E.limit_cooldown(c, row["bot_id"]))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.shift
         src = {}
-        if any(E.gateway.cap_reached(error) for error in E.limit_errors(c, aid)):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.cap_reached
+        if any(E.gateway.cap_reached(error) for error in limit_errors()):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.cap_reached
             # The Tico AI Gateway's monthly cap for the company's key (clients/gateway.py): said as it is.
             focus = (
                 f"{E.gateway.CAP_MESSAGE} at {hit[11:16]}: the gateway key has used this month's cap; "
@@ -1487,7 +1640,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         elif (
             E.gateway.out_of_credit(login_hold.get("error"))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.out_of_credit
             if login_hold
-            else any(E.gateway.out_of_credit(error) for error in E.limit_errors(c, aid))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.out_of_credit
+            else any(E.gateway.out_of_credit(error) for error in limit_errors())  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.out_of_credit
         ):
             # The turn ended on the company's credit, not a login's limit (login_holds.after_turn): its minute.
             focus = (
@@ -1582,7 +1735,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             claimed=row["created_at"],
             stop=aid,
         )
-    elif rejected and any(E.gateway.key_refused(error) for error in E.limit_errors(c, aid)):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.key_refused
+    elif rejected and any(E.gateway.key_refused(error) for error in limit_errors()):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.key_refused
         E.settle_status(
             c,
             row["bot_id"],
@@ -1598,7 +1751,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             "idle" if requeue else "crashed",
             f"{rejection.runtime} sign-in was rejected; "
             + (
-                f"reconnect {subscription['name']} in Settings > Providers"
+                f"{subscription['name']} needs connection in Settings > Providers"
+                if plan_rejected
+                else f"reconnect {subscription['name']} in Settings > Providers"
                 if subscription and requeue
                 else "sign in on this computer to continue"
                 if requeue
@@ -1610,25 +1765,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     elif silent and tico_code == E.gateway.UNAVAILABLE:
         hit = E.H.now()
         tries = E.retry_attempts(c, row["job_id"])
-        retry = E.H.shift(hit, seconds=E.GATEWAY_BACKOFF * 2 ** max(tries - 1, 0))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
-        # The Gateway is down for every Tico turn, not this bot's alone: its one login waits, then one probe.
-        E.login_holds.record(  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.record
-            c,
-            row["runner_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
-            E.login_holds.GATEWAY,
-            E.login_holds.GATEWAY_RUNTIME,
-            hit,
-            attempt_id=aid,
-            bot=row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
-            error=tico_error,
-            until=retry,
-        )
         E.settle_status(
             c,
             row["bot_id"],
             "idle",
-            f"{refused} ({hit[11:16]} UTC); the run is back in the queue and "
-            f"retries after {retry[11:16]} UTC (try {tries} of {E.NO_EFFECT_TRIES})",
+            f"{refused} ({hit[11:16]} UTC); the run is back in the queue (try {tries} of {E.NO_EFFECT_TRIES})",
             claimed=row["created_at"],
         )
         E.H.event(
@@ -1636,7 +1777,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.H.TICO_ACTOR,
             "attempt.no_effect_retry",
             aid,
-            {"bot": row["bot_id"], "job_id": row["job_id"], "runtime": runtime, "retry_after": retry},
+            {"bot": row["bot_id"], "job_id": row["job_id"], "runtime": runtime},
         )
     elif silent:
         E.settle_status(
@@ -1711,7 +1852,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             claimed=row["created_at"],
             stop=aid if not healthy else None,
         )
-    # A Gateway outage holds the Gateway's login for its doubling wait and is Tico's, not the bot's: no run backoff.
+    # A Gateway outage is Tico's, not the bot's, so it does not count towards a bot's failed-run hold.
     outage = silent and tico_code == E.gateway.UNAVAILABLE  # pyright: ignore[reportUnknownVariableType] - silent reads the untyped attempt row
     self.account_failure(
         c,
@@ -1720,7 +1861,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         aid,
         conv,
         failure,
-        counts=not (stopped or limited or busy or yielded or outage or voice_restart or recovery),
+        counts=not (stopped or limited or busy or yielded or outage or voice_restart or recovery or plan_rejected),
     )
     if not stopped and timeout_cut:
         self.auto_reconcile(c, attempt_id=aid)
@@ -1747,7 +1888,7 @@ def account_failure(self: "Execution", c: Any, row: Any, body: Any, aid: Any, co
     count over; a failure within a minute of starting makes the bot wait, and holds it after five in a row; a
     prompt too large to send makes the next run compact its session first, and only a second one in a row starts a fresh
     session. A Stop, a usage limit, a busy model, a
-    yield and a Gateway outage (`counts` False) are none of that."""
+    yield, a Gateway outage and a requeued plan sign-in refusal (`counts` False) are none of that."""
     from . import execution as E
 
     too_long = body.outcome == "failed" and counts and failure == E.run_failures.PROMPT_TOO_LONG

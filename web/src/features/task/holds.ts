@@ -80,18 +80,19 @@ export function withdrawHold(id: string): Promise<Hold> {
   });
 }
 
-/** Whether another hold on the task still waits, besides `id`, from what is read. */
-export const othersHeld = (task: string, id: string): boolean =>
-  (queryClient.getQueryData(taskHoldsQuery(task).queryKey) ?? []).some((h) => h.id !== id && h.state === 'held');
+/** Whether another hold on the task still waits, besides `id`, from what is read (none: a hold with no review task). */
+export const othersHeld = (task: string | null, id: string): boolean =>
+  !!task && (queryClient.getQueryData(taskHoldsQuery(task).queryKey) ?? []).some((h) => h.id !== id && h.state === 'held');
 
 /** Keep it blocked, or send it anyway with its nonce. Shown once the server took it (the box stays, busy, until then;
-    a refusal is said in it). The last hold decided takes the task out of Flow: the server closes its review. */
-export function decideHold(task: string, id: string, how: 'keep' | 'send', nonce?: string): Promise<unknown> {
+    a refusal is said in it). The last hold decided takes the task out of Flow: the server closes its review. A hold with
+    no review task (a run's held reply) is decided on its own. */
+export function decideHold(task: string | null, id: string, how: 'keep' | 'send', nonce?: string): Promise<unknown> {
   const last = !othersHeld(task, id);
   const state = how === 'keep' ? 'kept' : 'sent';
   const decided = (h: Hold): Hold => (h.id === id ? { ...h, state, can_send: false, can_withdraw: false, nonce: undefined } : h);
   const done = write<unknown>({
-    key: [taskHoldsQuery(task).queryKey, holdQuery(id).queryKey],
+    key: task ? [taskHoldsQuery(task).queryKey, holdQuery(id).queryKey] : holdQuery(id).queryKey,
     wait: true,
     optimistic: (cur: unknown) => {
       if (Array.isArray(cur)) return (cur as Hold[]).map(decided);
@@ -101,6 +102,6 @@ export function decideHold(task: string, id: string, how: 'keep' | 'send', nonce
     send: (idempotencyKey) => api.post(`/api/v2/rule-holds/${enc(id)}/${how}`, how === 'send' ? { nonce } : {}, { idempotencyKey }),
   });
   // the last one takes the review out of Needs you, its Dot with it, and Needs you is read again
-  if (last) void done.then(() => settleNeedsYou({ task, wait: null }), () => settleNeedsYou());
+  if (task && last) void done.then(() => settleNeedsYou({ task, wait: null }), () => settleNeedsYou());
   return done;
 }

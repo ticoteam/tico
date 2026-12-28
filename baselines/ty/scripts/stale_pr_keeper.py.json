@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/stale_pr_keeper.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 38,
+        "endColumn": 48,
+        "lineCount": 1
+      }
+    ]
+  }
+}

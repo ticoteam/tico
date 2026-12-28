@@ -23,14 +23,18 @@ export type ConfirmCardProps = {
   note?: string;
   /** The filled button's words name the act: "Send 3 emails", "Pay $1,200". */
   act: string;
-  /** Return the promise of the work: the button stays busy until it settles, and a refusal is said (kit/Button). */
-  onAct: () => unknown;
-  onNotNow: () => unknown;
+  /** Return the promise of the work: the button stays busy until it settles, and a refusal is said (kit/Button). Left
+      out when the act is not the reader's: the card has no such button, and `note` says why. */
+  onAct?: () => unknown;
+  /** Left out when turning it down is not the reader's either. */
+  onNotNow?: () => unknown;
+  /** The other button's words, when turning it down has a name of its own ("Keep open"). */
+  notNow?: string;
   busy?: boolean;
 };
 
 /** Tico asks first: money, sending and deleting wait for a yes. */
-export function ConfirmCard({ mark, question, steps, note, act, onAct, onNotNow, busy = false }: ConfirmCardProps) {
+export function ConfirmCard({ mark, question, steps, note, act, onAct, onNotNow, notNow = 'Not now', busy = false }: ConfirmCardProps) {
   return (
     <section className="ask" aria-label="Tico asks first">
       <div className="ask-head t-label-2">
@@ -49,14 +53,20 @@ export function ConfirmCard({ mark, question, steps, note, act, onAct, onNotNow,
         ))}
       </ul>
       {note && <p className="ask-note">{note}</p>}
-      <div className="ask-row">
-        <Button variant="primary" busy={busy} onClick={() => onAct()}>
-          {act}
-        </Button>
-        <Button disabled={busy} onClick={() => onNotNow()}>
-          Not now
-        </Button>
-      </div>
+      {(onAct || onNotNow) && (
+        <div className="ask-row">
+          {onAct && (
+            <Button variant="primary" busy={busy} onClick={() => onAct()}>
+              {act}
+            </Button>
+          )}
+          {onNotNow && (
+            <Button disabled={busy} onClick={() => onNotNow()}>
+              {notNow}
+            </Button>
+          )}
+        </div>
+      )}
     </section>
   );
 }

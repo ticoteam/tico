@@ -6,6 +6,7 @@ import pytest
 
 from scripts import main_red as mr
 from scripts import pr_checks as checks
+from scripts import release_train as rt
 
 ROOT = mr.ROOT
 RED_SHA = "b" * 40
@@ -47,7 +48,17 @@ class FakeApi:
         self.comments = []  # (number or path, body) for each comment
         self.closed = []
         self.created = []  # (title, labels)
+        self.edited = []  # (number, body)
         self.issue_bodies = []  # the body of each issue opened
+        self.edits = []  # (path, body) for each issue edited in place
+        self.run_jobs = {}  # other runs' jobs, by run id
+        self.unreadable_jobs = set()  # run ids whose jobs GitHub fails to list (a 502)
+
+    # ci.yml's ceiling stop is read the way the release train reads it: the run's jobs, then the ceiling job's log.
+    ceiling_stopped = rt.GitHub.ceiling_stopped
+
+    def job_log(self, job_id):
+        return self.logs.get(job_id, "")
 
     def validation_runs(self):
         return self.runs
@@ -56,6 +67,10 @@ class FakeApi:
         return self.open_issues
 
     def pages(self, path, key=None, limit=10):
+        if path.startswith("actions/runs/"):  # a run's jobs: run_jobs by run id, else the run under test's
+            if int(path.split("/")[2]) in self.unreadable_jobs:
+                raise rt.Fail("GitHub GET %s: HTTP 502" % path, status=502)
+            return list(self.run_jobs.get(int(path.split("/")[2]), self.jobs))
         return list(self.told.get(int(path.split("/")[1]), []))
 
     def get(self, path):
@@ -75,6 +90,9 @@ class FakeApi:
         if method == "POST" and path.endswith("/comments"):
             self.comments.append((path, body))
             return 201, {}, ""
+        if method == "PATCH" and path.startswith("issues/"):
+            self.edits.append((path, body))
+            return 200, {}, ""
         return 200, {}, ""
 
     def comment(self, number, body):
@@ -90,6 +108,10 @@ class FakeApi:
         self.created.append((title, labels))
         self.issue_bodies.append(body)
         return {"number": 9}
+
+    def edit(self, number, body, state=None, *, title=None):
+        self.edited.append((number, body))
+        return {"number": number, "body": body}
 
 
 def run_of(conclusion, sha, created, run_id=1, branch="main", event="workflow_dispatch"):
@@ -614,3 +636,181 @@ def test_web_journeys_failures_list_playwright_titles_without_entering_pytest_bi
     body = api.issue_bodies[0]
     assert "- web-journeys: ui-health.ts:36:1 › ui-health: desktop light/dark, mobile a11y" in body
     assert "no test named in the log" not in body
+
+
+def test_ops_issues_repo_routes_alarm_issue_only_and_keeps_pr_reviews_and_comments_on_code_repo(monkeypatch):
+    seen = []
+    open_list = []
+
+    class Reply:
+        def __init__(self, status, data):
+            self.status, self._raw, self.headers = status, json.dumps(data).encode(), {}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=30):
+        method, url, auth = request.get_method(), request.full_url, request.get_header("Authorization")
+        seen.append((method, url, auth))
+        if method == "GET" and "/issues?labels=main-red" in url:
+            return Reply(200, list(open_list))
+        if method == "POST" and url.endswith("/issues"):
+            open_list.append({"number": 7})
+            return Reply(201, {"number": 7})
+        if method == "PATCH" and url.endswith("/issues/7"):
+            return Reply(200, {"number": 7})
+        if method == "POST" and url.endswith("/pulls/42/reviews"):
+            return Reply(422, {"message": "Can not review a merged pull request"})
+        if method == "POST" and url.endswith("/comments"):
+            return Reply(201, {"id": 1})
+        return Reply(200, [])
+
+    monkeypatch.setattr(mr.rt.urllib.request, "urlopen", urlopen)
+    api = mr.Api.from_env(
+        {
+            "GITHUB_REPOSITORY": "ticoteam/tico",
+            "GITHUB_TOKEN": "code_tok",
+            "OPS_ISSUES_REPO": "ticoteam/tico-internal",
+            "OPS_ISSUES_TOKEN": "ops_tok",
+        }
+    )
+    api.api = "https://api.github.example"
+
+    assert mr.upsert(api, "body 1", dry_run=False) == "opened"
+    assert mr.upsert(api, "body 2", dry_run=False) == "updated #7"
+    assert mr.tell(api, 42, "pr note", "<!-- m -->").startswith("commented")
+    api.comment(7, "green again")
+    api.close(7)
+
+    code_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico/" in u]
+    ops_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico-internal/" in u]
+    # PR already_told (reviews + PR issue comments), PR review attempt, and PR comment fallback all stay on code repo:
+    assert [u.split("/repos/ticoteam/tico/", 1)[1] for _, u, _ in code_calls] == [
+        "pulls/42/reviews?per_page=100",
+        "issues/42/comments?per_page=100",
+        "pulls/42/reviews",
+        "issues/42/comments",
+    ]
+    assert all(a == "Bearer code_tok" for _, _, a in code_calls)
+    # Alarm list, label, create, edit, close-comment, close all go to ops repo with ops token:
+    assert len(ops_calls) == 7 and all(a == "Bearer ops_tok" for _, _, a in ops_calls)
+
+
+# ---- ci.yml's ceiling: a hold until 00:00 UTC, never a red main (the v0.6.471 attempt reopened the alarm) ----
+
+CEILING_LOG = (
+    '\x1b[36;1mif [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi\x1b[0m\n'
+    "2026-12-07T22:32:42.2075327Z 12 full validations started today (UTC 2026-12-07) besides this one\n"
+    "2026-12-07T22:32:42.2096662Z ##[error]12 full runs today; ceiling reached\n"
+)
+LOOKUP_ERROR_LOG = (
+    '\x1b[36;1mif [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi\x1b[0m\n'
+    "2026-12-07T22:32:42.2075327Z gh: Server Error (HTTP 502)\n"
+    "2026-12-07T22:32:42.2096662Z ##[error]Process completed with exit code 1.\n"
+)
+OPEN_ALARM = {"number": 6238, "body": "## main is red\n"}
+
+
+def stopped_by_the_ceiling(log, run_id=2):
+    """The jobs of a validation whose ceiling job failed, as GitHub lists them: every other part skipped."""
+    return [
+        {"id": 5, "name": "ceiling", "conclusion": "failure"},
+        {"id": 6, "name": "release-check", "conclusion": "failure"},
+        {"id": 7, "name": "candidate", "conclusion": "skipped"},
+    ], {5: log, 6: "##[error]Release gate failed: gate (skipped) images (skipped)"}
+
+
+def test_the_v0_6_471_ceiling_stop_leaves_the_alarm_and_the_pull_requests_alone(two_runs):
+    root, green, red = two_runs
+    jobs, logs = stopped_by_the_ceiling(CEILING_LOG)
+    api = FakeApi(runs=[run_of("success", green, "2026-11-06T12:00:00Z", run_id=1), red_of(red)], issues=[OPEN_ALARM])
+    api.jobs, api.logs = jobs, logs
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result == {"skipped": "held: " + rt.CEILING_HOLD}
+    assert (api.edited, api.edits, api.created, api.posts, api.comments, api.closed) == ([], [], [], [], [], [])
+
+
+def test_an_unexpected_ceiling_job_error_still_reopens_the_alarm(two_runs):
+    root, green, red = two_runs
+    jobs, logs = stopped_by_the_ceiling(LOOKUP_ERROR_LOG)
+    api = FakeApi(runs=[run_of("success", green, "2026-11-06T12:00:00Z", run_id=1), red_of(red)], issues=[OPEN_ALARM])
+    api.jobs, api.logs = jobs, logs
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result["state"] == "red" and result["issue"] == "updated #6238"
+    assert [number for number, _ in api.edited] == [6238]
+    assert "ceiling" in api.edited[0][1]  # the failed ceiling job is named, unattributed
+
+
+def test_a_real_validation_failure_still_reopens_the_alarm_and_reviews_its_suspects(two_runs, monkeypatch):
+    root, green, red = two_runs
+    monkeypatch.setattr(mr, "collect", owned({red: [902]}))
+    api = api_for(green, red, "FAILED backend/tests/test_a.py::test_a - assert 2 == 1\n")
+    api.open_issues = [OPEN_ALARM]
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result["state"] == "red" and result["issue"] == "updated #6238" and result["suspects"] == [902]
+    assert [number for number, _ in api.posts] == [902]
+
+
+def test_an_ordinary_green_validation_still_closes_the_alarm(two_runs):
+    root, green, red = two_runs
+    api = FakeApi(issues=[OPEN_ALARM])
+
+    result = mr.alarm(api, run_of("success", red, "2026-11-06T18:00:00Z", run_id=4), root)
+
+    assert result["closed"] == 6238 and api.closed == [6238]
+
+
+def test_a_ceiling_stop_that_finishes_first_never_silences_an_older_red_run(two_runs, monkeypatch):
+    """Validations queue one at a time, so a run the ceiling stops can finish seconds after a real red run, before the
+    red run's alarm reads the runs. Only a run that validated something supersedes it."""
+    root, green, red = two_runs
+    monkeypatch.setattr(mr, "collect", owned({red: [902]}))
+    held = run_of("failure", red, "2026-11-06T16:40:00Z", run_id=3)
+    api = api_for(green, red, "FAILED backend/tests/test_a.py::test_a - assert 2 == 1\n", extra_runs=[held])
+    api.run_jobs[3] = [{"id": 8, "name": "ceiling", "conclusion": "failure"}]
+    api.logs[8] = CEILING_LOG
+
+    assert mr.alarm(api, red_of(red), root)["state"] == "red"
+    assert not mr.newer_finished(red_of(red), api.runs, mr.validated_something(api))
+
+
+def test_a_newer_run_whose_jobs_cannot_be_read_never_silences_an_older_red_run(two_runs, monkeypatch):
+    """Review 1 (2026-12-18): a 502 listing a newer hold's jobs read as "not a hold", so it superseded the real red run
+    before it and that red run's alarm exited, while the hold's own alarm left the issue alone. A run supersedes only
+    when it is known to have validated something."""
+    root, green, red = two_runs
+    monkeypatch.setattr(mr, "collect", owned({red: [902]}))
+    newer = run_of("failure", red, "2026-11-06T16:40:00Z", run_id=3)
+    api = api_for(green, red, "FAILED backend/tests/test_a.py::test_a - assert 2 == 1\n", extra_runs=[newer])
+    api.unreadable_jobs.add(3)
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result["state"] == "red" and result["suspects"] == [902]
+
+
+def test_a_newer_red_run_the_ceiling_let_go_ahead_still_supersedes_an_older_one(two_runs):
+    root, green, red = two_runs
+    newer = run_of("failure", red, "2026-11-06T16:40:00Z", run_id=3)
+    api = api_for(green, red, "FAILED backend/tests/test_a.py::test_a - assert 2 == 1\n", extra_runs=[newer])
+    api.run_jobs[3] = [
+        {"id": 8, "name": "ceiling", "conclusion": "success"},
+        {"id": 9, "name": "gate", "conclusion": "failure"},
+    ]
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result == {"skipped": "a newer validation run has finished; its own run tells the issue"}
+    assert (api.edited, api.created, api.posts) == ([], [], [])

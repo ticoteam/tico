@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
-import { connectsGoogle } from './Message';
+import { connectsGoogle, FOLD_LINES, Message } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
@@ -170,6 +170,124 @@ describe('Message actions, on a phone @s181', () => {
   });
 });
 
+describe('Copy on the hover row, on a computer (#6842)', () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  beforeEach(() => {
+    writeText.mockReset();
+    writeText.mockImplementation(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+  afterEach(() => vi.useRealTimers());
+  const rowOf = (text: string | RegExp) => screen.findByText(text).then((el) => el.closest('.msg')!.querySelector<HTMLElement>(':scope > .msg-acts'));
+  const names = (row: HTMLElement | null) => (row ? within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label')) : []);
+  // the kit's copy icon is drawn with a rect, its check is one stroke
+  const drawn = (b: HTMLElement) => (b.querySelector('svg rect') ? 'copy' : 'check');
+
+  it('comes first in the row, before Read and Reply', async () => {
+    serve();
+    show([msg(1, 'bot:qa', `Report. ${'Beds sold well this week. '.repeat(80)}`)]);
+    expect(names(await rowOf(/^Report. Beds sold well/))).toEqual(['Copy message', 'Read', 'Reply']);
+  });
+
+  it.each<Variant>(['tico', 'task'])('shows in the %s chat too', async (variant) => {
+    serve();
+    // in Tico's own chat a reply is Tico's; another agent's lone line there is a report, not a message
+    show([msg(1, ME, 'Is the plan ready?'), msg(2, variant === 'tico' ? 'bot:tico' : 'bot:qa', 'The plan is ready')], { variant });
+    expect(names(await rowOf('The plan is ready'))[0]).toBe('Copy message');
+  });
+
+  it('on your own message it is in the row on its left side, as Reply is', async () => {
+    serve();
+    show([msg(1, ME, 'Ship it Friday')]);
+    const mine = (await screen.findByText('Ship it Friday')).closest('.msg')!;
+    expect(mine.className).toContain('is-mine');
+    expect(names(mine.querySelector<HTMLElement>(':scope > .msg-acts'))).toEqual(['Copy message', 'Reply']);
+  });
+
+  it('copies the words as written, the same text the phone takes, and shows a check for 1.5 seconds with no pop-up', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'Send it **today**\n\n# Plan')]);
+    const button = within((await rowOf('today'))!).getByRole('button', { name: 'Copy message' });
+    expect(drawn(button)).toBe('copy');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(writeText).toHaveBeenCalledWith('Send it **today**\n\n# Plan');
+    expect(drawn(button)).toBe('check');
+    expect(toast).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(1499);
+    });
+    expect(drawn(button)).toBe('check');
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(drawn(button)).toBe('copy');
+  });
+
+  it('a second copy shows its own full 1.5 seconds, and a refusal after a copy puts Copy back at once', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const button = within((await rowOf('The plan is ready'))!).getByRole('button', { name: 'Copy message' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1499);
+    });
+    expect(drawn(button)).toBe('check');
+    writeText.mockImplementation(async () => {
+      throw new Error('denied');
+    });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "Couldn't copy", kind: 'failed' }));
+    expect(drawn(button)).toBe('copy');
+  });
+
+  it('a screen reader hears "Copied"', async () => {
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const row = (await rowOf('The plan is ready'))!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Copy message' }));
+    await waitFor(() => expect(within(row).getByRole('status').textContent).toBe('Copied'));
+  });
+
+  it('when the browser refuses the clipboard, "Couldn\'t copy" shows and the icon stays Copy', async () => {
+    writeText.mockImplementation(async () => {
+      throw new Error('denied');
+    });
+    serve();
+    show([msg(1, 'bot:qa', 'The plan is ready')]);
+    const button = within((await rowOf('The plan is ready'))!).getByRole('button', { name: 'Copy message' });
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "Couldn't copy", kind: 'failed' })));
+    expect(drawn(button)).toBe('copy');
+  });
+
+  it('a message with no words, a deleted one, or one still sending offers no Copy', async () => {
+    serve();
+    const shot = { id: 'f2', name: 'shot.png', content_type: 'image/png' };
+    show([
+      { ...msg(1, 'bot:qa', ''), refs: { attachments: [shot] } } as ChatMessage,
+      msg(2, ANA, 'Gone', { deleted: true }),
+      msg(3, ME, 'On its way', { pending: 'sending' }),
+      msg(4, 'bot:qa', 'Still here'),
+    ]);
+    await screen.findByText('Still here');
+    expect(screen.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+  });
+});
+
 describe('A message that came from a Slack thread @s190', () => {
   const fromSlack = (): ChatMessage => ({
     ...msg(3, 'human:ana', 'Can we ship Friday?'),
@@ -326,6 +444,35 @@ describe('Reply with quote @s157', () => {
     await screen.findByText('Done');
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull();
     expect(screen.queryByRole('button', { name: /How fast are your responses\?/ })).toBeNull();
+  });
+
+  it('hides automatic bot turn reply quotes for inline messages, but keeps quotes for explicit Reply threads', async () => {
+    serve();
+    show([
+      msg(1, ME, 'how are the new ways of posting working?'),
+      msg(2, ME, 'just ask me what you want and I can approve at once'),
+      msg(3, 'bot:qa', 'The new posting setup works.', {
+        in_reply_to: 'm1',
+        reply_to: { id: 'm1', author: ME, excerpt: 'how are the new ways of posting working?' },
+        refs: { turn_id: 'r1' },
+      }),
+      msg(4, ME, 'Specifically the Tuesday post', {
+        in_reply_to: 'm3',
+        reply_to: { id: 'm3', author: 'bot:qa', excerpt: 'The new posting setup works.' },
+      }),
+      msg(5, ME, 'And one more unrelated thought'),
+      msg(6, 'bot:qa', 'Tuesday post goes out at 11:00.', {
+        in_reply_to: 'm4',
+        reply_to: { id: 'm4', author: ME, excerpt: 'Specifically the Tuesday post' },
+        refs: { turn_id: 'r2' },
+      }),
+    ]);
+    await screen.findByText('Tuesday post goes out at 11:00.');
+    // m3 is an automatic bot turn reply to inline m1 (across inline m2): no unwanted reply quote
+    expect(screen.queryByRole('button', { name: /how are the new ways of posting working\?/ })).toBeNull();
+    // m4 was an explicit human Reply: its quote is kept, and m6's reply to that Reply thread across m5 keeps its quote
+    expect(screen.getByRole('button', { name: /The new posting setup works\./ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Specifically the Tuesday post/ })).toBeTruthy();
   });
 });
 
@@ -541,5 +688,163 @@ describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
       ).toBeTruthy(),
     );
     expect(await screen.findByText('Done')).toBeTruthy();
+  });
+});
+
+describe('A close card from a comment (backend/comment_cards.py)', () => {
+  it('names the turn-down "Keep open" when the card says so, and "Not now" otherwise', async () => {
+    const action = (id: string, decline?: string) => ({
+      status: 200,
+      body: { action: { id, summary: 'Close all', description: 'Close "Launch" and its open sub-task?', status: 'pending', decline } },
+    });
+    serve((url, method) => {
+      if (method !== 'GET') return undefined;
+      if (url.endsWith('/api/v2/assistant/actions/close-1')) return action('close-1', 'Keep open');
+      if (url.endsWith('/api/v2/assistant/actions/other-1')) return action('other-1');
+      return undefined;
+    });
+    show([
+      { ...msg(1, 'bot:botops', 'For Ana: close it?'), refs: { assistant: true, action: 'close-1' } },
+      { ...msg(2, 'bot:botops', 'For Ana: delete it?'), refs: { assistant: true, action: 'other-1' } },
+    ]);
+    expect(await screen.findByRole('button', { name: 'Keep open' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Close all' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Not now' })).toHaveLength(1);
+  });
+
+  it('lists what only its owner reads (the sub-tasks it closes too) on the card itself', async () => {
+    serve((url, method) => {
+      if (method !== 'GET' || !url.endsWith('/api/v2/assistant/actions/close-2')) return undefined;
+      return {
+        status: 200,
+        body: { action: { id: 'close-2', summary: 'Close all', description: 'Close "Launch"?', status: 'pending', listed: ['Closes too: Check the copy'] } },
+      };
+    });
+    show([{ ...msg(1, 'bot:botops', 'For Ana: close it?'), refs: { assistant: true, action: 'close-2' } }]);
+    expect(await screen.findByText('Closes too: Check the copy')).toBeTruthy();
+  });
+});
+
+describe('An Inbox Rules Confirm card', () => {
+  const card = (body: Record<string, unknown>, description: string) => (url: string, method: string) =>
+    url.endsWith('/api/v2/assistant/actions/act-2') && method === 'GET'
+      ? { status: 200, body: { action: { id: 'act-2', summary: 'Save these Inbox Rules', description, status: 'pending', method: 'PUT', path: '/api/v2/inbox/rules', body } } }
+      : undefined;
+  const needs = () => show([{ ...msg(1, 'bot:tico', 'Needs your OK: Save these Inbox Rules'), refs: { assistant: true, action: 'act-2' } }]);
+
+  it('shows every line of the rules it saves before the tap', async () => {
+    serve(card({ rules: 'Prioritize:\nCustomers.\n\nHide:\nEverything.' }, 'Replace your Inbox Rules with these'));
+    needs();
+    const ask = await screen.findByRole('region', { name: 'Tico asks first' });
+    for (const line of ['Prioritize:', 'Customers.', 'Hide:', 'Everything.']) expect(within(ask).getByText(line)).toBeTruthy();
+    expect(within(ask).getByRole('button', { name: 'Save these Inbox Rules' })).toBeTruthy();
+  });
+
+  it('says it clears them when the text is empty', async () => {
+    serve(card({ rules: '' }, 'Clear all your Inbox Rules'));
+    needs();
+    const ask = await screen.findByRole('region', { name: 'Tico asks first' });
+    expect(within(ask).getByText('No rules')).toBeTruthy();
+    expect(within(ask).getByText('Clear all your Inbox Rules')).toBeTruthy();
+  });
+});
+
+describe('A new API token from a card (backend/route_policy.py person_tap)', () => {
+  it('shows the token once, after the tap, and never keeps it in the card or the query cache', async () => {
+    const TOKEN = 'tico_pat_synthetic_value_for_test_only';
+    let status = 'pending';
+    serve((url, method) => {
+      if (url.endsWith('/api/v2/assistant/actions/tok-1') && method === 'GET')
+        return { status: 200, body: { action: { id: 'tok-1', summary: 'Make it', description: 'Make a new API token “Zapier”', status } } };
+      if (url.endsWith('/api/v2/assistant/actions/tok-1/confirm') && method === 'POST') {
+        status = 'done';
+        return {
+          status: 200,
+          body: {
+            action: { id: 'tok-1', summary: 'Make it', description: 'Make a new API token “Zapier”', status },
+            shown_once: { token: TOKEN, id: 'k1', label: 'Zapier', expires_at: '2027-01-10T00:00:00Z' },
+          },
+        };
+      }
+      return undefined;
+    });
+    show([{ ...msg(1, 'bot:tico', 'Needs your OK: Make it'), refs: { assistant: true, action: 'tok-1' } }]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Make it' }));
+    expect(await screen.findByText(TOKEN)).toBeTruthy();
+    expect(screen.getByText(/shown once/)).toBeTruthy();
+    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(TOKEN);
+  });
+});
+
+describe('Withdraw @ on a message of yours', () => {
+  const rowOf = async (text: RegExp) => (await screen.findByText(text)).closest<HTMLElement>('.msg')!;
+
+  it('takes back its @s: the message stays, marked Withdrawn, and offers it no more', async () => {
+    const asked = msg(1, ME, 'Can you check the copy @ana?');
+    serve((url, method) => (method === 'POST' && url.includes('/withdraw') ? { status: 200, body: { ...asked, withdrawn_at: at(2) } } : undefined));
+    show([asked]);
+    fireEvent.click(within(await rowOf(/Can you check the copy/)).getByRole('button', { name: 'Withdraw @' }));
+    expect(await within(await rowOf(/Can you check the copy/)).findByText('Withdrawn')).toBeTruthy();
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v2/messages/m1/withdraw'))).toBe(true);
+    expect(within(await rowOf(/Can you check the copy/)).queryByRole('button', { name: 'Withdraw @' })).toBeNull();
+  });
+
+  it('is offered only on your own message that @s someone', async () => {
+    serve();
+    show([msg(1, ME, 'Ship it Friday'), msg(2, ANA, 'Ready @me?')]);
+    expect(within(await rowOf(/Ship it Friday/)).queryByRole('button', { name: 'Withdraw @' })).toBeNull();
+    expect(within(await rowOf(/Ready/)).queryByRole('button', { name: 'Withdraw @' })).toBeNull();
+  });
+
+  it("shows someone else's withdrawn message quietly, words and all", async () => {
+    serve();
+    show([msg(1, ANA, 'Is the deploy done @me?', { withdrawn_at: at(3) })]);
+    expect(await within(await rowOf(/Is the deploy done/)).findByText('Withdrawn')).toBeTruthy();
+  });
+});
+
+describe('Message fold height', () => {
+  const LONG_BODY = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long message`).join('\n');
+  const savedScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+  let measuredHeight = 0;
+  let roCb: ResizeObserverCallback | null = null;
+
+  beforeEach(() => {
+    measuredHeight = 0;
+    roCb = null;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() { return this.classList?.contains('msg-body') ? measuredHeight : 0; },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: ResizeObserverCallback) { roCb = cb; }
+      observe() {}
+      disconnect() {}
+    });
+  });
+
+  afterEach(() => {
+    if (savedScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', savedScrollHeight);
+    else delete (HTMLElement.prototype as { scrollHeight?: unknown }).scrollHeight;
+    vi.unstubAllGlobals();
+  });
+
+  it('folds at FOLD_LINES by default and respects --msg-fold-lines on initial render and remeasure', () => {
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    const draw = (style: Record<string, string>) =>
+      render(<QueryClientProvider client={queryClient}><article style={style}><Message m={msg(1, 'bot:qa', LONG_BODY)} variant="side" me={ME} /></article></QueryClientProvider>);
+
+    measuredHeight = (FOLD_LINES + 5) * 20;
+    const def = draw({ lineHeight: '20px' });
+    expect(def.container.querySelector('.msg-body.is-folded')).toBeTruthy();
+    def.unmount();
+
+    measuredHeight = 80 * 20;
+    const { container } = draw({ lineHeight: '20px', '--msg-fold-lines': '120' });
+    expect(container.querySelector('.msg-body.is-folded')).toBeNull();
+    measuredHeight = 121 * 20;
+    act(() => roCb?.([], {} as ResizeObserver));
+    expect(container.querySelector('.msg-body.is-folded')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Read all ›' })).toBeTruthy();
   });
 });

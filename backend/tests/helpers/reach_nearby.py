@@ -11,8 +11,8 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def nearby_default(monkeypatch):
-    """conftest.py starts other tests' bots open; these test the shipped default."""
-    monkeypatch.delenv("TICO_REACH_DEFAULT", raising=False)
+    """Exercise the Nearby opt-in on the chart."""
+    monkeypatch.setenv("TICO_REACH_DEFAULT", "nearby")
 
 
 def chart(api):

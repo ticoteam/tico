@@ -12,9 +12,8 @@ import { ProductsPage } from './ProductsPage';
 import { floorQuery, productsQuery } from './queries';
 import { RiskPage } from './RiskPage';
 import { loadCompany } from './routing';
-import { BrandPage } from './StrategyPage';
 
-/* Company: the Floor, the Strategy and Risk tabs' addresses, and Products. Sample data only. */
+/* Company: the Floor, Risk's addresses, and Products. Sample data only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -22,6 +21,7 @@ vi.mock('@/kit/Toast', async (real) => ({ ...(await real<object>()), toast: toas
 
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
+  localStorage.clear();
   queryClient.clear();
   toasts.mockClear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
@@ -177,7 +177,7 @@ describe('Company @s248 @s250', () => {
     expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
   });
 
-  it('shows the mock’s Revenue and Agent spend, and no Goals or Needs you figures @s248', async () => {
+  it('shows Revenue, Agent spend, Open tasks, and Waits on you in the figure strip @s248', async () => {
     serve((url) =>
       url.includes('/finance/metrics/revenue')
         ? { status: 200, body: { value: 48210, unit: 'usd' } }
@@ -190,7 +190,49 @@ describe('Company @s248 @s250', () => {
     const figs = await screen.findByRole('group', { name: 'Company figures' });
     await waitFor(() => expect(figs.textContent).toContain('$1,284'));
     expect(figs.textContent).toContain('$48,210');
+    expect(figs.textContent).toContain('Open tasks');
+    expect(figs.textContent).toContain('3');
+    expect(figs.textContent).toContain('Waits on you');
+    expect(figs.textContent).toContain('in Features');
     expect(figs.textContent).not.toMatch(/Goals behind|Needs you/);
+  });
+
+  it('a figure still reading holds its place; a refused one is left out', async () => {
+    let answer!: (r: { status: number; body: unknown }) => void;
+    const usage = new Promise<{ status: number; body: unknown }>((resolve) => (answer = resolve));
+    serve((url) => (url.includes('/api/v2/usage') ? usage : url.includes('/finance/metrics/revenue') ? { status: 403, body: { detail: 'forbidden' } } : nothing()));
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    show(<CompanyPage search={{}} />, '/company');
+    const figs = await screen.findByRole('group', { name: 'Company figures' });
+    const labels = () => [...figs.querySelectorAll('.co-fig-l')].map((el) => el.textContent);
+    await waitFor(() => expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']));
+    expect(within(figs).getByRole('link', { name: /Agent spend/ }).textContent).not.toContain('$');
+    answer({ status: 200, body: { rows: [], totals: { est_cost_usd: 1284 } } });
+    await waitFor(() => expect(figs.textContent).toContain('$1,284'));
+    expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']);
+  });
+
+  it('a figure refused here before takes no place while it reads again, so the others do not move', async () => {
+    const refused = { status: 403, body: { detail: 'forbidden' } };
+    let revenue: Reply | Promise<Reply> = refused;
+    serve((url) => (url.includes('/finance/metrics/revenue') ? revenue : url.includes('/api/v2/usage') ? { status: 200, body: { rows: [], totals: { est_cost_usd: 1284 } } } : nothing()));
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    const labels = () => [...document.querySelectorAll('.co-fig-l')].map((el) => el.textContent);
+    show(<CompanyPage search={{}} />, '/company');
+    await waitFor(() => expect(document.querySelector('.co-figs')?.textContent).toContain('$1,284'));
+    await waitFor(() => expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']));
+    cleanup();
+
+    queryClient.clear();
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    let answer!: (r: Reply) => void;
+    revenue = new Promise<Reply>((resolve) => (answer = resolve));
+    show(<CompanyPage search={{}} />, '/company');
+    await screen.findByRole('group', { name: 'Company figures' });
+    expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']);
+    // allowed since: it comes in, and has its place from then on
+    answer({ status: 200, body: { value: 48210, unit: 'usd' } });
+    await waitFor(() => expect(labels()).toEqual(['Revenue', 'Agent spend', 'Open tasks', 'Waits on you']));
   });
 
   it('draws a zero figure quiet', async () => {
@@ -198,7 +240,25 @@ describe('Company @s248 @s250', () => {
     queryClient.setQueryData(floorQuery.queryKey, floor);
     show(<CompanyPage search={{}} />, '/company');
     const figs = await screen.findByRole('group', { name: 'Company figures' });
-    expect(within(figs).getByRole('link', { name: '$0' }).classList.contains('is-zero')).toBe(true);
+    const spend = await within(figs).findByRole('link', { name: /Agent spend/ });
+    expect(spend.querySelector('.co-fig-v')?.classList.contains('is-zero')).toBe(true);
+  });
+
+  it('orders active pipelines before idle ones and links pipeline names and waiting counts', async () => {
+    const mixed = {
+      pipelines: [
+        { id: 'p-idle', name: 'Empty Track', manager_id: null, moved_into: 0, in: { day: 0, week: 0 }, out: { day: 0, week: 0 }, stages: [stage('s0', 'Intake', 0)] },
+        ...floor.pipelines,
+      ],
+    } as unknown as CompanyFloor;
+    serve(nothing);
+    queryClient.setQueryData(floorQuery.queryKey, mixed);
+    show(<CompanyPage search={{}} />, '/company');
+    const pipes = await screen.findAllByRole('link', { name: /^(Features|Empty Track)$/ });
+    expect(pipes.map((el) => el.textContent)).toEqual(['Features', 'Empty Track']);
+    expect(href(pipes[0]!)).toBe('/tasks/p1');
+    expect(pipes[1]!.closest('.pipe')?.classList.contains('is-idle')).toBe(true);
+    expect(href(screen.getByRole('link', { name: /1 waits on you/ }))).toBe('/company?panel=stage:p1:s2');
   });
 
   it('says no access, without Try again, when the Floor is closed to the reader', async () => {
@@ -211,7 +271,7 @@ describe('Company @s248 @s250', () => {
   it('shows the fault and why when the Floor fails; a server error is read again by itself, so no Try again', async () => {
     serve((url) => (url.includes('/company/floor') ? { status: 500, body: { detail: 'boom' } } : nothing()));
     show(<CompanyPage search={{}} />, '/company');
-    expect(await screen.findByText("This page didn't load · server error")).toBeTruthy();
+    expect(await screen.findByText("Overview didn't load · server error")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 });
@@ -255,21 +315,10 @@ const addresses = Object.keys(import.meta.glob('/src/routes/*.tsx')).map((f) => 
   const parts = (f.split('/').pop() ?? '').replace(/\.tsx$/, '').split('.').map((s) => s.replace(/_$/, '')).filter((s) => s && s !== 'index' && s !== '__root');
   return new RegExp(`^/${parts.map((s) => (s.startsWith('$') ? '[^/]+' : s.replace(/[-]/g, '\\-'))).join('/')}$`);
 });
-const tabHrefs = (name: string) =>
-  within(screen.getByRole('navigation', { name: `${name} pages` }))
-    .getAllByRole('link')
-    .map((a) => a.getAttribute('href') ?? '');
-
 describe('Tabs', () => {
-  it('sends every Strategy and Risk tab to an address the app has; an empty Risk list says so', async () => {
+  it('sends Risk and Disputes to addresses the app has; an empty Risk list says so', async () => {
     serve((url) => (url.includes('/api/v2/risks') ? ok({ risks: [] }) : ok({ matters: [], next_offset: null })));
-    show(<BrandPage />, '/company/strategy/brand');
-    await screen.findByRole('navigation', { name: 'Strategy pages' });
-    const strategy = tabHrefs('Strategy');
-    // Goals and the team chart are on Alignment, Market is its own page, the agents' limits are in Limits
-    expect(strategy).toEqual(['/company/strategy', '/company/strategy/brand']);
-    for (const h of [...strategy, '/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h.split('?')[0] ?? h)), h).toBe(true);
-    cleanup();
+    for (const h of ['/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h)), h).toBe(true);
     // Risk switches to Disputes in its head, not with a tab row
     show(<RiskPage search={{}} />, '/company/risk');
     await screen.findByText('No risks yet');
@@ -359,7 +408,7 @@ describe('Products @n:re:products @n:re:product', () => {
     products(product);
     show(productsPage, '/company/products?panel=garden-kit', '/next');
     const panel = await screen.findByRole('complementary', { name: 'Garden kit' });
-    expect(href(within(panel).getByText('Terms of sale, v4'))).toBe('/next/library/f1');
+    expect(href(within(panel).getByText('Terms of sale, v4'))).toBe('/library/files?file=f1'); // opens over the page; a new tab, in Files
     expect(href(within(panel).getByText('Tall Oaks Timber'))).toBe('/next/library/contacts?type=organization&panel=organization/oaks');
     fireEvent.click(within(panel).getByRole('button', { name: 'Add an agreement' }));
     fireEvent.change(within(panel).getByRole('textbox', { name: 'Agreement' }), { target: { value: 'Rental terms' } });

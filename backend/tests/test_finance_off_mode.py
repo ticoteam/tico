@@ -4,7 +4,6 @@
 - Finance's hooks answer as a company without Finance (backend/area_hooks.py `FinanceOff`), never a LookupError: a
   run's hold and the CI day's dollar budget do nothing, while the ticket's VM-minutes cap (Core) still refuses;
 - the Directory's read rule denies what a reader would have seen through Finance's book (backend/entities/visible.py);
-- Growth's Finance ad spend source answers `unavailable` and keeps the spend it last wrote;
 - Finance's workers do not start, its rows stay as they were, its custody (a key its source reads, its schema step at
   start, a dev copy's scrub) still runs;
 - the MCP list, the CLI and the config's features hide Finance; Mail and the Demo reach Finance through its hook.
@@ -44,7 +43,6 @@ from backend.modules.finance.finance.core import feeds as F
 from backend.modules.finance.finance import lifespan as finance_lifespan
 from backend.modules.finance.finance.custody import CUSTODY
 from backend.modules.finance.finance.store import ads as SA
-from backend.modules.growth import growth_finance as GF
 from backend.store import H, Store
 from backend.store_hooks import OFF, StoreHooks
 from backend.tests.helpers.api import api_settings, get, headers, post
@@ -103,22 +101,15 @@ def finance_routes():
     return {r.path for router in made for r in router.routes}
 
 
-def spend(client, month):
-    rows = get(client, f"growth/cohorts?channel=search-ads&month={month}")["cohorts"]
-    return rows[0]["spend"] if rows else None
-
-
 @pytest.fixture(scope="module")
 def company_base(tmp_path_factory, api_database):
-    """The fictional company with Finance set up, one Meta Ads account's spend, a Growth Finance ad spend source synced
-    from it, a contact seen only through Finance's book, and a bank key a Finance source reads, started On once; then
+    """The fictional company with Finance set up, one Meta Ads account's spend, a contact seen only through Finance's book, and a bank key a Finance source reads, started On once; then
     its Finance turned off. What the On start saw is kept beside its settings. Built once per module: each test gets
     its own copy (`company`)."""
     settings = api_settings(tmp_path_factory.mktemp("finance-off-base"))
     with closing(sqlite3.connect(api_database.as_uri() + "?mode=ro", uri=True)) as source:
         with closing(sqlite3.connect(settings.db_path)) as target:
             source.backup(target)
-    month = AT[:7]
     with started(settings) as on:
         store = on.app.state.store
         with store.transaction() as c:
@@ -139,18 +130,6 @@ def company_base(tmp_path_factory, api_database):
                 "VALUES ('src-secret', ?, 'finance_book', 'book-1', 'restricted', ?)",
                 (ENTITY, AT),
             )
-        post(on, "growth/channels", {"slug": "search-ads", "name": "Search Ads"})
-        src = post(
-            on,
-            "growth/sources",
-            {
-                "truth_for": "spend",
-                "system": "Finance ad spend",
-                "sync_kind": GF.KIND,
-                "sync_map": {"campaigns": {"meta_ads:111:brand": "search-ads"}},
-            },
-        )
-        assert post(on, f"growth/sources/{src['id']}/sync", {})["ok"]
         tid, _rw, ro = bank(on, None)
         finance_source(on, ro, "Acme checking")
         with store.read() as c:
@@ -158,11 +137,10 @@ def company_base(tmp_path_factory, api_database):
         was = SimpleNamespace(
             paths=served_paths(on),
             features=get(on, "config")["features"],
-            spend=spend(on, month),
             sees=sees,
         )
         turn_off(store)
-    return SimpleNamespace(settings=settings, on=was, source=src["id"], month=month, tool=tid, key=ro)
+    return SimpleNamespace(settings=settings, on=was, tool=tid, key=ro)
 
 
 @pytest.fixture
@@ -239,14 +217,6 @@ def test_the_directory_denies_what_a_reader_saw_through_finance_where_it_is_off(
         with off.app.state.store.read() as c:
             assert visible.reader(c, "human:ana").grants["finance_book"] == ()
             assert visible.visible(c, "human:ana", ENTITY) is False
-
-
-def test_growth_keeps_its_last_finance_spend_and_says_finance_is_unavailable_where_it_is_off(company):
-    assert company.on.spend == 10.0
-    with started(company.settings) as off:
-        ran = post(off, f"growth/sources/{company.source}/sync", {})
-        assert (ran["ok"], ran.get("unavailable"), ran["error"]) == (False, True, GF.OFF_TEXT)
-        assert spend(off, company.month) == 10.0  # the last good figure, never zeroed for want of a feed
 
 
 def test_finances_workers_do_not_start_and_its_custody_still_runs_where_it_is_off(company, monkeypatch, tmp_path):
@@ -451,6 +421,69 @@ def test_the_cli_asks_the_company_its_profile_names_whether_finance_is_off(monke
     assert (
         hubcli.modules_off(["finance", "budgets"], "missing", refused=True) == frozenset()
     )  # sign-in is the command's to report
+
+
+def test_the_whole_command_list_reuses_what_was_read_of_the_company_for_a_while(monkeypatch, tmp_path):
+    """`tico --help` waits on the hub's /config once in MODULES_SEEN_SECONDS for each company, not on every list; a
+    module's own list and a refusal always ask, and what they read is what the next list shows."""
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
+    monkeypatch.setenv("TICO_CLI_CACHE", str(tmp_path))
+    monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    asked, finance = [], {"on": False}
+    monkeypatch.setattr(
+        "clients.tico.Client.features", lambda self: asked.append(self.url) or {"finance": finance["on"]}
+    )
+    off = frozenset({"finance"})
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off([]) == off and len(asked) == 1
+    finance["on"] = True  # turned on at the hub: Finance's own list asks, and the whole list shows what it read
+    assert hubcli.modules_off(["finance", "-h"]) == frozenset() and len(asked) == 2
+    assert hubcli.modules_off(["--help"]) == frozenset() and len(asked) == 2
+    finance["on"] = False  # turned off again: a refused command asks
+    assert hubcli.modules_off(["finance", "budgets"], refused=True) == off and len(asked) == 3
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 3
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:8")  # another company asks for its own
+    assert hubcli.modules_off(["--help"]) == off and asked[-1] == "http://localhost:8" and len(asked) == 4
+    later = time.time() + hubcli.MODULES_SEEN_SECONDS + 1
+    monkeypatch.setattr(hubcli, "_now", lambda: later)
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 5  # an old read is asked again
+    (tmp_path / "modules-off.json").write_text("{not json")  # a broken file is read as nothing seen
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 6
+    (tmp_path / "modules-off.json").write_text(f'{{"http://localhost:8": {{"off": ["finance"], "at": {10**309}}}}}')
+    assert hubcli.modules_off(["--help"]) == off and len(asked) == 7  # an overflowing timestamp is a miss too
+    monkeypatch.setenv("TICO_CLI_CACHE", "off")
+    assert hubcli.modules_off(["--help"]) == hubcli.modules_off(["--help"]) == off and len(asked) == 9
+
+
+def test_the_module_list_cache_is_private_and_never_follows_a_link(monkeypatch, tmp_path):
+    """The cache names the companies this computer works for: its folder and file are the user's alone, a link put in
+    its place is neither read nor written through, and with no home there is no cache."""
+    cache = tmp_path / "cache"
+    monkeypatch.delenv("TICO_PROFILE", raising=False)
+    monkeypatch.setenv("TICO_CLI_CACHE", str(cache))
+    monkeypatch.setenv("TICO_CONFIG", str(tmp_path / "no-profiles.json"))
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    asked = []
+    monkeypatch.setattr("clients.tico.Client.features", lambda self: asked.append(1) or {"finance": False})
+    hubcli.modules_off(["--help"])
+    file = cache / "modules-off.json"
+    assert (cache.stat().st_mode & 0o777, file.stat().st_mode & 0o777) == (0o700, 0o600)
+    assert [p.name for p in cache.iterdir()] == ["modules-off.json"]  # no temporary file left beside it
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(file.read_text())
+    before = elsewhere.read_text()
+    file.unlink()
+    file.symlink_to(elsewhere)
+    assert hubcli.modules_off(["--help"]) == frozenset({"finance"}) and asked == [1, 1]  # the link was not read
+    assert not file.is_symlink() and elsewhere.read_text() == before  # replaced by a file; the link's target untouched
+    monkeypatch.delenv("TICO_CLI_CACHE")
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(hubcli.Path, "home", classmethod(no_home))
+    assert hubcli._modules_file() is None
+    assert hubcli.modules_off(["--help"]) == frozenset({"finance"}) and asked == [1, 1, 1]
 
 
 # Where a company runs Finance Off (its store bound Finance's runtime hooks off), Core still answers for what Finance

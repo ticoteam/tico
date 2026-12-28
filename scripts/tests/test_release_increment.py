@@ -295,7 +295,7 @@ def test_an_older_runs_retired_desktop_part_still_reads_as_a_gate():
 
 
 def test_a_red_with_any_other_failure_is_not_infrastructure():
-    # A test failure beside a lost VM is still a test failure: it is never run again until it passes (CLAUDE.md).
+    # A test failure beside a lost VM is still a test failure: it is never run again until it passes (AGENTS.md).
     other = ("python-2", ["Process completed with exit code 1."], FAILED_GATE)
     assert ri.infrastructure_red([("product", [SPOT], RUNNING), other]) is None
     assert ri.infrastructure_red([("python-2", ["Process completed with exit code 1."], RUNNING)]) is None

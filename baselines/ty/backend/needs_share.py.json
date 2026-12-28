@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/needs_share.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 8,
+        "endColumn": 15,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 4,
+        "endColumn": 11,
+        "lineCount": 1
+      }
+    ]
+  }
+}

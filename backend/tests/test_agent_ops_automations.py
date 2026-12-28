@@ -122,7 +122,8 @@ def test_agent_ops_never_goes_past_the_askers_rights(api, agent_ops):
 
 
 def test_a_bot_asks_and_agent_ops_proposes_where_that_bot_may_not_change(api, agent_ops):
-    anas = post(api, "automations", flow(owner="person:ana", trigger={"type": "event", "name": "x.y"}))["id"]
+    original = post(api, "automations", flow(owner="person:ana", trigger={"type": "event", "name": "x.y"}))
+    anas = original["id"]
     with api.app.state.store.transaction() as c:
         H.task_create(c, "bot:finance", "Automate the receipts", "Archive receipts.", "bot:botops", lint=False)
     attempt = claim(api, agent_ops, "botops")
@@ -141,8 +142,10 @@ def test_a_bot_asks_and_agent_ops_proposes_where_that_bot_may_not_change(api, ag
     err, edit = mcp(
         api, "tico_automation_update", {"id": anas, "steps": [NOTE_STEP], "summary": "Tell ops"}, attempt["token"]
     )
-    assert not err and edit == {"id": anas, "pending": 2, "can_edit": False}, edit
-    assert get(api, f"automations/{anas}")["version"] == 1  # the live flow waits for a person
+    assert not err and (edit["id"], edit["pending"], edit["can_edit"]) == (anas, 2, False), edit
+    assert (edit["name"], edit["steps"], edit["version"]) == (original["name"], original["steps"], 1)
+    live = get(api, f"automations/{anas}")
+    assert (live["steps"], live["version"]) == (original["steps"], 1)  # the live flow waits for a person
     err, refused = mcp(api, "tico_automation_update", {"id": anas, "enabled": False}, attempt["token"])
     assert err, refused  # a switch is not a proposal
     err, refused = mcp(api, "tico_automation_restore", {"id": anas, "n": 2}, attempt["token"])

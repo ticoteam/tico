@@ -51,7 +51,7 @@ def test_a_nearly_full_disk_plans_the_next_size_with_more_disk_up_to_the_largest
     large = machine_row(state="running", size="large", machine_size="large")
     assert CM.grow_plan(large, disk(5, 111), OFFERED, {}, 0) == (None, "Disk 95% full at Large. Free space on it", 95)
     assert CM.grow_plan(large, disk(5, 111), OFFERED, {}, 0, shared=True)[1] == (
-        "Disk 95% full at Large. Give its busiest bots their own Large machine"
+        "Disk 95% full at Large. Add another shared Base or move its busiest bots"
     )
     # A machine already above Large (a person's choice) still grows into a bigger listed size.
     bigger = [*OFFERED, {**OFFERED[-1], "name": "huge", "cpu": 32, "disk_gb": 501}]
@@ -156,7 +156,8 @@ def test_grow_storage_off_keeps_the_size(grow):
     grow.full(0.2)
     grow.tick(1)
     assert grow.row()["size"] == "default" and not events(grow, "cloud_machine.grew")
-    assert claim_on(grow, computer, "ops").get("paused") is None
+    # Opting out of paid growth still respects the disk reserve.
+    assert "disk" in claim_on(grow, computer, "ops")["paused"]
     # The company turning it off holds for every own machine that has not chosen.
     post(grow.api, "bots/ops/cloud-machine", {"grow_storage": True})
     post(grow.api, "cloud-machines/shared", {"grow_storage": False})
@@ -218,13 +219,15 @@ def test_at_the_largest_size_it_is_a_problem_on_health_not_a_resize(grow):
     row = grow.row()
     assert row["size"] == "xlarge" and row["problem"] == "disk_full" and row["grow_note"]
     assert len(events(grow, "cloud_machine.grow_blocked")) == 1
-    assert "stop" not in grow.hq.actions() and claim_on(grow, computer, "ops").get("paused") is None
+    assert "stop" not in grow.hq.actions()
+    assert "disk" in claim_on(grow, computer, "ops")["paused"]
     with grow.store.read() as c:
         found = CM.health(c, grow.store.settings)
         assert found and found["status"] == "warn" and row["grow_note"] in found["summary"]
     grow.full(100, 251)  # space freed: the problem clears
     grow.tick(1)
     assert grow.row()["problem"] == ""
+    assert claim_on(grow, computer, "ops").get("paused") is None
 
 
 def test_over_the_cpu_cap_it_does_not_grow(grow):

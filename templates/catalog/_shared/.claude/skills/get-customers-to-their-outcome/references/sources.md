@@ -20,7 +20,7 @@ Read or searched on 2026-11-18 unless a line says otherwise. Ideas were adapted;
   (stated intent to leave, champion gone, failed payment unrecovered for 14 days); milestones as states the customer
   can show; the six handoff items; stall states; renewal work dated from the notice date and started 120 days out;
   one save offer; saves measured at 30 and 90 days; counts not rates below about five cancellations a week.
-- Tico docs: `docs/growth.md` (segments, customer facts, cohorts), `docs/mail.md`, `docs/pages.md`,
+- Tico docs: `docs/mail.md`, `docs/pages.md`,
   `docs/goals-and-kpis.md`, `docs/tasks.md`.
 
 ## On the calibration method

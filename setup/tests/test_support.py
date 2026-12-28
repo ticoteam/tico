@@ -10,27 +10,13 @@ import pytest
 
 from setup import cli, state, support, verify
 from setup.tests import fakes
-from setup.tests.fakes import CaptureIO
+from setup.tests.fakes import AnswerIO, CaptureIO
 
 ROOT = Path(__file__).resolve().parents[2]
 DOMAIN = "tico.acme.example"
 SECRET = "GOCSPX-supersecret-value"
 TICKET = {"ticket_id": "TK-ABCDEFGH", "secret": "s" * 32, "status": "open"}
 HQ = "https://hq.acme-support.example"
-
-
-class AnswerIO(CaptureIO):
-    """A terminal that answers `confirm` from a list, as IO.confirm reads a line."""
-
-    def __init__(self, confirms=(), answers=()):
-        super().__init__(interactive=True, answers=answers)
-        self.confirms, self.asked = list(confirms), []
-
-    def confirm(self, question, default=True):
-        self.asked.append(question)
-        self.shown = self.text  # what the person had read when asked
-        v = (self.confirms.pop(0) if self.confirms else "").strip().lower()
-        return default if not v else v.startswith("y")
 
 
 class Post:
@@ -109,6 +95,39 @@ def test_home_folders_and_ssh_logins_lose_the_account_name():
     assert "/home/[user]/tico" in text and "[user]@[ip]" in text
     assert support.scrub("write to me@acme.example") == "write to [email]"
     assert support.scrub("write to me@12.34.example.com") == "write to [email]"
+
+
+def test_the_install_folder_is_named_before_redaction_so_its_digits_are_not_a_secret(monkeypatch):
+    folder = "/Volumes/SSD2TB4X/orca/workspaces/acme/tico"
+    error = f'docker compose up failed in {folder}. See why: cd "{folder}" && docker compose logs'
+    monkeypatch.delenv("TICO_INSTALL_DIR", raising=False)
+    assert "[secret]" in support.scrub(error)  # what the diagnostics rules alone make of it
+    monkeypatch.setenv("TICO_INSTALL_DIR", folder + "/")
+    text = support.scrub(f"{error}; {folder}/compose.yaml; {folder}2/x")
+    assert text.startswith('docker compose up failed in [install dir]. See why: cd "[install dir]" && docker compose')
+    assert "[install dir]/compose.yaml" in text and "[install dir]2" not in text
+    # A folder under a home folder still loses the account name.
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/home/ana/tico")
+    assert (
+        support.scrub("failed in /home/ana/tico and /home/ana/other")
+        == "failed in [install dir] and /home/[user]/other"
+    )
+
+
+def test_the_install_folder_matches_only_a_whole_path_and_keeps_a_secret_field_whole(monkeypatch, tmp_path):
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/tmp")
+    assert support.scrub("in /tmp/x and /var/tmp/y") == "in [install dir]/x and /var/tmp/y"
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/a")
+    assert support.scrub("see https://example.com/a/b") == "see https://[host]/a/b"
+    # The folder in a secret field's value must not end the value early and let the rest out.
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/opt/tico")
+    assert support.scrub("api_key=foo /opt/tico bar=secret") == "api_key=[redacted]"
+    # A folder reached through a link is named by its real path too.
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setenv("TICO_INSTALL_DIR", str(tmp_path / "link"))
+    assert support.scrub(f"{real.resolve()}/x and {tmp_path / 'link'}/y") == "[install dir]/x and [install dir]/y"
 
 
 @pytest.mark.parametrize("answer", ["", "n", "no"])

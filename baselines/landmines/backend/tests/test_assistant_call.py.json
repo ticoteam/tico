@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_assistant_call.py": {
+    "or-assert": 1,
+    "unseamed-clock": 1
+  }
+}

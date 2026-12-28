@@ -29,6 +29,8 @@ export interface Refs {
   from_page?: FromPage;
   /** An assistant action proposal (a confirm or approval card). */
   action?: string;
+  /** The run that posted this reply via a tool (`by_run` wins over `turn_id`). */
+  by_run?: string;
   /** The run that posted this reply: its live row gives way to it. */
   turn_id?: string;
   /** What Tico did on the page, one line each ("Opened Agents"). */
@@ -75,6 +77,8 @@ export interface ChatMessage {
   reply_to?: ReplyQuote | null;
   /** Local only: a send that has not been answered, or that failed. */
   pending?: 'sending' | 'failed' | 'held';
+  /** Local only: the server's reason a send failed. */
+  sendError?: string;
   /** Local only: the files a pending send carries, kept for Retry. */
   files?: File[];
   /** Local only: the request a pending send was sent as, and its Idempotency-Key: Retry sends exactly that again. Gone
@@ -86,6 +90,9 @@ export interface ChatMessage {
   /** What a reply to a Human approval ask counted as (backend/approval_asks.py views), once the decision model read
       it: the muted line under it, and Undo for whoever wrote it while it counts. */
   approval?: MessageApproval;
+  /** When its author took back its @s (backend/thread_edits.py withdraw_mentions): it stays, shown quietly, waiting on
+      no one. */
+  withdrawn_at?: string | null;
 }
 
 /** A reply to a stage's Human approval ask, as it counted: `approved` ("Counted as approval"), `sent_back`, `undone`
@@ -129,6 +136,19 @@ export interface TimelinePage {
   /** First page only: the bots the thread waits on, and the version of that read (a later read is never older). */
   bot_status?: BotWait[];
   bot_status_version?: number;
+  /** First page only: what finished runs left running, as the bot status gives it. */
+  left_running?: LeftRunning[];
+}
+
+/** A finished run that left a command, schedule or child agent running on its computer (backend/kept_sessions.py), sent
+    only to a reader who may stop it. */
+export interface LeftRunning {
+  actor: string;
+  name: string;
+  run_id: string;
+  since: string;
+  /** A Stop was asked for; its computer has not ended it yet. */
+  stopping: boolean;
 }
 
 /** A reply being written, from the `runs` topic (compact output). */
@@ -163,9 +183,10 @@ export interface BotWait {
   actor: string;
   name: string;
   /** 'up_next': it got the message and finishes other work first; 'cant_reply': something stops it (`detail` says
-      what); 'working': a run took it; 'replied', 'no_reply': how that run ended, for a minute; 'stopped': its run
-      stopped before replying, kept until it is retried, a newer message or turn supersedes it, or its task ends. */
-  state: 'up_next' | 'cant_reply' | 'working' | 'replied' | 'no_reply' | 'stopped';
+      what); 'working': a run took it; 'deferred': waiting for its next turn or digest (`until` if a deadline is set);
+      'replied', 'no_reply': how that run ended, for a minute; 'stopped': its run stopped before replying, kept until
+      it is retried, a newer message or turn supersedes it, or its task ends. */
+  state: 'up_next' | 'cant_reply' | 'working' | 'deferred' | 'replied' | 'no_reply' | 'stopped';
   detail: string;
   since: string;
   /** The run, while it works and the reader reads it. */
@@ -176,7 +197,8 @@ export interface BotWait {
   fix?: BotFix | null;
   /** The claim's code for what stops it ('cant_reply' only), e.g. 'payer_wait' (backend/wait_reasons.py). */
   code?: string | null;
-  /** When a plan's usage limit resets (a usage limit's 'cant_reply' only, ISO): the line says it in the reader's time. */
+  /** When a plan's usage limit resets ('cant_reply') or a deferred delivery's deadline ('deferred'), ISO: the line
+      says it in the reader's time. */
   until?: string | null;
   /** The wake of `message_id`: what a Retry names (POST /api/v2/wakes/{wake_id}/retry). */
   wake_id?: string;
@@ -203,6 +225,8 @@ export interface StreamLine {
   text: string;
   /** Who did it by another's hand ("Slack"), said apart after the line as "via Slack". */
   via?: string;
+  /** Why, in sentences: a quiet line of its own under it, two lines at most (a stage move's reasons, a Done's note). */
+  detail?: string;
   /** Where one line goes when tapped (a link, a merge-queue failure). */
   href?: string;
   /** R4: what it holds, each a line that may open what it names. */

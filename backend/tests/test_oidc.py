@@ -621,7 +621,7 @@ def test_three_accounts_stay_signed_into_three_companies_sharing_one_issuer(sign
     from backend.app import create_app
     from backend.tests.helpers.api import api_settings
 
-    # Three separate Tico companies (Tico, TIDY, HotMic) sharing one OIDC issuer, each with a different email.
+    # Three separate Tico companies (Acme, Beta, Gamma) sharing one OIDC issuer, each with a different email.
     def make_company(name, public_url, email):
         root = tmp_path / name
         root.mkdir()
@@ -643,38 +643,36 @@ def test_three_accounts_stay_signed_into_three_companies_sharing_one_issuer(sign
         code, state = signin.fake.approve(began.headers["location"], **claims)
         return client.get("/auth/callback", params={"code": code, "state": state}, follow_redirects=False)
 
-    tico = make_company("tico", "https://co-tico-team.tico.team", "chris@tico.example")
-    tidy = make_company("tidy", "https://tidy.tico.team", "chris@tidy.example")
-    hotmic = make_company("hotmic", "https://hotmic.tico.team", "chris@hotmic.example")
+    acme = make_company("acme", "https://acme.tico.team", "chris@acme.example")
+    beta = make_company("beta", "https://beta.tico.team", "chris@beta.example")
+    gamma = make_company("gamma", "https://gamma.tico.team", "chris@gamma.example")
     try:
-        # 1) Sign into Tico as chris@tico.example.
-        assert do_login(tico, {"email": "chris@tico.example", "sub": "sub-tico"}).status_code == 302
-        assert me(tico).json()["actor"] == "human:chris"
+        # 1) Sign into Acme as chris@acme.example.
+        assert do_login(acme, {"email": "chris@acme.example", "sub": "sub-acme"}).status_code == 302
+        assert me(acme).json()["actor"] == "human:chris"
 
-        # 2) Open TIDY while the shared issuer still holds chris@tico.example -> NotOnRoster -> switch to chris@tidy.example.
-        refused_tidy = do_login(tidy, {"email": "chris@tico.example", "sub": "sub-tico"})
-        assert refused_tidy.status_code == 403 and "/auth/login?prompt=select_account" in refused_tidy.text
+        # 2) Open Beta while the shared issuer still holds chris@acme.example -> NotOnRoster -> switch to chris@beta.example.
+        refused_beta = do_login(beta, {"email": "chris@acme.example", "sub": "sub-acme"})
+        assert refused_beta.status_code == 403 and "/auth/login?prompt=select_account" in refused_beta.text
         assert (
-            do_login(tidy, {"email": "chris@tidy.example", "sub": "sub-tidy"}, prompt="select_account").status_code
+            do_login(beta, {"email": "chris@beta.example", "sub": "sub-beta"}, prompt="select_account").status_code
             == 302
         )
 
-        # 3) Open HotMic while the shared issuer holds chris@tidy.example -> NotOnRoster -> switch to chris@hotmic.example.
-        refused_hotmic = do_login(hotmic, {"email": "chris@tidy.example", "sub": "sub-tidy"})
-        assert refused_hotmic.status_code == 403 and "/auth/login?prompt=select_account" in refused_hotmic.text
+        # 3) Open Gamma while the shared issuer holds chris@beta.example -> NotOnRoster -> switch to chris@gamma.example.
+        refused_gamma = do_login(gamma, {"email": "chris@beta.example", "sub": "sub-beta"})
+        assert refused_gamma.status_code == 403 and "/auth/login?prompt=select_account" in refused_gamma.text
         assert (
-            do_login(
-                hotmic, {"email": "chris@hotmic.example", "sub": "sub-hotmic"}, prompt="select_account"
-            ).status_code
+            do_login(gamma, {"email": "chris@gamma.example", "sub": "sub-gamma"}, prompt="select_account").status_code
             == 302
         )
 
         # All 3 companies remain simultaneously signed in with their own isolated host-only session cookies.
-        for client in (tico, tidy, hotmic):
+        for client in (acme, beta, gamma):
             assert me(client).status_code == 200
             assert me(client).json()["actor"] == "human:chris"
     finally:
-        for client in (tico, tidy, hotmic):
+        for client in (acme, beta, gamma):
             client.close()
 
 

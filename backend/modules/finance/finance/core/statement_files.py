@@ -35,13 +35,12 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from itertools import chain, islice
 
-# 1 MB: a month of a busy card is ~50 KB of CSV or ~150 KB of OFX, so this is years of rows. The base64 text of the file
-# rides in the action's JSON body (under the server's 2 MB limit for a request) and is kept in its stored payload.
-MAX_BYTES = 1024 * 1024
-MAX_LABEL = "1 MB"
+MAX_BYTES = 25 * 1024 * 1024
+MAX_LABEL = "25 MB"
 SIGNS = ("auto", "as_shown", "flipped")
-MAX_ROWS = 5000
+MAX_ROWS = 100_000
 MAX_SHOWN_HEADERS = 8
 
 # Column names a bank or card uses, most specific first. A header is matched on its folded text.
@@ -415,12 +414,15 @@ def _typed_flip(pairs: list[tuple[int, int]]) -> bool | None:
 
 
 def _csv(text: str, signs: str) -> Parsed:
-    grid = list(csv.reader(io.StringIO(text), delimiter=_sniff(text)))
-    cols = _columns(grid)
+    reader = csv.reader(io.StringIO(text), delimiter=_sniff(text))
+    first_rows = list(islice(reader, 40))
+    cols = _columns(first_rows)
     # First pass: each row as the file shows it, (day, amount, description, balance text, direction its type says).
     shown: list[tuple[str, int, str, str, int]] = []
-    width = len(grid[cols.header])
-    for line_no, cells in enumerate(grid[cols.header + 1 :], start=cols.header + 2):
+    width = len(first_rows[cols.header])
+    signed_by_column = True
+    rows_after_header = chain(first_rows[cols.header + 1 :], reader)
+    for line_no, cells in enumerate(rows_after_header, start=cols.header + 2):
         if not any(c.strip() for c in cells):
             continue
         if any(c.strip() for c in cells[width:]):
@@ -436,9 +438,11 @@ def _csv(text: str, signs: str) -> Parsed:
             raise StatementError(f"line {line_no}: {raw_date[:20]!r} is not a date") from None
         if len(shown) >= MAX_ROWS:
             raise StatementError(f"the file has more than {MAX_ROWS} transactions")
-        if cols.amount is not None and _cell(cells, cols.amount):
+        amount_cell = _cell(cells, cols.amount)
+        if amount_cell:
+            signed_by_column = False
             try:
-                amount = parse_amount(_cell(cells, cols.amount))
+                amount = parse_amount(amount_cell)
             except ValueError:
                 raise StatementError(f"line {line_no}: the amount is not money") from None
         elif cols.debit is not None or cols.credit is not None:
@@ -454,7 +458,6 @@ def _csv(text: str, signs: str) -> Parsed:
         shown.append((day, amount, description, _cell(cells, cols.balance), _direction(_cell(cells, cols.kind))))
     if not shown:
         raise StatementError("the file has no transactions under its header")
-    signed_by_column = cols.amount is None or all(not _cell(c, cols.amount) for c in grid[cols.header + 1 :])
     typed = _typed_flip([(d, a) for _, a, _, _, d in shown]) if cols.kind is not None else None
     if signs != "auto":
         flipped, by = signs == "flipped", "chosen"

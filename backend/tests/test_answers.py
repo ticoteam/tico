@@ -94,7 +94,7 @@ def test_the_owner_the_manager_or_any_person_says_done_and_nobody_else(c, genera
     with _refused("task_requirement"):
         A.answer(c, row["id"], rid, "bot:reviewer", "done", seen_version=row["version"])
     with _refused("task_requirement"):
-        A.answer(c, row["id"], rid, "bot:builder", "ok", seen_version=row["version"])
+        A.answer(c, row["id"], rid, "bot:builder", "no", seen_version=row["version"])  # "no" never satisfies owner_done
     with _refused("task_requirement"):
         A.answer(c, row["id"], rid, ANA, "pushed_past", "It went out")  # push past is a move
     assert H._one(c, "SELECT COUNT(*) AS n FROM answers")["n"] == 0
@@ -103,7 +103,7 @@ def test_the_owner_the_manager_or_any_person_says_done_and_nobody_else(c, genera
     assert A.answer(c, other["id"], _owner_done(c, other), BEN, "done")["status"] == "done"
 
 
-def test_a_bot_sends_the_version_it_saw_and_an_old_one_is_refused(c, general):
+def test_owner_done_checks_version_while_ok_answers_skip_version_friction(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee="bot:builder")
     rid = _owner_done(c, row)
     with _refused("task_changed"):
@@ -113,7 +113,28 @@ def test_a_bot_sends_the_version_it_saw_and_an_old_one_is_refused(c, general):
     with _refused("task_changed"):
         A.answer(c, row["id"], rid, "bot:builder", "done", seen_version=row["version"])
     assert E.task(c, row["id"])["status"] == "open"
-    assert A.answer(c, row["id"], rid, "bot:builder", "done", seen_version=row["version"] + 2)["status"] == "done"
+
+    # A bot answering a non-structural OK requirement does not hit task_changed on omitted or stale seen_version.
+    stages = (
+        {
+            "name": "Check",
+            "owner": "bot:builder",
+            "requirements": [{"kind": "ok", "person": "bot:reviewer", "line": "Bot check"}],
+        },
+    )
+    X.pipeline(c, "check", "Check", stages, manager="bot:manager")
+    ok_task = X.new_task(c, ANA, "Verify copy", "check")
+    ok_rid = R.on_stage(c, ok_task["stage_id"])[0]["id"]
+    v0 = ok_task["version"]
+    H.task_update(c, ANA, ok_task["id"], title="Verify updated copy")
+    assert A.answer(c, ok_task["id"], ok_rid, "bot:reviewer", "ok", seen_version=v0)["status"] == "done"
+
+    # Giving away owner_done is a structural reassign and still enforces seen_version for bots.
+    hand = X.new_task(c, ANA, "Hand over work", assignee="bot:builder")
+    hand_rid = _owner_done(c, hand)
+    with _refused("task_changed"):
+        A.give_to(c, hand["id"], hand_rid, "bot:builder", BEN)
+    assert A.give_to(c, hand["id"], hand_rid, "bot:builder", BEN, seen_version=hand["version"])["owner_id"] == BEN
 
 
 # ----------------------------------------------------------------------------- OK, send back
@@ -492,10 +513,10 @@ def test_undo_of_one_answer_takes_only_its_words_out_of_the_wake_they_were_folde
     assert _waiting_for(c, row["id"], "bot:builder") == []  # nothing is left of it
 
 
-def test_an_ok_bound_to_exact_content_is_never_a_plain_answer_only_given_from_its_preview(c, general):
+def test_a_bound_ok_must_be_recorded_with_its_grant_to_advance_the_task(c, general):
     """Through the task call everything answers by (H.task_answer): a plain ok on a bound OK is refused for the person
     it is asked of, for a bot, and for the Assistant (its own actor, or the person's when it acts for them: below the
-    routes that is the person's name). Nothing is met and the task does not move. The OK route gives it."""
+    routes that is the person's name). Nothing is met and the task does not move. Recording the grant gives it."""
     from backend import task_asks as K
 
     X.bot(c, "assistant")
@@ -506,7 +527,7 @@ def test_an_ok_bound_to_exact_content_is_never_a_plain_answer_only_given_from_it
     task_id, rid = asked["task_id"], asked["requirement_id"]
     X.say_done(c, E.task(c, task_id))  # the owner's own work is done: the OK is all the task waits for
     stage = E.task(c, task_id)["stage_id"]
-    with pytest.raises(H.Refused, match="task_requirement: " + K.FROM_PREVIEW):
+    with _refused("task_requirement"):
         H.task_answer(c, ANA, task_id, rid, "ok")  # a plain ok, even from the person it is asked of
     for other in ("bot:builder", "bot:assistant"):
         # The task filed for it is private to its parties: a bot not asked does not even find it.
@@ -515,8 +536,8 @@ def test_an_ok_bound_to_exact_content_is_never_a_plain_answer_only_given_from_it
     row = E.task(c, task_id)
     assert K.standing(c, rid) == K.WAITING and rid not in R.newest_answers(c, row["visit"]["id"])
     assert (row["status"], row["stage_id"]) == ("open", stage)
-    shown = K.show(c, ANA, rid, email, own_click=True)
-    K.give_ok(c, ANA, rid, shown, own_click=True)  # the OK route, with the hash of what she was shown
+    assert K.give_ok(c, ANA, rid, None, own_click=True) == K.grant(c, rid)["answer_id"]
+    assert K.grant(c, rid)["ok_at"] and K.grant(c, rid)["ok_by_id"] == ANA
     assert R.newest_answers(c, row["visit"]["id"])[rid]["answer"] == "ok"
     assert E.task(c, task_id)["status"] == "done"  # and the task moves on
 
@@ -526,3 +547,88 @@ def test_an_ok_bound_to_nothing_is_a_plain_answer(c, general):
     plain = E.add_requirement(c, row["id"], BEN, "ok", ANA, "OK the wording")
     out = H.task_answer(c, ANA, row["id"], plain["requirement_id"], "ok")
     assert R.newest_answers(c, out["visit"]["id"])[plain["requirement_id"]]["answer"] == "ok"
+
+
+def test_answer_normalizes_case_and_unambiguous_synonyms_without_bypassing_guards(c, general):
+    # owner_done accepts case variants and unambiguous completion synonyms, still refuses "no" / garbage / pushed_past
+    t1 = X.new_task(c, ANA, "Ship release note", assignee="bot:builder")
+    rid1 = _owner_done(c, t1)
+    with _refused("task_requirement"):
+        A.answer(c, t1["id"], rid1, "bot:builder", "maybe", seen_version=t1["version"])
+    done = A.answer(c, t1["id"], rid1, "bot:builder", "OK", seen_version=t1["version"])
+    assert done["status"] == "done"
+    assert H._one(c, "SELECT answer FROM answers WHERE id=?", (done["answer_id"],))["answer"] == "done"
+
+    # ok accepts case variants and approval/rejection synonyms; "no" synonyms still require notes
+    t2 = X.new_task(c, ANA, "Approve copy", assignee="bot:builder")
+    ask = E.add_requirement(c, t2["id"], BEN, "ok", ANA, "OK the copy")
+    with _refused("task_why"):
+        A.answer(c, t2["id"], ask["requirement_id"], ANA, "Send-Back")
+    sent_back = A.answer(c, t2["id"], ask["requirement_id"], ANA, "REJECT", "Tighten the intro")
+    assert H._one(c, "SELECT answer FROM answers WHERE id=?", (sent_back["answer_id"],))["answer"] == "no"
+    approved = A.answer(c, t2["id"], ask["requirement_id"], ANA, "Approved")
+    assert H._one(c, "SELECT answer FROM answers WHERE id=?", (approved["answer_id"],))["answer"] == "ok"
+
+    # Bound OK still refuses plain approval synonyms (must go through give_ok / own_click)
+    from backend import task_asks as K
+
+    email = {"to": ["pat@example.com"], "subject": "Invoice", "body_sha256": "b" * 64}
+    bound = K.ask_ok(c, "bot:builder", ANA, "Send invoice?", shows=["email:e2"], subject="hq_reply:TK-2", content=email)
+    with _refused("task_requirement"):
+        H.task_answer(c, ANA, bound["task_id"], bound["requirement_id"], "yes")
+
+    # refuses_ok_by enforces OWN_IN_TICO / NOT_YOURS / SHARED_OWN on synonyms too
+    from types import SimpleNamespace
+    from backend import team_rules
+
+    comment_who = SimpleNamespace(actor=ANA, role="human", via="comment", via_token=False)
+    asst_who = SimpleNamespace(actor=ANA, role="human", via="assistant", via_token=False)
+    mcp_who = SimpleNamespace(actor=ANA, role="human", via="", via_token=True, scope="mcp")
+    token_who = SimpleNamespace(actor=ANA, role="human", via="", via_token=True)
+    team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+    for syn in ("yes", "approve", "Approved", "LGTM", "go"):
+        assert K.refuses_ok_by(c, comment_who, ask["requirement_id"], syn) == K.OWN_IN_TICO
+        assert K.refuses_ok_by(c, asst_who, ask["requirement_id"], syn) == K.NOT_YOURS
+        assert K.refuses_ok_by(c, mcp_who, ask["requirement_id"], syn) == K.OWN_IN_TICO
+        assert K.refuses_ok_by(c, token_who, ask["requirement_id"], syn) == K.OWN_IN_TICO
+
+    # Shared page refuses send-back synonyms too when not own_click
+    import json
+
+    X.pipeline(
+        c,
+        "shared",
+        "Shared",
+        ({"name": "Sign", "owner": "bot:builder", "requirements": [{"kind": "page"}]},),
+        manager="bot:manager",
+    )
+    shared_task = X.new_task(c, ANA, "Review shared doc", "shared")
+    shared_rid = R.on_stage(c, shared_task["stage_id"])[0]["id"]
+    c.execute(
+        "UPDATE requirements SET person_id=?, person_ids=? WHERE id=?",
+        (ANA, json.dumps([ANA, BEN]), shared_rid),
+    )
+    for syn in ("reject", "Send-Back", "deny"):
+        assert K.refuses_ok_by(c, comment_who, shared_rid, syn) == K.SHARED_OWN
+
+    # Bot answering owner_done with a completion synonym + note keeps its completion note in the task chat
+    from backend import task_followers
+
+    t3 = H.task_create(c, ANA, "Log release notes", "Body", "bot:builder", lint=False)
+    t3_full = E.task(c, t3["id"])
+    rid3 = _owner_done(c, t3_full)
+    H.task_answer(
+        c, "bot:builder", t3["id"], rid3, "OK", "Published all release notes.", seen_version=t3_full["version"]
+    )
+    tid3 = task_followers.thread_id(c, H.task(c, t3["id"]))
+    bodies = [r[0] for r in c.execute("SELECT body FROM messages WHERE conversation_id=?", (tid3,)).fetchall()]
+    assert any("Published all release notes." in str(b) for b in bodies)
+
+    # Confirm cards label send-back synonyms as "Send back" (not "Answer") in both single and bulk views
+    from backend import assistant
+
+    path = f"/api/v2/tasks/{t2['id']}/asks/{ask['requirement_id']}/answer"
+    desc, _ = assistant.describe(c, "POST", path, {"value": "changes", "note": "Fix the copy"})
+    assert desc.startswith("Send back ") and "Fix the copy" in desc
+    grouped = assistant.groups(c, [{"path": path, "body": {"value": "reject", "note": "Fix the copy"}}])
+    assert grouped[0]["field"].startswith("Send back 1 bot ask")

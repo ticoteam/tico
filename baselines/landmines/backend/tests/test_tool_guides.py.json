@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_tool_guides.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

@@ -1,5 +1,59 @@
 # Install Tico
 
+## Quick start in 2 minutes
+
+Two minutes of your time; the first run also downloads about 450 MB of Docker images.
+
+**1. Install.** On a Mac with Docker running, or on Linux:
+
+```
+curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
+```
+
+This starts the server and a computer that runs your bots. It needs no Tico account, credit card or domain.
+
+| Add | To |
+|---|---|
+| `--no-runner` | install the server alone and add computers later |
+| `--offline` | turn off Tico Support, the anonymous install count and update checks |
+
+Rather have your AI agent do it? Paste this into Claude Code, Codex or another agent with a shell:
+
+```
+Install Tico on this computer for me. Follow https://github.com/ticoteam/tico/blob/main/docs/install-with-an-agent.md
+```
+
+**2. Get your first agent working.** Open the sign-in link the installer prints. In [the setup chat](#the-setup-chat),
+connect Claude, ChatGPT or Gemini, or paste an API key. Then press **Team → + → New agent**, open its DM and give it a
+job. [Your first result](#your-first-result) has a brief you can paste.
+
+**3. Add teammates.** Everyone signs in as themselves, so a shared server needs a sign-in. Pick one:
+
+| Your team | Use |
+|---|---|
+| 2 to 5 people on one private server | [Tailscale](#private-team-access-with-tailscale): start alone with no sign-in provider, then add an OAuth client (no public web address needed) |
+| No OAuth client to set up | [Cloudflare Tunnel with Access](#cloudflare-tunnel), which can email people a one-time PIN |
+| A public address with Google or Microsoft sign-in | [The team install](#install-the-server-for-your-team), about 15 minutes |
+
+**4. Add cloud machines (optional).** Keep your own server and computers, and send overflow to Tico Cloud machines:
+[Your own server with Cloud Burst](cloud-machines.md#your-own-server-with-cloud-burst). It is off until you turn it on,
+and it needs a public `https://` address.
+
+**On this page**
+
+- [How the parts fit](#how-the-parts-fit)
+- [Quick start on your own computer](#quick-start-on-your-own-computer): every option, the setup chat and your first result
+- [Private team access with Tailscale](#private-team-access-with-tailscale)
+- [Install the server for your team](#install-the-server-for-your-team): the wizard, [sign-in](#sign-in) and [Cloudflare Tunnel](#cloudflare-tunnel)
+- [Add computers to run your bots](#add-computers-to-run-your-bots)
+- [Slack](#slack)
+- [Update](#update)
+- [Backups and restore](#backups-and-restore)
+- [Operating it](#operating-it)
+- [Advanced installs](#advanced-installs)
+
+## How the parts fit
+
 Tico has two parts. The **server** holds the app, the team's data and the sign-in; it runs no bots. The
 **computers** run the bots: a Mac, or any Linux or cloud computer, each joined to the server with a one-time code.
 Both parts are Docker images (linux/amd64 and linux/arm64):
@@ -16,89 +70,108 @@ browser -> caddy (HTTPS) or cloudflared --> server :8765 (data volume)
                     Mac (native) and Linux runners join from anywhere over https://<your domain>
 ```
 
-## Recommended setup
-
-The quick start below with the recommended choices already made: models on **your Claude and ChatGPT subscriptions,
-plus Tico Gateway**, **Tico Support on**, and a computer on this server that runs the bots (a Docker runner on the server's network, named *Server
-computer*). There is no domain, DNS or sign-in provider to set up:
-
-```
-curl -fsSL https://github.com/ticoteam/tico/releases/latest/download/install.sh -o install.sh && sh install.sh --recommended --owner-email you@example.com
-```
-
-Run on a terminal with no options, the installer asks which setup you want and offers this one first (press Enter); with
-any option, or piped without a terminal, it asks nothing and installs as before. It
-prints the owner sign-in link, as the quick start does. Open the link and set up your team in the app, as on any new
-install, then **Settings > Computers > Server computer > Sign in**, to Claude and to ChatGPT.
-
-A local install has no public address, and it can still link to your Tico company (**Settings > General > Tico company**,
-with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico models and billing. It shows there as
-a local server, with no Open link.
-
-- `--support off` turns Tico Support off (`TICO_SUPPORT=off`: the **?** chat sends nothing; [PRIVACY.md](../PRIVACY.md)).
-  With Support on, its tickets are tied to this install. On an installed Tico, `sh install.sh --local --support off`
-  (or `on`) saves the switch and restarts; every other setting stays as it is.
-- The Gateway is enrolled from an invite whoever runs the install puts in the environment, `TICO_GATEWAY_INVITE`; you
-  never type it, and the installer never prints it. With one, the Gateway connects on Tico's first start; without one
-  the install still runs, on your subscriptions, and says the Gateway is not set up.
-- A server Tico hosts can be finished by the owner's own coding agent with no one signed in. Whoever runs the install
-  puts a one-time setup secret in the environment, `TICO_SETUP_HANDOFF` (32 to 128 letters, digits, `-` and `_`); like
-  the Gateway invite it is never typed, never printed and never saved: the server gets only its sha256 as
-  `TICO_SETUP_HANDOFF_HASH`, and it needs the https domain and `TICO_OWNER_EMAIL`. Tico's team, which runs these installs,
-  passes the secret to the customer's agent, which trades it once for a personal token of the owner
-  ([Handed over from setup](connect-an-agent.md#handed-over-from-setup)). Without the variable, nothing changes.
-- If the server computer cannot start, Tico keeps running and the installer says how to add it from **Settings >
-  Computers > Add computer**.
-- It writes `TICO_INSTALL_PRESET=recommended`, `TICO_MODELS_PRESET=subscriptions` and
-  `TICO_SUPPORT` into `.env`; the server reads them on its first start. Every other choice below (the quick start, your own
-  domain with Google, Microsoft or Cloudflare Access, your own API keys) installs as before.
-
 ## Quick start on your own computer
 
-Nothing to set up first: no domain, no DNS, no sign-in provider. Tico runs on this computer only, at
-`http://127.0.0.1:8765`, and you sign in as the owner with a token kept on this computer. Add a domain and sign-in
-later, when other people need in. It takes about two minutes and needs Docker: on a Mac or a Windows PC, open Docker Desktop
+Nothing to set up first: no domain, no DNS, no sign-in provider, no Tico account. Tico runs on this computer only, at
+`http://127.0.0.1:8765`, and you sign in as the owner with a token kept on this computer. The installer starts both parts:
+the server, and a computer that runs your bots (a Docker runner on the server's network, named *Server computer*). You
+bring your own Claude, ChatGPT or Gemini subscription, or an API key. Add a domain and sign-in later, when other people
+need in. It takes a few minutes and needs Docker: on a Mac or a Windows PC, open Docker Desktop
 first; on Linux the installer installs Docker for you.
 
 Run the installer with `--local` (a Mac or Linux; it asks for your email when you leave `--owner-email` out):
 
 ```
-curl -fsSL https://github.com/ticoteam/tico/releases/latest/download/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
+curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
 ```
 
 The line saves the installer as `install.sh` in the current folder (replacing one already there), so it stops with an error when `curl` is missing or the download fails; on a bare Ubuntu or Debian,
-run `sudo apt-get install -y curl` first. That installs the newest release; to pin one, use `releases/download/vX.Y.Z/install.sh` instead of `releases/latest/download/install.sh`.
+run `sudo apt-get install -y curl` first. That installs the newest release (`tico.dev/install.sh` redirects to
+`https://github.com/ticoteam/tico/releases/latest/download/install.sh`); to pin one, download
+`https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh` instead.
 Files go to `/opt/tico` on Linux (it uses `sudo`) and to `~/tico` on a Mac (no `sudo`); `--dir` changes it. Port 8765 is the default; use `--port 8877` if it is occupied. By hand, set `TICO_PORT=8877` in `.env`.
 The public, runner and MCP addresses follow this port. `TICO_PUBLIC_URL` and `TICO_RUNNER_URL` override their defaults.
-To prefill Finish setup, add `--owner-name "Ana" --team-name "Acme"` to the local installer command; `--company` remains an alias.
+To prefill your name and the team's, add `--owner-name "Ana" --team-name "Acme"` to the local installer command; `--company` remains an alias.
+
+Run on a terminal with no options, the installer asks which setup you want and offers this one first (press Enter); the
+other choice is [the team install](#install-the-server-for-your-team). With any option, or piped without a terminal, it
+asks nothing.
 
 It prints a reusable private owner sign-in link. Keep it private: anyone with the link on this computer can sign in as you.
 Recover the token any time with `docker compose exec server cat /data/local-owner.token` in the install directory.
-Open the link in your browser: the app opens on **Finish setup**. Then:
+Open the link in your browser: Tico's setup chat opens.
 
-1. **Choose AI providers** (optional): **Your Claude and ChatGPT subscriptions, plus Tico Gateway** is recommended
-   ([the four choices](ai-gateway.md#choose-how-bots-get-their-models)). To choose later, select
-   **Your company's plans or API keys**, untick its providers and press **Skip for now**. Bots need a provider
-   to run; until then each bot says "Add an AI provider", and **Settings > Providers** adds it.
-   With a gateway key from Tico, the [Tico AI Gateway](ai-gateway.md) card there adds the Tico picks (level, Fast, version).
-   With no provider yet, the Bets step needs one bet and one line under **What we won't do**; any short sentence works.
-2. **Name the team** and say what it does.
-3. **Add computer**: choose *A Linux or cloud server (Docker)*, press **Add computer**, and run the line it shows on this computer.
-   It joins the server's own Docker network, so it needs no domain, and the computer shows online in a few seconds.
-4. **Create my team.** Eleven built-in bots are created automatically: Assistant, Agent Ops, Librarian, Strategy Owner, General Manager,
-   Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner. Every other teammate is
-   added on the team chart.
-5. **Sign in to your models.** For either Claude and ChatGPT subscription choice, sign in to each model subscription you chose:
-   Claude Code and Codex (ChatGPT through Codex). One signed-in model is enough for the first result; Health lists the others
-   until you sign in. **Tico Gateway only** needs no model sign-in. In **Settings > Computers**, wait for each
-   selected harness to be installed, then press **Sign in** beside it.
-   Open the provider link and enter its device code, or paste the returned code into Tico when asked.
-   Wait for the computer's model sign-in to show **ready**. Other harnesses use their own terminal sign-in; API credentials and
-   profiles are explained in [Harnesses](harnesses.md). Pick a provider in **Settings > Providers** if you skipped it,
-   then choose the starter's model in **Settings > Bots**.
+If something does not work, `cd /opt/tico && sudo ./scripts/tico-setup doctor` (`cd ~/tico && ./scripts/tico-setup doctor`
+on a Mac) checks Docker, the server, whether each computer is connected and whether each agent has something to run on: a
+computer that is online, with its model signed in. It prints a fix for each failure. It needs Python 3.10 or newer:
+the installer adds it on Linux, and on a Mac `brew install python` does.
 
-**Unreleased wizard layout:** Provider checkboxes appear only under **Your company's plans or API keys**.
-The Computer step shows sign-in commands for your provider choice ([Finish setup](onboarding.md#the-screens)).
+- `--no-runner` installs the server alone. Bots run once you add a computer in **Settings > Computers > Add computer**.
+- Tico Support is on: the **?** chat reaches Tico's free setup and configuration help, and sends only what you submit
+  ([PRIVACY.md](../PRIVACY.md)). `--support off` turns it off (`TICO_SUPPORT=off`).
+- `--offline` turns off Tico Support, the anonymous install count and the check for new releases (`TICO_SUPPORT=off`,
+  `TICO_TELEMETRY=off`, `TICO_UPDATE_CHECK=off`). The app then never says a release is out, security fixes included:
+  update by running a newer release's installer. To turn one back on, remove its line from `.env` and
+  run `docker compose up -d` in the install directory.
+- On an installed Tico, `sh install.sh --local --support off` (or `on`, or `--offline`) saves the switch and restarts;
+  every other setting stays as it is. Running it again never adds a computer.
+- If the computer cannot start, Tico keeps running and the installer says how to add it from **Settings > Computers >
+  Add computer**. A default runner that already serves another Tico server on this computer is left as it is.
+- If a new Tico tab stays blank, close another Tico tab. Over plain http a browser keeps at most six connections to one
+  address, and each open Tico tab uses one. An install over HTTPS with HTTP/2 does not have this limit.
+
+A local install has no public address, and it can still link to your Tico company (**Settings > General > Tico company**,
+with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico models and billing. It shows there as
+a local server, with no Open link.
+
+### Recommended setup
+
+`--recommended` is the quick start with two more choices saved, and takes the same options. Bots run on **your Claude
+and ChatGPT subscriptions only** (`TICO_MODELS_PRESET=subscriptions`): they wait for a sign-in on their computer and
+never spend the Gateway unless you pick a Tico model for one. [Choose how bots get their
+models](ai-gateway.md#choose-how-bots-get-their-models) has the four choices. It writes
+`TICO_INSTALL_PRESET=recommended` and `TICO_MODELS_PRESET=subscriptions` into `.env`; the server reads them on its first
+start only.
+
+You need no invite or Gateway key. To use the Tico AI Gateway later, connect it in the app
+([Connect a self-run server](ai-gateway.md#connect-a-self-run-server-through-your-tico-company)).
+
+**Only for operators who run installs for other people** (such as Tico's own team). Both values below go in the
+installer's environment, and the installer never prints them:
+
+- `TICO_GATEWAY_INVITE` connects the Gateway on Tico's first start, for Tico's own services such as decide and search.
+  `--offline` refuses it.
+- `TICO_SETUP_HANDOFF` is a one-time setup secret. With it, the owner's own coding agent can finish a server Tico hosts
+  with no one signed in. The secret is 32 to 128 letters, digits, `-` and `_`, and is never saved: the server gets only
+  its sha256 as `TICO_SETUP_HANDOFF_HASH`, and it needs the https domain and `TICO_OWNER_EMAIL`. Tico's team, which runs these installs,
+  passes the secret to the customer's agent, which trades it once for a personal token of the owner
+  ([Handed over from setup](connect-an-agent.md#handed-over-from-setup)). Without the variable, nothing changes.
+
+### The setup chat
+
+The first run is a short chat with Tico, the same on every install ([First-run setup](onboarding.md)):
+
+1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
+2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini signs a computer in to that subscription; **API
+   key** takes an Anthropic or OpenAI key instead. **Skip** opens Tico right away, and you connect a
+   model later: a plan or key in **Settings > Providers**, an OpenRouter key in **Library > Apps**, or a local model through an
+   OpenClaw or Hermes agent ([how to do each](onboarding.md#connecting-a-model-after-skip)). A sign-in needs an online computer: the quick
+   start has one (*Server computer*), and the card waits for it while it starts. After `--no-runner`, add one first under
+   **Settings > Computers > Add computer** (choose *A Linux or cloud server (Docker)* and run the line it shows on this
+   computer; it joins the server's own Docker network, so it needs no domain), or paste an API key.
+3. **Gmail.** Connect Gmail so agents can read and draft your mail, or **Skip**.
+4. **What tools do you use?** Names only (team chat, tasks, CRM and others), then **Done** or **Skip**. Each named tool
+   that is not connected gets a Connect task.
+5. **Live.** Tico says it will reach you in the desktop app, and the app goes live by itself. The finish makes the
+   seven built-in bots (Assistant, Agent Ops, Librarian, General Manager, Rules Owner, Tools Owner and Loop Agent;
+   the Finance Owner follows once Finance is set up). Then Tico sets the company up with you in its chat, one question
+   at a time: what winning looks like, the company and its website, the plans, the owners on the chart and their goals,
+   and their first drafts in the Inbox.
+
+Bots need a computer and a plan or key to run. Until a provider is ready a bot says "Add an AI provider", and
+**Settings > Providers** adds one. With a gateway key from Tico, the [Tico AI Gateway](ai-gateway.md) card there adds
+the Tico picks (level, Fast, version). Other harnesses use their own terminal sign-in; API credentials and profiles are
+explained in [Harnesses](harnesses.md). Choose a bot's model in **Settings > Agents**.
 
 ### Your first result
 
@@ -109,8 +182,8 @@ like the one above.
 **You need** the install above with its computer online, and one model sign-in on that computer: a ChatGPT sign-in for Codex,
 a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No GitHub account, outside Tool or real company data.
 
-1. **Check the AI provider is ready** before any real work. Open **Settings > General > Health > Details**: **Models** should read "Codex is signed
-   in." (or Claude Code), or "Bots run on Tico AI Gateway until Claude Code is signed in." while the Gateway runs the bots
+1. **Check the AI provider is ready** before any real work. Open **Settings > Status > Health > Details**: **Models** should read "Codex is signed
+   in." (or Claude Code), or "Agents run on Tico AI Gateway until Claude Code is signed in." while the Gateway runs the bots
    meanwhile. "No AI provider is chosen yet" or "No online computer is signed in to your model" means stop and follow
    [First-result recovery](#first-result-recovery). Runs cost what your provider charges; [Usage](usage.md) shows the estimate.
    With no spending limit set (the default) there is no cap. A bot that reaches an hourly, daily, weekly or monthly limit (its own, its group's or the team's) takes no new work
@@ -156,19 +229,34 @@ Paste this into its DM (or replace it with your own facts):
 - **Sign-in rejected**: Health names the credential source when the computer reports it. Replace a shared model key in
   **Settings > Providers**; for a computer-local key or login, update it or use **Sign in** from the agent's **Computer** tab.
   Older computers show both paths. See [Harnesses](harnesses.md).
-- **Needs setup**: open the bot's page and press **Start onboarding**; tasks and routines wait until its onboarding is finished.
+- **Onboarding**: a starter bot answers only a person until its setup is done. Say anything to it in its chat and answer its
+  questions ([A bot's stages](onboarding.md#a-bots-stages)); tasks and routines wait until then.
 - **A missing Tool or Credential**: use the bot's card or [Connect tools](connect-tools.md) and grant the credential to that bot.
 
 [Set up your first bots](onboarding-guide.md) covers how to review and improve the result.
 
 On a Windows PC, run the installer inside WSL 2 with Docker Desktop's WSL integration on, which is the Linux path.
-By hand, on any computer with Docker (the same thing the installer does): download the release's compose bundle, copy `.env.example`
-to `.env`, keep only these lines, and run `docker compose up -d`:
+By hand, on any computer with Docker (the same thing the installer does), download a
+[release](https://github.com/ticoteam/tico/releases)'s compose bundle, check it and unpack it:
+
+```sh
+VERSION=v0.6.535
+mkdir -p ~/tico && cd ~/tico
+curl -fsSLO "https://github.com/ticoteam/tico/releases/download/$VERSION/tico-bundle-$VERSION.tar.gz"
+curl -fsSLO "https://github.com/ticoteam/tico/releases/download/$VERSION/SHA256SUMS"
+grep " tico-bundle-$VERSION.tar.gz\$" SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "tico-bundle-$VERSION.tar.gz" --no-same-owner &&
+  cp .env.example .env && chmod 600 .env
+```
+
+Nothing is unpacked unless the checksum line says `OK`.
+
+In `.env` keep only these lines, then run `docker compose up -d`:
 
 ```
 TICO_TEAM_NAME=Acme
 TICO_OWNER_EMAIL=you@example.com
-TICO_TAG=v0.3.3
+TICO_TAG=v0.6.535
 TICO_PORT=8765
 COMPOSE_PROFILES=updater
 TICO_UPDATER_URL=http://updater:8080
@@ -179,8 +267,8 @@ TICO_UPDATER_URL=http://updater:8080
 Set `TICO_TAG` to the release whose bundle you downloaded. To upgrade by hand, run that release's installer with `--version vX.Y.Z`; it replaces the bundle and pins the images.
 
 Then get the sign-in token with `docker compose exec server cat /data/local-owner.token` and open
-`http://127.0.0.1:8765/api/v2/local-signin?token=<token>`. The app opens on the first-run wizard; you can create the team
-before a computer or an AI provider exists. Join this computer under **Settings > Computers > Add computer**.
+`http://127.0.0.1:8765/api/v2/local-signin?token=<token>`. The app opens on [the setup chat](#the-setup-chat). Join this
+computer under **Settings > Computers > Add computer**.
 
 The server answers on this computer only: compose publishes the port on `127.0.0.1`, and a server with a domain and no
 sign-in refuses to start. A public address always needs sign-in.
@@ -196,10 +284,66 @@ To let your humans in from anywhere, edit `.env` in the install directory and ru
 1. Point a domain at this computer and pick the front door: set `COMPOSE_PROFILES=caddy,updater` and `TICO_DOMAIN=tico.example.com`
    (or the Cloudflare tunnel; see below).
 2. Choose the sign-in: `TICO_AUTH_PROXY=oidc` with its issuer, client ID and secret, or `cloudflare` (see [Sign-in](#sign-in)).
-3. Add the others in **Settings > People**; they sign in with the same account.
+3. Before you restart, check that your account at that provider uses the owner email Tico already has. Setting a new
+   `TICO_OWNER_EMAIL` in `.env` does nothing after the first start. If the emails differ,
+   [change the owner's email in Tico](people.md#change-the-owners-sign-in-email) first, or you will be locked out.
+4. After the restart, add the others in **Settings > People**; they sign in with the same provider.
 
 Setting `TICO_DOMAIN` without `TICO_AUTH_PROXY` stops the server with a message that names the missing setting.
 The wizard below does all of this for you, on a fresh server.
+
+### Private team access with Tailscale
+
+For 2 to 5 people sharing one Linux server, with no public web address and no open web ports. Tailscale decides who can
+reach the server; Tico still checks who each person is. Tailnet membership alone does not sign anyone in, and Tico does not
+read Tailscale's identity headers.
+
+**Day 1: just you, no sign-in provider.** Run the `--local` installer on the server. Then forward the port from your own
+computer and open the sign-in link the installer printed:
+
+```
+ssh -N -L 8765:127.0.0.1:8765 you@your-server
+```
+
+Use 8765 on both sides, because Tico accepts changes only from its own address. Never share that link: anyone who
+uses it signs in as you, the owner.
+
+**When teammates join:**
+
+1. Install Tailscale on the server and on each person's computer, and turn on
+   [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) for your tailnet.
+2. On the server, run `sudo tailscale serve --bg 8765`. It prints your private address, such as
+   `https://tico.your-tailnet.ts.net`. Use `serve`, never `funnel`, which makes the address public.
+3. Create an OAuth client with Google, Microsoft or another OpenID Connect provider. Set its redirect URI to exactly
+   `https://tico.your-tailnet.ts.net/auth/callback`. The provider never connects to your server, so a private address works.
+4. Add these lines to `/opt/tico/.env`. Leave `COMPOSE_PROFILES=updater` as it is: Tailscale is the front door, so you
+   need neither Caddy nor cloudflared.
+
+   ```
+   TICO_DOMAIN=tico.your-tailnet.ts.net
+   TICO_AUTH_PROXY=oidc
+   TICO_OIDC_ISSUER=https://accounts.google.com
+   TICO_OIDC_CLIENT_ID=<client id>
+   TICO_OIDC_CLIENT_SECRET=<client secret>
+   ```
+
+5. Check your owner email while the Day 1 link still works. You must sign in with the owner email Tico stored on Day 1;
+   changing `TICO_OWNER_EMAIL` in `.env` has no effect after the first start. If your account at the provider uses a
+   different email, open **Settings > People**, select yourself, choose **Change email** and enter that address now.
+6. Run `sudo docker compose up -d` in `/opt/tico`, then sign in at the new address with that email. The Day 1 link stops
+   working. If Tico does not accept you as the owner, see **Locked out?** in
+   [Change the owner's sign-in email](people.md#change-the-owners-sign-in-email).
+7. Add the others in **Settings > People**.
+
+**What changes on a private address:**
+
+- A computer that runs bots must be on the tailnet too. The one the installer added on the server keeps working.
+- Services on the internet cannot call you, so direct [webhooks](webhooks.md) and the GitHub App's webhook do not arrive.
+  [Webhooks through Tico Gateway](webhooks.md#through-tico-gateway) do, because your server collects them.
+- [Cloud Burst](cloud-machines.md#your-own-server-with-cloud-burst) needs a public `https://` address.
+
+Any other HTTPS reverse proxy on the server works the same way: point it at `127.0.0.1:8765` and set the same five
+lines. See [your own front door](install-advanced.md#advanced-your-own-front-door).
 
 ## Install the server for your team
 
@@ -290,7 +434,14 @@ half way, running the command again resumes it.
    URI to paste (`https://<domain>/auth/callback`, character for character), and asks for the client ID and secret
    (hidden). Optionally limit sign-in to one email domain.
 4. **Team name.** Name, owner email (it must be the account you will sign in with), and an optional model key for the
-   server's own decision model.
+   server. With a key, the wizard also writes `TICO_DECIDE_PROVIDER`, which turns on server-side decisions (Decide).
+   On a local or manual install, set both in `.env` yourself, since a key alone does not turn Decide on
+   ([every Decide variable](configuration.md#environment-variables)):
+
+   ```
+   ANTHROPIC_API_KEY=your-key
+   TICO_DECIDE_PROVIDER=anthropic        # or openai, google, openrouter, xai, each with its own key
+   ```
 5. **Backups.** A bucket (an S3 or R2 bucket it can create, one `setup backup-storage` created from your laptop, or one you already have) or local only, with the warning
    that local copies do not survive losing the server. See [Backups and restore](#backups-and-restore).
 
@@ -326,9 +477,8 @@ Credentials never appear on the command line, in the plan, in logs or in the rep
   container. Any failed check prints a fix beside it.
 - Most of the time goes to DNS: seconds with Route 53 or Cloudflare and a token, and up to your DNS provider's
   propagation time (the wizard waits up to 20 minutes and can be resumed) when you add the record yourself.
-- Opening the URL shows Google or Microsoft sign-in, then the **setup wizard**: AI providers (when none are chosen yet),
-  then Names, About the team, Your team chart, Add the computer that runs your bots, Connect an external agent and Review and create. Nothing runs
-  bots until a computer is added: the next section is the step that does.
+- Opening the URL shows Google or Microsoft sign-in, then [the setup chat](#the-setup-chat). Nothing runs bots until a
+  computer is added: [Add computers to run your bots](#add-computers-to-run-your-bots) is the step that does.
 
 ### When something fails
 
@@ -343,7 +493,8 @@ Credentials never appear on the command line, in the plan, in logs or in the rep
 - **A port is in use.** The installer stops before changing anything; free the port or use `--tunnel`.
 - **Check again later:** `cd /opt/tico && sudo ./scripts/tico-setup doctor --domain tico.example.com` re-runs the checks
   with a fix for each failure. When a check fails, it offers to send the failures to Tico support and prints a link
-  where the reply shows up ([support.md](support.md#reach-us-from-anywhere)); `--no-support` skips the question.
+  where the reply shows up ([support.md](support.md#reach-us-from-anywhere)); `--no-support` skips the question. An
+  install made with `--local` has no domain: leave `--domain` out ([quick start](#quick-start-on-your-own-computer)).
 
 ### Automation
 
@@ -375,7 +526,7 @@ plans and diagnostics, and stay in setup's 0600 private environment copy for ret
 excluded from public setup state and runner settings. An explicit nonempty environment value replaces its saved value.
 
 For an existing workspace with an Inbox key, a signed-in owner or admin can connect its Inbox to a company in the
-customer portal. In **Library > Tools > Email**, open **Join your company's shared Inbox** and follow the
+customer portal. In **Library > Apps > More > Email settings**, open **Join your company's shared Inbox** and follow the
 portal link to obtain a five-minute connection code. Paste it into the workspace, preview the company name and ID,
 then confirm sharing in both directions: existing workspace inboxes and messages join the company's shared Inbox,
 and the workspace's agents can read that shared Inbox. The key stays on the server; no agent receives it. A saved
@@ -608,8 +759,7 @@ waited are collected as soon as the server is back.
 
 ## Add computers to run your bots
 
-In the app open **Settings > Computers > Add computer** (or step 4 of the Finish setup wizard, "Add the computer that
-runs your bots"), pick the kind of computer, and copy the commands it shows. The one-time code works once and
+In the app open **Settings > Computers > Add computer**, pick the kind of computer, and copy the commands it shows. The one-time code works once and
 expires after 15 minutes. Adding a computer never assigns bots to it: choose it for each bot afterwards.
 
 For an agent using a saved plan or key, add the provider in **Settings → Providers** and select it under
@@ -617,7 +767,7 @@ For an agent using a saved plan or key, add the provider in **Settings → Provi
 for each bot through `tico_credential_grant`.
 
 For an agent using the computer's own login, open the agent's **Computer** tab and sign in to the tool there,
-or ask Agent Ops to start the sign-in and finish it in your browser. **Settings → Health** links to the agent's
+or ask Agent Ops to start the sign-in and finish it in your browser. **Settings → Status → Health** links to the agent's
 **Computer** tab when its login needs attention. **Switch account** keeps the old sign-in working until the new one
 is verified. **Sign out** shows the affected bots before it runs. See [Computers](computers.md#signing-out-and-switching-accounts).
 
@@ -631,7 +781,7 @@ curl -fsSL https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh 
   sh install.sh --runner --url https://tico.example.com --code <code> --label "Build computer"
 ```
 
-`vX.Y.Z` is your server's release (Settings and Settings > General > Health > Details show it); `--runner` exists from v0.2.1.
+`vX.Y.Z` is your server's release (Settings and Settings > Status > Health > Details show it); `--runner` exists from v0.2.1.
 
 `install.sh --runner` installs Docker if it is missing, puts that release's `runner.compose.yaml` and a `.env`
 (`TICO_URL`, `TICO_CODE`, `TICO_RUNNER_LABEL`, and `TICO_TAG` and `TICO_UPDATER_TAG` pinned to the release) in
@@ -698,7 +848,7 @@ docker run -d --name tico-runner --restart unless-stopped -v tico-runner:/home/r
 
 The `--user 0` and capabilities are what keep the runner's own login out of the bots' reach (below); without them the
 container runs as one user, as it did before. It has no updater: it stays on the release you pinned until you pull a newer image and recreate the container, and
-Settings > General > Health > Details says so.
+Settings > Status > Health > Details says so.
 
 **Who runs what.** The container's entrypoint starts as root, with five capabilities and nothing else, only to prepare
 the volume; the runner itself is the `ticorun` user that owns `/home/runner/runner.json`, its state and the tools
@@ -741,8 +891,8 @@ docker exec -it -u bot '<container-name>' claude auth login              # Claud
 `claude setup-token` is not a sign-in: it prints a long-lived token and leaves Claude Code signed out. To use such a
 token, add it as a model key in **Settings > Providers** and give it to the computers instead (above).
 
-Store API keys and other Credentials in **Tools > Add > Key**, set their environment-variable name,
-and grant them to each bot that needs them. A bot run receives only its grants; it does not inherit
+Store API keys and other Credentials with [`tico credential add`](credential-vault.md#store-a-new-credential), under their
+environment-variable name, and grant them to each bot that needs them. A bot run receives only its grants; it does not inherit
 `_shared.env` or the runner's process credentials. On upgrade, each existing bot is granted its own keys and every
 key in its computer's `_shared.env`, so its access continues. Bots created after the upgrade start with none. See [Credentials](credential-vault.md).
 
@@ -753,7 +903,7 @@ A key Codex refuses is tried again after ten minutes or when the key changes.
 The `.codex` folder in the volume belongs to `bot`, is group-writable and setgid, and its login files are
 readable by the runner's group, so a `codex login` you run yourself as `bot` works too.
 
-Check with **Settings > Bots**, or
+Check with **Settings > Agents**, or
 `docker exec '<container-name>' tico-runner --config /home/runner/runner.json doctor`.
 
 To write the compose setup by hand instead of using the installer, copy `docker/runner.compose.yaml` from the release
@@ -768,8 +918,8 @@ computer's memory, less a reserve of 3 GiB or 12%, whichever is larger. Put your
 `importers` and `close-calls` jobs that a Mac runs as launchd jobs, as children of the runner with restart and backoff,
 and only while they are wanted:
 
-- *Meeting importers* (Zoom, Google Meet, Granola): in **Tools > Meeting importers**
-  tick **Enabled** and choose this computer. The job starts within a minute and stops again when you switch it off
+- *Meeting importers* (Zoom, Google Meet, Granola): as the owner, in **Meetings > Sources** choose
+  **Connect** on the tool, tick **Enabled** and choose this computer. The job starts within a minute and stops again when you switch it off
   or pick another computer. Put the tool's credential in the runner's secrets folder, for example
   `docker exec '<container-name>' sh -c 'umask 077; printf "%s\n" "GRANOLA_API_KEY=<key>" | tee /home/runner/workspace/secrets/granola.env >/dev/null'`
   (the file names are in [meetings](meetings.md#meeting-importers)); `docker exec '<container-name>' python -m runner_support
@@ -781,7 +931,7 @@ and only while they are wanted:
 shows on its Settings card and the Meetings Sources strip.
 
 *Mail and calendar* need nothing on a computer: the Tico server reads and acts on Gmail and Google Calendar itself,
-with the key or grants set up in Library > Tools > Email ([Message bots](mail.md#set-up-google-in-settings)). The first
+with the key or grants set up in Library > Apps > More > Email settings ([Message bots](mail.md#set-up-google-in-settings)). The first
 start after the update deletes a Google key, connected-account file and mail database an older install left on the
 runner.
 `TICO_SIDE_JOBS=0` in the container's environment turns the supervisor off.
@@ -819,9 +969,8 @@ allowed, take control. The computer itself decides whether it offers one:
 - A Linux checkout: `sudo apt-get install xvfb x11vnc matchbox-window-manager`, then `scripts/tico-computer screen on`
   (`screen off` and `screen status` too; a running runner follows within seconds).
 
-In **Bot → Settings → Screen**, use the switch to enable or disable screen access. If setup is needed, the switch
-reveals the command to run on the computer and shows **Waiting for computer setup** until it reports readiness.
-The same switch is in the computer’s details under **Settings → Computers**.
+In **Settings > Computers**, open the computer and use its **Screen** setting to turn screen access on or off. If setup is needed, it
+shows the command to run on the computer and **Waiting for computer setup** until it reports readiness.
 
 The first time a new computer offers its screen, its **Screen** setting in **Settings > Computers** starts at
 **Control**, so its operator and admins can watch it and drive it: the screen opens in Control, with **View** one tap
@@ -873,7 +1022,7 @@ rolls back and its message names these settings. After setting them, run `docker
 Docker keeps an existing network's subnet, so to move an edge network that was already created, run
 `docker compose down` once first. With your own reverse proxy, set `TICO_TRUSTED_PROXIES` to its addresses plus loopback.
 `TICO_CLIENT_IP_HEADER` defaults to `x-forwarded-for`; use `cf-connecting-ip` only when cloudflared is the only trusted
-ingress. See [client addresses behind a proxy](roadmaps.md#client-addresses-behind-a-proxy).
+ingress. See [client addresses behind a proxy](configuration.md#client-addresses-behind-a-proxy).
 
 Former pilot installations should stop their own `screen-proxy` and `screen-relay` services and
 return to the standard Compose file. The old overlay is an empty compatibility file. For a manually
@@ -951,7 +1100,7 @@ Run `install` once: it is also what lets the runner update itself when the serve
 
 ## Slack
 
-Add `slack` to `COMPOSE_PROFILES` to run the Slack service, then paste the app's tokens in Settings. Steps and troubleshooting: [slack.md](slack.md).
+Add `slack` to `COMPOSE_PROFILES` to run the Slack service, then save the app's tokens with the `tico` CLI. Steps and troubleshooting: [slack.md](slack.md).
 
 ## Update
 
@@ -1033,6 +1182,11 @@ LITESTREAM_SECRET_ACCESS_KEY=...
 from `1s` to `1h` (for example `10s`, `5m`, `1h`). The default `1m` is the most that can be lost if the server is
 lost, and a shorter interval means more bucket writes. Any other value stops the container at start with an error.
 
+`TICO_BACKUP_RETENTION` sets how long Litestream keeps database snapshots on the backup volume or in the bucket.
+The default is `48h` (two days). Use whole hours or days from `1h` to `8760h` (`365d`). For example, set
+`TICO_BACKUP_RETENTION=7d` for a week or `TICO_BACKUP_RETENTION=30d` before upgrading to keep the previous
+30-day window. This setting leaves attachment and key file copies alone.
+
 `python3 -m setup` offers to create that storage: on AWS a versioned, encrypted, private S3 bucket and an IAM user
 limited to it, on Cloudflare an R2 bucket (with an API token that has Workers R2 Storage: Edit), or a bucket you
 already have. Turn on bucket versioning yourself if you make one by hand; a deleted or overwritten backup is then
@@ -1092,10 +1246,11 @@ nothing deletes them automatically.
 
 <a id="restore"></a>
 
-**Restore into an empty data volume**, from the bucket or, with no `TICO_BACKUP_URL`, from `tico-backups`:
+**Restore into an empty data volume**, from the bucket or, with no `TICO_BACKUP_URL`, from `tico-backups`. Stop every
+service first: the optional `slack` one holds the data volume too.
 
 ```
-docker compose stop server
+docker compose stop
 docker compose run --rm --no-deps server restore    # database, attachments and the key files
 docker compose up -d
 ```
@@ -1148,11 +1303,11 @@ restore on another machine, use the bundle restore (`python -m backend.backup`, 
 `docker compose run --rm server restore`, or copy `credential.key` and `github-app.key` across yourself
 (32 bytes each, mode 0600, owned by the server's user).
 
-**Restore an existing install.** `restore` refuses a volume that already holds data. Stop the server and add `--force`
-to restore the database, attachments and key files together:
+**Restore an existing install.** `restore` refuses a volume that already holds data. Stop every service (the optional `slack` one also
+holds the data volume) and add `--force` to restore the database, attachments and key files together:
 
 ```
-docker compose stop server
+docker compose stop
 docker compose run --rm --no-deps server restore --force
 docker compose up -d
 ```
@@ -1207,7 +1362,7 @@ on a timer and nothing leaves the server:
 | Scheduler and directory sync | routines make no jobs, and the directory is not read (so nobody is marked as having left) |
 | Backups | no Litestream, no replication loop, and nothing is written to `TICO_BACKUP_URL`; the log says so at start |
 | Release check and usage count | nothing goes to GitHub or Tico HQ |
-| Outbound from the server | contact support and team suggestions (HQ), the Slack gateway (its container waits), GitHub App calls, error and analytics reporting, and **Update now** |
+| Outbound from the server | contact support, the Slack gateway (its container waits), GitHub App calls, error and analytics reporting, and **Update now** |
 | Uploads to an attachments bucket | reading works; adding to `TICO_BLOB_BUCKET` is refused |
 
 The server sends no email of its own. The app shows a banner on every page, **Rehearsal: nothing runs or leaves this server**,
@@ -1296,7 +1451,8 @@ list; they can be registered again with a new code.
 | Logs | `docker compose logs -f server`; on a runner computer `docker logs -f tico-runner` |
 | Restart | `docker compose restart server` (runners reconnect by themselves) |
 | Stop and keep data | `docker compose down` |
-| Remove everything | `docker compose down -v` (deletes the data volume) |
+| Remove everything | `docker compose down -v`. **This deletes the data, the keys and the local backups** (`tico-backups`), and nothing brings them back: copy a backup off this server first |
+| Remove a runner | `docker compose -f runner.compose.yaml down -v` in `/opt/tico-runner` (`~/tico-runner` on a Mac): deletes its sign-ins and repositories, unpushed work included. Then **Remove computer** in **Settings > Computers** |
 
 Every service restarts automatically (`restart: unless-stopped`), including after the host reboots.
 
@@ -1312,7 +1468,10 @@ TICO_RUNNER_IMAGE=tico-runner docker/smoke.sh     # local image checks
 
 Tool versions and their sha256 digests are in `docker/versions.env` and are checked during the build. The images
 run Python 3.15 on Debian trixie with SQLite from `SQLITE_VERSION` there, built from source by `docker/sqlite.sh`
-in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. CI jobs link the
+in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. The server image's
+Python is the same release built free-threaded (no GIL), so its request threads run at once; the server refuses to
+start if an extension turned the GIL back on, unless `PYTHON_GIL=1` asks for it. The runner and updater images keep
+the standard build. CI jobs link the
 same build to their Python's `sqlite3` alone (`.github/actions/sqlite`), and the Rust runner bundles the same
 release (`rusqlite` with `bundled`), so queries plan alike in tests and in production. The
 model CLIs are not in the image; the runner installs them (see [harnesses](harnesses.md)).

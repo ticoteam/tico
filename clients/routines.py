@@ -16,11 +16,8 @@ MAX_SNAPSHOT = 1_000_000
 EVENTS = (
     'meeting.ready',
     'recording.ready',
-    'market.insight.urgent',
     'inbound.received',
     'release_published',
-    'strategy.published',
-    'market.briefing',
     'finance.bill.due_soon',
     'finance.invoice.overdue',
     'finance.period.ready',
@@ -76,7 +73,7 @@ def validate_schedules(entries, read_file=None):
             if not known_event(on):
                 raise ValueError(
                     f'Routine {index} has an unknown event; Tico emits {", ".join(EVENTS)} '
-                    'and webhook.<trigger id> for a trigger in Automations › Incoming webhooks '
+                    'and webhook.<trigger id> for a trigger in Automations > Routines > Webhooks '
                     '(tico event-types lists every event)'
                 )
             cron = ''

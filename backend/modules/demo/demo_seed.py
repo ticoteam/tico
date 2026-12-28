@@ -25,7 +25,6 @@ from fastapi.testclient import TestClient
 
 from . import demo_content as D
 from backend import docs, goals as G, hubdb, loops, onboarding, person_asks, providers, routines, task_engine, updates
-from backend.modules.market import market
 from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from backend.scheduler import next_due, stamp
@@ -231,11 +230,9 @@ class Builder:
             self.computers()
             self.goals()
             self.docs()
-            self.market()
             self.routines()
             self.tasks_and_chats()
             self.meetings()
-            self.routine_tasks()
             self.updates()
             self.history()
             self.past_weeks()
@@ -246,7 +243,6 @@ class Builder:
             from . import demo_sections  # here, not at the top: the sections import this module
 
             demo_sections.seed_all(self)
-            self.routine_tasks(D.BRIEFING_DONE)
             self.finish()
 
     def write(self, work):
@@ -348,7 +344,7 @@ class Builder:
                     name: {
                         "installed": True,
                         "authenticated": "ready",
-                        "version": "2.4.1" if name == "claude" else "0.172.0",
+                        "version": "2.4.1" if name == "claude" else "0.177.1",
                         "models": [self.settings.default_model] if name == "claude" else ["gpt-6-luna"],
                         "controls": ["interrupt", "new-session"],
                     }
@@ -359,7 +355,7 @@ class Builder:
                         "name": "Claude Code" if name == "claude" else "Codex",
                         "runtime": name,
                         "installed": True,
-                        "version": "2.4.1" if name == "claude" else "0.172.0",
+                        "version": "2.4.1" if name == "claude" else "0.177.1",
                         "managed": True,
                         "source": "tools",
                         "authenticated": "ready",
@@ -389,7 +385,7 @@ class Builder:
                 },
             ).raise_for_status()
         # The Mac hosts the bots; the Linux box gets the Gateway bots later (demo_sections/services.py).
-        for slug in [*(slug for slug, _, _ in D.BOTS), "librarian", "strategy-owner"]:
+        for slug in [*(slug for slug, _, _ in D.BOTS), "librarian"]:
             target = self.mac
             with self.store.read() as c:
                 have = c.execute("SELECT runner_id,generation FROM assignments WHERE bot=?", (slug,)).fetchone()
@@ -406,7 +402,7 @@ class Builder:
         keys = {}
 
         def work(c):
-            for key, title, owner, parent, colour, why, measures in D.GOALS:
+            for key, title, owner, parent, colour, why in D.GOALS:
                 row = G.create(c, "human:ana", title, owner, keys.get(parent))
                 keys[key] = row["id"]
                 who = "human:ana" if owner == G.COMPANY else owner
@@ -414,27 +410,9 @@ class Builder:
                     G.set_status(c, who, row["id"], colour, why)
                 elif parent:
                     # A goal under another starts with no colour until the owner of the one above accepts it;
-                    # accepting it and letting the Strategy Owner set it leaves it automatic.
+                    # accepting it and letting Tico set it leaves it automatic.
                     G.set_status(c, "human:ana", row["id"], "green", "Accepted")
                     G.hand_back(c, "human:ana", row["id"])
-                for name, unit, target, values, days in measures:
-                    kpi = G.kpi_create(c, who, owner, {"name": name, "unit": unit, "cadence": "weekly"})
-                    for index, value in enumerate(values):
-                        self.at(days=6 - index * 2.5)
-                        G.kpi_log(c, who, kpi["id"], value, quality="measured", period_end=self.clock.at.isoformat())
-                    G.kpi_link(
-                        c,
-                        who,
-                        row["id"],
-                        kpi["id"],
-                        {
-                            "kind": "improve",
-                            "baseline": values[0],
-                            "baseline_at": self.ago(days=6).isoformat(),
-                            "target": target,
-                            "deadline": (self.ago(days=6) + timedelta(days=days + 6)).date().isoformat(),
-                        },
-                    )
 
         self.write(work)
 
@@ -458,101 +436,6 @@ class Builder:
                 )
             for url, title, note in D.LINKS:
                 docs.add_link(c, "human:ana", docs.LinkCreate(url=url, title=title, description=note))
-
-        self.write(work)
-
-    @staticmethod
-    def edge(row):
-        """A company's line to Acme Lights: a competitor points at us; a partner is one we point at."""
-        competitor = row["rel"] == "competes_with"
-        src, dst = (row["id"], "company/self") if competitor else ("company/self", row["id"])
-        return {
-            "id": "edge-" + row["rel"].replace("_", "-") + "-" + row["id"].split("/")[1],
-            "src": src,
-            "rel": row["rel"],
-            "dst": dst,
-            "confidence": "medium",
-            "evidence_id": D.WATCH_EVIDENCE["id"],
-        }
-
-    def market(self):
-        self.at(days=6.2)
-        document = {
-            "watch_evidence": D.WATCH_EVIDENCE,
-            "companies": [
-                {
-                    "id": row["id"],
-                    "name": row["name"],
-                    "type": "organization",
-                    "tier": row["tier"],
-                    "aliases": row["aliases"],
-                    "external_ids": row["external_ids"],
-                    "summary": row["summary"],
-                }
-                for row in D.COMPANIES
-            ],
-            "segments": D.SEGMENTS,
-            "channels": D.CHANNELS,
-            "edges": [self.edge(row) for row in D.COMPANIES if row.get("rel")],
-        }
-
-        def work(c):
-            market.seed(c, document=document)
-            market.ensure_curator(c)
-            for index, (key, kind, url, quote, read) in enumerate(D.EVIDENCE):
-                self.at(days=4 - index)
-                market.create_evidence(
-                    c,
-                    market.CURATOR,
-                    evidence_key="ev-" + key,
-                    source_url=url,
-                    source_kind=kind,
-                    captured_at=H.now(),
-                    quote=quote,
-                    our_read=read,
-                )
-            for entity, summary, evidence, days in D.ENTITY_UPDATES:
-                self.at(days=days)
-                market.update_entity(
-                    c,
-                    market.CURATOR,
-                    entity,
-                    summary=summary,
-                    evidence_ids=["ev-" + evidence],
-                    last_verified_at=self.ago(days=days).date().isoformat(),
-                )
-            for index, (actor, kind, about, claim, url, quote, confidence) in enumerate(D.INSIGHTS):
-                self.at(days=1.4 - index * 0.3)
-                market.report(
-                    c, actor, kind=kind, about=about, claim=claim, source_url=url, quote=quote, confidence=confidence
-                )
-            self.at(days=0.2)
-            market.seed_pages(c)
-            for doc_id, title, category, body in D.MARKET_PAGES:
-                market.write_page(c, market.CURATOR, doc_id, title, body, category, replace=True)
-            market.write_page(
-                c,
-                market.CURATOR,
-                "market/weekly-delta",
-                "Weekly delta",
-                market.delta_body(c, self.now.date()),
-                "Market / Delta",
-                replace=True,
-                record=False,
-            )
-            c.execute(
-                "INSERT OR REPLACE INTO registry_metadata VALUES('market-context',?)",
-                (
-                    encode(
-                        {
-                            "sells": D.ANSWERS["what_we_do"],
-                            **D.MARKET_CONTEXT,
-                            "updated_at": H.now(),
-                            "updated_by": "human:ana",
-                        }
-                    ),
-                ),
-            )
 
         self.write(work)
 
@@ -675,17 +558,14 @@ class Builder:
                     "review": entry.get("review", "live"),
                 },
             )
-            items = {}
             for section, text, detail, quote, at in entry["items"]:
                 if section == "task":
                     detail = {"body": quote or text, **detail}
-                items[text] = self.call(
+                self.call(
                     "POST",
-                    f"/api/meetings/{result['id']}/items",
+                    f"meetings/{result['id']}/items",
                     {"section": section, "text": text, "detail": detail, "quote": quote, "at_ms": at},
-                )["item"]["id"]
-            for text in entry.get("push", ()):
-                self.call("POST", f"/api/meetings/{result['id']}/items/{items[text]}/push", {"force": True})
+                )
             if entry.get("send_to"):
                 sent = self.call("POST", f"/api/meetings/{result['id']}/send", {"bot_id": entry["send_to"]})
                 if entry.get("send_note") and sent.get("task"):
@@ -766,7 +646,7 @@ class Builder:
         def work(c):
             # The routine turns of the last week are the scheduled runs (demo_sections/schedules.py), so these are left
             # out for those bots.
-            scheduled = {routine[0] for routine in D.ROUTINES} | {"strategy-owner"}
+            scheduled = {routine[0] for routine in D.ROUTINES}
             for bot, hours, trigger, summary, tokens_in, tokens_out in D.TURNS:
                 if trigger == "routine" and bot in scheduled:
                     continue
@@ -812,7 +692,7 @@ class Builder:
     def past_weeks(self):
         """The weeks before the one the demo plays (D.PAST_WEEKS): each routine's runs on its schedule, the built-in
         helpers' daily runs and the bots' own finished work. Each is a task its bot finished in one run, priced as the
-        week's runs are, so Overview's Done per week, Usage and Strategy › Budget read a team that has been at work."""
+        week's runs are, so Overview's Done per week, and Usage read a team that has been at work."""
         start, end = self.now - timedelta(weeks=D.PAST_WEEKS + 1), self.now - timedelta(weeks=1)
         manager = {slug: up for slug, _, up in D.BOTS}
         work = []  # (when, bot, title, requester, trigger, note)
@@ -1079,22 +959,6 @@ class Builder:
         for row in [rows[tid] for tid in sorted(rows)]:
             if row["title"] not in D.KEEP_UNREAD:
                 self.call("POST", f"threads/{row['id']}/read", {"seq": row["last_seq"]})
-
-    def routine_tasks(self, done=D.ROUTINE_DONE):
-        """A routine's task is read and closed a couple of hours on: the Librarian's task for each live meeting (before the
-        sections), or the strategy-owner's bet review of the market briefing (after them, once the scheduler has made it)."""
-
-        def work(c):
-            rows = c.execute(
-                "SELECT id, created_at FROM tasks WHERE owner_id=? AND title=? AND status='open'",
-                (done["owner"], done["title"]),
-            ).fetchall()
-            for row in rows:
-                made = datetime.fromisoformat(row["created_at"].rstrip("Z")).replace(tzinfo=timezone.utc)
-                self.clock.at = made + timedelta(hours=2)
-                say_done(c, done["owner"], row["id"], done["note"])
-
-        self.write(work)
 
     def drain_media(self):
         """Settle every pending scan here, as the app's worker would in the background: no row is left pending."""

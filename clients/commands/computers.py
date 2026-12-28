@@ -4,7 +4,6 @@ Moved from clients/hubtools.py; clients/commands/__init__.py says how the table 
 are the `tico health` and `tico computer` command lines as specs (clients/cli_spec.py), with `tico health ready`
 (clients/commands/connections.py) and `tico computer restart` and `versions` (clients/commands/computer_upkeep.py)."""
 
-import hashlib
 import json
 from urllib.parse import quote
 
@@ -19,15 +18,16 @@ from clients.tico import APIError
 @tool(
     "tico_computer_turns_at_once",
     "Set how many turns a computer you administer runs at once. Null is automatic "
-    "(its own capacity); N is 1 to 256. A computer that cannot take a raised number runs at most the capacity it "
-    "reports.",
+    "(its own capacity); N is 0 to 256, and 0 pauses it: running turns finish and no new one starts. At 2 or more, one "
+    "is kept for people's messages, so routine work runs one fewer. A computer that cannot take a raised number runs at "
+    "most the capacity it reports.",
     {
         "computer": _s("Computer id"),
         "limit": {
             "type": ["integer", "null"],
-            "minimum": 1,
+            "minimum": 0,
             "maximum": 256,
-            "description": "1-256 turns at once, or null (`automatic` on a command line) for its own capacity",
+            "description": "0-256 turns at once (0 pauses the computer; 2 or more keeps 1 for people's messages, so routine work gets 1 fewer), or null (`automatic` on a command line) for its own capacity",
         },
     },
     ("computer", "limit"),
@@ -299,8 +299,8 @@ def computers(api, args):
 @tool(
     "tico_computer_performance",
     "A computer's CPU, memory, load, swap and free disk over the last hours (up to 336): a "
-    "summary of when it was overloaded and what ran then, `advice` (which bots to give their own "
-    "Large machine, when the same ones ran in every overload of a shared computer), its overloads, "
+    "summary of when it was overloaded and what ran then, `advice` (what to do about the bots that "
+    "ran in every overload of a shared computer), its overloads, "
     "the bots with the most turns there and the busiest processes, and up to 96 points (columns "
     "named in `columns`). Numbers and process names only.",
     {
@@ -348,11 +348,14 @@ def computer_performance(api, args):
     "What is wrong, most urgent first: bots with no computer, computers offline, failing runs, a "
     "credential a bot needs, setup never finished, paused or stopped bots, failing watchers or "
     "queued work, computers low on disk. Includes Health's checks, with their fixes. Fix what you "
-    "may, then report. The Assistant also gets the live snapshot of the team's bots.",
+    "may, then report. Computers are one short row each, as tico_computer_list gives them. The Assistant also gets the "
+    "live snapshot of the team's bots.",
     {},
 )
 def health_check(api, args):
-    return _as_person(api).get("health/issues")
+    seen = _as_person(api).get("health/issues")
+    # A computer's full row is tens of thousands of characters: with a few computers, most of the answer.
+    return {**seen, "computers": [computer_summary(r) for r in seen["computers"]]} if seen.get("computers") else seen
 
 
 @tool(
@@ -415,6 +418,8 @@ def support_file(api, args):
     writes=True,
 )
 def support_report(api, args):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     message = support_message(args.get("message"))
     payload = {"message": message, "content_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest()}
     if args.get("include_ids") is False:
@@ -464,7 +469,8 @@ def support_send(api, args):
 @tool(
     "tico_health_findings",
     "What Check health found on this install: each open problem with its count, last seen time and "
-    "Tico-bug report, whether Agent Ops is there to take findings, and whether bug reports go without asking.",
+    "Tico-bug report, whether Agent Ops is there to take findings, and whether bug reports go without asking. "
+    "Available to owners, admins, Agent Ops and Health Monitor.",
     {},
 )
 def health_findings(api, args):
@@ -488,8 +494,7 @@ HEALTH_KEY_HELP = (
 def health_report(api, args):
     key = str(args.get("key") or "").strip()
     if not key:
-        # A refusal, not a success: the CLI exits 1 and MCP answers isError. The key is on the finding's task, which a
-        # bot can read even though `tico health findings` is for people and Agent Ops.
+        # A missing key exits 1 in the CLI and answers isError over MCP.
         raise APIError("validation", HEALTH_KEY_HELP)
     return api.post("health/findings/" + quote(key, safe="") + "/report", {}, key=_key(args))
 
@@ -629,7 +634,7 @@ COMPUTER = (
     ),
     Command(
         "computer turns-at-once",
-        "set how many turns a computer runs at once: N, or automatic for its own capacity",
+        "set how many turns a computer runs at once: N, 0 to pause it, or automatic for its own capacity",
         args=(Arg("limit", type=lambda v: NULL if v == "automatic" else int(v)),),
         example="tico computer turns-at-once mac-studio 4",
     ),
@@ -647,7 +652,9 @@ COMPUTER = (
     ),
     Command(
         "computer restart",
-        "restart a computer's runner on the latest code once no turn runs (the Owner, an admin or its person)",
+        "restart a computer's runner on the latest code once no turn runs, or now with --interrupt (the Owner, an "
+        "admin or its person)",
+        args=(Arg("interrupt", action="store_true", default=None),),
         example="tico computer restart 'Shared cloud machine'",
     ),
     Command(

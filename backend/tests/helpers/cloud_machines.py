@@ -26,6 +26,7 @@ class FakeHQ:
         self.clock = None  # a test's fake clock (an ISO time): start and stop then stamp as HQ does
         self.sizes = None  # None offers the module's SIZES (a test may patch them); a test sets its own list
         self.caps = {"machines": 10}
+        self.providers = None  # None is an HQ from before providers, which lists none; a test sets its own list
         self.launch_options = []
         self.switch = False  # HQ's helper switch for Tico support
 
@@ -44,7 +45,8 @@ class FakeHQ:
         self.calls.append(("list",))
         self._check("list")
         sizes = SIZES if self.sizes is None else self.sizes
-        return {"machines": [dict(m) for m in self.machines.values()], "sizes": sizes, "caps": self.caps}
+        listed = {"machines": [dict(m) for m in self.machines.values()], "sizes": sizes, "caps": self.caps}
+        return listed if self.providers is None else {**listed, "providers": self.providers}
 
     def create(self, key, size, enroll_token, hub_url, **options):
         if options:
@@ -145,6 +147,8 @@ def opened(store, manager, execution, monkeypatch, api=None):
     fake = manager.client
     at = [CM.epoch(H.now())]
     monkeypatch.setattr(CM, "now", lambda: at[0])
+    # The fake HQ answers at once: a look waits for each call, so calls are made in one order.
+    monkeypatch.setattr(CM, "HQ_PATIENCE", 60)
     # These tests time a pause in seconds: 5 minutes (the least a person can set) keeps them at 300 s. The 30-minute
     # default is tested on its own, in test_the_default_pause_is_30_minutes_of_idle_and_not_before.
     monkeypatch.setattr(CM, "PAUSE_MINUTES", 5)
@@ -258,8 +262,7 @@ def shared_enrolled(cloud, *bots):
 
 
 def pausing(cloud):
-    """The shared machine with Always on turned off, as a person may: it pauses once its members are idle. Tico makes
-    it Always on (ensure_shared)."""
+    """Explicitly pin always_on=0 on the shared machine so idle-stop tests stay independent of the default."""
     with cloud.store.transaction() as c:
         c.execute("UPDATE cloud_machines SET always_on=0 WHERE bot=?", (CM.SHARED,))
 

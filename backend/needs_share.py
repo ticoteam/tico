@@ -48,6 +48,9 @@ clock: Callable[[], float] = time.monotonic
 # The change topics whose writes can move a Needs you: a `needs` row names the people whose list moved, and a task's,
 # message's, thread's, bot's, person's or setup change can end a snooze or change what an item says. Run output,
 # computers, presence and the like (most of the log) never move it.
+# A busy topic stays when something on a list can move with it alone: an edited message's words log only `messages`, and
+# a thread's audience, members or close, which decide who may open a page kept in it, only `threads`. A `bots` row is
+# what a bot's run or access change logs, and a hold that pauses its task has no topic of its own.
 MARK_TOPICS = ("needs", "tasks", "messages", "threads", "bots", "people", "setup")
 # The whole mark in one statement: each topic's newest change, the roster clock (a bot paused or resumed), every
 # pipeline's settings (a stage's OK whose words change asks something else, which ends its snoozes), the team's
@@ -91,13 +94,22 @@ def mark(c: Any) -> tuple[Any, ...] | None:
     return tuple(found) if found else None
 
 
+def _filter_snoozed(rows: Items, snoozed: str) -> Items:
+    if snoozed == "hide":
+        return [it for it in rows if not it.get("snoozed_until")]
+    if snoozed == "only":
+        return [it for it in rows if it.get("snoozed_until")]
+    return rows
+
+
 def items(
     c: Any, viewer: str, snoozed: str, build: Callable[[], Items], alone: Callable[[], Items], wakes: Any = None
 ) -> Items:
     """`build()`'s list for this viewer at the caller's change mark: kept, being built by another caller, or built here
     and kept; a copy of the caller's own each time. `alone()` when the list is not shared: the caller's own build.
     `wakes()` is when the caller's next snoozed ask comes back (inbox_marks.next_end): part of the key, so the list
-    the app reads again at that moment holds it, with no write to move the mark."""
+    the app reads again at that moment holds it, with no write to move the mark. Standard snooze modes (`hide`,
+    `keep`, `only`) share one `keep` build in the cache and filter `snoozed_until` in memory."""
     if getattr(_local, "building", False):
         return alone()
     at = mark(c)
@@ -105,11 +117,12 @@ def items(
         return _counted(alone)
     from . import visibility
 
+    stored_mode = "keep" if snoozed in ("hide", "keep", "only") else snoozed
     key: Key = (
         c.store_token,
         getattr(c, "pool_file", None),
         viewer,
-        snoozed,
+        stored_mode,
         at,
         visibility.acl_epoch(c),
         wakes() if wakes is not None else None,
@@ -130,7 +143,7 @@ def items(
     if kept is not None:
         # Copied outside the lock: a kept list is never changed in place, and another caller's lookup need not wait
         # on this one's copy.
-        return _copy(kept[1])
+        return _copy(_filter_snoozed(kept[1], snoozed))
     if found is not None:
         started, pending = found
         left = WAIT - (now - started)
@@ -138,7 +151,7 @@ def items(
             # A build begun long ago is stuck behind something: waiting on it would only hold this caller too.
             return _counted(alone)
         try:
-            return _copy(pending.result(timeout=left))
+            return _copy(_filter_snoozed(pending.result(timeout=left), snoozed))
         except TimeoutError:
             # Its build took too long: this caller builds on its own, as before sharing. A build that failed fails
             # each caller that waited on it, as their own build would have.
@@ -157,7 +170,7 @@ def items(
         while len(_held) > MAX_ENTRIES:
             _held.popitem(last=False)
     pending.set_result(built)
-    return _copy(built)
+    return _copy(_filter_snoozed(built, snoozed))
 
 
 def _copy(value: Any) -> Any:

@@ -420,7 +420,7 @@ def held_back(c: Any, who: Any, auth: Any, bot: Any, limit: Any = 3) -> Any:
         count += 1
         message = E.H.message(c, row["id"])
         task_id = E.H.message_task_id(message, E.H.conversation(c, message["conversation_id"]))
-        task = E.H.task(c, task_id) if task_id else None
+        task = E.H.task_untagged(c, task_id) if task_id else None
         if (
             task
             and task["title"] not in titles

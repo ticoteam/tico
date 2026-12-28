@@ -1,6 +1,9 @@
 """A meeting can only send its words to people who already have them."""
 
+import re
+
 from backend import live_privacy, media, read_cache, task_rights
+from backend.bot_access import qlist
 from backend.channel_hooks import (
     MEETING_AUDIENCE_REFUSAL as REFUSAL,
 )  # Core's words: task_actions_routes refuses with them
@@ -42,7 +45,19 @@ def audience(c, auth, *, record=None, live=None):
     return allowed
 
 
-def check(c, auth, who, owner, *, record=None, live_id=None, roles=None, readers=(), requester=None):
+def check(
+    c,
+    auth,
+    who,
+    owner,
+    *,
+    record=None,
+    live_id=None,
+    roles=None,
+    readers=(),
+    requester=None,
+    allow_bot=False,
+):
     live = None
     if live_id:
         live = c.execute("SELECT * FROM live_meetings WHERE id=?", (live_id,)).fetchone()
@@ -72,7 +87,10 @@ def check(c, auth, who, owner, *, record=None, live_id=None, roles=None, readers
     readers |= H.reader_actors(c, {"readers": sorted(listed)}) if listed else set()
     parties = {owner, requester}
     readers.update(actor for actor, _ in actors(c, auth) if task_rights.private_subjects(c, actor) & parties)
-    if not readers <= allowed:
+    # Sending a saved meeting directly to an agent shares it with that agent (and its bot reporting chain);
+    # every human who would see the private task must still be in the meeting's audience.
+    checked = {a for a in readers if H.is_human(a)} if allow_bot and str(owner).startswith("bot:") else readers
+    if not checked <= allowed:
         raise Problem('meeting_audience', REFUSAL, 409)
     return sorted(a for a in allowed if H.is_human(a))
 
@@ -88,7 +106,7 @@ def grant(c, task_id, participants, author):
 
 def record_sent_link(c, meeting_id, task_id, author):
     """Record sent provenance in the same transaction when the links migration is installed."""
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_task_links'").fetchone():
+    if H._has_table(c, "meeting_task_links"):
         c.execute(
             "INSERT OR IGNORE INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) "
             "VALUES(?,?,?,'sent',?,?)",
@@ -117,11 +135,17 @@ def participant_sql(c, actor_sql, table='tasks'):
         "ON mr.meeting_id=i.meeting_id "
         f"WHERE i.result_ref={table}.id AND i.status='pushed' AND mr.human_id=substr(r.actor,7)) THEN 1 "
     )
-    if read_cache.one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_task_links'"):
+    if H._has_table(c, "meeting_task_links"):
         sent += (
             "WHEN EXISTS (SELECT 1 FROM meeting_task_links l JOIN meeting_participant_readers mr "
             "ON mr.meeting_id=l.meeting_id "
             f"WHERE l.task_id={table}.id AND l.kind='sent' AND mr.human_id=substr(r.actor,7)) THEN 1 "
+        )
+    if H._has_table(c, "meeting_deliveries"):
+        sent += (
+            "WHEN EXISTS (SELECT 1 FROM meeting_deliveries d JOIN meeting_participant_readers mr "
+            "ON mr.meeting_id=d.meeting_id "
+            f"WHERE d.task_id={table}.id AND mr.human_id=substr(r.actor,7)) THEN 1 "
         )
     sent += (
         "WHEN EXISTS (SELECT 1 FROM live_meetings lm "
@@ -143,6 +167,9 @@ def revoke_saved(c, rid):
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='meeting_task_links'").fetchone():
         sources += " UNION SELECT task_id FROM meeting_task_links WHERE meeting_id=? AND kind='sent'"
         args.append(rid)
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='meeting_deliveries'").fetchone():
+        sources += " UNION SELECT task_id FROM meeting_deliveries WHERE meeting_id=? AND task_id IS NOT NULL"
+        args.append(rid)
     revoke_unreadable(c, sources, args)
 
 
@@ -161,8 +188,23 @@ def revoke_live(c, rid):
     revoke_unreadable(c, "SELECT id FROM tasks WHERE live_meeting_id=?", (rid,))
 
 
+# A quoted actor (bot_access.q), as opposed to a column a caller correlates on.
+_ACTOR_LITERAL = re.compile(r"'((?:[^']|'')*)'")
+# More ids than this cost more as statement text than the lookup they save.
+TASK_LIST_MAX = 500
+
+
 def participant_access_sql(c, actor_sql):
-    # Look up this candidate by id so queue reads keep their covering index and never build a task list.
+    """SQL true for a `tasks` row a meeting's participant reads. A named actor's tasks are the snapshot's own set
+    (`participant_tasks`), empty for almost everyone; a column, or a longer set, is looked up by id for each candidate.
+    Either way it reads only `tasks.id`, so queue reads keep their covering index."""
+    named = _ACTOR_LITERAL.fullmatch(actor_sql)
+    if named:
+        found = participant_tasks(c, named[1].replace("''", "'"))
+        if not found:
+            return "0"
+        if len(found) <= TASK_LIST_MAX:
+            return f"tasks.id IN {qlist(sorted(found))}"
     return (
         "EXISTS (SELECT 1 FROM tasks participant_task WHERE participant_task.id=tasks.id AND ("
         + participant_sql(c, actor_sql, table="participant_task")
@@ -183,6 +225,8 @@ def participant_query(c, actor_sql):
 def participant_tasks(c, actor):
     # One indexed actor lookup per snapshot, not one query for every task/message in a list. Writes clear it.
     def build():
+        if not H.is_human(actor):  # participant_sql admits people alone
+            return frozenset()
         return frozenset(row[0] for row in c.execute(participant_query(c, '?'), (actor, actor)))
 
     return read_cache.value(c, ('meeting_participant_tasks', actor), build, shared=True)

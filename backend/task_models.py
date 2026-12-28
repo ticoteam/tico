@@ -97,39 +97,44 @@ def harness_of(choice, requested=None, current=None):
     return value or (current if current in supported else (supported[0] if supported else ""))
 
 
-def effort_of(choice, requested=None, current=None):
-    """The reasoning effort a model runs at: the one named (it must be one the model takes), else `current` when it
-    still is one, else the model's default."""
+def effort_of(choice, requested=None, current=None, saved=None):
+    """The reasoning effort a model runs at: the one named (it must be one the model takes, or `saved`, the one already
+    saved on this same model, so a save that changes something else never fails on it), else `current` when it still
+    is one, else the model's default."""
     supported = tuple(choice.get("efforts") or ())
     value = str(requested or "").strip().lower()
-    if requested is not None and value not in supported:
+    kept = str(saved or "").strip().lower()
+    if requested is not None and value not in supported and not (kept and value == kept):
         raise Problem("effort", "Choose an effort supported by that model", 422)
     current = str(current or "").strip().lower()
     return value or (current if current in supported else choice.get("default_effort") or "")
 
 
-def choice_of(model, effort=None, harness=None, current=None):
+def choice_of(model, effort=None, harness=None, current=None, models=None):
     """A task's model as a request names it, {harness, model, reasoning_effort, runtime}, checked the way a bot's task
     model is: the model is in the catalog and not retired, the harness runs it, and the effort is one it takes (the
     model's default when none is named). `current` is the choice a change keeps what it does not name, while the model
-    stays the same. Raises Problem."""
-    row = providers.MODEL_BY_ID.get(model)
+    stays the same. `models` is the company's model table (providers.accepted), the fixed one when not given. Raises
+    Problem."""
+    row = (providers.MODEL_BY_ID if models is None else models).get(model)
     if not row:
         raise Problem("model", "Choose one of the supported models", 422)
-    refuse_retired(row)
     keep = current if current and current.get("model") == row["id"] else {}
+    if not keep:
+        refuse_retired(row)  # the model already saved stays, retired or not
     harness = harness_of(row, harness, keep.get("harness"))
     return {
         "harness": harness,
         "model": row["id"],
-        "reasoning_effort": effort_of(row, effort, keep.get("reasoning_effort")),
+        "reasoning_effort": effort_of(row, effort, keep.get("reasoning_effort"), keep.get("reasoning_effort")),
         "runtime": runtime_of(harness) or row["runtime"],
     }
 
 
-def _fits(model, effort):
-    """Whether `effort` is one `model` takes: a task effort is kept only when the model that runs it takes it."""
-    return bool(effort) and effort in tuple((providers.MODEL_BY_ID.get(model or "") or {}).get("efforts") or ())
+def _fits(model, effort, models):
+    """Whether `effort` is one `model` takes in `models` (providers.accepted): a task effort is kept only when the model
+    that runs it takes it."""
+    return bool(effort) and effort in tuple((models.get(model or "") or {}).get("efforts") or ())
 
 
 def _size(tokens):
@@ -205,7 +210,8 @@ def why_not(c, settings, bot, choice, runner_id, job_id=None, kept="", loads=Non
     running, Dev 693); any other held row is refused as a pick."""
     from . import login_holds
 
-    row = providers.MODEL_BY_ID.get(choice["model"])
+    models = providers.accepted(c)
+    row = models.get(choice["model"])
     if not row:
         return f"{choice['model']} is not a model Tico knows any more"
     saved = bool(row.get("held")) and choice["model"] == kept
@@ -217,6 +223,7 @@ def why_not(c, settings, bot, choice, runner_id, job_id=None, kept="", loads=Non
             choice["runtime"],
             choice["model"],
             kept=choice["model"] if saved else "",
+            models=models,
         )
     except providers.ProviderError as exc:
         return str(exc).replace("default model", "task model")
@@ -252,13 +259,32 @@ def why_not(c, settings, bot, choice, runner_id, job_id=None, kept="", loads=Non
 ASKS_OK = ("asks you to OK what it sends, spends or publishes", "may get it wrong")
 
 
-def stakes(c, settings, bot):
+def ok_askers(c, bots):
+    """Those of `bots` (ids) that have asked a person for an OK on a task, in one statement: no index leads with who
+    added a requirement, so each read is the whole table."""
+    actors = json.dumps([H.bot_actor(bot) for bot in bots])
+    return {
+        H.actor_id(row[0])
+        for row in c.execute(
+            "SELECT DISTINCT added_by_id FROM requirements WHERE kind='ok' "
+            "AND added_by_id IN (SELECT value FROM json_each(?))",
+            (actors,),
+        )
+    }
+
+
+def stakes(c, settings, bot, askers=None):
     """What is at stake on `bot`, plain words per signal: an OK it has asked a person for on a task, and each tool grant
     that lets it write beyond its own repository (backend/bot_tools.py). Empty for a bot with none. Customer data and
-    permission changes have no signal of their own beyond these."""
-    asked = c.execute(
-        "SELECT 1 FROM requirements WHERE kind='ok' AND added_by_id=? LIMIT 1", (H.bot_actor(bot),)
-    ).fetchone()
+    permission changes have no signal of their own beyond these. `askers`: gives `ok_askers` of many bots, `bot` among
+    them, for a caller that lists them."""
+    asked = (
+        bot in askers()
+        if askers
+        else c.execute(
+            "SELECT 1 FROM requirements WHERE kind='ok' AND added_by_id=? LIMIT 1", (H.bot_actor(bot),)
+        ).fetchone()
+    )
     found = [{"kind": "ok", "does": ASKS_OK[0], "risk": ASKS_OK[1]}] if asked else []
     from . import bot_tools
     from .github_app import repo_of
@@ -306,15 +332,16 @@ def _named(model):
     return text[:1].upper() + text[1:]
 
 
-def warning(c, settings, bot, config, choice, record=None):
+def warning(c, settings, bot, config, choice, record=None, askers=None):
     """The plain-words warning for a task model below the minimum on a high-stakes bot, or "". It never refuses: the
-    task model saves and its tasks run on it. `record`: providers.load(c, settings), when the caller has read it."""
+    task model saves and its tasks run on it. `record`: providers.load(c, settings), when the caller has read it.
+    `askers`: as `stakes` takes it."""
     if not choice:  # most bots: no lookups at all, so the bot list does not grow with them
         return ""
     own = providers.bot_choice(c, settings, config, record)[1]
     if not below_minimum(own, choice):
         return ""
-    found = stakes(c, settings, bot)
+    found = stakes(c, settings, bot, askers)
     if not found:
         return ""
     does = " and ".join(row["does"] for row in found[:2]) + (" and more" if len(found) > 2 else "")
@@ -348,10 +375,10 @@ def apply(config, choice):
     return out
 
 
-def _effort_on(model, effort):
+def _effort_on(model, effort, models):
     """(applied, dropped): the task effort when `model` takes it, else "" and the effort that was dropped, so the bot's
     own effort runs and the run says so."""
-    applied = effort if _fits(model, effort) else ""
+    applied = effort if _fits(model, effort, models) else ""
     return applied, ("" if applied else effort or "")
 
 
@@ -382,16 +409,16 @@ def pick(
         mine = None
     if not (tasks or mine or own_window) or not task_keyed(followed, bot, task_id, session_task_id, conversation_id):
         return followed, None
-    choice = of(followed)
+    # An explicit routine step can fall back to the bot's own model when unavailable.
+    # The bot's default task model is for tasks without a routine's explicit model.
+    routine_model = mine and c.execute("SELECT routine FROM tasks WHERE id=?", (task_id,)).fetchone()
+    choice = None if routine_model and routine_model["routine"] else of(followed)
     compact_at = own_window or (tasks["compact_at"] if tasks else None)
     task_effort = tasks["reasoning_effort"] if tasks else ""
     if mine:
-        # Saved with its effort checked against its model; a model that has moved on since does not take it.
-        mine = {
-            **mine,
-            "compact_at": compact_at,
-            "reasoning_effort": mine["reasoning_effort"] if _fits(mine["model"], mine["reasoning_effort"]) else "",
-        }
+        # Saved with its effort checked against its model, it runs as saved (task_run_models.of drops it only when the
+        # model's id has moved on since).
+        mine = {**mine, "compact_at": compact_at}
     if check:
         out = _turn(followed, compact_at=compact_at)
         over = (
@@ -414,7 +441,7 @@ def pick(
         # off this turn: there is no other model to switch to, and the runner reads that field as one.
         own = providers.bot_choice(c, settings, followed)[1]
         compact_at = _fit(compact_at, own)
-        applied, dropped = _effort_on(own, task_effort)
+        applied, dropped = _effort_on(own, task_effort, providers.accepted(c))
         out = _turn({k: v for k, v in followed.items() if k != KEY}, applied, compact_at)
         note = f"Ran on the bot's model {own}" if own else "Ran on the bot's model"
         note += f" at task effort {applied}" if applied else ""
@@ -480,7 +507,7 @@ def _on_own_model(c, settings, followed, failed, compact_at):
     own = own_model or "the bot's own model"
     compact_at = _fit(compact_at, own_model)
     bot_effort = followed.get("reasoning_effort") or ""
-    applied, dropped = _effort_on(own_model, first["reasoning_effort"])
+    applied, dropped = _effort_on(own_model, first["reasoning_effort"], providers.accepted(c))
     at = f" at task effort {applied}" if applied else (f" ({bot_effort})" if bot_effort else "")
     note = f"Ran on the bot's model {own}{at}{_context_said(compact_at)}: " + "; ".join(
         f"task model {label(cand)} could not run ({why})" for cand, why in failed

@@ -14,8 +14,8 @@ it.
 
 ## Start with one source
 
-1. Open **Company → Market**: the watches are its last section (the old `/company/listening` opens it). One listening
-   comes ready-made: [Market listening](#market-listening). Open it, or press **+** for a new one.
+1. Open **Company → Listening** (`/company/listening`; the old `/company/market` opens it). One listening comes
+   ready-made: [Listening](#the-ready-made-listening). Open it, or press **+** for a new one.
 2. Add a source. A **Push** source needs nothing else in Tico. A **Search** source needs a bot that holds the Listening
    tool and a browser: give a bot the Listening tool ([Tools](connect-tools.md)) and a browser.
 3. Write a Keep rule for each thing worth hearing, with a tag. Leave the rate limit at 10 a day to start.
@@ -97,7 +97,7 @@ A send that was missed while the server was down goes out once when it is back, 
 One run of the automation, carrying text like this:
 
 ```
-Market listening · Tue Nov 10, 14:00 · 3 of 30
+Listening · Tue Nov 10, 14:00 · 3 of 30
 
 1. competitor  Northwind Team plan is now $15 a seat
    Page · northwind.com/pricing
@@ -126,16 +126,15 @@ Each part takes the first path whose tag matches, or Otherwise. Untagged items t
 
 Sources, rules and rate limits never name a bot. Who gets what is set in the steps only.
 
-## Market listening
+## The ready-made listening
 
-One listening comes ready-made, named "Market listening":
+One listening comes ready-made, named "Listening":
 
 - Keep `competitor`: "A competitor changed a price, a plan, a product or an offer".
 - Keep `buyer`: "A buyer describing a problem, a need or what they pay, in their own words".
 - Drop: "Vendors promoting themselves. Job posts."
 - 10 a day.
-- One step that gives the text to the [Librarian](librarian.md), which files what is worth keeping in Market. With no
-  Librarian, the step is Post an update.
+- One step that posts what was kept to Updates, as its owner (the [Librarian](librarian.md), else the top of the org).
 
 It has no sources, so it does nothing until you add one. It is made once and is yours to edit or delete; a deleted one
 does not come back.
@@ -171,7 +170,7 @@ below contain fictional data.
 | `POST /api/v2/listening/sources/{id}/items` (`tico_listening_save`) | a bot holding the Listening tool | saves one read of one source |
 | `POST /api/v2/listening/in/<token>` | whoever has a push source's address | the same body, with no sign-in |
 | `GET /api/v2/listening/items?automation=&status=&source=&since=&until=&cursor=&limit=` (`tico_listening_items`, `tico listening items`) | whoever may see the listening | items, newest gathered first, at most 500 a page, with `total` for the filters, `counts` by status for the same filters but status, and `next_cursor` (null on the last page). `since` is included, `until` is not; a cursor, range or source that is not this listening's is refused with a 422 naming it |
-| `GET /api/v2/listening/stats` | | `daily` and `recent`, built from sent items, which Market's What are buyers saying? draws |
+| `GET /api/v2/listening/stats` | | `daily` and `recent`, built from sent items |
 
 A read is saved as its status and up to 200 items:
 

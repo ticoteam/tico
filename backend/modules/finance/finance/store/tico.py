@@ -9,7 +9,6 @@ from typing import Any, cast
 from ..... import hubdb as _hubdb
 from ..... import task_asks as _task_asks
 from ..core.org import Org, Team
-from ..... import bot_settings as BS
 
 # Tico's own modules are untyped: Finance reaches them only through this file, typed at each call.
 _H: Any = _hubdb
@@ -93,24 +92,26 @@ def _actor(value: str, bots: set[str]) -> str:
 def org(c: sqlite3.Connection, owner: str) -> Org:
     """The org chart now: groups with their leads, who is in which group, and who reports to whom. Archived bots are
     off it."""
-    from ..... import groups, people
+    from ..... import groups, people, read_cache, row_clock
 
     G: Any = groups
     P: Any = people
+    RC: Any = read_cache
+    RCL: Any = row_clock
     doc = _metadata(c, "people")
     roster = cast(dict[str, Any], P.load(doc if isinstance(doc, dict) else {"people": []}))
     configs: dict[str, dict[str, Any]] = {}
-    archived = {str(r[0]) for r in c.execute("SELECT id FROM bots WHERE state='archived'")}
-    for row in c.execute(f"SELECT bot, {BS.CONFIG} AS config, reports_to FROM bot_config bc {BS.JOIN}"):
-        if str(row[0]) in archived:
+    archived = {str(r["id"]) for r in RC.rows(c, RCL.BOTS) if r["state"] == "archived"}
+    for row in RC.configs(c):
+        if str(row["bot"]) in archived:
             continue
         try:
-            config = json.loads(row[1] or "{}")
+            config = json.loads(row["config"] or "{}")
         except ValueError:
             config = {}
         config = cast(dict[str, Any], config) if isinstance(config, dict) else {}
-        config["reports_to"] = row[2] or config.get("reports_to") or ""
-        configs[str(row[0])] = config
+        config["reports_to"] = row["reports_to"] or config.get("reports_to") or ""
+        configs[str(row["bot"])] = config
     slugs = set(configs)
     groups = cast(dict[str, dict[str, Any]], roster.get("org_groups") or {})
     teams: dict[str, Team] = {}
@@ -218,7 +219,6 @@ def ok_ask(c: sqlite3.Connection, requester: str, person: str, title: str, subje
         content=content,
         title=title[:200],
         opening=OK_LINE,  # the task's chat reaches more than the OK's parties: what it does is the ask's line alone
-        from_plan=True,  # the line is projected from the plan's own fields (ok_line), never a bot's words
     )
     return str(asked["requirement_id"])
 
@@ -263,11 +263,9 @@ def queue_email(
     metadata: dict[str, str],
     held: bool = True,
 ) -> str:
-    """Freeze Finance's email through the same gate as a connector, on this install's transaction. Held: it always
-    waits for a person's OK of this exact send (the classification leaves it unclassified, which the policy asks
-    about), and the OK's id is returned. Not held: Tico's fixed reminder text, decided by the sending policy as a money
-    email (its lint and second review apply to a bot's request as to any of its email); the OK's id when the policy
-    asks, else "send:" and the queued send's id."""
+    """Freeze Finance's email on this install's transaction. A held email requires approval of its exact
+    preview and returns the approval ID. Fixed early reminders follow the sending policy for money emails
+    and return either an approval ID or "send:" and the queued send's ID."""
     from pathlib import Path
     from .....auth import Auth
     from ....channels.mail import email_sending
@@ -294,8 +292,8 @@ def queue_email(
                 auth,
                 requester,
                 sending.Enqueue(mailbox=metadata["mailbox"], raw=raw, operation_id=ref),
-                # A held email stays unclassified, which the policy always asks about. An early reminder is a payment
-                # demand: classified as money, so a company that asks about money emails is asked about it.
+                # Held Finance mail requires its own preview approval. Early reminders are payment demands,
+                # so the ordinary money-mail policy applies.
                 {"legal_or_money": None, "status": "finance_preview_required"}
                 if held
                 else {"legal_or_money": True, "status": "finance_fixed_text"},
@@ -373,32 +371,46 @@ def gateway_run_costs(
 
 
 def video_jobs(c: sqlite3.Connection, job_ids: Sequence[str], video_models: Sequence[str] = ()) -> set[str]:
-    """The jobs whose Gateway-billed runs were all on image models."""
+    """The jobs whose Gateway-billed runs were all on image models. The runs are looked up by their ids: joined to the
+    jobs' attempts instead, every run on record is read (_runs is a union, so the join does not reach its indexes)."""
     video, params = _video(video_models, "r.")
     out: set[str] = set()
     for i in range(0, len(job_ids), 500):
-        chunk = list(job_ids[i : i + 500])
-        rows = c.execute(
-            f"SELECT a.job_id FROM attempts a JOIN {_runs()} r ON r.id = a.id WHERE a.job_id IN "
-            f"({','.join('?' * len(chunk))}) AND {_gateway('r.')} GROUP BY a.job_id "
-            f"HAVING sum(CASE WHEN {video} THEN 0 ELSE 1 END) = 0",
-            (*chunk, *params),
-        ).fetchall()
-        out.update(str(r[0]) for r in rows)
+        jobs = list(job_ids[i : i + 500])
+        # All of a job's runs are in its own batch, so each batch decides its jobs and keeps no runs for the next.
+        job_of = {
+            str(r[0]): str(r[1])
+            for r in c.execute(f"SELECT id, job_id FROM attempts WHERE job_id IN ({','.join('?' * len(jobs))})", jobs)
+        }
+        on_video: set[str] = set()
+        other: set[str] = set()
+        runs = list(job_of)
+        for n in range(0, len(runs), 500):
+            chunk = runs[n : n + 500]
+            rows = c.execute(
+                f"SELECT r.id, CASE WHEN {video} THEN 1 ELSE 0 END FROM {_runs()} r "
+                f"WHERE r.id IN ({','.join('?' * len(chunk))}) AND {_gateway('r.')}",
+                (*params, *chunk),
+            ).fetchall()
+            for run, image in rows:
+                (on_video if image else other).add(job_of[str(run)])
+        out |= on_video - other
     return out
 
 
 def run_holds_settled(c: sqlite3.Connection, month: str, through: str, page: int = 1000) -> list[tuple[str, str]]:
     """(hold id, source id) of every settled run hold no entry has taken in yet whose run finished in `month`
     (YYYY-MM, the month the Gateway bills it in) at or before `through`, read a page at a time. A run's finish is its
-    job's last turn's `finished_at`; a hold with no turn on record goes by when it settled."""
+    job's last turn's `finished_at`; a hold with no turn on record goes by when it settled. Read from the
+    index of those holds alone: one an entry has taken in stays settled, so any other index walks more every month."""
     out: list[tuple[str, str]] = []
     last = ""
     while True:
         rows = c.execute(
             "SELECT id, source_id FROM (SELECT h.id, h.source_id, coalesce((SELECT max(a.settled_at) FROM attempts a "
             "WHERE a.job_id = substr(h.source_id, 5)), h.settled_at) AS finished_at "
-            "FROM fin_holds h WHERE h.source='run' AND h.status='settled' AND h.entry_id IS NULL AND h.id>?) "
+            "FROM fin_holds h INDEXED BY fin_holds_untaken "
+            "WHERE h.source='run' AND h.status='settled' AND h.entry_id IS NULL AND h.id>?) "
             "WHERE substr(finished_at, 1, 7)=? AND finished_at<=? ORDER BY id LIMIT ?",
             (last, month, through, page),
         ).fetchall()
@@ -443,17 +455,44 @@ def run_gateway_cost(c: sqlite3.Connection, turn_id: str) -> str | None:
     return str(row[1]) if row and int(row[0]) else None
 
 
+# The two arms of usage_records.RUNS, each as a bot's token-priced runs newest first. Asked apart, because one ORDER BY
+# over their UNION ALL reads and groups every run in the window before its LIMIT; each of these stops at its limit on its
+# own index (usage_facts_bot_priced, attempts_bot_priced), whose WHERE these repeat word for word so SQLite may use it.
+# All of a run's segments are recorded at once under one started_at, so grouping by both keeps a run whole.
+_PRICED_FACTS = (
+    "SELECT f.started_at, f.run_id FROM usage_facts f WHERE f.source = 'estimate' AND "
+    "coalesce(f.billing, 'api') != 'subscription' AND f.bot_id=? AND f.started_at >= ? "
+    "GROUP BY f.started_at, f.run_id ORDER BY f.started_at DESC, f.run_id DESC LIMIT ?"
+)
+_PRICED_ATTEMPTS = (
+    "SELECT t.created_at, t.id FROM attempts t WHERE t.settled_at IS NOT NULL AND "
+    "coalesce(t.billing, 'api') != 'subscription' AND (t.job_id IS NULL OR t.trigger IS NOT NULL) AND "
+    "t.bot_id=? AND t.created_at >= ? AND NOT EXISTS "
+    "(SELECT 1 FROM usage_facts f WHERE f.run_id=t.id AND f.source='estimate') "
+    "ORDER BY t.created_at DESC, t.id DESC LIMIT ?"
+)
+
+
 def bot_average_run(c: sqlite3.Connection, bot: str, since: str, most: int) -> str | None:
     """A bot's average token-priced cost per run over its last `most` such runs started since `since`, or None. Runs
-    count whichever key paid for them (the Gateway or the bot's own key); a flat subscription's run never does (§9)."""
+    count whichever key paid for them (the Gateway or the bot's own key); a flat subscription's run never does (§9).
+    Every claim asks this inside its write transaction, so it reads those runs only, not the whole window."""
+    if most <= 0:
+        return None  # no runs asked for: SQLite reads a negative LIMIT as no limit
+    newest = [(str(r[0]), str(r[1])) for r in c.execute(_PRICED_FACTS, (bot, since, most))]
+    # A run with no fact counts only when it is newer than the last one already found: most attempts have a fact, so
+    # without this floor the walk passes over every one of them back to `since`.
+    floor = newest[-1][0] if len(newest) == most else since
+    newest += [(str(r[0]), str(r[1])) for r in c.execute(_PRICED_ATTEMPTS, (bot, floor, most))]
+    ids = [run for _, run in sorted(newest, reverse=True)[:most]]
+    if not ids:
+        return None
     row = c.execute(
-        f"SELECT count(*), printf('%.9f', avg(cost)) FROM (SELECT id, sum(coalesce(est_cost_usd, 0)) AS cost "
-        f"FROM {_runs()} WHERE bot=? AND started_at >= ? AND finished_at IS NOT NULL "
-        "AND coalesce(billing, 'api') != 'subscription' GROUP BY id "
-        "ORDER BY max(started_at) DESC LIMIT ?)",
-        (bot, since, most),
+        f"SELECT printf('%.9f', avg(cost)) FROM (SELECT sum(coalesce(est_cost_usd, 0)) AS cost FROM {_runs()} "
+        f"WHERE id IN ({','.join('?' * len(ids))}) AND coalesce(billing, 'api') != 'subscription' GROUP BY id)",
+        ids,
     ).fetchone()
-    return str(row[1]) if row and int(row[0]) else None
+    return str(row[0])
 
 
 def idle_bot_cards(c: sqlite3.Connection, at: str, days: int) -> dict[str, str]:
@@ -644,7 +683,7 @@ def fingerprint(c: sqlite3.Connection, context: str, value: str) -> str:
 
 
 def seal_credential(c: sqlite3.Connection, name: str, value: str, preview: str, by: str, at: str) -> str:
-    """`value` sealed into a new vault row (Tools > Credentials, source finance); its id."""
+    """`value` sealed into a new vault row (source finance); its id."""
     cipher = _cipher(c)
     cid = new_id()
     ciphertext, nonce = cipher.encrypt(c, cid, value)

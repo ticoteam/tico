@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_attempt_contention.py": {
+    "unseamed-clock": 1
+  }
+}

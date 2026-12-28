@@ -10,6 +10,7 @@ unchanged. This module imports nothing from hubdb at load, so hubdb can import i
 from typing import Any, cast
 
 from . import hubdb_core
+from .hubdb_core import hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 actor_id = _core.actor_id
@@ -35,12 +36,6 @@ __all__ = [
     "deltas",
     "prune_deltas",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def schedule_sync(conn: Any, actor: Any, entries: list[dict[str, Any]] | None):

@@ -51,13 +51,15 @@ LOG = logging.getLogger("tico.pipeline_judges")
 MODELS: dict[str, str] = {"jev": "tico-decide-low"}
 DEFAULT_MODEL = "jev"
 QUESTION_SET = "pipeline-requirement"
-# The bar: met at 0.75 or more, not met at 0.2 or less. It lives here and nowhere else (the eval imports it), and no
-# company or pipeline stores its own.
-MET_AT, NOT_MET_AT = 0.75, 0.2
+# The bar: met at 0.80 or more, not met at 0.2 or less. It lives here and nowhere else (the eval imports it), and no
+# company or pipeline stores its own. Tuned on Jev 1.16 (clients/judge.py MODEL): 0.80 is the lowest bar with no false
+# met in evals/pipeline_judge (Dec 18; 0.75 let three through).
+MET_AT, NOT_MET_AT = 0.80, 0.2
 REASON_BYTES = 500
 # How much of the evidence's text and the task's spec the model is sent: together under half of its state limit
 # (clients/judge.py MAX_STATE_CHARS), so a page a bot writes is read whole. A longer text is cut and flagged truncated.
 TEXT_CHARS = 40_000
+TASK_TEXT_CHARS = 70_000  # task snapshots carry no task_spec and may include up to 40k of attached file excerpts
 SPEC_CHARS = 12_000
 STATE_CHARS = clients_judge.MAX_STATE_CHARS * 3 // 4  # the most JSON `_fit` lets through: a quarter of the limit spare
 NO_EVIDENCE = "No evidence is attached."
@@ -119,11 +121,11 @@ def _probability(value: object) -> float | None:
     return min(1.0, max(0.0, score)) if math.isfinite(score) else None
 
 
-def excerpt(text: str | None) -> tuple[str | None, bool]:
-    """The first TEXT_CHARS characters of an attachment's text, and whether that cut any. None (no text) stays None."""
+def excerpt(text: str | None, limit: int = TEXT_CHARS) -> tuple[str | None, bool]:
+    """The first `limit` characters of an attachment's text, and whether that cut any. None (no text) stays None."""
     if text is None:
         return None, False
-    return text[:TEXT_CHARS], len(text) > TEXT_CHARS
+    return text[:limit], len(text) > limit
 
 
 def _reads_text(mime: str) -> bool:
@@ -152,7 +154,8 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
     """What the judge is told: the requirement and its rubric, the work as it is now (its version, title, spec cut to
     SPEC_CHARS, repo, PR, author and any `context` such as the commits or release it is judged against), and the
     evidence with its text cut to TEXT_CHARS. `text` is null when Tico holds no text for it."""
-    text, cut = excerpt(attachment.get("text"))
+    limit = TASK_TEXT_CHARS if str(attachment.get("source") or "").startswith("task:") else TEXT_CHARS
+    text, cut = excerpt(attachment.get("text"), limit)
     spec = str(attachment.get("task_spec") or "")
     work: dict[str, Any] = {
         "work_version": int(attachment.get("task_work_version") or 0),
@@ -190,11 +193,31 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
 
 
 def _fit(state: dict[str, Any]) -> dict[str, Any]:
-    """`state`, cut to STATE_CHARS of JSON: text that escapes long in JSON can pass it under TEXT_CHARS. The evidence's
-    text is cut first, then the spec, each to the longest start that fits, and flagged."""
+    """`state`, cut to STATE_CHARS of JSON: text that escapes long in JSON can pass it under TEXT_CHARS.
+    For a task snapshot (`attachment.source` starting with `task:`), trim complete fields inside the JSON snapshot
+    before falling back to plain slicing so the model never receives broken mid-JSON text."""
 
     def size() -> int:
         return len(json.dumps(state, default=str))
+
+    if size() > STATE_CHARS and str(state["attachment"].get("source") or "").startswith("task:"):
+        raw = state["attachment"].get("text")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed: object = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                from . import task_snapshots as TS
+
+                # Leave room for the non-text parts of `state`.
+                state["attachment"]["text"] = ""
+                overhead = size()
+                available = max(0, STATE_CHARS - overhead)
+                TS._fit_snapshot(cast("dict[str, Any]", parsed), budget=available)  # pyright: ignore[reportPrivateUsage]
+                state["attachment"]["text"] = json.dumps(parsed, indent=1, sort_keys=True, ensure_ascii=False)
+                if size() <= STATE_CHARS:
+                    return state
 
     for part, key, flag in (("attachment", "text", "truncated"), ("work", "spec", "spec_truncated")):
         whole = state[part].get(key)

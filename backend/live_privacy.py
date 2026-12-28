@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from functools import lru_cache
 
 from .store import H, Problem
 from . import read_cache
@@ -10,11 +9,22 @@ from . import read_cache
 ROOM_PREFIX = "live-meeting:"
 # A run's job message and its inputs, each once, in id order. The ids are deduplicated before the rows are read: a
 # UNION of whole rows compared every column of every row, bodies included. The id is the key, so a message is one row
-# either way, and a UNION of rows came out in id order too. task_privacy reads it from here.
+# either way, and a UNION of rows came out in id order too. `attempt_messages` is its one reader.
 ATTEMPT_MESSAGES_SQL = (
     "SELECT m.* FROM messages m WHERE m.id IN (SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
     "WHERE a.id=? UNION SELECT i.message_id FROM attempt_inputs i WHERE i.attempt_id=?) ORDER BY m.id"
 )
+
+
+def attempt_messages(c, aid):
+    """A run's messages as stored (ATTEMPT_MESSAGES_SQL), each a dict the caller must not change, read once a snapshot:
+    the meeting, task and page checks of one run each walk the same rows. Whole rows, since they seed H.message."""
+    return read_cache.value(
+        c,
+        ("attempt_messages", aid),
+        lambda: [dict(row) for row in c.execute(ATTEMPT_MESSAGES_SQL, (aid, aid))],
+        shared=True,
+    )
 
 
 def sources(c):
@@ -35,17 +45,40 @@ def member(c, actor, meeting):
     return visibility.live_meeting_readable(c, actor, meeting)
 
 
+KEPT = 4096  # answers one Sources keeps of each kind
+
+
+def _keep(kept, key, found):
+    if len(kept) >= KEPT:
+        kept.clear()
+    kept[key] = found
+    return found
+
+
 class Sources:
-    """One read snapshot only; caches contain identifiers, never customer text."""
+    """One read snapshot only; caches contain identifiers, never customer text. They are plain dicts: an lru_cache of
+    its own method would hold this object in a cycle, with every row it reaches, until the cyclic collector ran."""
 
     def __init__(self, c):
         self.c = c
         self.messages = {}
-        self.room = lru_cache(maxsize=4096)(self._room)
-        self.conversation = lru_cache(maxsize=4096)(self._conversation)
-        self.attempt = lru_cache(maxsize=4096)(self._attempt)
+        self.rooms = {}
+        self.conversations = {}
+        self.attempts = {}
         self.primed = {}
         self.primed_rooms = {}
+
+    def room(self, cid):
+        found = self.rooms.get(cid)
+        return _keep(self.rooms, cid, self._room(cid)) if found is None else found
+
+    def conversation(self, cid):
+        found = self.conversations.get(cid)
+        return _keep(self.conversations, cid, self._conversation(cid)) if found is None else found
+
+    def attempt(self, aid):
+        found = self.attempts.get(aid)
+        return _keep(self.attempts, aid, self._attempt(aid)) if found is None else found
 
     def _room(self, cid):
         # The stored row as H.conversation reads it, so a page that read its rooms together does not read each again.
@@ -92,14 +125,23 @@ class Sources:
         return frozenset(ids)
 
     def prime_conversations(self, cids):
-        """The meeting provenance of many rooms, as _conversation builds it one room at a time: the rooms read in one
-        query per 500 and the legacy Tico inputs of the unbound ones in one more, each room capped as its own lookup
-        caps it. A room past the cap is left out, so its own check reads it again and refuses as before."""
+        """The meeting provenance of many rooms, as _conversation builds it one room at a time: warm provenance_clock
+        entries are reused without SQL, and cold rooms are read in one query per 500 with their legacy Tico inputs in
+        one more, each room capped as its own lookup caps it. A room past the cap is left out, so its own check reads
+        it again and refuses as before."""
         from . import provenance_clock
 
-        cids = sorted({cid for cid in cids if cid} - set(self.primed_rooms))
-        H.prime_conversations(self.c, cids)
-        for part in H.chunks([cid for cid in cids if not self.bound_conversation(cid)]):
+        todo = []
+        for cid in sorted({cid for cid in cids if cid} - set(self.primed_rooms)):
+            hit = provenance_clock.peek(self.c, ("meeting_conversation", cid))
+            if hit is not None:
+                self.primed_rooms[cid] = hit
+            else:
+                todo.append(cid)
+        if not todo:
+            return
+        H.prime_conversations(self.c, todo)
+        for part in H.chunks([cid for cid in todo if not self.bound_conversation(cid)]):
             inputs = {cid: [] for cid in part}
             for cid, refs in self.c.execute(
                 "SELECT conversation_id,refs FROM (SELECT m.conversation_id,m.refs,"
@@ -193,9 +235,7 @@ class Sources:
         if aid and include_run:
             ids.update(self.attempt(aid))
         if root:
-            if len(self.messages) >= 4096:
-                self.messages.clear()
-            self.messages[cache_key] = (frozenset(ids), frozenset(seen))
+            _keep(self.messages, cache_key, (frozenset(ids), frozenset(seen)))
         return ids
 
     def _attempt(self, aid):
@@ -219,10 +259,7 @@ class Sources:
             self.primed[aid] = frozenset(provenance_clock.cached(self.c, ("meeting_attempt", aid), lambda ids=ids: ids))
 
     def _attempt_uncached(self, aid):
-        rows = self.c.execute(
-            ATTEMPT_MESSAGES_SQL,
-            (aid, aid),
-        ).fetchall()
+        rows = attempt_messages(self.c, aid)
         moved = [
             row[0]
             for row in self.c.execute(
@@ -235,7 +272,6 @@ class Sources:
             for detail in (H._json(d, {}) or {} for d in moved)
             if isinstance(detail, dict) and isinstance(detail.get("message_id"), str)
         ]
-        rows = list(rows)
         H.prime_message_rows(self.c, rows + list(H.prime_messages(self.c, moved_ids).values()))
         self.prime_conversations({row["conversation_id"] for row in rows})
         return self._attempt_from(rows, moved)

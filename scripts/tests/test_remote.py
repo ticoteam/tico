@@ -406,6 +406,29 @@ def test_a_run_that_never_shows_up_exits_76(monkeypatch, tmp_path, capsys):
     assert 'did not appear' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('pool, moves', [('true', True), ('false', False)])
+def test_a_4_cpu_run_github_does_not_start_in_two_minutes_moves_to_the_pool(monkeypatch, tmp_path, pool, moves):
+    dispatched = stub_remote(monkeypatch, tmp_path, artifact='0')
+    stubbed, sent, cancelled = remote.subprocess.run, [], []
+
+    def run(argv, **kwargs):
+        if argv[:3] == ['gh', 'variable', 'get']:
+            return reply(pool + '\n')
+        if argv[:3] == ['gh', 'run', 'cancel']:
+            cancelled.append(argv[3])
+            return reply('')
+        if argv[:3] == ['gh', 'run', 'view'] and dispatched['cpus'] == '4' and remote._monotonic() < 600:
+            return reply(json.dumps({'status': 'queued', 'conclusion': ''}))
+        answer = stubbed(argv, **kwargs)
+        if argv[:3] == ['gh', 'workflow', 'run']:
+            sent.append(dispatched['cpus'])
+        return answer
+
+    monkeypatch.setattr(remote.subprocess, 'run', run)
+    assert remote.main(COMMAND) == 0
+    assert (sent, cancelled) == ((['4', '8'], ['99']) if moves else (['4'], []))
+
+
 def test_a_run_still_going_after_two_hours_exits_76(monkeypatch, tmp_path, capsys):
     stub_remote(monkeypatch, tmp_path, status='in_progress')
     with pytest.raises(SystemExit) as exit:

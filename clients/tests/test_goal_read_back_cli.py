@@ -54,7 +54,7 @@ def test_read_back_cli_mcp_same_arguments_response_and_key(api):
     assert result['text'].endswith('Tap Confirm below to save it; nothing is saved until you do.')
 
 
-@pytest.mark.parametrize('path', ['/api/v2/goals', '/api/v2/goals/{new}/why', '/api/v2/goals/g/kpis'])
+@pytest.mark.parametrize('path', ['/api/v2/goals', '/api/v2/goals/{new}/why'])
 def test_goal_save_sends_no_goal_change(api, path):
     """A goal change is saved by the owner's tap on its read-back's Confirm card, never by a cited save."""
     with pytest.raises(ValueError, match='turned-down'):
@@ -67,7 +67,6 @@ def test_goal_save_sends_no_goal_change(api, path):
     [
         (['goal', 'create', '--owner', 'company', '--title', 'Goal'], 'tico_goal_create'),
         (['goal', 'update', 'g', '--title', 'New title'], 'tico_goal_update'),
-        (['kpi', 'create', 'Measure', '--goal', 'g'], 'tico_kpi_create'),
         (['proposal', 'decide', 'p', 'reject'], 'tico_proposal_decide'),
     ],
 )
@@ -110,8 +109,6 @@ def test_mcp_discovery_call_refusal_and_missing_command(api):
 
     names = {t['name'] for t in request('tools/list')['result']['tools']}
     assert {'tico_goal_read_back', 'tico_goal_save'} <= names
-    # Goals take no KPIs: the Assistant is offered no goal-KPI link, target or unlink.
-    assert not {'tico_kpi_link', 'tico_kpi_target', 'tico_kpi_unlink'} & names
     changes = [{'kind': 'goal_create', 'owner': 'company', 'title': 'Goal'}]
     result = request('tools/call', name='tico_goal_read_back', arguments={'changes': changes})['result']
     assert not result['isError'] and result['structuredContent']['message_id'] == 'draft'
@@ -133,9 +130,7 @@ def test_mcp_discovery_call_refusal_and_missing_command(api):
 
 
 def test_a_turned_down_suggestion_saves_through_the_same_cited_save(api):
-    body = (
-        '{"kind":"goal_kpi","goal_id":"g","payload":{"kpi":{"name":"Companies that tried Tico"}},"reason":"A number."}'
-    )
+    body = '{"kind":"goal_wording","goal_id":"g","payload":{"title":"Raise activation"},"reason":"Clearer words."}'
     cli = ['goal', 'save', 'POST', '/api/v2/proposals/turned-down', body, '--on-behalf-of', 'turn']
     result = remotecli.run(hubcli.parser().parse_args(cli))
     assert result == hubtools.goal_save(

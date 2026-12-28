@@ -378,7 +378,7 @@ def build(path: Path, fast: bool = False, seed: int = SEED) -> dict[str, int]:
     from backend.config import Settings
     from backend.store import Store
 
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     n = sizes(fast)
     c = sqlite3.connect(path, isolation_level=None)
     try:
@@ -599,8 +599,8 @@ def checks() -> list[Check]:
         Check(
             "store._sweep_event_tier (EVENT_TIER_SQL)",
             event_tier,
-            lambda s: "FROM events INDEXED BY events_action_ts" in s,
-            need=["COVERING INDEX events_action_ts"],
+            lambda s: "FROM events INDEXED BY events_action_created_id" in s,
+            need=["COVERING INDEX events_action_created_id"],
         ),
         Check(
             "threads._legacy_homes",

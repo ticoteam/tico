@@ -251,6 +251,24 @@ class Computer:
         with self.api.app.state.store.read() as c:
             return {r[0] for r in c.execute("SELECT key FROM idempotency")}
 
+    def warm_report(self):
+        """Why each turn did or did not go on in a process kept from an earlier one, in the runner's own words: each
+        attempt's `warm` and `warm_miss` (runner-rs/src/hosts/claude.rs start_turn), then its log lines on starting,
+        keeping and taking processes. A cold follow-up cannot be told apart from a slow fixture without them."""
+        lines = []
+        for attempt in self.attempts():
+            started = [
+                e["payload"]
+                for e in self.events(attempt["id"])
+                if e["kind"] == "status" and e["payload"].get("state") == "active"
+            ]
+            reported = [{k: s[k] for k in ("thread_id", "warm", "warm_miss") if k in s} for s in started]
+            lines.append(f"attempt {attempt['id']} {attempt['state']}: {reported}")
+        log = self.output.read_text() if self.output.exists() else ""
+        said = ("turn started", "not kept", "kept session")
+        lines += [line for line in log.splitlines() if any(words in line for words in said)]
+        return "\n".join(lines)
+
 
 @pytest.fixture(params=["claude", "codex", "antigravity", "pi"])
 def harness(request):

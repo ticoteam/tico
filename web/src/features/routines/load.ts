@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { firstRead, inTime } from '@/data';
 import { ROUTINE_STATES, RULE_ACTIONS, RULE_SCOPES, RULE_TABS, RUNS_RANGE, type RuleScope } from './addresses';
 import type { ListeningSearch } from './ListeningPage';
 import {
@@ -79,7 +80,8 @@ export function validateRulesSearch(raw: Record<string, unknown>): RulesSearch {
   }
 
   const panel = text(raw.panel);
-  if (panel && PANEL.test(panel)) out.panel = panel;
+  // `defaults`: the company's access defaults, beside the rules (Access & Limits' old Rules & defaults view)
+  if (panel && (PANEL.test(panel) || panel === 'defaults')) out.panel = panel;
   const who = text(raw.who);
   if (who && PARTY.test(who)) out.who = who;
   const q = text(raw.q);
@@ -92,8 +94,7 @@ export function validateListeningSearch(raw: Record<string, unknown>): Listening
   const watch = text(raw.watch);
   if (watch) out.watch = watch;
   const q = text(raw.q);
-  // Kept beside a watch too, so an old Listening link carries all it said; one watch draws no search box.
-  if (q) out.q = q;
+  if (!watch && q) out.q = q;
   if (watch && raw.tab === 'sources') out.tab = 'sources';
   const match = text(raw.match);
   if (watch && match) out.match = match;
@@ -113,11 +114,7 @@ export function loadRules(qc: QueryClient, search: RulesSearch): Promise<unknown
   void qc.prefetchQuery(teamsQuery);
   void qc.prefetchQuery(orgRulesQuery('active'));
   void qc.prefetchQuery(stageRulesQuery('active'));
-  if (search.suggested) {
-    void qc.prefetchQuery(orgRulesQuery('suggested'));
-    void qc.prefetchQuery(stageRulesQuery('suggested'));
-  }
-  return qc.ensureInfiniteQueryData(
+  const rules = qc.ensureInfiniteQueryData(
     monitorsInventoryInfiniteQuery({
       scope: search.scope ?? 'all',
       action: search.action ?? '',
@@ -125,6 +122,9 @@ export function loadRules(qc: QueryClient, search: RulesSearch): Promise<unknown
       who: search.who ?? '',
     }),
   );
+  // the bar of suggested rules stands over the table: read with it, so it never pushes the table down
+  const suggested = Promise.all([firstRead(qc, orgRulesQuery('suggested')), firstRead(qc, stageRulesQuery('suggested'))]);
+  return Promise.all([rules, inTime(suggested, 1500)]);
 }
 
 export function loadListening(qc: QueryClient, search: ListeningSearch): Promise<unknown> {

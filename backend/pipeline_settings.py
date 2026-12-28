@@ -59,6 +59,7 @@ STAGE_FIELDS = (
     "side",
     "by_hand",
     "requests_move_on",
+    "unblock_when_blocker_at",
     "on_enter",
     "pick",
 )
@@ -136,7 +137,7 @@ def _page(line: str, rubric: str, **settings: bool | str) -> Row:
 
 
 def _approval(document: str, rubric: str) -> Row:
-    """A stage's document a person approves (task_requirements.APPROVED): the bot writing it in the stage submits it,
+    """A stage's document a person approves: the bot writing it in the stage submits it,
     the decision model checks it, then any person approves that version."""
     return {"kind": "page", "line": document, "settings": {"document": document, "rubric": rubric}}
 
@@ -541,6 +542,7 @@ def _stage_out(conn: "sqlite3.Connection", row: Row) -> Row:
         "side": bool(row.get("side")),
         "by_hand": bool(row.get("by_hand")),
         "requests_move_on": bool(row.get("requests_move_on")),
+        **({"unblock_when_blocker_at": row["unblock_when_blocker_at"]} if row.get("unblock_when_blocker_at") else {}),
         "on_enter": _loads(row.get("on_enter")) or {},
         "requirements": [_requirement_out(r) for r in R.on_stage(conn, row["id"])],
         **_pick_out(conn, row),
@@ -675,8 +677,8 @@ def _people_in(item: Row, stage_name: str, problems: list[str]) -> Row:
 # The start of the problem a `person_ids` entry that is not a person's id makes: a malformed request (422), not a
 # pipeline that can't be saved as it is.
 BAD_PEOPLE = "Each person who approves a page is a person here, human:<id>"
-# Only a stage's document approval (task_requirements.document_of) takes a list of approvers: also a 422.
-DOCUMENT_ONLY = "Only a document approval names a list of people who approve it"
+# Only a stage's page approval takes a list of approvers: also a 422.
+PAGE_PEOPLE_ONLY = "Only a page approval names a list of people who approve it"
 # A decision model check asks its rubric of the task: one with none, or only spaces, is a 422.
 CHECK_NEEDS_RUBRIC = "A decision model check needs its question: write what the decision model checks"
 # A stage has one decision model check, its Move on when… text: a second is a 422 (the migration
@@ -716,6 +718,7 @@ def _stage_in(raw: object, position: int, problems: list[str]) -> Row:
         "by_hand": side or _flag(item.get("by_hand"), f"Tasks leave by hand on {label}", problems),
         "requests_move_on": not side
         and _flag(item.get("requests_move_on"), f"A person's request moves on, on {label}", problems),
+        "unblock_when_blocker_at": _ref(item.get("unblock_when_blocker_at"), f"Blocker stage on {label}", problems),
         "on_enter": _dict(
             item.get("on_enter"),
             f"On enter on {label} is nothing, file a linked task into a pipeline, or queue the PRs to merge.",
@@ -816,8 +819,17 @@ def _check_settings(req: Row, label: str, problems: list[str]) -> None:
             problems.append(f"{name} has no setting {key} (on {label}).")
         elif key in ("at_head", "with_release", "prereleases") and not isinstance(value, bool):
             problems.append(f"{key} on {label} is on or off.")
-        elif key == "document" and value not in R.APPROVED:
-            problems.append(f"The document approved on {label} is one of {', '.join(R.APPROVED)}.")
+        elif key == "document":
+            from . import task_documents as TD
+            from .store import Problem
+
+            if not isinstance(value, str):
+                problems.append(f"The document approved on {label} must be text.")
+            else:
+                try:
+                    req["settings"]["document"] = TD.canonical(value)
+                except Problem as exc:
+                    problems.append(f"{exc} (on {label}).")
         elif key == "rubric" and not isinstance(value, str):
             problems.append(f"What the Decision model checks on {label} must be text.")
         elif key == "release_repo" and (
@@ -854,8 +866,8 @@ def _check_requirement(conn: "sqlite3.Connection", stage: Row, req: Row, problem
         problems.append(f"Who OKs is only for an OK or a page, not {name} (on {label}).")
     person = req["person_id"]
     people: list[str] | None = req.get("person_ids")
-    if people is not None and not R.document_of(req):
-        problems.append(f"{DOCUMENT_ONLY}, not {name} (on {label}).")
+    if people is not None and kind != "page":
+        problems.append(f"{PAGE_PEOPLE_ONLY}, not {name} (on {label}).")
     for found in people or []:
         if not is_human(found) or not R.active_person(conn, found):
             problems.append(f"{BAD_PEOPLE}: {found} is not (on {label}).")
@@ -1004,7 +1016,7 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
     ):
         problems.append(f"Another pipeline uses the prefix {prefix}.")
     if record["manager_id"] and not _actor_exists(conn, record["manager_id"]):
-        problems.append(f"The Manager must be a bot or a person here, not {record['manager_id']}.")
+        problems.append(f"The Manager must be an agent or a person here, not {record['manager_id']}.")
     stages: list[Row] = record["stages"]
     if not stages:
         problems.append("A pipeline needs at least one stage.")
@@ -1034,7 +1046,7 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
         elif owner == stage_pick.PICK:
             _check_pick(conn, stage, label, problems)
         elif owner and owner != ASSIGNEE and not _actor_exists(conn, owner):
-            problems.append(f"The owner of {label} must be a bot, a person or the task's assignee, not {owner}.")
+            problems.append(f"The owner of {label} must be an agent, a person or the task's assignee, not {owner}.")
         else:
             stage["pick"] = None
         if stage["side"]:
@@ -1044,6 +1056,8 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
                 problems.append(f"Remove the stage's action before making it a side stage ({label}).")
             if stage["requirements"]:
                 problems.append(f"A side stage cannot have requirements ({label}).")
+            if stage.get("unblock_when_blocker_at"):
+                problems.append(f"A side stage cannot set a blocker stage ({label}).")
             continue
         if stage["requests_move_on"] and not stage["by_hand"]:
             problems.append(f"A person's request moves on by itself only from a stage tasks leave by hand ({label}).")
@@ -1057,6 +1071,14 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
                 req_ids.add(req["id"])
             _check_requirement(conn, stage, req, problems)
         _check_skip_rule(conn, pid, stage, position, label, problems)
+    main_ids = {str(s["id"]) for s in stages if not s["side"] and s.get("id")}
+    main_names = {str(s["name"]).lower() for s in stages if not s["side"] and s.get("name")}
+    for position, stage in enumerate(stages):
+        threshold = stage.get("unblock_when_blocker_at")
+        if threshold and not stage["side"]:
+            if threshold not in main_ids and threshold.lower() not in main_names:
+                label = stage["name"] or f"Stage {position + 1}"
+                problems.append(f"Blocker stage on {label} must be a main work stage of this pipeline.")
     if existing:
         for gone in task_engine.stages(conn, pid or ""):
             if gone["kind"] == "work" and gone["id"] not in ids:
@@ -1352,9 +1374,10 @@ def _approvers_on(conn: "sqlite3.Connection", stage_id: str) -> dict[str, tuple[
     return out
 
 
-def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts: str) -> bool:
-    """Write the work stages in order, then Done and Closed after them. Returns True when the change could let a
-    waiting task move on: a requirement withdrawn, a limit raised or lifted, a stage no longer by hand."""
+def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts: str) -> tuple[bool, bool]:
+    """Write the work stages in order, then Done and Closed after them. Returns (loosened, deps_changed): `loosened`
+    when a requirement was withdrawn or a stage is no longer by hand, and `deps_changed` when a stage's
+    `unblock_when_blocker_at` or stage ordering/side flags changed for a pipeline using blocker thresholds."""
     H = _h()
     before = {s["id"]: s for s in task_engine.stages(conn, pid)}
     old_rows = {
@@ -1363,14 +1386,25 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
     }
     wanted: list[str] = [s["id"] for s in record["stages"] if s["id"] and s["id"] in old_rows]
     loosened = False
+    deps_changed = False
+    has_threshold = any(r[1] == "unblock_when_blocker_at" for r in conn.execute("PRAGMA table_info(stages)"))
     for sid, row in before.items():
         if row["kind"] == "work" and sid not in wanted:
-            conn.execute("UPDATE stages SET retired_at=?, updated_at=? WHERE id=?", (ts, ts, sid))
+            if has_threshold:
+                conn.execute(
+                    "UPDATE stages SET retired_at=?, unblock_when_blocker_at=NULL, updated_at=? WHERE id=?",
+                    (ts, ts, sid),
+                )
+            else:
+                conn.execute("UPDATE stages SET retired_at=?, updated_at=? WHERE id=?", (ts, ts, sid))
     # Names are unique among a pipeline's live stages: park the kept ones on their ids first, so a swap of two names
     # never meets itself halfway. Not "\0": SQLite's NOCASE stops at a NUL, so "\0review-1" and "\0review-2" are one.
     for sid in wanted:
         conn.execute("UPDATE stages SET name=? WHERE id=?", ("\x01" + sid, sid))
     taken: set[str] = set()
+    written: list[tuple[str, Row]] = []
+    main_by_id: dict[str, str] = {}
+    main_by_name: dict[str, str] = {}
     for position, stage in enumerate(record["stages"]):
         values = (
             position,
@@ -1394,6 +1428,8 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
             )
             if old.get("by_hand") and not stage["by_hand"]:
                 loosened = True
+            if old.get("position") != position or bool(old.get("side")) != bool(stage.get("side")):
+                deps_changed = True
         else:
             sid = sid or _free_stage_id(conn, f"{pid}-{slugify(stage['name'], fallback='stage')}", taken)
             conn.execute(
@@ -1402,7 +1438,27 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
                 "VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,'work',?,?)",
                 (*values, sid, pid, ts, ts),
             )
+        written.append((sid, stage))
+        if not stage.get("side"):
+            main_by_id[sid] = sid
+            main_by_name[str(stage["name"]).lower()] = sid
         loosened = _write_requirements(conn, by, sid, stage["requirements"], ts) or loosened
+    any_threshold = False
+    if has_threshold:
+        for sid, stage in written:
+            raw_t = stage.get("unblock_when_blocker_at")
+            resolved_t = (
+                main_by_id.get(raw_t) or main_by_name.get(raw_t.lower()) if isinstance(raw_t, str) and raw_t else None
+            )
+            old = old_rows.get(sid)
+            old_t = old.get("unblock_when_blocker_at") if old else None
+            if resolved_t or old_t:
+                any_threshold = True
+            if resolved_t != old_t:
+                deps_changed = True
+                if resolved_t:
+                    loosened = True
+            conn.execute("UPDATE stages SET unblock_when_blocker_at=? WHERE id=?", (resolved_t, sid))
     end = len(record["stages"])
     for offset, kind in enumerate(BUILT_IN):
         found = next((s for s in before.values() if s["kind"] == kind), None)
@@ -1415,7 +1471,7 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
             "INSERT INTO stages (id, pipeline_id, position, kind, name, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
             (sid, pid, end + offset, kind, kind.capitalize(), ts, ts),
         )
-    return loosened
+    return loosened, (deps_changed and any_threshold)
 
 
 LOOSENS = "This change loosens the person's OK on {}. A person must make it."
@@ -1642,7 +1698,7 @@ def save(
         (
             p
             for p in problems
-            if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT, ONE_CHECK))
+            if p.startswith((BAD_PEOPLE, PAGE_PEOPLE_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT, ONE_CHECK))
         ),
         None,
     )
@@ -1680,7 +1736,7 @@ def save(
     before = read(conn, existing["id"]) if existing else None
     ts = _h().now()
     pid = _write_pipeline(conn, parsed, existing, ts)
-    loosened = _write_stages(conn, by, pid, parsed, ts)
+    loosened, deps_changed = _write_stages(conn, by, pid, parsed, ts)
     # Before any task moves on (fill_open_slots below): a task a looser gate lets go meets the stage's new skip rule.
     _write_skip_rules(conn, by, pid, parsed)
     if existing and parsed["prefix"] and not existing.get("prefix"):
@@ -1700,6 +1756,10 @@ def save(
         from . import pipeline_changes
 
         _tell_manager(conn, by, after, pipeline_changes.sentence(conn, by, pid, {"changes": changes})[0])
+    if existing and deps_changed:
+        from . import task_depends
+
+        task_depends.on_pipeline_change(conn, pid)
     if existing and loosened:
         task_engine.fill_open_slots(conn, [s["id"] for s in after["stages"]])
         after = read(conn, pid)

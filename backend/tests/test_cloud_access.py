@@ -88,6 +88,17 @@ def test_an_odd_cloud_answer_is_refused_and_the_last_word_kept(api, hq):  # noqa
     assert sync(api)["billing_url"] is None
 
 
+def test_parse_preserves_price_micros_and_period_end():
+    parsed = cloud_access.parse(signals("open", price_micros=0, period_end=None))
+    assert parsed["price_micros"] == 0 and parsed["period_end"] is None
+    priced = cloud_access.parse(signals("open", price_micros=20_000_000, period_end="2026-12-31T00:00:00Z"))
+    assert priced["price_micros"] == 20_000_000 and priced["period_end"] == "2026-12-31T00:00:00Z"
+    minimal = cloud_access.parse({"access": "open", "reason": None})
+    assert minimal["price_micros"] is None and minimal["period_end"] is None
+    with pytest.raises(ValueError):
+        cloud_access.parse(signals("open", price_micros=1.5))
+
+
 def test_off_cloud_nothing_changes(api, hq):  # noqa: F811
     assert sync(api) is None
     with api.app.state.store.read() as c:

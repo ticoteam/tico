@@ -1,7 +1,7 @@
 # Bot templates
 
 A template is the repository a bot starts from, with a card that describes it. `templates/catalog/` ships the
-built-in bots' templates (the Assistant, Agent Ops, the Librarian, the Strategy Owner and the helpers) and two retired
+built-in bots' templates (the Assistant, Agent Ops, the Librarian, the General Manager and the helpers) and two retired
 ones Tico's own support and release train still run ([Adding a template](onboarding.md#adding-a-template)). Every other
 teammate is a person, or a bot made from scratch with its name, role, instructions and manager
 ([Adding a bot later](onboarding.md#adding-a-bot-later)). The role templates earlier releases shipped (over a hundred, by
@@ -22,7 +22,7 @@ session. How to write and tune a bot is in [Creating bots](creating-bots.md).
    `bot.yaml` with `enabled: false`, so `tico bot create` seeds it off; starting the setup (**Set up**, go-live) switches on every
    routine the template declares, except one a person turned off or changed, so nobody approves them separately, and the bot logs it.
 4. **Draft until sending is on.** A bot drafts messages to outsiders until a person who manages it turns mail sending on in Tico
-   (Settings → Bots → <bot> → Email sending: On their own or Ask first). Every send goes through Tico's send queue;
+   (Settings → Agents → <bot> → Email sending: On their own or Ask first). Every send goes through Tico's send queue;
    under Ask first a person approves each one. The bot sends within the requested work and granted Tools.
 5. **Parked until then.** A starter is created `needs_setup`: it answers a human's message and nothing else
    (no routine, task notice, Slack route or bot request wakes it) until its setup playbook ends with `tico bot setup-done`,
@@ -40,7 +40,7 @@ A starter's own prompt is not the gate. What the platform does, checked for ever
 | It might | The gate | Where |
 |---|---|---|
 | Send, reply to or forward email | Every send goes through Tico's send queue on the server, which checks the bot's level on the mailbox and decides the send under its sending policy (On their own, Ask first or Never, set in Tico) with an undo window; under Ask first a person approves it. The starters declare `read` and `draft` only; a test refuses `send` in any starter's `access:` | `backend/modules/channels/mail/email_sending.py`, `backend/modules/channels/mail/mailbox_access.py`, `clients/tests/test_catalog.py` |
-| Post to Slack | A post needs the `post` verb in the bot's Slack access, and the channel must be on the Slack channel list (Tools > Slack) with posting on, which it is unless an owner or admin turned it off; reading grants no posting right. Externally shared channels are always refused. The starters declare Slack read only, commented out until the owner connects it | [Slack gateway](slack-gateway.md) |
+| Post to Slack | A post needs the `post` verb in the bot's Slack access, and the channel must be on the Slack channel list (`tico slack channel list`) with posting on, which it is unless an owner or admin turned it off; reading grants no posting right. Externally shared channels are always refused. The starters declare Slack read only, commented out until the owner connects it | [Slack gateway](slack-gateway.md) |
 | Comment on or label a GitHub issue, or review a pull request | A template that reads GitHub declares `read` access, so a review is a draft on the task that a human posts. Turning writing on is the owner's edit of `bot.yaml`. The gate is the read-only access declared, the absence of any default write credential to a product repository, and the prompt | the card, `clients/tests/test_catalog.py` |
 | Invite someone to a calendar event | Any address may be invited. Set `TICO_BLOCK_EXTERNAL_INVITES=1` to limit bots to humans on the team roster (`403 external_attendee` otherwise); an invitation to anyone else is then a human's act | `backend/connectors.py`, `backend/tests/test_security_review.py` |
 | Message a human inside the team | Bot-to-human messages are linted and capped at ten unsolicited a day | `tico message send` |
@@ -165,8 +165,7 @@ sends nothing.
 
 ## Adding your own
 
-Copy the nearest template and keep the card fields above; give it a job title and an icon from Material Symbols, then
-run `scripts/build-icon-font.py` so the icon is in the UI's font. `clients/tests/test_catalog.py` checks every template:
-the 150 line limit, a first sentence of the summary that fits the setup line, a declared but paused routine, an example
-that names the fictional team and no `send`, `write`, `modify` or `delete` verb in `tools:`. The card's
-`first_routine.title` must be the title of the routine in `bot.yaml`.
+Copy the nearest template and keep the card fields above; give it a job title and an icon from Material Symbols.
+`clients/tests/test_catalog.py` checks every template: the 150 line limit, a first sentence of the summary that fits the
+setup line, a declared but paused routine, an example that names the fictional team and no `send`, `write`, `modify` or
+`delete` verb in `tools:`. The card's `first_routine.title` must be the title of the routine in `bot.yaml`.

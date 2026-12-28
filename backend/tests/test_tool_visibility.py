@@ -348,12 +348,14 @@ def test_health_and_the_assistants_card_never_name_a_hidden_key(api):
     tid, rw, _ = bank(api)
     level(api, tid, "bot:ops", "read_write")
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE credentials SET env='TICO_ACME_BANK' WHERE id=?", (rw,))  # a reserved name, after the grant
+        c.execute(
+            "UPDATE credentials SET env='TICO_TOOL_ACME_BANK' WHERE id=?", (rw,)
+        )  # a reserved name, after the grant
     admins = api.app.state.vault.admins
     auth = api.app.state.auth
     with api.app.state.store.read() as c:
         ben, ana = ben_and_ana(api, c)
-        assert ("Close read_write", "TICO_ACME_BANK", "ops") in health.reserved_credentials(c, ana, admins, auth)
+        assert ("Close read_write", "TICO_TOOL_ACME_BANK", "ops") in health.reserved_credentials(c, ana, admins, auth)
         assert not [r for r in health.reserved_credentials(c, ben, admins, auth) if r[0] == "Close read_write"]
         path = f"/api/v2/credentials/{rw}"
         assert "Close read_write" in assistant.describe(c, "DELETE", path, {}, ana, admins)[0]
@@ -378,9 +380,9 @@ def test_health_and_the_assistants_card_never_name_a_hidden_key(api):
 
 
 def sql_targets(api, token):
-    r = api.post("/api/v2/sql", json={"sql": "SELECT target FROM events"}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return {row[0] for row in r.json()["rows"]}
+    from backend.tests.helpers.sql import query as sql_query
+
+    return {row[0] for row in sql_query(api, "SELECT target FROM events", token=token)["rows"]}
 
 
 def test_sql_events_follow_historys_rule_for_a_hidden_tool_and_a_key_deleted_from_it(api):

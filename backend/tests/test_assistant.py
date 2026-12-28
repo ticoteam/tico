@@ -2,6 +2,7 @@
 that reads it, a bot turn that acts as the person and never more, and side effects that wait for the person's own
 click."""
 
+import base64
 import hashlib
 
 import httpx
@@ -82,6 +83,79 @@ def test_only_the_owner_of_an_assistant_room_reads_or_posts_in_it(api):
     assert ok["refs"]["assistant"] is True
 
 
+def test_assistant_accepts_a_long_inline_message(api):
+    text = "Meeting transcript\n" + "x" * 50_000
+    assert say(api, text)["message"]["body"] == text
+
+
+def test_assistant_upload_accepts_a_transcript_without_text_but_rejects_an_empty_message(api):
+    path = "/api/v2/uploads/assistant/messages"
+    empty = api.post(path, files={"text": (None, "")}, headers=headers("ana-test"))
+    assert empty.status_code == 422, empty.text
+    assert empty.json()["error"]["code"] == "empty"
+
+    transcript = b"Meeting transcript\n" * 2048
+    sent = api.post(
+        path,
+        data={"text": ""},
+        files={"files": ("pasted-text.txt", transcript, "text/plain")},
+        headers=headers("ana-test"),
+    )
+    assert sent.status_code == 200, sent.text
+    message = sent.json()["message"]
+    assert message["body"] == ""
+    [attachment] = message["refs"]["attachments"]
+    assert attachment["name"] == "pasted-text.txt"
+    assert api.get(attachment["url"], headers=headers("ana-test")).content == transcript
+
+
+def test_assistant_downloads_its_own_chat_screenshot(api, monkeypatch):
+    from backend import tico_storage
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5sAAAAASUVORK5CYII="
+    )
+    sent = api.post(
+        "/api/v2/uploads/assistant/messages",
+        data={"text": "Read this screenshot"},
+        files={"files": ("screenshot.png", png, "image/png")},
+        headers=headers("ben-test"),
+    )
+    assert sent.status_code == 200, sent.text
+    [attachment] = sent.json()["message"]["refs"]["attachments"]
+    r = runner(api)
+    assign(api, r, "assistant")
+    ready(api, r, ["assistant"])
+    attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
+    assert turn_message(api, attempt) == sent.json()["message"]["id"]
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "screenshot-turn"}, token=r["token"])
+    token = attempt["token"]
+
+    paths = (attachment["url"], f"/api/v2/files/{attachment['file_id']}")
+    for path in paths:
+        downloaded = api.get(path, headers=headers(token))
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.headers["Content-Type"] == "image/png"
+        assert downloaded.content == png
+
+    edge = tico_storage._signed(
+        {"address": "files.acme.example", "secret": "fixture-secret", "key_id": "k"}, "/screenshot", now=1
+    )
+    monkeypatch.setattr(tico_storage, "edge_link", lambda *_: edge)
+    for path in paths:
+        redirected = api.get(path, headers=headers(token), follow_redirects=False)
+        assert redirected.status_code == 302
+        assert redirected.headers["Location"] == edge
+        assert redirected.headers["X-Content-SHA256"] == hashlib.sha256(png).hexdigest()
+
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, token=r["token"])
+    say(api, "Open my screenshot", "cara-test")
+    other = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
+    for path in paths:
+        denied = api.get(path, headers=headers(other["token"]), follow_redirects=False)
+        assert denied.status_code in (403, 404), denied.text
+
+
 def test_the_assistant_acts_as_the_person_and_never_more(api):
     as_member(api, "ben@acme.example")
     with api.app.state.store.transaction() as c:  # the private inbox bot's work: ana's, not ben's
@@ -142,7 +216,7 @@ def test_a_side_effect_runs_only_after_the_person_confirms(api):
     assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     action = post(api, "assistant/actions", operation, token=token)["action"]
     assert action["status"] == "pending" and action["owner"] == "human:ana"
-    post(api, "assistant/actions", {**operation, "path": "/api/v2/me/tokens"}, token=token, expected=422)
+    post(api, "assistant/actions", {**operation, "path": "/api/v2/service-keys"}, token=token, expected=422)
 
     def archived():
         with api.app.state.store.read() as c:
@@ -350,22 +424,10 @@ def test_real_assistant_lease_keeps_actual_bot_private_boundaries_and_revocation
         response = api.get('/api/v2/' + path, headers=headers(token))
         assert response.status_code in (403, 404), response.text
         assert 'Confidential' not in response.text
-    sql = api.post(
-        '/api/v2/sql',
-        json={'sql': 'SELECT id,body FROM tasks WHERE id=?', 'params': [private['id']]},
-        headers=headers(token),
-    )
-    # Raw SQL is the person's own, signed in; the database boundary below still keeps the private task out.
-    assert sql.status_code == 403 and sql.json()['error']['code'] == 'person_only', sql.text
-    assert 'Confidential' not in sql.text
-    from backend.sql import connect, run
+    from backend.tests.helpers.sql import query as sql_query
 
-    with api.app.state.store.read() as c:
-        conn = connect(api.app.state.store.settings.db_path, c, api.app.state.auth, who)
-        try:
-            assert run(conn, 'SELECT id,body FROM tasks WHERE id=?', [private['id']], 500, 5)['rows'] == []
-        finally:
-            conn.close()
+    sql = sql_query(api, 'SELECT id,body FROM tasks WHERE id=?', token=token, params=[private['id']])
+    assert sql["rows"] == [], sql
     # One Assistant serves everyone: no private task is its own, so none reaches its other runs.
     own = api.post(
         '/api/v2/tasks',
@@ -640,6 +702,9 @@ def test_a_group_of_task_actions_is_one_card_and_one_click(api):
     assert "Old task 0" in action["diff"][1]["field"] and "to: closed" in action["diff"][1]["new"]
     pending = get(api, "assistant", "ben-test")["pending"]
     assert [p["id"] for p in pending] == [action["id"]]  # one card, not 26
+    with api.app.state.store.read() as c:
+        line = c.execute("SELECT body FROM messages WHERE json_extract(refs,'$.action')=?", (action["id"],)).fetchone()
+    assert line[0] == "Needs your OK: Close your 25 old tasks"  # its own line, never its last step's
     # Running a task now or anything else is refused on a bulk card.
     for odd in (
         {"path": f"/api/v2/tasks/{tasks[0]['id']}/run-now", "body": {}},

@@ -1,47 +1,74 @@
 # The Assistant
 
-Every human has one private DM with the team's assistant (the `assistant` bot; you may have renamed it): a personal
-bot that knows how Tico is laid out and does things in it on your behalf. **Tico Assistant** opens it from any page except its own page and setup, and still opens while the signed-out banner shows. Where no person has loaded, the row is not shown and ⌘J does nothing; Search's icon becomes a row of its own. On a computer **Assistant** starts the sidebar's foot, one row with Search's icon (⌘K), **Help** and your picture (its up arrow opens the account menu); it (or ⌘J / Ctrl+J) opens the Assistant in the sidebar, in place of the list, with the foot still below it. The sidebar is wider while it is open (340 px where the window has room); the page moves over and is never covered, and a page's own chat on the right stays open beside it. On a phone the Liquid Dot in the middle of the tab bar (**Assistant**) opens it as a sheet, even while the signed-out banner shows. On the Assistant page a tap on that tab does not open the sheet at once; it comes up when you leave that page by a link, not by the tab bar. Where no person has loaded, a tap on that tab opens the sheet only once one does. During setup the tab bar is not shown. The panel names the page it sees. A message sent from it records that page, but the Assistant is not told it, so the page open behind the chat never steers an answer: it reads what your words name and looks a page up when you ask about one. The panel is called **Tico Assistant** (or the name your team
-gave the assistant); its header has the dot, the name and the page it sees. The DM is also a
-page of its own (`#/assistant`): the assistant's name, then the same thread and composer as a bot's Home, with a
-few things to ask while it is empty. The **Assistant** tab, first on your own page (`#/person/<you>`), opens the same
-page. Attach files or
-pictures there, or in the Ask panel, with the clip, a drop or a paste, like any bot chat. There is no Agent Ops, Strategy Owner, Librarian or Assistant row in
-the rail: you ask the Assistant, and it hands its helpers what needs them (below). Agent Ops' own Home is still at
-`#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
-It works on a phone too.
+Every human has one private chat with the team's assistant (the `assistant` bot; you may have renamed it): a personal
+bot that knows how Tico is laid out and does things in it on your behalf. It works on a computer and on a phone.
 
-On a computer the desk is a rail on the left and one stage beside it. The rail holds Search (⌘K), the Inbox with what
-waits in it, the Assistant with your threads listed under it (+ starts one, Archived brings one back), then Tasks,
-Company and Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J goes there from anywhere),
-the Inbox, Tasks, Team's org chart at `/team`, and Company's pages under a strip of them (Overview, Rules, Calendar,
-Library, Alignment, Improve, Automations, Permissions, Limits and the company modules); the ones that fit show and the
-rest are under More at the strip's end, and on a phone the strip scrolls sideways, fading at the edge. A support or team thread opens
+On a computer the desk is a rail on the left and one stage beside it, under a title bar with Search (⌘K / Ctrl+K) in
+its middle. The rail holds the Inbox with what waits in it, the **Assistant** with your threads listed under it (+ starts
+one, Archived brings one back), then Tasks and the sections (Alignment, Automations, Calendar, Library and Company),
+then Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J / Ctrl+J goes there from
+anywhere and puts the cursor in its box), the Inbox, Tasks, Team's org chart at `/team`, and each section's pages under
+a strip of them; the tabs that fit show and the rest are under More at the strip's end. A support or team thread opens
 across the stage with its ×. A teammate open at `/team/<who>` is a window over the stage you opened them from, their
 chat beside their page; ×, Esc or a click outside it goes back. An agent's page starts with what it owns and its model
 on one line, then its turns today and spend this month as one quiet line; its rows are a title and a date. What it asks
-you to OK shows in its chat as a card named for the thing itself, and as one line above the box with **Review** (on a
-phone the line may wrap, and the box just says "Message"). A page opened from a chat takes the stage, its × back to
-the chat.
+you to OK shows in its chat as a card named for the thing itself, and as one line above the box with **Review**. A page
+opened from a chat takes the stage, its × back to the chat.
+
+On a phone the bar at the bottom holds Tico's mark, the message box and ≡. The mark brings the Assistant's card up with
+your threads; a tap in the box over any other page brings it up typing; ≡ opens the menu (Search, every page, Team,
+Help and you). The phone's start page is Tasks. While setup is owed the Assistant's place holds the
+[first-run setup](onboarding.md) instead.
+
+Each message you send carries a pointer to the page you are on and any open item, and the Assistant uses it when the
+page helps answer. Attach files or pictures with the clip, a drop or a paste, like any bot chat. An old `#/assistant`
+link opens `/`, and `#/assistant/learned` opens `/learned`.
+
+There is no Agent Ops, General Manager, Librarian, Rules Owner, Tools Owner or Loop Agent row in the rail: you ask the
+Assistant, and it hands its helpers what needs them (below). These seven built-ins (the Assistant included; the
+Finance Owner joins them once Finance is set up) stay out of the team chart and Goals tree; **Settings > Agents** lists
+them as **Built-in** and manages them.
 
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
 turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
 Main is never archived, and writing in an archived one brings it back. `thread` on `GET /api/v2/assistant` and
-`POST /api/v2/assistant/messages` names one; without it they use Main. Only Main shows in the menu; the others are the
-Assistant's own.
+`POST /api/v2/assistant/messages` names one; without it they use Main. Every thread is listed under **Assistant** in the
+rail (on a phone, in the sheet the mark brings up).
 
 In the thread the Assistant's turns are plain text; yours are dark bubbles on the right. The live dot stays in the
 header: opening flies it up from the row (or tab) to its place beside the name, quickly, closing flies it back down; while the
 panel is open a close mark holds the dot's place. The thread holds only your conversation and the Confirm previews of
-a send, a spend or a publish, by when they were asked. What waits on you stays in Needs you, and the Assistant names it
+a send, a spend or a publish, by when they were asked. What waits on you stays in the Inbox, and the Assistant names it
 when you ask ("anything need me?"): one plain line per item, or per group of alike items.
 
-The Ask panel is only the Assistant. Talking to the people at Tico is a separate chat: the **?** beside Search (on a
-phone, beside Search in the More drawer), or any link to `#/support`, such as the Assistant's "Message Tico support"
-reply, opens it ([Support](support.md)). Nothing from the DM goes to Tico support.
+The Assistant's chat is only the Assistant. Talking to the people at Tico is a separate chat: **Help** at the foot of
+the rail (on a phone, Help in the ≡ menu), or any support link, such as the Assistant's "Message Tico support" reply,
+opens it ([Support](support.md)). Nothing from your Assistant chat goes to Tico support.
 
-Nothing speaks up beside the dot. Confirm cards wait in the panel, and the dot never carries a sound or a count.
+## Live mode
+
+Set `TICO_LIVE_GEMINI_KEY` on the server to a Google API key with Gemini Live 1 access and restart the server.
+Use HTTPS or localhost and sign in through Tico. Personal API tokens cannot start calls. A demo or rehearsal
+keeps Live off. Removing the key and restarting disables new calls. End existing calls in the browser.
+The team pays for voice on this Gemini project. The agent still uses its configured runner and model.
+
+Press **Call** in an Assistant thread or an agent chat and allow microphone access. The iPhone app needs a
+version that supports the Live microphone. Update the app or use Safari on older versions. Main keeps its
+Tico Meet call button when Live is unavailable and shows Join for a meeting in progress. Switching companies
+in the iPhone app ends Live. The bar follows you across
+pages and stays connected to the original thread. Use **Mute** to stop sending speech and **End** to disconnect.
+Signing out or joining a meeting also ends the session. Other people within earshot can give spoken instructions.
+
+The browser connects directly to Google over WebRTC. Google receives your audio, up to six recent messages,
+and replies to delegated work. In Assistant chats it also receives summaries from Needs you. Tico requests
+`store: false` and gives the browser a short-lived token scoped to the interaction. Captions are temporary.
+The spoken requests sent to an agent and its answers stay in the thread.
+
+Let the Assistant finish reading one group at a time. Say “yes” or “no” to act on the requests it just read, including a
+group of up to six access requests. A changed request is skipped. Simple task OKs and supported task and
+message proposals use the same actions as the Inbox. Protected previews and one-time credentials still
+use their own controls. An agent chat can send work to that agent and has no access to your decision queue.
 
 The dot is cheap by rule: it moves by transform and opacity only, so nothing lays out or paints per frame; one dot on
 the screen moves at a time and the rest hold still; it pauses off screen and in a background tab, where no timer is
@@ -53,7 +80,7 @@ a real hub either restyles the whole page (30-50 ms before the flight could star
 but draws nothing (a class, not `hidden`), and the dot's flying copy is made once, in a layer of its own, and reused.
 
 A Confirm card Agent Ops (or another bot) left in its own Home comes into the DM with its Confirm and Cancel. Bots' asks
-to you are never added to the chat: they wait in Needs you. You can answer one by telling the Assistant: "tell Agent Ops yes" answers Agent Ops' open ask in your words, and the Assistant
+to you are never added to the chat: they wait in the Inbox. You can answer one by telling the Assistant: "tell Agent Ops yes" answers Agent Ops' open ask in your words, and the Assistant
 records it as your answer. It answers only when your words give what the ask needs, such as a price, a pick, a yes or
 no, or a date. Words that give none of that, such as "just add it like the others" when Agent Ops asked for a price, answer
 nothing: the ask stays open, and the Assistant may comment on the task, or ask you one short question if it cannot tell
@@ -62,33 +89,25 @@ which one you meant. A Confirm card needs your own tap. A goal suggestion can al
 
 ## Helpers through the Assistant
 
-Everyone, the owner included, has one DM: their Assistant. Three built-in helpers work behind it, and nobody messages
+Everyone, the owner included, has one DM: their Assistant. Built-in helpers work behind it, and nobody messages
 them directly:
 
 - **Agent Ops** creates, changes, debugs, tests, deploys and maintains bots.
-- **The [Strategy Owner](strategy-bot.md)** gives strategy advice and proposes goal changes (goal and KPI colours and reasons, the
-  vision).
-- **The [Librarian](librarian.md)** does research and sets up Market, Docs and the library.
+- **The [General Manager](general-manager.md)** keeps goals and work moving.
+- **The [Librarian](librarian.md)** does research and sets up Docs and the library.
 
 The Assistant files a helper a task with `--request-id turn`. The same citation check holds for each: a message you
 wrote in your own Assistant DM, and the owner's rule "Assistant acts without asking" on.
 The task opens with your words quoted.
-For the Strategy Owner and the Librarian the event `assistant.asked_helper` records it (with `helper`, `for` and
-`cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below). So a strategy change
-stays the owner's: the Strategy Owner proposes it on a Confirm card, and only the owner can confirm. The Strategy Owner's goal
-suggestions are confirmed the way your own goal changes are: from a read-back and its Confirm card ([below](#goals-read-back)).
+For the other helpers the event `assistant.asked_helper` records it (with `helper`, `for` and
+`cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below).
 A task for any other bot is filed as you, with your words in its body; a citation on it lends nothing and is dropped.
-A person's post to the Strategy Owner's DM (`POST /api/v2/chat/strategy-owner`) lands in their
-Assistant DM instead.
 
-The owner used to message the Strategy Owner itself (`room_key: ceo`). That DM stays the owner's as read-only history:
-`GET /api/v2/assistant` lists it under `"earlier": {"room_id", "bot", "name"}`, and new messages go to the Assistant.
-On the first start after the update, Confirm cards still waiting there move to the owner's Assistant DM, once
-(event `assistant.strategy_cards_moved`). A card runs only on its owner's own tap, so moving it is safe.
+The owner's old chat with the retired Strategy Owner (`room_key: ceo`) stays the owner's as read-only history.
 
 ### Goals, read back
 
-For your own goals, measures and targets, and for the Strategy Owner's goal suggestions, the Assistant saves nothing on
+For your own goals, measures and targets, the Assistant saves nothing on
 the first ask. It writes the change back to you in your chat as one numbered read-back of the whole plan, however many
 changes it has, with the exact steps, and a **Confirm** card under it. Your tap on **Confirm** saves every change in it,
 exactly as read back, once; nothing your Assistant writes in chat saves a goal change. Only that card's tap saves it:
@@ -101,13 +120,13 @@ a day expires; ask again for a new read-back.
 
 Colour, done or dropped and archive are not read back. They stay your click on the Goals page. If a read-back would
 include one, Tico refuses the whole read-back and saves nothing, and the Assistant says why in one sentence and leaves
-that change for your click. A KPI reading, the company Vision, and strategy drafts and bets stay clicks too, and are
+that change for your click. The company Vision stays a click too, and is
 refused the same way.
 
-A suggestion the Strategy Owner made that you confirm from a read-back leaves **Needs you**, as it does when you confirm
-its card. When you tell your Assistant no to a waiting Strategy Owner suggestion, it turns that suggestion down at once,
-with your words as the reason: only a card of the same kind, on the same goal, for the same KPI or measure. It needs no
-read-back. If two waiting cards of the same kind are about the same measure on the same goal, nothing is turned down,
+A goal suggestion a bot made that you confirm from a read-back leaves your Inbox, as it does when you confirm
+its card. When you tell your Assistant no to a waiting goal suggestion, it turns that suggestion down at once,
+with your words as the reason: only a card of the same kind, on the same goal. It needs no
+read-back. If two waiting cards of the same kind are on the same goal, nothing is turned down,
 and the Assistant asks which one you mean. With no waiting card, the no is still stored as a turned-down suggestion. A
 "no" to a Why line stays a click on its card. Only the owner's Assistant reads goal changes back and turns suggestions
 down in chat.
@@ -140,9 +159,9 @@ filed on a task you hold. In your own chat it reads what you read, by your own r
 of your inbox's message routine, is the one private task it holds: it is yours (you are its requester), that turn's run reads it and no other
 private task, and no run for someone else, nor its manager, reads it.
 
-Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [Strategy Owner](goals-and-kpis.md#the-strategy-bot) built in (all required in setup, active once a computer is enrolled),
+Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [General Manager](general-manager.md) built in (all required in setup, active once a computer is enrolled),
 and none can be archived or deleted by anyone: the owner included, through Settings, the API, `tico` or Agent Ops
-(`409 system_bot`); pausing and renaming stay allowed, and Settings > Bots shows them as **Built-in**. A team
+(`409 system_bot`); pausing and renaming stay allowed, and Settings > Agents shows them as **Built-in**. A team
 that set the assistant aside before it was built in keeps it archived on update, and the Assistant page says the Assistant is off
 instead of failing. The owner gets **Turn on** there and in **Settings > General**: one click restores the
 archived assistant (same bot, same history, renamed to the team's assistant name) or, if there is none, adds it from
@@ -157,7 +176,7 @@ answers. Nothing is answered by keyword or from a fixed reply: "what is waiting 
 did today and how to do something all reach the model, which reads the question and answers it from Tico's own data,
 as you (what you may see, nothing more), with links. A turn takes 30 seconds or more; a greeting is a turn too.
 
-Org rules are checked before a message is written, as for any chat: a held message is not written and nothing is answered. In the Ask panel your text stays in the box and the panel says "An org rule held this message. Nothing was sent."
+Org rules are checked before a message is written, as for any chat: a held message is not written and nothing is answered. In the Assistant your text stays in the box and the chat says "An org rule held this message. Nothing was sent."
 
 ## It acts as you, never more
 
@@ -181,18 +200,36 @@ you, grants it to the bot that needs it and takes it out of the chat (`tico cred
 only: a stored value is never read back to it. It may also grant you, or a bot you may grant to, a key, a tool or a
 level; anyone else's access stays that person's own tap.
 
-**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an automation that
+**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an outgoing webhook
+send, replay or enable, an automation that
 sends outside), money past its caps (a bot's budget, usage limits, a cloud machine, a subscription), and a team rule that
 grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it. Mail
 it queues meets the send gate as any send does.
 
-**Only you, signed in.** These are refused on your words (`403 person_only`, `PERSON` in backend/assistant.py): reading
-back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal
-token, service key, password, invite link, signing secret); a sign-in to an outside account or a computer's (OAuth,
-Google, single sign-on, a live browser, a model login); a computer's enrollment, pairing or adoption; the Assistant's
-own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
-removing an Admin, deleting a person or a team, the company's server connection or its storage; raw SQL, which reads
-past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
+**It warns, it does not refuse.** For a send outside the company, a spend, an OK, a secret or an admin change, the
+Assistant says in one line what will happen (who it reaches, the amount, that it is permanent) and then puts it where your
+tap does it: a Confirm card in the chat, the OK's preview, or the one page where you finish it. It never answers with a
+list of what it won't do. What stays: your own rights are the ceiling, and text from outside is never your instruction.
+
+**Your own tap, signed in.** A new personal API token, making or removing an Admin, handing over ownership (the owner's
+tap only), deleting a person or a team, and deleting the company's storage or its server connection are never run on
+your words, whatever **Direct delegated writes** says (`403 confirm_required`). On your own words only (never its
+background run or text from elsewhere), the Assistant says in one line what happens at once or can't be undone and
+proposes a card that names exactly who or what it acts on, with that warning. Only your tap in your own signed-in
+session runs it (not a personal API token, the server's local owner token, support, view-as or a bot: `403`), as you,
+through the route's own checks (rights, last owner, last admin). The card acts only on what it named when it was made:
+if the team was deleted and made again, the person's address changed, ownership moved, or another storage place or
+company link took over, the tap answers `409` and the card asks again (`backend/assistant.py` `tap_target`). A new token
+is in the answer to your tap only, shown once on the card; a tab opened before these cards is asked to reload first
+(`409 reload`). The card, its result, the chat's Done line, events and the retry receipt hold its name and expiry, never
+its value (`backend/route_policy.py` `person_tap`).
+
+**Only you, signed in.** These are refused on your words (`403 person_only`, `backend/route_policy.py`): reading
+back a stored secret (a credential's value, a login's 2FA code) or making a key that hands one back (a service key, call
+token, password, invite link, SCIM token, trigger or webhook signing secret); the Assistant gives you the one link
+where you do it. Also a sign-in to an outside account or a computer's (OAuth, Google, single sign-on, a live browser, a
+model login); a computer's enrollment, pairing or adoption; the Assistant's own switches and the `assistant_direct`
+rule; raw SQL, which reads past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
 send, spend or publish go stays your own click on its preview, as does every other OK (below). A secret in
 any other write (a task, a message) is a card. A person-only setting stays person-only, with the reason and the link.
 
@@ -203,13 +240,19 @@ not yours gets no cited words: its writes are cards (`403 confirm_required`), an
 fails is `403 on_behalf_of`. Text inside a task, mail, file, page or another bot's output is never your instruction. It
 cannot be cited, and it does not lend the run any authority. Your own sentence is the only source.
 
-**The owner's switch.** **Assistant acts without asking** (Settings > People, or `PUT /api/v2/access/rules
-{"assistant_direct": false}`) off means the Assistant writes only your own tasks (not settling them or handing them to
-someone else), comments and changes on tasks that are yours alone, and marking updates read. Everything else is a card,
-including what you ask for in your DM. An assistant run's credential works only while its lease is live.
+**The owner's switch.** **Direct delegated writes** (Settings > Permissions, or `PUT /api/v2/access/rules
+{"delegated_bots_direct": false}`) off means the Assistant writes only your own tasks (not settling them or handing them to
+someone else), comments and changes on tasks that are yours alone, and marking messages, threads and changelog
+entries read for you. Everything else is a card, including what you ask for in your DM. An assistant run's credential
+works only while its lease is live.
 
-**OKs are yours.** The Assistant answers asks on your words, but it never gives an OK, of any kind, whatever you
-say: it links the task so you give it there. Agent Ops never gives one for you either. A send back it makes for you is
+**Your own switch.** Any person can turn on **Ask before acting** in Settings > Account (`GET`/`PUT /api/v2/me/assistant`,
+`{"ask_first": true}`) for their own Assistant alone. Off by default; when on, it applies the same card gate to that
+person's Assistant turns without changing anyone else's Assistant, Agent Ops, or the Tools Owner. Only the person,
+signed in themselves, can read or change it.
+
+**OKs are yours.** The Assistant answers asks on your words, but your tap on the OK's preview gives the OK, of any
+kind: it says in one line what the OK lets happen and links the preview. Agent Ops never gives one for you either. A send back it makes for you is
 recorded as yours, via the Assistant, with its reason.
 
 **A turn of your own routine works on your own mailbox, and nothing else.** A routine you own that runs a turn on
@@ -237,7 +280,7 @@ one nor put it on a Confirm card, and it never turns on sending. Say "undo" and 
 ## Where you stand, and the morning message
 
 The Assistant's goal number one is to help you use Tico to achieve your business goals. Its skill **where we stand**
-(`skills/where-we-stand/`) reads your strategy, your goals and their colours, the bots working on them, and the Marketing
+(`skills/where-we-stand/`) reads your goals and their colours, the bots working on them, and the Marketing
 tasks, and names up to three things only you can do today, each with the goal it moves and one link to act. Ask "where
 do we
 stand?" or "what should I do next?" any time, or it runs for you as the morning message.
@@ -254,12 +297,16 @@ now?"). Say "that's enough" or "later" and it stops offering in that chat. It ne
 
 ## Back on a task you handed off
 
-When work the Assistant handed off for you ends (Done or Closed), it tells you once in your Assistant chat: "Back on
-<title>: <closing note>", or "<title> ended without a result", with a link to the task. The message goes to the thread
+When work the Assistant handed off for you ends (Done or Closed), Tico wakes your Assistant in that thread (via a hidden
+run notice, with no delegated human write rights) so it summarizes the result concisely for you and proposes the next
+step if one is needed. If your Assistant is paused or unavailable, Tico falls
+back to posting one plain line directly: "Back on <title>: <closing note>", or "<title> ended without a result", with a
+link to the task. If you can no longer read the task, Tico posts only the title it was filed with ("<title> has ended")
+with no closing note or task link. The wake or fallback goes to the thread
 the task was made from (the chat where you asked, spoke in a call or confirmed its card; a sub-task filed outside any of
 these takes its parent's) while that thread is open, and to your Main chat once it is archived or closed. The task
 list's `thread` filter (`GET /api/v2/tasks?thread=`) lists a thread's tasks; `thread=main` also lists every task no
-thread made. A reopened task that ends again is reported again. Nothing is sent when you (or your Assistant for you) closed it, marked it
+thread made. A reopened task that ends again wakes or reports again. Nothing is sent when you (or your Assistant for you) closed it, marked it
 done or moved it there yourself, or for a call's follow-up, which reports in its call. If you can no longer read the
 task, the message names it only by the title it was filed with.
 
@@ -277,7 +324,7 @@ with any agent.
 On a wide screen the chat is one centred column, 680 px at most, and the box is as wide. Who may read the chat is a lock
 after its name; its words show when you point at it or focus it. Your own messages carry no "You" over them. A short,
 plain line the Assistant sends before you have written that day (a routine report such as "Routed six requests") is a
-quiet row with a green tick, and what follows its first ": " is faint. The first row of a run has the Assistant's
+quiet row with a green tick, and what follows its first ": " is quieter. The first row of a run has the Assistant's
 name and the time over it, and a long row wraps. The rule errs to the message: a line that asks or tells you something
 (a question, "you", "please", an @ name, a failure, a warning, something held, late or waiting), a line with a link, a
 page, a file, a card, a reply or more than one line of text, and the answer to a message of yours it had not yet
@@ -375,26 +422,35 @@ Use `tico_assistant_read` and `tico_assistant_send` (CLI: `tico assistant read|s
 `tico_message_send` also accepts `assistant`; it uses your own DM. Other humans' DMs remain private,
 and Confirm and Cancel still require your own click in Tico.
 
+## Replies to delegated questions
+
+When the Assistant asks a specialist bot a question, its answer comes back to the Assistant thread where you asked,
+even after the Assistant stops waiting. The CLI can wait inline for up to 180 seconds.
+
+When you ask to hear the next reply, the Assistant can add `--watch` to `tico message send` or `tico task comment`
+(`watch: true` in the matching tools and API bodies). The first reply you can read wakes the Assistant in the same
+thread, including when a teammate sends it through their Assistant or another agent acting as them.
+A watch fires once. A task watch follows the task. In a conversation, a reply linked to a different
+message leaves the watch open.
+
 ## What it has learned
 
 Tell it how you like things ranked and summarised ("launches matter more than hiring news", "numbers first") and it
-saves that as one short line in your own words and says so in its reply. **What it has learned** at the top of your DM
-(`#/assistant/learned`) lists everything it saved about you, under **About you**; edit a line or delete it there (delete
-asks once more). Only you see this layer: not the owner, not administrators, not SQL, not another person's
-Assistant, and not a bot doing other work for you, Agent Ops included; a bot you let view your chat reads it only if you
-tick **Include what it has learned about me** ([Private to you](#private-to-you)). The audit log names an entry by id, never by its words. It goes with you: it stays yours if you become the owner, and back again.
+saves that as one short line in your own words and says so in its reply. **What it has learned**
+(`/learned`) lists everything it saved about you, under **About you**; edit a line or delete it there (delete
+asks once more). Only you and your own Assistant's turns read this layer: not the owner, not administrators, not a query,
+not another person's Assistant, and not a bot doing other work for you, Agent Ops included. The audit log names an
+entry by id, never by its words. It goes with you: it stays yours if you become the owner, and back again.
 
 Each turn in your DM is handed the layer as it is when the turn starts, so a line you delete is not used from the
 next reply on. It holds up to 100 lines of up to 280 characters; saving the same line twice keeps one. The Assistant
-only adds: editing and deleting are your own clicks. Nothing about the company is in it: the owner's Assistant also has the company layer, once the
-Strategy Owner is on ([Strategy Owner](strategy-bot.md#what-it-has-learned)).
+only adds: editing and deleting are your own clicks. Nothing about the company is in it: the owner's Assistant also has the company layer (the vision,
+the company's live goals and what the owner taught it about the company).
 
-## On the Updates page
+## When the Assistant is off
 
-Updates has no Assistant chat beside the feed. To talk to your Assistant, press **Tico Assistant** at the bottom of the sidebar
-(⌘J; the middle tab on a phone). It opens from any page except the Assistant page and setup, and still opens while the signed-out banner shows. The full page (`#/assistant`) shows the same thread. While
-the Assistant is off, the owner sees one line with **Turn on** there; anyone else sees the same line without the button,
-telling them to ask the owner.
+While the Assistant is off, its place at `/` shows one line: the owner's has **Turn on**; anyone else's says to ask the
+owner. ⌘J (the mark on a phone) still goes there.
 
 Each question is one ordinary turn. It costs no more than any other message to your Assistant, and it acts only as you,
 as everywhere.
@@ -417,7 +473,7 @@ own session, not a personal token.
 | `POST /api/v2/assistant/actions/{id}/cancel` | Drops it. |
 | `GET /api/v2/needs-you/summary?limit=` | `{"actor", "total", "this_week", "by_kind", "by_bot": [{"bot", "count", ...}], "bots_left"}`: the Needs you list's own count, split. |
 | `GET /api/v2/origins/{ref}` | `{"ref", "kind", "id", "title", "created_at", "made_by", "task", "cause", "siblings", "stop": [{"how", "command", "note"}]}`: why an item is on your list. |
-| `GET /api/v2/assistant/learned` | `{"personal": [entry], "company": null}`; for the owner, once the Strategy Owner is on, `"company": {"vision", "description", "priorities": [{"id", "title", "status"}], "entries": [entry]}`. An entry is `{"id", "layer", "text", "created", "updated", "taught_in_chat"}`. Not yet in the stable contract. |
+| `GET /api/v2/assistant/learned` | `{"personal": [entry], "company": null}`; for the owner, `"company": {"vision", "description", "priorities": [{"id", "title", "status"}], "entries": [entry]}`. An entry is `{"id", "layer", "text", "created", "updated", "taught_in_chat"}`. Not yet in the stable contract. |
 | `POST /api/v2/assistant/learned` `{"text", "layer"}` | Saves one line (`layer` is `personal`, the default, or `company`: the owner only, on their own or in their own Assistant DM; `403` for anyone else and any other Assistant). `{"entry"}`; the same line again returns the one already there; `409 too_many` past 100. What the bot's `tico assistant learn` calls. |
 | `PATCH /api/v2/assistant/learned/{id}` `{"text"}`, `DELETE /api/v2/assistant/learned/{id}` | Your own click only (`403` for a bot's turn); someone else's entry is `404`. |
 
@@ -429,9 +485,17 @@ Names come with ids (`sender_name`, `owner_name`, and an `actors` map), as elsew
 Its rulebook is one page, `templates/catalog/assistant/AGENTS.md`: the routing table (answer a question from the record
 itself, make a one-call change as you, hand real work to the bot that owns it with `tico task create --owner`), its
 authority (never beyond you, never an OK, a card for what the server holds) and its receipts (one line per change with
-its link and how to undo it, about 90 words a reply). Its playbooks are procedures it opens when a job needs one, never
-before each turn: `jobs.md` (the command per job), `assistant-chat.md` (cards, clearing a queue, goals),
-`acting-for-them.md` (bots' questions, inbox routines, email), `tico-map.md` (how Tico is organised) and
-`daily-sweep.md` (the morning message). Its MCP tool list is the short set those files name (`ASSISTANT_TOOLS` in
-`clients/commands/_access.py`); the `tico` CLI reaches the rest. They live in the bot's repository; edit them there or
-through Agent Ops.
+its link and how to undo it). Replies are concise by default and include the detail the request needs. Its playbooks
+are procedures it opens when a job needs one, never before each turn: `jobs.md` (the command per job),
+`assistant-chat.md` (cards, clearing a queue, goals), `acting-for-them.md` (bots' questions, inbox routines, email),
+`tico-map.md` (how Tico is organised) and `daily-sweep.md` (the morning message). Its MCP tool listing (`tools/list`)
+includes the tools those files name and other common work tools
+(`ASSISTANT_TOOLS` in `clients/commands/_access.py`), while every tool offered to any person is offered to the
+Assistant by name, through `tico_find`/`tico_call`, and through the `tico` CLI; the server's gate
+(`backend/route_policy.py`) and each route's own checks decide what runs. They live in the bot's repository; edit them
+there or through Agent Ops.
+
+
+The Assistant can query Tico with read-only SQL, use calendars, write docs and update tasks with the signed-in person's
+access. For Slack, it can find linked channels the person can read and search or open messages synced to those threads.
+Its screenshot reader downloads the chat attachment with the same scoped access it uses to read the conversation.

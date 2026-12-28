@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
+import { fmtHours } from '@/lib';
 import { SidePanel } from '@/pagekinds';
 import { placeMonitorsQuery, type PlaceMonitor } from '@/features/routines/exports';
 import type { TaskData } from './queries';
@@ -22,7 +23,7 @@ function whenWords(m: PlaceMonitor): string {
   if (m.timer) {
     const kind = m.timer.kind ?? 'quiet';
     const hours = m.timer.hours;
-    const span = typeof hours === 'number' ? `${hours} h` : '';
+    const span = typeof hours === 'number' ? fmtHours(hours) : '';
     if (kind === 'in_stage') return `After ${span} in stage`.trim();
     if (kind === 'waiting_person') return `After ${span} waiting on a person`.trim();
     return `After ${span} quiet`.trim();
@@ -105,7 +106,7 @@ export function TaskRulesPanel({ t, onClose }: { t: TaskData; onClose: () => voi
                         <Icon name="rules" />
                         <div className="tr-row-main">
                           <span className="tr-row-top">{`${whenWords(m)} → ${doWords(m)}`}</span>
-                          <span className={ask ? 'tr-row-if' : 'tr-row-if is-free'}>{ask || 'Always runs'}</span>
+                          <span className="tr-row-if">{ask || 'Always runs'}</span>
                           <div className="tr-row-foot">
                             <span className="tr-row-cost">{m.cost === 'free' ? 'Free' : 'Decision model'}</span>
                             {href ? (

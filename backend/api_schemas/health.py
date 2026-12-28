@@ -42,6 +42,7 @@ SCHEMAS.update(
                 "status": {"enum": ["ok", "info", "warn", "bad", "unknown"]},
                 "summary": "s",
                 "fixes": items(ref("HealthFix")),
+                "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
                 "items": items({"type": "object", "additionalProperties": True}),
             },
             required=["id", "label", "status", "summary", "fixes"],
@@ -104,8 +105,21 @@ SCHEMAS.update(
             required=["id"],
         ),
         "Health": obj(
-            {"audience": "s", "checks": items(ref("HealthCheck")), "attention": "i", "checked": "s"},
+            {"audience": "s", "checks": items(ref("HealthCheck")), "attention": "i", "unknown": "i", "checked": "s"},
             computers=items(ref("HealthComputer")),
+            services=items(
+                obj(
+                    {
+                        "service": "s",
+                        "scope": "s",
+                        "name": "s",
+                        "text": "s",
+                        "fix": "s",
+                        "last_succeeded_at": "n",
+                        "last_error": "n",
+                    }
+                )
+            ),
             stalled_runs=items(
                 obj(
                     {
@@ -119,7 +133,7 @@ SCHEMAS.update(
                     }
                 )
             ),
-            required=["audience", "checks", "attention", "checked"],
+            required=["audience", "checks", "attention", "unknown", "checked"],
             storage={
                 **ref("Storage"),
                 "description": "Read-only file storage usage and copy progress; Team owners only",
@@ -128,7 +142,7 @@ SCHEMAS.update(
                 **items(ref("HealthStuck")),
                 "description": "Bots with queued work that is not starting, or left in setup for over a day (the caller may "
                 "read them): bot, name, queued, oldest, computer, reason (not_ready, computer_offline, no_computer, "
-                "slow, limit, updating, restarting, setup, or a reason the claim holds the work: draining, maintaining, "
+                "slow, limit, updating, restarting, setup, or a reason the claim holds the work: draining, computer_closed, maintaining, "
                 "lane_held, uncertain, scoped, bot_limit, cooling_off, run_hold, budget, backoff, "
                 "readiness_unknown, "
                 "sign_in_rejected, not_isolated, "
@@ -172,6 +186,21 @@ SCHEMAS.update(
                 "none and a rollback adds its own (the since query limits it)",
             },
         ),
+        "AgentRunnable": obj(
+            {
+                "bot": "s",
+                "name": "s",
+                "can_run": {
+                    "type": ["boolean", "null"],
+                    "description": "null when nothing says yet: no computer, an offline one, or a tool still installing",
+                },
+                "online": "b",
+                "computer": "n",
+                "problem": "s",
+                "fix": "s",
+            }
+        ),
+        "AgentsRunnable": obj({"agents": items(ref("AgentRunnable"))}),
         "HeartbeatStep": obj(
             {
                 "key": "s",
@@ -313,6 +342,18 @@ SCHEMAS.update(
                     "else its GET /system-routines row",
                 }
             }
+        ),
+        "WeeklyStats": obj(
+            {
+                "metric": "s",
+                "rows": items(_OPEN),
+                "truncated": "b",
+                # snooze_refusals only: whether every refused snooze in the range is on record (no rows is a genuine
+                # zero), and from when (null: since the database was made, or no record of when).
+                "covered": "b",
+                "covered_since": {"type": ["string", "null"]},
+            },
+            required=("metric", "rows", "truncated"),
         ),
     }
 )

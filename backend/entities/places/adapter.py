@@ -3,10 +3,9 @@
 
 This file is the only place that knows those tables for places. A place is an `entities` row of type `place` whose
 id is the place id. A containment is an `entity_links` row with link_key `located_in`: from_entity_id is the inner
-place, to_entity_id the outer one. `located_in` is one of market.RELATIONS, so the Market graph and the Librarian read
-and write it like any other link.
+place, to_entity_id the outer one.
 
-Server code only. It skips the Librarian's writer gate and writes no history rows, the way market seeds do: places are
+Server code only. It skips the Librarian's writer gate and writes no history rows: places are
 reference data. The entities triggers keep entity_identifiers and the full-text index in step with each insert.
 """
 

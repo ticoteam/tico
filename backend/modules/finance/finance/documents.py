@@ -23,6 +23,7 @@ from datetime import timedelta
 from typing import Any, cast
 
 from ....records import reads as RR
+from ....plain_time import counted
 from . import budgeting, delivery, posting, shared
 from . import receipts as RCP
 from .context import Ctx
@@ -2074,7 +2075,8 @@ def feed_match(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     names = ", ".join(f"{kind} {SAP.get(ctx.c, SAP.DOCS[kind][0], d)['number'] or d}" for d in docs)
     return Plan(
         K.default_gate(ctx.org, who, "feed_match"),
-        f"Link the {_money(abs(int(row['amount'])))} bank row to the payment(s) marked on {names}"[:300],
+        f"Link the {_money(abs(int(row['amount'])))} bank row to the {'payment' if len(docs) == 1 else 'payments'} "
+        f"marked on {names}"[:240],
         apply,
         facts={"amount": abs(int(row["amount"])), "counterparty": str(row["counterparty"])},
     )
@@ -2508,7 +2510,7 @@ def attach(ctx: Ctx, who: str, p: V.Payload) -> Plan:
 
     return Plan(
         K.default_gate(ctx.org, who, "attach"),
-        f"Attach {len(files)} file(s) to a {kind}",
+        f"Attach {counted(len(files), 'file')} to a {kind}",
         apply,
         facts={"subject_kind": kind},
     )

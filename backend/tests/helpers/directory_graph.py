@@ -39,7 +39,7 @@ INSERT INTO entity_links (id, from_entity_id, link_key, to_entity_id, valid_from
 
 def boot(path):
     """A new hub with the sample graph."""
-    Store(Settings(db_path=path)).initialize(seed_market=False)
+    Store(Settings(db_path=path)).initialize()
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(SAMPLE)
         conn.commit()

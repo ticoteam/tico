@@ -18,6 +18,7 @@ from backend.blobs import register
 from backend.files import series
 from backend.store import H, encode
 from backend.tests.helpers.api import headers, post, restrict  # noqa: F401
+from backend.tests.helpers.org_rule_check import color_rule, ruled  # noqa: F401
 from backend.tests.helpers.threads_private_execution import private_run, private_tasks_have_an_unrelated_manager  # noqa: F401
 
 PEOPLE = ("human:ana", "human:ben", "human:cara")
@@ -439,6 +440,44 @@ def test_an_explicit_reply_to_a_moved_room_with_an_archived_home_lands_in_the_ne
         for message in (replied.json(), sent.json()):
             landed = c.execute("SELECT conversation_id FROM messages WHERE id=?", (message["id"],)).fetchone()[0]
             assert landed == new_home["id"]
+
+
+@pytest.mark.parametrize("route", ["thread", "named_room", "person_to_bot", "bot_to_person"])
+def test_preflight_can_open_an_archived_home_without_leaving_it_behind(ruled, ops_rooms, route):
+    api, judge = ruled
+    merge(api)
+    if route == "bot_to_person":
+        _row, attempt = private_run(api, "ops")
+        # A first message that opens a moved bot's Home is not a DM.
+        color_rule(api, where=["kind:dm"])
+    with store(api).transaction() as c:
+        c.execute("UPDATE conversations SET archived_at=? WHERE id=?", (H.now(), ops_rooms["home"]))
+    data = {"text": "Update after the archive"}
+    token = "ana-test"
+    path = "messages"
+    if route == "thread":
+        path = f"threads/{ops_rooms['ana']}/messages"
+        preview_path, preview_data = path + "/dry-run", data
+    else:
+        data["to"] = "bot:ops"
+        if route == "named_room":
+            data["conversation_id"] = ops_rooms["ana"]
+        elif route == "bot_to_person":
+            token = attempt["token"]
+            data["to"] = "human:ben"
+            data["text"] = "The favorite color is green."
+        preview_path, preview_data = path, {**data, "dry_run": True}
+
+    assert post(api, preview_path, preview_data, token=token) == {"dry_run": True, "allowed": True}
+    with store(api).read() as c:
+        assert threads.home(c, "bot:ops", create=False) is None
+        assert c.execute("SELECT id FROM messages WHERE body=?", (data["text"],)).fetchone() is None
+    sent = post(api, path, data, token=token)
+    if route == "bot_to_person":
+        assert judge.calls == []
+    with store(api).read() as c:
+        landed = H.message(c, sent["id"])["conversation_id"]
+        assert landed == threads.home(c, "bot:ops", create=False)["id"]
 
 
 def test_a_second_chat_resolution_in_a_transaction_costs_less_than_the_first(api, ops_rooms):

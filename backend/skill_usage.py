@@ -801,7 +801,7 @@ def skill_usage(request: Request, deps: Injected, name: str, days: int = Query(d
 
 
 def words(found):
-    """The run's result in words for Settings > Routines."""
+    """The run's result in words for Automations > Routines."""
     unlisted = found.get("unlisted_pruned", 0)
     if not found["days"] and not found["pruned"] and not unlisted:
         return None

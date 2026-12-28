@@ -54,6 +54,8 @@ Closing a task, or archiving its bot, removes the task's worktrees, even while a
 
 Cleanup keeps the folder if saving or pushing fails. It also keeps trees containing likely secret files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `*.p12`), changed files larger than 20 MB, possible secrets in changed or untracked files, including that bot's most recent granted credential values, or ignored files outside common build folders. Skipped files are listed in the link's detail. Ignored files in `node_modules`, `.venv`, `venv`, `dist`, `build`, `target`, `.next`, `__pycache__`, `.cache` and `coverage` may be removed with the tree. The secret check runs before switching branches or staging, so a refusal leaves HEAD, the index and files unchanged. A changed or untracked file whose name is not valid UTF-8 also keeps the tree: nothing is saved, committed or pushed, and the reason says so. Python caches (including `*.pyc` and `*.egg-info`), `.DS_Store`, `.idea`, `.vscode`, `.tox`, `.gradle` and `.terraform/providers` caches may also be removed. Health reports the reason a tree was kept.
 
+A checkout left on a computer its bot was moved away from (the old computer is still live) is saved there and removed: commits go to the task branch, uncommitted files to its `wip/` branch, and ignored files outside build folders are moved, never pushed, to `.left-behind/` in the same task folder on that computer. If the save fails the checkout stays, and Health names the task and the error. Its cleanup tries start again when the bot moves and when that computer's runner is updated. An open task the bot still owns then gets its checkout back on the bot's new computer.
+
 Once a closed task's worktree under `tasks/<task-short>/` is removed and no other live worktree uses that folder, the computer also deletes what can be rebuilt there: Python virtual environments (`pyvenv.cfg`), folders marked with `CACHEDIR.TAG` (such as Cargo `target` and `.pytest_cache`), `node_modules` and pytest temp folders. It also removes extra Git worktrees in the folder that have no changed or untracked files, no commits missing from origin, and no ignored files outside build folders. Logs, notes and other files stay. A checkout with unsaved or unpushed work stays as it is, and symlinks are never followed.
 
 A refused cleanup is not retried forever. After the computer refuses, the server asks it again at most six times, waiting 2, 4, 8, 16 and 32 minutes between asks, and stops asking 64 minutes after the sixth, about two hours after the first refusal. The link's detail then shows `cleanup_gave_up`, with `cleanup_attempts` at 6, and Health shows the refusal; the folder and its files stay where they are. Separately, the computer waits before it repeats any failed action on a worktree (restore, prepare or cleanup): five minutes after the first failure, doubling to at most six hours. An ask that arrives during that wait is skipped, so only about three real attempts run. Retries during that wait do not mint tokens.
@@ -62,7 +64,7 @@ Reopening restores only trees that were present when the task closed and were re
 
 Removing a worktree link needs the same rights as changing the task. Its folder is cleaned up before the link disappears. When cleanup has stopped asking, a person (or the owning bot) first fixes the cause the refusal names. For "This bot needs write access to save its worktree", give the owning bot write access to the repository again. For kept files, review the files listed in the link's detail and move or delete the ones that should not stay. Then choose **Retry cleanup** on the worktree in the task's Code list; it appears, for people who can move tasks, on a worktree whose cleanup stopped retrying. It sends the same request as removing the link again with `DELETE /api/v2/tasks/{id}/links/{link_id}`, which Agent Ops can send for you and a bot that owns the task can send itself. A released worktree of an open task is not offered the button: its cleanup resumes by itself when its work changes, such as a new commit, a changed file or a push of its unpushed commits. This starts a fresh bounded cleanup on the link's original computer, with the six-ask schedule above starting over. A removed link is not restored if the task reopens; work that cleanup saved stays on its `wip/` snapshot branch. Do not edit the database or the worktree's Git files to clear the stop. An updated Rust computer recognizes each explicit request once, after the bot is idle and its locks are available; repeated heartbeats still respect a new refusal's backoff. The last refusal can clear before the new attempt reports, for example after the computer restarts; the link goes only once the folder is removed, and files are still saved or kept by the normal safety checks. Reassigning a task preserves the worktree's original bot and computer for cleanup. Cleanup credentials cover only the tracked repository within that bot's current write grants; they are never written to disk. Git maintenance disables repository hooks, fsmonitor and optional index locks and receives only filtered process settings and its scoped GitHub helper.
 
-A bot can have up to 100 code worktrees awaiting cleanup, including worktrees on reassigned tasks. This is separate from concurrent-run capacity, and from the 30 session worktrees of the bot's own repository it can hold on a computer ([Sessions](sessions.md#many-tasks-at-once)), which need the same 5 GB free. Adding or restoring a worktree needs at least 5 GB free, so a full disk stops it sooner; a low disk starts the computer's own clean-up ([Low disk](#low-disk)), which never removes unsaved work. At the limit, `tico task worktree add` in the bot's own turn on that task records that the task waits for a worktree, prints why, and exits with status 3: the bot ends its turn instead of waiting, which lets its finished worktrees free themselves. When a place frees, Tico reserves the worktree (checking the bot's repository access, the task's owner and its computer again), the computer checks it out and runs setup while the bot is idle, and once it is present and set up Tico wakes the task once, in its own session, naming the worktree. A failed checkout or setup wakes it once with the reason. The wait ends without a wake when the task finishes or changes owner or a person stops the turn that asked. The task and Health show "Waiting for a worktree" with its age. A person's request, an attach, or a computer from before this change gets the old answer instead: creation names the oldest idle worktrees, and the bot or a person cleans one up first. Free space on the workspace volume if creation reports low disk. Unselected managed base clones, including clones created for a bot's own repository, are tracked for 30-day cleanup. Before retirement, stale registrations are pruned. Bases with live task worktrees, uncommitted or untracked files, or unpublished branch, stash or detached-HEAD commits are kept for repair or later cleanup. A local branch can retire when all its commits are on a remote, even under a different branch name. Missing path-only worktrees are marked removed and stop counting toward the limit.
+A bot can have up to 100 code worktrees awaiting cleanup, including worktrees on reassigned tasks. This is separate from concurrent-run capacity, and from the 30 session worktrees of the bot's own repository it can hold on a computer ([Sessions](sessions.md#many-tasks-at-once)), which need the same 5 GB free. Adding or restoring a worktree needs at least 5 GB free, so a full disk stops it sooner; a low disk starts the computer's own clean-up ([Low disk](#low-disk)), which never discards unsaved work. At the limit, `tico task worktree add` in the bot's own turn on that task records that the task waits for a worktree, prints why, and exits with status 3: the bot ends its turn instead of waiting, which lets its finished worktrees free themselves. When a place frees, Tico reserves the worktree (checking the bot's repository access, the task's owner and its computer again), the computer checks it out and runs setup while the bot is idle, and once it is present and set up Tico wakes the task once, in its own session, naming the worktree. A failed checkout or setup wakes it once with the reason. The wait ends without a wake when the task finishes or changes owner or a person stops the turn that asked. The task and Health show "Waiting for a worktree" with its age. A person's request, an attach, or a computer from before this change gets the old answer instead: creation names the oldest idle worktrees, and the bot or a person cleans one up first. Free space on the workspace volume if creation reports low disk. Unselected managed base clones, including clones created for a bot's own repository, are tracked for 30-day cleanup. Before retirement, stale registrations are pruned. Bases with live task worktrees, uncommitted or untracked files, or unpublished branch, stash or detached-HEAD commits are kept for repair or later cleanup. A local branch can retire when all its commits are on a remote, even under a different branch name. Missing path-only worktrees are marked removed and stop counting toward the limit.
 
 A worktree is released by its task's pull requests, so Tico keeps those links itself. A pull request whose head is a task worktree's branch (`tico/<task>-...`) in the same repository is linked to that task when GitHub reports it, with no wake, for every repository the task has a worktree in; a fork's branch never is. Every few minutes, a bounded background pass also re-reads the unfinished pull request links of every task that holds a worktree, closed, declined and unread ones included, and asks GitHub for a pull request on any worktree branch that has none, so a missed webhook heals without anyone opening the task. A worktree whose branch has pushed commits of its own (not just newer main) and no pull request linked on that branch is held, not released, and says why ("held: commits on ... with no pull request linked") until the pull request is opened or linked with `tico task link`. A branch the background pass can read is also held until that pass has read it on GitHub since its last commit or push, so a push whose webhook was missed and that no computer has reported yet still counts; this clears within a few minutes, or at once when the pull request is linked. A worktree branch with commits of its own on GitHub also gets a draft pull request within a few minutes if none exists, even when the push webhook was missed, titled after the task (a private task's after its branch) and linked the same way, so a bot edits it with `gh pr edit` and marks it ready with `gh pr ready`, never opening its own. Two pull requests opened on one branch in the same moment (a bot's `gh pr create` racing the draft) settle on the earliest: Tico reads the branch again right after its draft, unlinks and closes the later one with a note, and a task never keeps two open pull requests on one worktree branch. A branch whose commits are all in an open pull request of the same task (a bot that rebased that pull request from its own worktree pushes both branches at one commit) gets no draft. If opening or linking the draft fails, the worktree shows the reason until the branch's pull request is linked, and the next pass tries again. Pushing and the pull request's checks are never held back for a link. A released worktree can still be asked for again with `tico task worktree add` when its task needs more work. Reusing a removed link starts a new allocation and clears its old release, cleanup and removal state. While the task is open, a PR from before that allocation cannot release the new tree; a PR opened for that allocation can.
 
@@ -74,6 +76,18 @@ The runner confirms worktrees through `PATCH /api/v2/tasks/{id}/links/{link_id}`
 
 ## Low disk
 
+When a bot leaves a Linux computer, the runner checks its old scratch projects on a full heartbeat, even
+with plenty of disk space. It also checks at startup, after the computer wakes from sleep, daily and on a low disk, so
+a move while offline and files still fresh at migration get another look. Each check waits for a fresh answer from Tico
+on which bots live there, skips bots still assigned, leased or running there, and takes the oldest first, 10 folders at
+a time; the next full heartbeat goes on with the rest. A stopped computer is never woken for a clean-up.
+
+In a Git checkout up to two folders below `bot-*.data` or `emp-*.data` in the workspace, only Git-ignored
+`node_modules` and `.next` folders with npm lockfiles and install or build markers qualify. They must have
+been untouched for 24 hours. The checkout must be clean and published. Active files, detected shared links,
+hard links and protected files keep the folder. The checkout itself goes only as step 2 below says.
+Reinstall dependencies or rebuild the site when needed. The cleanup report calls this `migrated_cache`.
+
 When free space on the workspace volume drops below 15% of the volume or 10 GB, whichever is larger (at most a quarter
 of the volume and at most 40 GB), the computer cleans up by itself, at most once every 30 minutes, without asking
 anyone. It removes only what nothing can still need, in this order, and stops once it is 5 GB above that mark:
@@ -81,34 +95,93 @@ anyone. It removes only what nothing can still need, in this order, and stops on
 1. Finished tasks' worktrees whose cleanup Tico already asked for, at once instead of after the computer's retry wait.
    The usual cleanup runs: unpushed or uncommitted work is saved to its `wip/` branch first, and a tree it cannot save
    is kept.
-2. Rebuildable folders (virtual environments, Cargo `target`, `node_modules`, pytest caches) in task folders under
+2. On Linux: what bots that no longer live on the computer left, untouched for 24 hours, oldest first: their session
+   worktrees, 10 at a time, with commits and unsaved files kept in the bot's repository there as at the session limit
+   ([Sessions](sessions.md#many-tasks-at-once)); their data folders (`bot-*.data`, `emp-*.data`); and the
+   `node_modules` and `.next` folders above. A data folder with Git checkouts in it goes when Git shows that origin has
+   everything in each of them. Otherwise the published checkouts go and the rest stays. A checkout stays when it has a
+   change, an ignored file outside build folders, a stash, a commit on any local branch or tag that origin lacks, a Git
+   step or lock in progress, or no origin outside the folder, and it keeps any checkout inside it. A bare repository
+   stays too, as it may be the only copy. Whether the bot is back, what processes hold open and Git's locks are checked
+   again just before each one goes.
+3. Rebuildable folders (virtual environments, Cargo `target`, `node_modules`, pytest caches) in task folders under
    `tasks/` whose every worktree link is a finished task's and a bot's. A folder is left whole when Tico lists no
    worktree for it, when any of its tasks is open, when a person owns one of its worktrees, when a cleanup there was
    refused or given up on, when any turn on one of its tasks runs (a subtask's turn in its parent's session or a
-   reviewer's included), or when its bots' locks or a `hub worktree` step on it are busy. Inside a git checkout, a
+   reviewer's included), or when its bots' locks or a `tico task worktree` step on it are busy. Inside a git checkout, a
    folder goes only when Git tracks nothing in it and shows no change in it, and the checkout has no uncommitted or
    unpushed work and no ignored files outside build folders.
-3. On Linux: top-level entries of the temp folder untouched for 24 hours that no process holds open and that hold no
-   git checkout (never the runner's own `tico*` files, sockets or another user's files).
-4. `git worktree prune` in Tico's own base clones under `repos/`, one at a time and only while no fetch holds that
+4. On Linux: top-level entries of the temp folder untouched for 4 hours when below the low mark (24 hours in the daily
+   sweep) that no process holds open, a bot's scratch clone (`/tmp/qa43720/repo/.git`) included, whatever it holds
+   uncommitted: the temp folder is scratch. It keeps sockets, another user's files, clones with worktrees outside the
+   entry, system dot entries and temporary entries with the runner's own prefixes. These are `tico-agy-`,
+   `tico-claude-models-`, `tico-claude-reap-`, `tico-config-read-`, `tico-credentials-`, `tico-empty-hooks-`, `tico-git-trust-`, `tico-make-page-`,
+   `tico-merge-attributes-`, `tico-personal-`, `tico-plan-models-`, `tico-plan-usage-`, `tico-screen-`,
+   `tico-sudoers.` and `tico-trust-`.
+5. On Linux: package caches in the home folder that no process holds anything under, largest first, each removed
+   whole: `.cache/pip`, `.cache/uv`, `.cache/pypoetry/cache`, `.npm/_cacache`, `.cache/yarn`,
+   `.yarn/berry/cache`, `.local/share/pnpm/store`, `.cache/node-gyp`, Cargo's `registry/cache`, `registry/src` and
+   `git/checkouts`, `.cache/go-build`, `go/pkg/mod/cache/download`, `.gradle/caches`, `.m2/repository`, `.cache/bazel`,
+   `.cache/sccache` and `.cache/ccache`, only on the workspace volume and never reached through a symlink. Which
+   paths processes hold is read again just before each one goes (and before each temp entry goes). The next
+   build downloads what it needs again. Between that mark and 35% free, this step, step 4 (using the 24-hour temp
+   cutoff) and the data folders in step 2 alone run at most once a day, so the caches and the temp folder do not grow until the disk is low.
+6. `git worktree prune` in Tico's own base clones under `repos/`, one at a time and only while no fetch holds that
    clone. It never runs `git gc`: repacking a large clone takes longer than the computer's Git time limit, leaves
    partial packs when stopped, and holds the clone while other bots' worktree steps wait.
-5. Session worktrees (`sessions/bot-<slug>/<task>`, [Sessions](sessions.md)) of open tasks whose bot has had no turn
-   in that task's lane on this computer for 24 hours, other bots' tasks first, then the longest idle. One goes only
+7. Docker build cache unused for an hour (`docker builder prune -af --filter until=1h`, 60-second timeout, best-effort
+   when `docker` is available), only on a cloud machine Tico manages, where the builder is Tico's alone. On any other
+   computer the Docker daemon may hold other projects' cache, so it is never pruned, and the report says
+   `shared_builder`. It never touches containers, named volumes or images, and does not run during the daily sweep.
+8. Session worktrees (`sessions/bot-<slug>/<task>`, [Sessions](sessions.md)) of finished tasks first, including any the
+   regular sweep skipped while Git was busy. Next come open tasks whose bot has had no turn in that lane on this
+   computer for 24 hours, other bots' tasks first, then the longest idle. One goes only
    when no turn of its bot is in its lane or on its task (checked again once its checkout's Git lock is held),
    nothing in it is a mount point (a same-volume bind mount included) or a live socket, pipe or device, and every folder in it could be read, no file in it waits to upload (an upload queue
-   that cannot be read counts as waiting), and Git shows no change, no commit that is on no remote on HEAD or on its
-   `tico-session/<task>` branch, and no ignored file outside build folders; its branch goes with it. The next turn on
-   the task checks it out again. A server that does not say a task's owner and last turn keeps them all.
+   that cannot be read counts as waiting), no process holds anything in it open (known on Linux only), and its checkout
+   is on its `tico-session/<task>` branch with no Git step or lock in progress. A finished task's with nothing unsaved
+   goes with its branch. Any other leaves its branch, and its unsaved files but build output under
+   `refs/tico/session-wip/<task>`, in the bot's repository on that computer, and the next turn on the task puts them
+   back. This pass keeps sessions without a reported last turn and open tasks without an owner.
 
-It never touches an open task's folder under `tasks/`, package caches in the home folder, a git checkout itself, a bot's repository,
-credentials, the runner's state or configuration, or Docker images and volumes. It never follows a symlink, never
-removes anything on another volume or under a mount point, and never cleans a folder inside the Tico install. Each
-removal is logged with its kind and size; only space freed on the workspace volume is counted. The computer's
-readiness report carries the last clean-up (`disk_cleanup`: when, free space before and after, count and bytes per
-kind, `idle_session_worktree` for step 5, and whether the disk is still low), and Health's disk warning names what it freed. What is left is for the disk to grow
-(a cloud machine Tico hosts grows its own) or for a person. Agent Ops never deletes files by hand: it reads Health and
-asks a person only about what is outside this list.
+It never touches an open task's folder under `tasks/`, any other folder in the home folder (Playwright's browsers and
+Cargo's `bin`, `config` and credentials included), a git checkout outside the temp folder and the data folders in step 2, a bot's repository, or Docker
+containers, images and volumes. Before each removal it refuses anything that is, holds or sits inside the runner's state (its
+browser profiles included), its configuration or a subscription profile, or a sign-in, credential or browser profile in
+the home folder (`.claude`, `.codex`, `.gemini`, `.ssh`, `.gnupg`, `.aws`, `.config/gh`, `.docker`, `.kube`, Chrome,
+Chromium and Firefox profiles and the like; `HOME_DENY` in `runner-rs/src/disk_clean.rs`), and any tree holding a file
+named like a credential, key or browser database (`Cookies`, `Login Data`, `Local State`, `auth.json`, `hosts.yml`,
+`credentials*`, `id_rsa` and the other SSH key names) or a symlink into one of those folders. A file named like a token
+or key (`*token*`, `id_*`, `*.pem`, `*.key`) keeps the tree too, except where it is a package's own file (in
+`site-packages`, a package under `node_modules`, a crate under Cargo's `registry/src` or uv's unpacked archives, as
+`tokenize.js` and certifi's `cacert.pem` are) or a package archive or build output (`.whl`, `.crate`, `.tgz`, `.tar.gz`,
+`.zip`, `.rlib`, `.rmeta`, `.d`).
+
+In a package cache or a rebuildable folder, a package's own file named like a sign-in (`credentials.py`, `auth.json`)
+does not keep the tree when its SHA-256 matches the one its package lists for it: a Python wheel's `RECORD` or a crate's
+`.cargo-checksum.json`. A changed or unlisted file, or one in a package without such a list (npm packages, `.pyc`
+files), keeps it. Browser databases, SSH key names and `.credentials.json` always do.
+
+In temp entries, the package exception checks for an npm manifest with the installed package name or a Python wheel
+file list that includes the path. Browser databases such as `Cookies`, `Login Data` and `Local State` keep the entry
+even within an installed package. A checkout can hold token-like names such as `src/token.ts` and `credentials*`
+source, documentation and build files ending in `.py`, `.pyc`, `.ts`, `.rs`, `.md` or `.py.json`. A source
+directory named `credentials` keeps the checkout if it contains files outside those types. Sign-in files
+such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` outside verified
+packages keep the whole temp entry. A loose `/tmp/api-token.txt` or `/tmp/priv.pem` stays.
+
+A tree with a folder it cannot read, or with more than two million entries, is kept. It never follows a symlink,
+never removes anything on another volume or under a mount point, and never cleans a folder inside the Tico install. Each removal is logged with
+its kind and size; only space freed on the workspace volume is counted. The computer's readiness report carries the last
+clean-up (`disk_cleanup`): when, and whether the disk is still low; free space before and after, for each volume too;
+count and bytes per kind (`moved_session_worktree`, `orphaned_bot_data` and `migrated_cache` for step 2, `home_cache` for
+step 5, `docker_build_cache` for step 7, `idle_session_worktree` for step 8), with how much free space each really gained
+(`reclaimed_bytes`); and the five largest groups of what it kept, with the reason (`blocked`), never a path. Health's disk
+warning names what it freed and, on a disk still low, the largest group it kept. Its **Disk trend** warning comes earlier:
+when an online computer's last five hours project it reaching its low mark within six, or when two clean-ups in a row freed
+nothing and kept something.
+What is left is for the disk to grow (a cloud machine Tico hosts grows its own) or for a person. Agent Ops never deletes
+files by hand: it reads Health and asks a person only about what is outside this list.
 
 ## Without a GitHub App
 

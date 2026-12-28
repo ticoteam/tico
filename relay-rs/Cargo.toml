@@ -3,7 +3,7 @@ name = "tico-screen-relay"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"
-license-file = "../LICENSE"
+license = "Apache-2.0"
 publish = false
 
 [dependencies]
@@ -31,3 +31,10 @@ strip = true
 
 [build-dependencies]
 sha2 = "0.10"
+
+[lints.clippy]
+await_holding_lock = "deny"
+dbg_macro = "deny"
+let_underscore_future = "deny"
+todo = "deny"
+unimplemented = "deny"

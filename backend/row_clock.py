@@ -17,9 +17,11 @@ from types import MappingProxyType
 
 OPS = ("INSERT", "UPDATE", "DELETE")
 
-# tasks_private_status holds these columns (and two more) under this WHERE, word for word: the read never touches a body.
+# tasks_private_status finds the private rows under this WHERE, word for word; assignee_id and live_meeting_id come from
+# the rows themselves, so the org-chain check (visibility.readable) needs no second read of every private task.
 PARTIES = (
-    "SELECT id,requester_id,owner_id,readers,private FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0"
+    "SELECT id,requester_id,owner_id,readers,private,assignee_id,live_meeting_id "
+    "FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0"
 )
 ACCESS = "SELECT key,value FROM registry_metadata WHERE key IN ('owner','access','rules')"
 _IN_ACCESS = "IN ('owner','access','rules')"
@@ -47,16 +49,25 @@ class _Flight:
 
 def ensure(c):
     c.execute("CREATE TABLE IF NOT EXISTS row_clock(name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-    c.execute("INSERT OR IGNORE INTO row_clock VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0)")
+    c.execute(
+        "INSERT OR IGNORE INTO row_clock "
+        "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0),('bot_owners',0)"
+    )
     bump = "UPDATE row_clock SET value=value+1 WHERE name='%s'"
     triggers = (
         ("row_clock_parties_insert", "AFTER INSERT ON tasks WHEN NEW.private IS NOT 0", bump % "parties"),
         ("row_clock_parties_delete", "AFTER DELETE ON tasks WHEN OLD.private IS NOT 0", bump % "parties"),
         (
             "row_clock_parties_update",
-            "AFTER UPDATE OF requester_id,owner_id,readers,private ON tasks WHEN "
+            "AFTER UPDATE OF requester_id,owner_id,readers,private,assignee_id,live_meeting_id ON tasks WHEN "
             "(OLD.requester_id IS NOT NEW.requester_id OR OLD.owner_id IS NOT NEW.owner_id OR OLD.readers IS NOT NEW.readers "
-            "OR OLD.private IS NOT NEW.private) AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
+            "OR OLD.private IS NOT NEW.private OR OLD.assignee_id IS NOT NEW.assignee_id "
+            "OR OLD.live_meeting_id IS NOT NEW.live_meeting_id) AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
+            bump % "parties",
+        ),
+        (
+            "row_clock_parties_id_update",
+            "AFTER UPDATE OF id ON tasks WHEN OLD.id IS NOT NEW.id AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
             bump % "parties",
         ),
         ("row_clock_access_insert", f"AFTER INSERT ON registry_metadata WHEN NEW.key {_IN_ACCESS}", bump % "access"),
@@ -68,6 +79,11 @@ def ensure(c):
         ),
         ("row_clock_refs_task_insert", "AFTER INSERT ON tasks", bump % "refs"),
         ("row_clock_refs_task_delete", "AFTER DELETE ON tasks", bump % "refs"),
+        (
+            "row_clock_refs_task_update",
+            "AFTER UPDATE OF id ON tasks WHEN OLD.id IS NOT NEW.id",
+            bump % "refs",
+        ),
         ("row_clock_refs_room_insert", "AFTER INSERT ON conversations", bump % "refs"),
         ("row_clock_refs_room_delete", "AFTER DELETE ON conversations", bump % "refs"),
         (
@@ -78,9 +94,120 @@ def ensure(c):
     )
     # Every column of every bot, `last_turn_at` with them (roster_clock leaves it out): H.bots reads them all.
     triggers += tuple((f"row_clock_bots_{op.lower()}", f"AFTER {op} ON bots", bump % "bots") for op in OPS)
+    triggers += _bot_owners_triggers(bump % "bot_owners")
     triggers += _copies_triggers(bump % "copies")
+    triggers += _page_identities_triggers(bump % "page_identities")
+    existing = {
+        row[0]: row[1]
+        for row in c.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'row_clock_%'")
+    }
     for name, when, action in triggers:
-        c.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {when} BEGIN {action}; END")
+        want = f"CREATE TRIGGER {name} {when} BEGIN {action}; END"
+        if existing.get(name) == want:
+            continue
+        if name in existing:
+            c.execute(f"DROP TRIGGER {name}")
+        c.execute(want)
+
+
+def _deleted_page_digest_sql(expr):
+    """Whether `expr` (a digest or source_digest) matches a deleted page's version or purged alias, so a live
+    non-page file with that digest can supersede it in `files._identities`."""
+    return (
+        f"({expr} IS NOT NULL AND ("
+        f"EXISTS (SELECT 1 FROM bot_file_versions dv JOIN pages dp ON dp.file_id=dv.file_id "
+        f"JOIN bot_files df ON df.id=dp.file_id WHERE dv.digest={expr} AND df.state='deleted') "
+        f"OR EXISTS (SELECT 1 FROM bot_file_versions dv JOIN pages dp ON dp.file_id=dv.file_id "
+        f"JOIN bot_files df ON df.id=dp.file_id WHERE dv.source_digest={expr} AND df.state='deleted') "
+        f"OR EXISTS (SELECT 1 FROM page_identities pi JOIN bot_files df ON df.id=pi.file_id "
+        f"WHERE pi.identity={expr} AND df.state='deleted')))"
+    )
+
+
+def _page_identities_triggers(action):
+    """What files._identities reads: pages, page_identities aliases, and bot_files / bot_file_versions rows that
+    either belong to a page or carry a digest that can supersede a deleted page's digest. Ordinary non-page file
+    uploads and metadata updates leave `page_identities` untouched instead of forcing full map rebuilds."""
+    found = []
+    for table, columns in (
+        ("pages", ("file_id",)),
+        ("page_identities", ("identity", "file_id")),
+    ):
+        cols = ",".join(columns)
+        changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
+        found += [
+            (f"row_clock_page_ids_{table}_insert", f"AFTER INSERT ON {table}", action),
+            (f"row_clock_page_ids_{table}_delete", f"AFTER DELETE ON {table}", action),
+            (f"row_clock_page_ids_{table}_update", f"AFTER UPDATE OF {cols} ON {table} WHEN {changed}", action),
+        ]
+
+    # bot_file_versions: bump only for rows belonging to a page or carrying a digest that matches a deleted page.
+    bfv_cols = ("file_id", "blob_id", "poster_blob_id", "thumb_blob_id", "digest", "source_digest")
+    bfv_changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in bfv_cols)
+
+    def bfv_relevant(prefix):
+        return (
+            f"(EXISTS (SELECT 1 FROM pages WHERE file_id={prefix}.file_id) "
+            f"OR {_deleted_page_digest_sql(prefix + '.digest')} "
+            f"OR {_deleted_page_digest_sql(prefix + '.source_digest')})"
+        )
+
+    found += [
+        (
+            "row_clock_page_ids_bot_file_versions_insert",
+            f"AFTER INSERT ON bot_file_versions WHEN {bfv_relevant('NEW')}",
+            action,
+        ),
+        (
+            "row_clock_page_ids_bot_file_versions_delete",
+            f"AFTER DELETE ON bot_file_versions WHEN {bfv_relevant('OLD')}",
+            action,
+        ),
+        (
+            "row_clock_page_ids_bot_file_versions_update",
+            f"AFTER UPDATE OF {','.join(bfv_cols)} ON bot_file_versions "
+            f"WHEN ({bfv_changed}) AND ({bfv_relevant('NEW')} OR {bfv_relevant('OLD')})",
+            action,
+        ),
+    ]
+
+    # bot_files: bump only for page files or files with a version whose digest matches a deleted page.
+    bf_cols = ("id", "state", "task_id", "bot_id", "scope", "conversation_id")
+    bf_changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in bf_cols)
+
+    def bf_relevant(prefix):
+        return (
+            f"(EXISTS (SELECT 1 FROM pages WHERE file_id={prefix}.id) "
+            f"OR EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.file_id={prefix}.id "
+            f"AND ({_deleted_page_digest_sql('v.digest')} OR {_deleted_page_digest_sql('v.source_digest')})))"
+        )
+
+    found += [
+        ("row_clock_page_ids_bot_files_insert", f"AFTER INSERT ON bot_files WHEN {bf_relevant('NEW')}", action),
+        ("row_clock_page_ids_bot_files_delete", f"AFTER DELETE ON bot_files WHEN {bf_relevant('OLD')}", action),
+        (
+            "row_clock_page_ids_bot_files_update",
+            f"AFTER UPDATE OF {','.join(bf_cols)} ON bot_files "
+            f"WHEN ({bf_changed}) AND ({bf_relevant('NEW')} OR {bf_relevant('OLD')})",
+            action,
+        ),
+    ]
+    return tuple(found)
+
+
+def _bot_owners_triggers(action):
+    """What teammate_access.levels_many reads of bot_config: each bot's owner_id and bot_owners."""
+    cols = ("bot", "owner_id", "bot_owners")
+    changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in cols)
+    return (
+        ("row_clock_bot_owners_insert", "AFTER INSERT ON bot_config", action),
+        ("row_clock_bot_owners_delete", "AFTER DELETE ON bot_config", action),
+        (
+            "row_clock_bot_owners_update",
+            f"AFTER UPDATE OF {','.join(cols)} ON bot_config WHEN {changed}",
+            action,
+        ),
+    )
 
 
 def _copies_triggers(action):
@@ -140,6 +267,12 @@ def _shared(c, name, statement, build, writer_reads=False):
         return build(c, statement)
     if _written(c):
         return _writer_read(c, cache, name, statement, build) if writer_reads else build(c, statement)
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    snap_key = ("row_clock_val", name)
+    if values is not None and snap_key in values:
+        return values[snap_key]
     try:
         clock = _clock(c, name)
     except (sqlite3.OperationalError, TypeError, KeyError):
@@ -150,6 +283,8 @@ def _shared(c, name, statement, build, writer_reads=False):
         with cache.lock:
             hit = cache.values.get(name)
             if hit is not None and hit[0] == clock:
+                if values is not None:
+                    values[snap_key] = hit[1]
                 return hit[1]
             flight = cache.building.get(key)
             if flight is None:
@@ -158,6 +293,8 @@ def _shared(c, name, statement, build, writer_reads=False):
         flight.done.wait()
         if flight.ok:
             # The same clock is the same committed rows, so the leader's read is this reader's too.
+            if values is not None:
+                values[snap_key] = flight.found
             return flight.found
         # The leader's read failed or was not this clock's: one of its waiters reads next, the others wait for it.
     try:
@@ -173,6 +310,8 @@ def _shared(c, name, statement, build, writer_reads=False):
             if flight.ok and (current is None or current[0] < clock):
                 cache.values[name] = (clock, flight.found)
         flight.done.set()
+    if values is not None:
+        values[snap_key] = flight.found
     return flight.found
 
 
@@ -195,14 +334,18 @@ def _rows(c, statement):
 
 
 def parties(c):
-    """Every private task's (id, requester, owner, readers, private), as dicts the caller must not mutate."""
-    return _shared(c, "parties", PARTIES, _rows)
+    """Every private task's PARTIES columns, as dicts the caller must not mutate."""
+    return _shared(c, "parties", PARTIES, _rows, writer_reads=True)
 
 
 def access_rows(c):
     """The owner, access and rules registry rows, sorted, as (key, value_json) tuples."""
     return _shared(
-        c, "access", ACCESS, lambda conn, statement: tuple(sorted(tuple(r) for r in conn.execute(statement)))
+        c,
+        "access",
+        ACCESS,
+        lambda conn, statement: tuple(sorted(tuple(r) for r in conn.execute(statement))),
+        writer_reads=True,
     )
 
 
@@ -212,7 +355,7 @@ def _refs_rows(conn, _statement):
 
 def refs(c):
     """(task ids, {room: task}), as read-only values the caller must not change."""
-    return _shared(c, "refs", TASK_IDS + " | " + ROOM_TASKS, _refs_rows)
+    return _shared(c, "refs", TASK_IDS + " | " + ROOM_TASKS, _refs_rows, writer_reads=True)
 
 
 # Every bot, every column: H.bots without a state.
@@ -221,7 +364,7 @@ BOTS = "SELECT * FROM bots ORDER BY slug"
 
 def bots(c):
     """Every bot's row (sqlite3.Row, which no caller can change), ordered by slug."""
-    return _shared(c, "bots", BOTS, lambda conn, statement: tuple(conn.execute(statement)))
+    return _shared(c, "bots", BOTS, lambda conn, statement: tuple(conn.execute(statement)), writer_reads=True)
 
 
 def page_copies(c, build):
@@ -229,3 +372,23 @@ def page_copies(c, build):
     change it. A write transaction reads the shared value too (_writer_read): every task readability check in a write
     asks for it, and the snapshot cache clears at each change the write makes."""
     return _shared(c, "copies", "page_copies", lambda conn, _statement: build(conn), writer_reads=True)
+
+
+def page_identities(c, build):
+    """files.page_identities' compact map, `build(c)`, shared until pages, versions, files or aliases change.
+    Callers must not mutate the returned mapping or its frozenset values."""
+    return _shared(c, "page_identities", "page_identities", lambda conn, _statement: build(conn), writer_reads=True)
+
+
+BOT_OWNERS = "SELECT bot,owner_id,bot_owners FROM bot_config"
+
+
+def bot_owners(c):
+    """{bot: sqlite3.Row(bot, owner_id, bot_owners)} shared across requests until bot_config ownership changes."""
+    return _shared(
+        c,
+        "bot_owners",
+        BOT_OWNERS,
+        lambda conn, statement: MappingProxyType({r["bot"]: r for r in conn.execute(statement)}),
+        writer_reads=True,
+    )

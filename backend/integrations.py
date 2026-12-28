@@ -246,13 +246,14 @@ def inventory(c, settings, auth, who, aliases=None):
     """{service: {service, title, bots, connections}} for the tools the bots `who` may read declare. A bot may name a
     page by one of its `aliases` (`close` for close-crm), so each is filed under the page's own name."""
     from . import bot_tools
+    from .repositories import Reads
 
     found = {}
-    for bot in H.bots(c):
+    bots = [b for b in H.bots(c) if b["state"] != "archived" and auth.bot_access(c, who, b["id"])["read"]]
+    reads = Reads(c, [bot["id"] for bot in bots])
+    for bot in bots:
         slug = bot["slug"]
-        if bot["state"] == "archived" or not auth.bot_access(c, who, bot["id"])["read"]:
-            continue
-        for tool in bot_tools.listing(c, settings, bot["id"])["tools"]:
+        for tool in bot_tools.listing(c, settings, bot["id"], reads)["tools"]:
             service = tool["service"]
             service = (aliases or {}).get(str(service).lower(), service)
             item = found.setdefault(service, {"service": service, "title": tool["name"], "bots": [], "connections": []})
@@ -362,7 +363,7 @@ def _resolve(request: Request, service, who):
     except Problem as exc:
         if exc.code != "not_found":
             raise
-        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
             item = inventory(c, store.settings, auth, who, catalog.loaded[1]).get(service)
         if item:
             return custom_page(item)
@@ -386,12 +387,15 @@ def database_audit(request: Request, body: DatabaseQuery, deps: Injected):
 
 
 @router.get("/api/v2/tools")
-def integrations(request: Request, deps: Injected):
+def integrations(request: Request, deps: Injected, service: str | None = None):
+    """Every tool, or the one named `service` alone, for its page."""
     store = deps.store
     auth = deps.auth
     catalog = _services(request).catalog
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    # One snapshot: what every agent's row reads alike (the roster, a computer's report) is read once, not once an agent.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         connected = inventory(c, store.settings, auth, request.state.identity, catalog.loaded[1])
+        pages = catalog.listing()
         # A page keeps its own title; the bots' entries add who uses it and how that is going.
         items = [
             _named(request, c, item)
@@ -402,10 +406,15 @@ def integrations(request: Request, deps: Injected):
                 ).items()
                 if key != "title"
             }
-            for item in catalog.listing()
+            for item in pages
+            if service in (None, item["service"])
         ]
-        known = {item["service"] for item in items}
-        items += [_named(request, c, custom_page(item)) for service, item in connected.items() if service not in known]
+        known = {page["service"] for page in pages}
+        items += [
+            _named(request, c, custom_page(item))
+            for name, item in connected.items()
+            if name not in known and service in (None, name)
+        ]
     for item in items:
         for connection in item["connections"]:
             connection["write"] = write_level(connection["can"], item["writes"])

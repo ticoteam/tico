@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 HELPER = Path(__file__).resolve().parents[2] / "clients" / "skill_helper.mjs"
+FAKE_CLOCK = Path(__file__).resolve().parent / "fixtures" / "node_fake_clock.mjs"
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(not NODE, reason="node is not installed")
 
@@ -147,9 +148,11 @@ def test_report_exits_0_quietly_when_the_server_is_down(tmp_path):
 
 def test_report_exits_0_quietly_while_the_server_holds_its_answer(tmp_path):
     """A server that takes the report and never answers until the hook has ended: the hook ends on its own short
-    timeout (2 s), quietly, and does not wait for the answer. The run is cut at 10 s, under the 15 s the request would
-    wait without that timeout, so a hook that lost it fails here."""
+    timeout (2 s), quietly, and does not wait for the answer. The request's deadline runs on a fake clock the test
+    moves (fixtures/node_fake_clock.mjs), so a slow runner cannot fail it: moved 2 s, the hook ends; a hook that lost
+    the short timeout waits for the 15 s one, which this clock never reaches, and the run is cut."""
     taken, release = threading.Event(), threading.Event()
+    clock_out, clock_in = os.pipe()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         s.listen()
@@ -165,13 +168,43 @@ def test_report_exits_0_quietly_while_the_server_holds_its_answer(tmp_path):
 
         holder = threading.Thread(target=hold, daemon=True)
         holder.start()
+        (tmp_path / "skills.json").write_text(
+            json.dumps(
+                {
+                    "server": f"http://127.0.0.1:{port}",
+                    "token": "tico_sd_x",
+                    "device_id": "skd_1",
+                    "reporting": True,
+                    "skills": ["deploy"],
+                }
+            )
+        )
         hook = {"session_id": "s", "tool_name": "Skill", "tool_input": {"skill": "deploy"}, "tool_use_id": "t"}
+        run = subprocess.Popen(
+            [NODE, "--import", FAKE_CLOCK.as_uri(), str(HELPER), "report", "--trigger", "model"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            pass_fds=(clock_out,),
+            env={**os.environ, "TICO_SKILLS_DIR": str(tmp_path), "TICO_FAKE_CLOCK_FD": str(clock_out)},
+        )
+        os.close(clock_out)
         try:
-            done = report(tmp_path, f"http://127.0.0.1:{port}", hook, timeout=10)
-            # The hook may end before the holder thread reads the request it sent: wait for that read, not on luck.
-            assert taken.wait(30) and not release.is_set(), "the report reached the server, which still holds it"
-            assert done.returncode == 0 and done.stdout == ""
+            run.stdin.write(json.dumps(hook))
+            run.stdin.close()
+            assert taken.wait(30), "the report never reached the server"
+            os.write(clock_in, b"2000\n")
+            try:
+                out, _ = run.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                pytest.fail("the hook was still waiting for the held answer after its 2 s deadline passed")
+            assert not release.is_set(), "the server still held the report when the hook ended"
+            assert run.returncode == 0 and out == ""
         finally:
+            run.kill()
+            run.wait()
+            os.close(clock_in)
             release.set()
             holder.join(60)
 

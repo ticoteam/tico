@@ -1,5 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { refusal } from '@/actions';
 import { run } from '@/actions/run';
@@ -8,9 +7,11 @@ import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
-import { Dashboard, Section } from '@/pagekinds';
+import { fmtMoney } from '@/lib';
+import { ReadFault, Section } from '@/pagekinds';
 import { LimitDrawer, type DrawerEdit } from './LimitDrawer';
 import {
   limitsCatalogQuery,
@@ -30,14 +31,24 @@ const NO_PEOPLE: { actor: string; name: string }[] = [];
 function originTag(origin: LimitOrigin, show: boolean) {
   if (!show) return null;
   const label = origin === 'own' ? 'own' : origin === 'team' ? 'from Team' : 'from Company';
-  return <span className="lim-origin">{label}</span>;
+  // a space, not a margin: where the chip starts a line of its own it stands on the title's edge
+  return (
+    <>
+      {' '}
+      <span className="lim-origin">{label}</span>
+    </>
+  );
 }
 
-export function LimitsPage({ search }: { search: LimitsSearch }) {
-  const navigate = useNavigate();
+/** Budgets: spend caps, pace limits, the runaway guard and the holds on now, for the company, a team or an
+    agent. Drawn inside Access & Budgets (`/permissions?tab=caps`); `onSearch` moves its scope and deep links in the
+    address that hosts it. */
+export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearch: (next: LimitsSearch) => void }) {
   const scope = search.scope;
-  const q = useQuery(limitsCatalogQuery(scope));
-  const data = q.data;
+  // the last scope's answer keeps the list of scopes while the next one is read, never its budgets
+  const q = useQuery({ ...limitsCatalogQuery(scope), placeholderData: keepPreviousData });
+  const data = q.isPlaceholderData ? undefined : q.data;
+  const scopes = q.data?.scopes;
   const people = useDirectory(peopleOf) ?? NO_PEOPLE;
   const [editing, setEditing] = useState<DrawerEdit | null>(null);
   const [dismissedLink, setDismissedLink] = useState<string>('');
@@ -77,19 +88,14 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
 
   const scopeOptions = [
     { value: 'company', label: 'Company' },
-    ...(data?.scopes.teams.map((t) => ({ value: `team:${t.id}`, label: `Team: ${t.name}` })) ?? []),
-    ...(data?.scopes.agents.map((a) => ({
+    ...(scopes?.teams.map((t) => ({ value: `team:${t.id}`, label: `Team: ${t.name}` })) ?? []),
+    ...(scopes?.agents.map((a) => ({
       value: `bot:${a.slug}`,
       label: a.own_count > 0 ? `${a.name} (${a.own_count} own)` : a.name,
     })) ?? []),
   ];
 
-  const onScopeChange = (next: string) => {
-    void navigate({
-      to: '/limits',
-      search: next === 'company' ? {} : { scope: next },
-    });
-  };
+  const onScopeChange = (next: string) => onSearch(next === 'company' ? {} : { scope: next });
 
   const onActiveAction = async (item: LimitActiveItem) => {
     if (!data) return;
@@ -116,14 +122,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
       if (match) {
         setEditing({ kind: 'money', row: match, initialPeriod: item.period ?? undefined });
       } else if (item.target === 'ai_agent' && item.scope_id) {
-        void navigate({
-          to: '/limits',
-          search: {
-            scope: `bot:${item.scope_id}`,
-            edit: 'ai_agent',
-            ...(item.period ? { period: item.period } : {}),
-          },
-        });
+        onSearch({ scope: `bot:${item.scope_id}`, edit: 'ai_agent', ...(item.period ? { period: item.period } : {}) });
       }
     }
   };
@@ -154,30 +153,17 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
   const showOrigins = data?.scope.kind === 'bot';
 
   return (
-    <>
-      <Dashboard
-        title="Limits"
-        path="/limits"
-        className="set-page limits-page"
-        after={
-          <Select
-            label="Showing"
-            labelHidden
-            look="quiet"
-            value={scope ?? 'company'}
-            options={scopeOptions}
-            onValueChange={onScopeChange}
-          />
-        }
-        state={q.isPending ? 'loading' : q.isError ? 'fault' : undefined}
-        reads={[q]}
-        figures={
-        data ? (
-          <div className="lim-stack">
-            <p className="lim-sub">How much and how often. Who may do what is set in Permissions.</p>
-
+    <div className="lim-stack">
+      <div className="lim-bar">
+        <span>Showing</span>
+        <Select label="Showing" labelHidden look="quiet" value={scope ?? 'company'} options={scopeOptions} onValueChange={onScopeChange} />
+      </div>
+      {!data && !q.isError && <SkeletonRows label="Loading budgets" />}
+      {q.isError && !data && <ReadFault what="Budgets" reads={[q]} inline />}
+      {data && (
+        <>
             {data.active.length > 0 && (
-              <Section name="Right now" count={data.active.length}>
+              <Section name="Stopped right now" count={data.active.length}>
                 <div className="lim-card">
                   {data.active.map((item) => (
                     <div key={item.id} className="lim-active-row">
@@ -210,7 +196,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
               </Section>
             )}
 
-            <Section name="Money">
+            <Section name="Spending">
               <div className="lim-card">
                 {data.money.rows.map((row) => (
                   <div key={row.id} className="lim-row">
@@ -225,11 +211,11 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                       <div className="lim-val">
                         {row.summary}
                         {row.spent_usd != null && !row.redacted && (
-                          <span className="lim-meta"> (${row.spent_usd.toFixed(row.spent_usd % 1 === 0 ? 0 : 2)} spent)</span>
+                          <span className="lim-meta"> ({fmtMoney(row.spent_usd, { cents: true })} spent)</span>
                         )}
                       </div>
                       {row.percent != null && !row.redacted && (
-                        <div className="lim-meter" aria-label={`${row.percent}% used`}>
+                        <div className="lim-meter" role="img" aria-label={`${row.percent}% used`}>
                           <div
                             className={`lim-meter-fill${row.percent >= 100 ? ' is-full' : ''}`}
                             style={{ width: `${row.percent}%` }}
@@ -261,6 +247,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                   </div>
                   <Switch
                     label="Count plan runs"
+                    labelHidden
                     checked={data.money.count_subscription}
                     disabled={!data.money.can_toggle_subscription || busyId === 'count_subscription'}
                     onCheckedChange={(v) => void toggleSubscription(v)}
@@ -356,7 +343,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                         </div>
                       )}
                     </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
+                    <div className="lim-safety-acts">
                       {data.safety.can_release && data.scope.kind === 'bot' && (
                         <Button
                           className="btn-sm"
@@ -416,10 +403,8 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
               </div>
               <div className="lim-person-rule">{data.person_rule}</div>
             </div>
-          </div>
-        ) : undefined
-      }
-      />
+        </>
+      )}
       {activeEdit && data && (
         <LimitDrawer
           edit={activeEdit}
@@ -441,7 +426,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
           description="Cancels queued automatic wakes and waits. Keeps tasks, people's messages and running work."
           actions={
             <>
-              <Button variant="quiet" onClick={() => setClearingQueue(false)}>
+              <Button onClick={() => setClearingQueue(false)}>
                 Cancel
               </Button>
               <Button variant="primary" busy={busyId === 'clear_queue'} onClick={() => void doClearQueue()}>
@@ -463,6 +448,6 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
           )}
         </Dialog>
       )}
-    </>
+    </div>
   );
 }

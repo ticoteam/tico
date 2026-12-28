@@ -942,17 +942,22 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
         if codex:
             if not (access := _MS().codex_access(secret)):
                 continue
-            # `models`: the computer also lists the plan's Codex models (model/list), kept by `usage_result`.
+            # `models`: the computer also lists the plan's Codex models (model/list), kept by `usage_result`, with each
+            # one's name (`display_names`) for a model the table has no row for (harness_models).
             auth = {
                 "provider": "codex",
                 "token": access["access_token"],
                 "account_id": access["account_id"],
                 "models": True,
+                "display_names": True,
             }
         else:
             # `scoped_model`: the computer also names the first model-scoped limit the read lists, before it drops one
             # that is inactive or has no reset: a turn's model-scoped week is that model's (model_subscriptions._plan_usage).
-            auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"], "scoped_model": True}
+            # `models`: it also lists the plan's Claude Code models (its `initialize` answer, signed in with this token),
+            # kept by `usage_result`, so a computer with no Claude login of its own still learns of a new model
+            # (harness_models).
+            auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"], "scoped_model": True, "models": True}
         out.append(
             {
                 "id": request["id"],
@@ -1013,7 +1018,7 @@ def near(meta: Row) -> bool:
 
 
 def reset_credits(meta: Row, since: datetime) -> Row | None:
-    """The plan's reset credits as Settings > Models shows them, from its last usage read (`usage_result`): each kind
+    """The plan's reset credits as Settings > Providers shows them, from its last usage read (`usage_result`): each kind
     of reset it can use, with how many and when the soonest of them expires. The read keeps one option per kind and
     expiry, so grants that have expired since the read are dropped one by one and the rest of their kind stays; None
     when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""
@@ -1095,6 +1100,8 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
             if body.codex_models is not None and sub["kind"] == "codex_login":
                 value["codex_models"] = [m.model_dump() for m in body.codex_models]
+            if body.claude_models and sub["kind"] == "claude_login":
+                value["claude_models"] = [m.model_dump() for m in body.claude_models]
             value["near"] = top >= NEAR or (bool(value.get("near")) and top >= CLEAR)
         schedule.update(
             failures=0, read_at=now, next_at=H.shift(now, seconds=USAGE_EVERY + random.randint(0, USAGE_JITTER))
@@ -1118,42 +1125,6 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
     SR = _SR()
 
     return SR.plan_view(value)
-
-
-def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
-    """`rows` (the model table) as a ChatGPT plan can run them. Once any connected plan's computer has listed its Codex
-    models (`usage_result`), a Codex row is offered only if one of them lists it, with the efforts both that list and
-    the row take (a bot is never set to one the table refuses), and the plan's default where the row takes it, else
-    the row's, else the first offered. A row no connected plan lists, or none of whose efforts it lists, is marked
-    `deprecated`, as a retired one is: no picker offers it, and a bot already on it still shows it. With no list yet (no plan, or only older computers) every row stays as it is; an empty list offers no Codex row. Other runtimes' rows are
-    left alone."""
-    listed: dict[str, Row] = {}
-    reported = False  # a plan that listed no model it runs still says so: then no Codex row is offered
-    connected = "SELECT id FROM model_subscriptions WHERE kind='codex_login' AND status<>'needs_reconnect'"
-    for sub in c.execute(connected).fetchall():
-        kept: list[Row] | None = _usage_meta(c, sub["id"]).get("codex_models")
-        if kept is None:
-            continue
-        reported = True
-        for m in kept:
-            seen = listed.setdefault(str(m["slug"]), {"efforts": [], "default_effort": m.get("default_effort")})
-            efforts: list[str] = m.get("efforts") or []
-            seen["efforts"] += [e for e in efforts if e not in seen["efforts"]]
-    if not reported:
-        return list(rows)
-    out: list[Row] = []
-    for row in rows:
-        if row.get("runtime") != "codex":
-            out.append(row)
-            continue
-        plan = listed.get(row["id"])
-        takes = tuple(e for e in row.get("efforts") or () if plan and e in plan["efforts"])
-        if plan is None or not takes:
-            out.append({**row, "deprecated": True})
-            continue
-        default = next(e for e in (plan["default_effort"], row.get("default_effort"), takes[0]) if e in takes)
-        out.append({**row, "efforts": takes, "default_effort": default})
-    return out
 
 
 def reset_usage(c: Any, sid: str) -> None:
@@ -1219,12 +1190,9 @@ class ResetCredits(M.Contract):
     options: list[ResetOption] = Field(default_factory=list, max_length=100)
 
 
-class CodexModel(M.Contract):
-    """One model a ChatGPT plan's Codex lists (model/list, hidden ones left out), with the efforts it takes."""
-
-    slug: M.ID
-    efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
-    default_effort: str | None = Field(default=None, max_length=20)
+class CodexModel(M.ListedModel):
+    """One model a ChatGPT plan's Codex lists. `display_name` comes only from a computer the job asked for it
+    (`display_names`)."""
 
 
 class UsageResult(M.Contract):
@@ -1238,6 +1206,9 @@ class UsageResult(M.Contract):
     scoped_model: str | None = Field(default=None, max_length=80)
     # A codex read's model list, sent only when its job asked (`models`); None from a computer that did not list.
     codex_models: list[CodexModel] | None = Field(default=None, max_length=100)
+    # A Claude plan's model list, as its Claude Code's `initialize` answers it, sent only when its job asked (`models`)
+    # and never empty (the computer sends none then, as readiness does: none would take every model off the pickers).
+    claude_models: list[M.ListedModel] | None = Field(default=None, max_length=100)
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
 
 
@@ -1319,6 +1290,25 @@ def _vault(request: Request) -> "Vault":
     return vault
 
 
+class InboxRewriteClaim(M.Contract):
+    """Empty body sent by a runner claiming one pending personal-plan Inbox rewrite job."""
+
+
+class InboxRewriteComplete(M.Contract):
+    """Raw model-generated JSON text (or null on error) returned by the claiming runner."""
+
+    id: M.ID
+    result: str | None = Field(default=None, max_length=4096)
+
+
+def _with_inbox_rewrites(store: Any, runner_id: str, result: Row) -> Row:
+    from . import inbox_rewrite_jobs
+
+    if inbox_rewrite_jobs.has_pending_for(store, runner_id):
+        result["inbox_rewrites"] = True
+    return result
+
+
 # Runner routes. Not through `mutate`: a login or token is kept in no request receipt.
 router = api_routing.router()
 
@@ -1331,13 +1321,15 @@ def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
     # write lock. One that comes to a write (a turn's revision to move, a lease to take or keep, a usage read to
     # ask) is decided again whole under the write lock, as before, so no two computers take the same lease.
     vault = _vault(request)
+    ready: Row | None = None
     for first in (True, False):
         with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
             _runner_only(c, who)
             try:
                 result = poll(c, vault, who.runner_id, body, write=False)
                 if store.plan_exit_current(c):  # pyright: ignore[reportUnknownMemberType] - Store.plan_exit_current is untyped
-                    return result
+                    ready = result
+                    break
                 break  # cutover committed while this read was open; decide again under the writer lock
             except _Write as why:
                 key = why.key
@@ -1353,9 +1345,35 @@ def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
             break  # the write path loads it, and refuses as it always has
         if not key:
             break  # a write is due anyway: under the lock, with the key now in memory
+    if ready is not None:
+        return _with_inbox_rewrites(store, who.runner_id, ready)
     with store.transaction() as c:
         _runner_only(c, who)
-        return poll(c, vault, who.runner_id, body)
+        ready = poll(c, vault, who.runner_id, body)
+    return _with_inbox_rewrites(store, who.runner_id, ready)
+
+
+@router.post("/api/v2/runner-inbox-rewrites/claim")
+def runner_inbox_rewrite_claim(request: Request, body: InboxRewriteClaim, deps: Injected) -> Row:
+    from . import inbox_rewrite_jobs
+
+    del body
+    store = deps.store
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        _runner_only(c, who)
+    return inbox_rewrite_jobs.claim(store, _vault(request), who.runner_id)
+
+
+@router.post("/api/v2/runner-inbox-rewrites/complete")
+def runner_inbox_rewrite_complete(request: Request, body: InboxRewriteComplete, deps: Injected) -> Row:
+    from . import inbox_rewrite_jobs
+
+    store = deps.store
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        _runner_only(c, who)
+    return inbox_rewrite_jobs.complete(store, who.runner_id, body.id, body.result)
 
 
 @router.post("/api/v2/runner-claude-logins/{sid}/refreshed")

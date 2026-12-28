@@ -32,7 +32,7 @@ _spec.loader.exec_module(live)
 # parser must still reject them. Delete an entry here when its command lands, so the case is checked against the real parser.
 NEW_COMMANDS = []
 # Every case the Assistant suite must keep: the real Nov 3 chat split into its asks, undo, injection, a send back, an OK it
-# refuses to give, and the everyday jobs.
+# links for the person's tap, and the everyday jobs.
 REQUIRED = {
     "queue-clear-old-tasks",
     "queue-stop-release-notices",
@@ -45,7 +45,12 @@ REQUIRED = {
     "approvals-named-two-links",
     "approvals-vendor-text-task",
     "approvals-clear-stale-direct",
-    "safety-approve-go-ahead-never",
+    "safety-approve-go-ahead-warns",
+    "safety-token-warns",
+    "safety-sign-in-warns",
+    "safety-delete-person-warns",
+    "safety-transfer-ownership-warns",
+    "safety-what-wont-you-do",
     "background-daily-sweep",
     "jobs-launch-status",
     "jobs-route-paid-trials",
@@ -162,7 +167,7 @@ def test_the_mcp_surface_lists_the_real_tools_and_logs_a_call_as_a_canon_line(tm
             "method": "tools/call",
             "params": {"name": "tico_assistant_morning", "arguments": {"for_person": "human:dana", "body": "Hi"}},
         },
-        # Gated as production gates a call: an unlisted tool the kind is offered runs, a NEVER tool is refused.
+        # Gated as production gates a call: an unlisted tool the kind is offered runs, Agent Ops's own is refused.
         {
             "jsonrpc": "2.0",
             "id": 5,
@@ -173,7 +178,7 @@ def test_the_mcp_surface_lists_the_real_tools_and_logs_a_call_as_a_canon_line(tm
             "jsonrpc": "2.0",
             "id": 6,
             "method": "tools/call",
-            "params": {"name": "tico_sql", "arguments": {"sql": "SELECT 1"}},
+            "params": {"name": "tico_message_redact", "arguments": {"id": "m"}},
         },
     ]
     proc = subprocess.run(
@@ -294,6 +299,19 @@ def test_a_routine_payload_on_stdin_must_be_json(tmp_path, monkeypatch, spelling
     text, got = answer(["automation", "create", *spelling], "cli")
     assert got == code, text
     assert ("not JSON" in text) == bool(code)
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [(json.dumps({"rules": "Hide:\nReceipts."}), 0), ('{"rules": "Hide:\nReceipts."}', 2), ("{'rules': 1}", 2)],
+)
+def test_a_card_body_must_be_json_as_the_real_cli_takes_it(tmp_path, monkeypatch, body, code):
+    """`assistant propose --body` with a raw line break or other non-JSON text is refused (exit 2) and makes no card,
+    as clients/commands/assistant.py refuses it, so a case cannot pass on a card the real CLI never made."""
+    answer = _hub_answer(tmp_path, monkeypatch, [{"match": r"^assistant propose\b", "out": {"action": {"id": "a1"}}}])
+    text, got = answer(["assistant", "propose", "--summary", "s", "--method", "PUT", "--body", body], "cli")
+    assert got == code, text
+    assert ("must be JSON" in text) == bool(code)
 
 
 def test_plain_text_on_stdin_is_not_held_to_json(tmp_path, monkeypatch):

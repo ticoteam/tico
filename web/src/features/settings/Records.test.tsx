@@ -94,7 +94,7 @@ describe('Settings › Changelog @s1068', () => {
     expect(within(newest).getByText('Change e1')).toBeTruthy();
     expect(within(newest).getByText('Fixed')).toBeTruthy();
     expect(within(newest).getByText('New')).toBeTruthy();
-    expect(within(newest).getByText('Mar 4')).toBeTruthy();
+    expect(within(newest).getByText(/^Mar 4/)).toBeTruthy(); // with its year once that is over
     const older = screen.getByRole('region', { name: '0.0.1' });
     expect(within(older).getByText('Change e3')).toBeTruthy();
     expect(within(older).queryByText('New')).toBeNull();
@@ -153,7 +153,7 @@ describe('Settings › Health @s1082', () => {
       }],
     };
     serve((url) => url === '/api/v2/health' ? ok(health) : undefined);
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const models = within(await screen.findByTitle('Models'));
     expect(models.getByRole('link', { name: 'Open Keys' }).getAttribute('href')).toBe('/library/tools');
     expect(models.getByRole('link', { name: 'Open Computer on Studio' }).getAttribute('href')).toBe('/team/alpha?tab=computer');
@@ -171,7 +171,7 @@ describe('Settings › Health @s1082', () => {
     };
     serve((url) => (url === '/api/v2/health' ? ok(HEALTH) : undefined));
     queryClient.setQueryData(healthQuery.queryKey, HEALTH as never);
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const bad = await screen.findByRole('region', { name: 'Needs a look' });
     const mail = within(bad).getByTitle('Mail');
     expect(mail.className).toContain('is-bad');
@@ -207,14 +207,14 @@ describe('Settings › Health @s1082', () => {
       ],
     };
     serve((url) => (url === '/api/v2/health' ? ok(health) : undefined));
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const region = await screen.findByRole('region', { name: 'Session worktrees' });
     expect(within(region).getByTitle('Acme QA on QA box').textContent).toContain('68 worktrees, 102.0 GB');
     expect(within(region).getByTitle('Dev on QA box').textContent).toContain('2 worktrees, 1.5 GB');
     expect(within(region).queryByText(/Spare/)).toBeNull();
   });
 
-  it('shows the plain Rules block above live checks with /limits link and revision-checked Only if edit', async () => {
+  it('shows the plain Rules block above live checks with an Access & Budgets link and revision-checked Only if edit', async () => {
     const health = { checks: [{ id: 'db', label: 'Database', status: 'ok', summary: 'Fine' }] };
     const healthMon = {
       on: 'system:health',
@@ -243,11 +243,11 @@ describe('Settings › Health @s1082', () => {
       if (method === 'POST' && url.includes('/api/v2/monitors/system%3Ahealth')) return ok({ ...healthMon.groups[0]!.monitors[0], revision: 4, ask: 'Only page on real outages' });
       return undefined;
     });
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     const rulesSec = await screen.findByRole('region', { name: 'Rules' });
     expect(within(rulesSec).getByText('On a health warning → Create task for Agent Ops')).toBeTruthy();
     expect(await within(rulesSec).findByText('Is this a real issue?')).toBeTruthy();
-    expect(within(rulesSec).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/limits');
+    expect(within(rulesSec).getByRole('link', { name: 'Access & Budgets' }).getAttribute('href')).toBe('/permissions?tab=caps');
 
     fireEvent.click(within(rulesSec).getByRole('button', { name: 'Edit rule' }));
     fireEvent.change(within(rulesSec).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Only page on real outages' } });
@@ -288,7 +288,7 @@ describe('Settings › Health @s1082', () => {
       }
       return undefined;
     });
-    show(<SettingsPage section="health" />, '/settings/health');
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
 
     // Queue waiting on purpose renders Paused and resting renders Fine/Paused (never is-bad)
     const queueRow = await screen.findByTitle('Queue');
@@ -314,6 +314,162 @@ describe('Settings › Health @s1082', () => {
       }),
     );
     expect(await within(rulesSec).findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('Updated by another admin'));
+  });
+});
+
+/* jsdom lays nothing out, so these read the Health row's grid from parts.css and settings.css the way a browser's cascade
+   picks it: of the rules whose selector matches, the most specific wins, and the later one on a tie (as desktop.test.tsx does). */
+// Read with node's fs: web's types leave node out, and `?raw` CSS is empty under vitest.
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+const block = (at: string) => new RegExp(`@${at}[^{]*\\{(?:[^{}]*\\{[^{}]*\\})*[^{}]*\\}`, 'g');
+const PARTS = fs.readFileSync(new URL('../../styles/parts.css', here), 'utf8');
+const SETTINGS = fs.readFileSync(new URL('./settings.css', here), 'utf8');
+const PAGE_CSS =
+  bare(PARTS).replace(block('(?:media|container|supports|keyframes)'), '') + bare(SETTINGS).replace(block('container'), ''); // the fleet's and computers' narrow cards only
+
+/** Drops each `:where(…)`, which counts for nothing, matching its brackets however deep they go. */
+function dropWhere(sel: string): string {
+  for (let at = sel.indexOf(':where('); at >= 0; at = sel.indexOf(':where(')) {
+    let depth = 0;
+    let end = at + 6;
+    for (; end < sel.length; end++) {
+      if (sel[end] === '(') depth++;
+      else if (sel[end] === ')' && --depth === 0) break;
+    }
+    sel = sel.slice(0, at) + sel.slice(end + 1);
+  }
+  return sel;
+}
+
+/** A selector's specificity as one number: ids, then classes, attributes and pseudo-classes, then elements. */
+function specificity(sel: string): number {
+  const s = dropWhere(sel.replace(/"[^"]*"/g, '""')).replace(/:(?:has|not|is)\(/g, ' (');
+  const ids = (s.match(/#[\w-]+/g) ?? []).length;
+  const classes = (s.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) ?? []).length;
+  const elements = (s.replace(/\[[^\]]*\]/g, '').match(/(?:^|[\s>+~(])[a-z][\w-]*/gi) ?? []).length;
+  return ids * 10000 + classes * 100 + elements;
+}
+
+const CSS_RULES = PAGE_CSS.split('}')
+  .map((r) => r.split('{'))
+  .filter((r): r is [string, string] => r.length === 2)
+  .flatMap(([sel, body], order) => sel.split(/,(?![^(]*\))/).map((s) => ({ sel: s.trim(), body, order })));
+
+/** The value the two files give `prop` on `el`, or undefined when no rule there sets it. */
+function cascaded(el: Element, prop: string): string | undefined {
+  const own = new RegExp(`(?:^|;)\\s*${prop.replace(/[-]/g, '\\-')}\\s*:\\s*([^;]+)`);
+  let best: { spec: number; order: number; value: string } | undefined;
+  for (const r of CSS_RULES) {
+    const m = own.exec(r.body);
+    if (!m || !el.matches(r.sel)) continue;
+    const spec = specificity(r.sel);
+    if (!best || spec > best.spec || (spec === best.spec && r.order >= best.order)) best = { spec, order: r.order, value: m[1]!.trim() };
+  }
+  return best?.value;
+}
+
+describe('Settings › Health: wrapping on desktop and phone @s1082', () => {
+  const HEALTH = {
+    checked: new Date().toISOString(),
+    attention: 3,
+    checks: [
+      { id: 'turns', label: 'Turns', status: 'bad', summary: 'Since 09:12, checkout is on Shared cloud machine', fixes: [{ label: 'Open Shared cloud machine', href: '#/bot/alpha/computer' }] },
+      { id: 'mail', label: 'Mail', status: 'bad', summary: 'Nothing received today', fixes: [{ label: 'Read how', href: 'https://example.test/mail' }, { label: 'Open Keys', href: '#/tools/keys' }] },
+      { id: 'queue', label: 'Queued work ready', status: 'warn', summary: 'Task waiting for an owner to assign a computer before it can run' },
+      { id: 'db', label: 'Database', status: 'ok', summary: 'Answers in 12 ms' },
+    ],
+  };
+
+  async function rows() {
+    serve((url) => (url === '/api/v2/health' ? ok(HEALTH) : undefined));
+    queryClient.setQueryData(healthQuery.queryKey, HEALTH as never);
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
+    const bad = await screen.findByRole('region', { name: 'Needs a look' });
+    return {
+      turns: within(bad).getByTitle('Turns'),
+      mail: within(bad).getByTitle('Mail'),
+      queue: within(bad).getByTitle('Queued work ready'),
+      db: within(screen.getByRole('region', { name: 'Fine' })).getByTitle('Database'),
+    };
+  }
+  const title = (row: HTMLElement) => row.querySelector('.row-title')!;
+  const sub = (row: HTMLElement) => row.querySelector('.row-sub')!;
+  const fixes = (row: HTMLElement) => row.querySelector('.hl-act')!;
+  afterEach(() => delete document.documentElement.dataset.layout);
+
+  it('puts the reason on its own wrapping line under the name and the one fix below it, never beside it', async () => {
+    const { turns } = await rows();
+    expect(sub(turns).textContent).toBe('Since 09:12, checkout is on Shared cloud machine');
+    expect(cascaded(turns, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
+    expect(cascaded(turns, '--g')).toBe('minmax(0,1fr) auto');
+    expect(cascaded(turns, 'height')).toBe('auto');
+    expect(cascaded(title(turns), 'white-space')).toBe('normal');
+    expect(cascaded(sub(turns), 'white-space')).toBe('normal');
+    expect(cascaded(fixes(turns), 'justify-content')).toBe('flex-start');
+    // a computer's name may be 100 characters with no space: the reason and its fix break it rather than overflow
+    expect(cascaded(sub(turns), 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns), 'min-width')).toBe('0');
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBe('100%');
+  });
+
+  it('wraps Needs a look rows with no fix button on desktop, while leaving Fine rows on one line', async () => {
+    const { mail, queue, db } = await rows();
+    expect(cascaded(mail, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
+    expect(cascaded(sub(mail), 'white-space')).toBe('normal');
+    // Needs a look row without a fix button stacks and wraps both check name and reason (#6939)
+    expect(cascaded(queue, 'grid-template-areas')).toBe('"name word" "sub sub"');
+    expect(cascaded(queue, '--g')).toBe('minmax(0,1fr) auto');
+    expect(cascaded(queue, 'height')).toBe('auto');
+    expect(cascaded(title(queue), 'white-space')).toBe('normal');
+    expect(cascaded(title(queue), 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(sub(queue), 'white-space')).toBe('normal');
+    expect(cascaded(sub(queue), 'overflow-wrap')).toBe('anywhere');
+    // Fine row stays on its single line
+    expect(cascaded(db, 'grid-template-areas')).toBe('"name sub fixes word"');
+    expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto auto');
+    expect(cascaded(title(db), 'white-space')).toBe('nowrap');
+    expect(cascaded(sub(db), 'white-space')).toBe('nowrap');
+  });
+
+  it('on a phone, every row stacks and breaks long unbroken computer names inside the viewport', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    const { turns, mail, queue, db } = await rows();
+    for (const row of [turns, mail]) {
+      expect(cascaded(row, 'grid-template-areas')).toBe('"name word" "sub sub" "fixes fixes"');
+      expect(cascaded(row, '--g')).toBe('minmax(0,1fr) auto');
+      expect(cascaded(title(row), 'white-space')).toBe('normal');
+      expect(cascaded(sub(row), 'white-space')).toBe('normal');
+      expect(cascaded(sub(row), 'line-height')).toBe('1.35');
+      expect(cascaded(sub(row), 'overflow-wrap')).toBe('anywhere');
+    }
+    expect(cascaded(queue, 'grid-template-areas')).toBe('"name word" "sub sub"');
+    expect(cascaded(db, 'grid-template-areas')).toBe('"name word" "sub sub"');
+    // long unbroken computer names wrap instead of clipping or pushing the fix button off screen (#6867)
+    expect(cascaded(fixes(turns), 'min-width')).toBe('0');
+    expect(cascaded(fixes(turns).firstElementChild!, 'overflow-wrap')).toBe('anywhere');
+    expect(cascaded(fixes(turns).firstElementChild!, 'max-width')).toBe('100%');
+  });
+
+  it("puts a check that can't tell under Needs a look and never says every part is fine", async () => {
+    const health = {
+      checked: new Date().toISOString(),
+      attention: 0,
+      unknown: 1,
+      checks: [
+        { id: 'slack', label: 'Slack', status: 'unknown', summary: 'The Slack service has not reported since 14:02 UTC. Is it running?' },
+        { id: 'claimed_oks', label: "OK'd sends", status: 'ok', summary: "Nothing OK'd waits to be sent." },
+      ],
+    };
+    serve((url) => (url === '/api/v2/health' ? ok(health) : undefined));
+    queryClient.setQueryData(healthQuery.queryKey, health as never);
+    show(<SettingsPage section="status" statusView="health" />, '/settings/status');
+    const bad = await screen.findByRole('region', { name: 'Needs a look' });
+    expect(within(within(bad).getByTitle('Slack')).getByText("Can't tell")).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Every part is fine' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Fine' })).getByTitle("OK'd sends")).toBeTruthy();
   });
 });
 
@@ -416,6 +572,7 @@ describe('Settings › Billing @s1081', () => {
     expect(screen.getByRole('link', { name: 'Download CSV' }).getAttribute('href')).toBe('/api/v2/billing/statements/2026-11.csv');
     expect(screen.getByRole('link', { name: 'Add credit' }).getAttribute('href')).toBe('https://billing.example.test/pay');
     expect(screen.getByText('Credit, Grant')).toBeTruthy();
+    expect(screen.queryByText(/No monthly subscription/)).toBeNull();
   });
 
   it('another month reads that month, its total and its statement', async () => {
@@ -435,46 +592,60 @@ describe('Settings › Billing @s1081', () => {
     show(<SettingsPage section="billing" />, '/settings/billing');
     const link = await screen.findByRole('link', { name: 'Add credit' });
     expect(link.getAttribute('href')).toBe('https://book.example.test');
-    expect(screen.queryByRole('link', { name: 'Change plan' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Pay now' })).toBeNull();
   });
 
-  it('Billing shows the balance, the credit left and where the plan changes', async () => {
+  it('Billing shows the balance, the credit left, pay-as-you-go copy and Add credit', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
       state: 'active',
       month: '2026-11',
       balance_micros: 12_000_000,
       min_balance_micros: 0,
-      cloud: { plan: 'Team', billing_url: 'https://billing.example.test' },
-      credits: [{ label: 'Welcome credit', amount_micros: 20_000_000, left_micros: 12_000_000, expires: null, current: true }],
+      cloud: { plan: 'starter', access: 'open', price_micros: 0, period_end: null, billing_url: 'https://billing.example.test' },
+      credits: [{ label: 'Welcome credit', amount_micros: 5_000_000, left_micros: 5_000_000, expires: null, current: true }],
       usage: [{ period: '2026-11', total_micros: 8_000_000 }],
       statement: { opening_micros: 0, closing_micros: 0, debits_by_product: {} },
       months: ['2026-11'],
     });
     show(<SettingsPage section="billing" />, '/settings/billing');
     expect(await screen.findByTitle('Welcome credit')).toBeTruthy();
-    expect(screen.getByText('Team')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Change plan' }).getAttribute('href')).toBe('https://billing.example.test');
+    expect(screen.getAllByText('Pay as you go').length).toBeGreaterThan(0);
+    expect(screen.getByText(/No monthly subscription/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Add credit' }).getAttribute('href')).toBe('https://billing.example.test');
   });
 
-  it('in the iPhone app, shows the balance with no link to pay outside the App Store', async () => {
+  it('hides pay-as-you-go billing copy for priced starter or custom plans', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
       ...BILL,
-      cloud: { plan: 'Team', access: 'locked', billing_url: 'https://billing.example.test' },
+      cloud: { plan: 'starter', access: 'open', price_micros: 20_000_000, period_end: null, billing_url: 'https://billing.example.test' },
+    });
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    expect(await screen.findByText('$7.00')).toBeTruthy();
+    expect(screen.getByText('starter')).toBeTruthy();
+    expect(screen.queryByText(/No monthly subscription/)).toBeNull();
+  });
+
+  it('in the iPhone app, shows the balance with no link to pay or pay-as-you-go copy outside the App Store', async () => {
+    serve();
+    queryClient.setQueryData(billingQuery.queryKey, {
+      ...BILL,
+      cloud: { plan: 'starter', access: 'locked', price_micros: 0, period_end: null, billing_url: 'https://billing.example.test' },
       booking_url: 'https://book.example.test',
     } as never);
     (window as { tico?: unknown }).tico = { platform: 'ios' };
     try {
       show(<SettingsPage section="billing" />, '/settings/billing');
       expect(await screen.findByText('$7.00')).toBeTruthy();
-      for (const name of ['Change plan', 'Add credit', 'Pay now']) expect(screen.queryByRole('link', { name })).toBeNull();
+      for (const name of ['Add credit', 'Pay now']) expect(screen.queryByRole('link', { name })).toBeNull();
+      expect(screen.queryByText(/No monthly subscription/)).toBeNull();
     } finally {
       delete (window as { tico?: unknown }).tico;
     }
   });
 
-  it('rejects non-https billing_url for Change plan link', async () => {
+  it('rejects non-https billing_url for Add credit link', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
       ...BILL,
@@ -483,6 +654,6 @@ describe('Settings › Billing @s1081', () => {
     } as never);
     show(<SettingsPage section="billing" />, '/settings/billing');
     expect(await screen.findByText('$7.00')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Change plan' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Add credit' })).toBeNull();
   });
 });

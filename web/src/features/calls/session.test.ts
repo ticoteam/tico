@@ -27,7 +27,7 @@ class FakeRoom {
     identity: 'human:me',
     audioLevel: 0,
     publishTrack: vi.fn(async (): Promise<void> => undefined),
-    setMicrophoneEnabled: vi.fn(async (): Promise<void> => undefined),
+    setMicrophoneEnabled: vi.fn(async (_enabled: boolean): Promise<void> => undefined),
     setScreenShareEnabled: vi.fn(async (): Promise<void> => undefined),
     getTrackPublication: vi.fn(() => undefined),
   };
@@ -545,6 +545,53 @@ describe('call session state machine', () => {
     expect(callState().phase).toBe('idle');
     expect(mocks.leaveCall).toHaveBeenCalledTimes(1);
     expect(mocks.leaveCall).toHaveBeenCalledWith('c-ghost');
+  });
+
+  it('clears sharing, screen, and chat on unexpected disconnect', async () => {
+    mocks.joinCall.mockResolvedValueOnce({ token: 't', url: 'wss://lk.invalid', call: { bots: ['bot:a'], thread_id: 'th1' } });
+    await join('c-disc', prime('c-disc'));
+    const r = mocks.rooms.at(-1)!;
+    await shareScreen(true);
+    r.emit('TrackSubscribed', { kind: 'video', source: 'screen_share', attach: () => document.createElement('video'), detach: () => [] }, {}, { identity: 'human:other' });
+    expect(callState().sharing).toBe(true);
+    expect(callState().screen).toBe('human:other');
+    expect(callState().chat).toBe('thread:th1');
+
+    r.emit('Disconnected');
+    expect(callState().phase).toBe('lost');
+    expect(callState().sharing).toBe(false);
+    expect(callState().screen).toBeNull();
+    expect(callState().chat).toBeNull();
+  });
+
+  it('serializes rapid setMuted toggles and syncs external local mic TrackMuted events', async () => {
+    await join('c-mute', prime('c-mute'));
+    const r = mocks.rooms.at(-1)!;
+    const first = deferred<void>();
+    const calls: boolean[] = [];
+    r.localParticipant.setMicrophoneEnabled
+      .mockImplementationOnce(async (enabled: boolean) => {
+        calls.push(enabled);
+        await first.promise;
+      })
+      .mockImplementationOnce(async (enabled: boolean) => {
+        calls.push(enabled);
+      });
+
+    const p1 = setMuted(true);
+    const p2 = setMuted(false);
+    // Second call waits for the first to finish instead of racing out of order
+    expect(calls).toEqual([false]);
+    first.resolve();
+    await Promise.all([p1, p2]);
+    expect(calls).toEqual([false, true]);
+    expect(callState().muted).toBe(false);
+
+    // External mute (e.g. OS/headset) updates callState().muted
+    r.emit('TrackMuted', { source: 'microphone' }, r.localParticipant);
+    expect(callState().muted).toBe(true);
+    r.emit('TrackUnmuted', { source: 'microphone' }, r.localParticipant);
+    expect(callState().muted).toBe(false);
   });
 });
 

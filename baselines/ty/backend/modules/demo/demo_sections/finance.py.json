@@ -4,12 +4,6 @@
     "backend/modules/demo/demo_sections/finance.py": [
       {
         "rule": "invalid-argument-type",
-        "startColumn": 23,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 20,
         "endColumn": 23,
         "lineCount": 1

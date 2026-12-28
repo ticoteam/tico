@@ -4,7 +4,7 @@ acceptance tests 5 and 10 to 14."""
 from backend import automations
 from backend.store import H
 from backend.tests.helpers.api import as_member, get, headers, post  # noqa: F401
-from backend.tests.helpers.strategy_bot import as_bot as bot_headers
+from backend.tests.helpers.bot_headers import as_bot as bot_headers
 from backend.tests.helpers.lifecycle import debrief
 
 

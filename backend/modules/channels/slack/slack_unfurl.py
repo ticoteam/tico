@@ -5,10 +5,11 @@ connection when its host is one the app registers for unfurling (`unfurl_domains
 manifest). The gateway answers with `chat.unfurl`: the task's number and title, its column or
 status, its owner and due date, the start of its description, and an open button.
 
-The links read here, on any host in `hosts()`:
-  /task/<id>, /ticket/<number>             either one may carry a readable slug after it
-  /open/task/<id>, /open/ticket/<number>   (`/task/<id>/fix-the-login`), which is never read
-  /#/task/<id>                             the web app's own task page
+The links read here, on any host in `hosts()`, a task named by its id or its number:
+  /tasks/<board>/<task>, /flow/<task>      a task in the web app, on its board, on All tasks or in Flow
+  /task/<task>, /ticket/<number>           what follows the task (a readable slug, the app's own tab)
+  /open/task/<task>, /open/ticket/<number> is never read
+  /#/task/<task>                           the old web app's task page
 
 The person who pasted the link must be one the gateway admits and must be able to read the task,
 and the task must not be private: nothing of a private task goes to Slack. Everyone in the
@@ -23,8 +24,9 @@ DESCRIPTION_CHARS = 280
 TITLE_CHARS = 150
 MAX_LINKS = 5  # previews answered per message; Slack sends a handful at most
 TASK_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-PATH_RE = re.compile(r"^/(?:open/)?(task|ticket)/([^/]+)(?:/[^/]*)?/?$")
-FRAGMENT_RE = re.compile(r"^/tasks?/(" + TASK_ID + r")(?:[/?].*)?$")
+# The web app was under /next for a while, and its links from then are still about.
+PATH_RE = re.compile(r"^/(?:next/)?(?:(?:open/)?(?:task|ticket|flow)|tasks/[^/]+)/([^/]+)(?:/[^/]*)?/?$")
+FRAGMENT_RE = re.compile(r"^/tasks?/([^/?]+)(?:[/?].*)?$")
 # Errors that mean Slack refused the blocks themselves (an open URL in a scheme its buttons do not take): the
 # preview is sent again with the open link as text, which Slack links whatever the scheme.
 BLOCK_ERRORS = ("invalid_blocks", "invalid_blocks_format", "invalid_unfurls", "invalid_arguments")
@@ -57,16 +59,12 @@ def parse(url, allowed):
     if parts.scheme not in ("https", "http") or host not in allowed:
         return None
     match = PATH_RE.match(urllib.parse.unquote(parts.path))
-    if match:
-        kind, ident = match.groups()
-        if kind == "ticket":
-            return ("number", int(ident)) if re.fullmatch(r"[1-9]\d{0,8}", ident) else None
-        return ("id", ident.lower()) if re.fullmatch(TASK_ID, ident, re.I) else None
-    if parts.path in ("", "/") and parts.fragment:
+    if not match and parts.path in ("", "/"):
         match = FRAGMENT_RE.match(urllib.parse.unquote(parts.fragment))
-        if match:
-            return ("id", match.group(1))
-    return None
+    ident = match.group(1) if match else ""
+    if re.fullmatch(r"[1-9]\d{0,8}", ident, re.A):
+        return ("number", int(ident))
+    return ("id", ident.lower()) if re.fullmatch(TASK_ID, ident, re.I) else None
 
 
 def links(event, allowed):
@@ -125,6 +123,7 @@ def preview(c, settings, url, row, button=True):
     """One `chat.unfurl` entry: a title linked to the pasted URL, its request's start, one
     line of facts, and the open button (or, with `button` off, the same link as text)."""
     from backend.names import lookup
+    from backend.plain_time import day
 
     owner = row.get("owner_id")
     names = lookup(c, {owner} if owner else set())
@@ -141,7 +140,7 @@ def preview(c, settings, url, row, button=True):
     if owner:
         facts.append("Owner: " + names.get(owner, owner.split(":", 1)[-1]))
     if row.get("due_at"):
-        facts.append("Due " + str(row["due_at"])[:10])
+        facts.append("Due " + day(row["due_at"]))
     label = str(getattr(settings, "slack_open_label", "") or "").strip() or "Open in Tico"
     target = open_url(settings, row["id"])
     blocks = [

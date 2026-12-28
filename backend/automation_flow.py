@@ -303,10 +303,18 @@ def _check_trigger(trigger):
     for key in TRIGGERS[kind]:
         _text(trigger.get(key), "trigger", key, cap=300)
     if kind == "schedule":
-        from croniter import croniter
+        from datetime import datetime, timezone
+        from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 
+        cron = trigger["cron"]
+        valid = len(cron.split()) == 5 and croniter.is_valid(cron)
+        if valid:
+            try:
+                croniter(cron, datetime.now(timezone.utc), day_or=False).get_next(datetime)
+            except (CroniterBadCronError, CroniterBadDateError, ValueError):
+                valid = False
         _need(
-            len(trigger["cron"].split()) == 5 and croniter.is_valid(trigger["cron"]),
+            valid,
             "trigger",
             "cron is a five-field schedule such as 0 9 * * 1-5",
         )
@@ -786,8 +794,8 @@ def check(flow):
         _need(
             isinstance(cap, dict)
             and set(cap) == {"per_30m"}
-            and _number(cap["per_30m"]) is not None
-            and 0 <= float(cap["per_30m"]) <= 10_000,
+            and (amount := _number(cap["per_30m"])) is not None
+            and 0 <= amount <= 10_000,
             "spend_cap",
             "is {per_30m: dollars}",
         )
@@ -862,11 +870,11 @@ def ended(flow, now):
 def _number(value):
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
     try:
+        if isinstance(value, (int, float)):
+            return float(value)
         return float(str(value).strip())
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

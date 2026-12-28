@@ -21,6 +21,7 @@ from . import app_view
 from . import bot_access as A
 from . import identity_proxy
 from . import people as P
+from . import personal_tokens
 from . import rooms
 from . import routine_principal
 from . import service_keys
@@ -145,9 +146,41 @@ class Identity:
     support: str = ""
     # A bot's read-only view of the app (backend/app_view.py): the view's id. `app_view.gate` lets it read only.
     view: str = ""
-    # Guard S4: True ONLY for live signed-in human browser sessions stamped in Auth.authenticate (cookies/proxy session).
-    # NEVER set on bots, personal API tokens (tico_pt_*), service keys, identity_for_actor, run_viewer, webhooks, or Support.
+    # Guard S4: org-chain visibility for interactive browser sessions and unscoped personal API tokens.
+    # Set only at authentication, never on a delegated identity or a reconstructed actor.
     direct_human: bool = False
+    # A self-hosted owner bearer, distinct from both the loopback cookie and issued personal API tokens.
+    local_bearer: bool = False
+    # An external agent's OAuth or setup handoff uses the same bearer format as a person's API token.
+    agent_token: bool = False
+
+    def is_person_self(self) -> bool:
+        """A person's own credential, with no scope or acting on their behalf."""
+        return (
+            self.role in ("owner", "human")
+            and self.actor.startswith("human:")
+            and not (
+                self.via
+                or self.support
+                or self.view
+                or self.scope
+                or self.task_actor
+                or self.agent
+                or self.agent_token
+                or self.attempt_id
+                or self.runner_id
+            )
+        )
+
+
+def is_agent_token(c: sqlite3.Connection, token_id: str) -> bool:
+    """Check how the credential was issued. An agent's bearer token can have any label."""
+    row = c.execute(
+        "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE token_id=?) "
+        "OR EXISTS(SELECT 1 FROM setup_handoffs WHERE human_token_id=?)",
+        (token_id, token_id),
+    ).fetchone()
+    return bool(row[0])
 
 
 # Active confirmed Confirm-card Identity for the current HTTP request (set/reset in backend/request_guard.py).
@@ -157,10 +190,11 @@ CURRENT_CONFIRMED_IDENTITY: ContextVar[Identity | None] = ContextVar("tico_confi
 
 
 def delegated_unconfirmed(who: Identity) -> bool:
-    """Agent Ops or Tools Owner acting with a person's rights before the person's own click on its Confirm card. The
+    """Agent Ops, the Tools Owner, or a bot a person's comment lent their rights (backend/comment_lend.py), acting with
+    them before the person's own click on a Confirm card. The
     Assistant's turns are judged at the door (backend/assistant.py `allowed`), delegated ops turns are not, so a route
     that its class keeps from an unconfirmed turn refuses this one itself."""
-    return who.via in ("botops", "tools-owner") and not who.confirmed
+    return who.via in ("botops", "tools-owner", "comment") and not who.confirmed
 
 
 def not_in_person(who: Identity, tap: bool = False) -> bool:
@@ -169,9 +203,27 @@ def not_in_person(who: Identity, tap: bool = False) -> bool:
     return bool(who.via) and not (tap and who.confirmed)
 
 
+_TOUCH_LOCK = threading.Lock()
+_TOUCHED: dict[tuple[Any, str, Any], str] = {}
+_TOUCH_LIMIT = 4096
+
+
 def touch(c, sql, args):
-    """A last_used hint, written only if the database is free right now: on a pooled read connection (outside the
-    writer gate) the 30 s busy timeout would otherwise hold every sign-in, SSE re-auth included, behind a writer."""
+    """A last_used hint, written only if the database is free right now and not already touched within 60 s: on a
+    pooled read connection (outside the writer gate) the 30 s busy timeout would otherwise hold every sign-in, SSE
+    re-auth included, behind a writer, and concurrent requests on one token would stampede the write lock."""
+    key = None
+    now = args[0] if len(args) >= 2 and isinstance(args[0], str) else None
+    if now is not None and (token := getattr(c, "store_token", None)) is not None:
+        key = (token, sql, args[1])
+        cutoff = H.shift(now, seconds=-60)
+        with _TOUCH_LOCK:
+            prev = _TOUCHED.get(key)
+            if prev is not None and prev >= cutoff:
+                return
+            if len(_TOUCHED) >= _TOUCH_LIMIT:
+                _TOUCHED.clear()
+            _TOUCHED[key] = now
     try:
         wait = c.execute("PRAGMA busy_timeout").fetchone()[0]
         c.execute("PRAGMA busy_timeout=0")
@@ -180,7 +232,10 @@ def touch(c, sql, args):
         finally:
             c.execute(f"PRAGMA busy_timeout={int(wait)}")
     except sqlite3.Error:
-        pass
+        if key is not None:
+            with _TOUCH_LOCK:
+                if _TOUCHED.get(key) == now:
+                    _TOUCHED.pop(key, None)
 
 
 # Whom a read of a gone person's run is checked as (Auth.run_viewer): no actor and no role, so every read check refuses
@@ -190,18 +245,25 @@ NOBODY = Identity("", "none")
 
 def standing(c, pid):
     """ "left" when marked as left on the roster (backend/app.py person_update, which also ended their tokens),
-    "off" when an owner or admin turned their sign-in off (Settings > Humans), else ""."""
+    "off" when an owner or admin turned their sign-in off (Settings > People), else ""."""
+    # A page asks for the same few people on every task and message it checks, so the roster is decoded once a snapshot.
+    return read_cache.value(c, ("auth.standings",), lambda: _standings(c), shared=True).get(pid, "")
+
+
+def _standings(c):
+    """{person id: `standing`} for everyone the stored roster lists; the first entry of an id counts."""
     row = read_cache.metadata(c, "people")
     if not row:
-        return ""
+        return {}
     try:
         people = json.loads(row[0]).get("people") or []
     except (ValueError, AttributeError):
-        return ""
+        return {}
+    found = {}
     for p in people:
-        if isinstance(p, dict) and p.get("id") == pid:
-            return "left" if p.get("hidden") else "off" if p.get("sign_in") is False else ""
-    return ""
+        if isinstance(p, dict) and isinstance(p.get("id"), str):
+            found.setdefault(p["id"], "left" if p.get("hidden") else "off" if p.get("sign_in") is False else "")
+    return found
 
 
 def bot_identity(c, actor, *, attempt_id=""):
@@ -210,10 +272,10 @@ def bot_identity(c, actor, *, attempt_id=""):
 
     bot = H.actor_id(actor) if H.is_bot(actor) else None
     record = H.bot(c, bot) if bot else None
-    if not record or record["state"] != "active":
+    if not bot or not record or record["state"] != "active":
         raise Problem("identity", "This bot is no longer available", 403)
-    # Resolve one principal by key, even when the shared roster cache is cold.
-    declaration = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    # Hit the shared roster cache when warm; when cold, resolve this one principal by key.
+    declaration = BS.one(c, bot, populate=False)
     if declaration is None:
         raise Problem("identity", "This bot is no longer available", 403)
     config = H._json(declaration["config"], {}) or {}
@@ -305,7 +367,7 @@ def validate_identity(c, who):
     ):
         # Again under a write's lock: a device revoked since the request began writes nothing.
         raise Problem("identity", "Invalid credential", 401)
-    if who.via_token and who.token_id and not who.via and who.scope != skill_devices.SCOPE:
+    if who.via_token and who.token_id and who.scope != skill_devices.SCOPE:
         # Again under a write's lock: a personal or OAuth token revoked or expired since the request began writes nothing.
         if not c.execute(
             "SELECT 1 FROM human_tokens WHERE id=? AND revoked_at IS NULL "
@@ -355,7 +417,7 @@ def validate_identity(c, who):
             # A stable code the connector recognises; `bot` lets Health say the agent is still reporting in.
             raise Problem(
                 "bot_archived",
-                "This bot is archived. Restore it in Settings > Bots, or revoke its credential",
+                "This agent is archived. Restore it in Settings > Agents, or revoke its credential",
                 409,
                 extra={"bot": H.actor_id(who.actor)},
             )
@@ -366,8 +428,8 @@ def validate_identity(c, who):
                 409,
             )
         return
-    # Read once a snapshot: the route's own `execution.runner` asks for the same row (a write's SAVEPOINT reads it again).
-    runner = read_cache.one(c, H.RUNNER_SQL, (who.runner_id,))
+    # The base table only: every runner and bot request asks this, and the view adds the large readiness document.
+    runner = read_cache.one(c, "SELECT token_hash FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,))
     from .compute_pool import REVOKING
 
     if not runner or runner["token_hash"].startswith(REVOKING):
@@ -487,6 +549,7 @@ class Auth:
         self._access_lock = threading.Lock()
         self._credential_followed = None
         self._local_sessions: dict[str, tuple[str, float]] = {}
+        self._local_token_cache: tuple[str, int, int, int, int, int, int, str] | None = None
         self.proxy = identity_proxy.build(self.settings, store)
 
     @classmethod
@@ -613,14 +676,25 @@ class Auth:
         if not path:
             return ""
         try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-            token = path.read_text().strip()
+            st = path.stat()
         except OSError:
+            self._local_token_cache = None
             raise Problem("identity", "The local sign-in token file is missing or unreadable", 500) from None
-        if mode & 0o077:
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            self._local_token_cache = None
             raise Problem(
                 "identity", "The local sign-in token file must be readable only by its owner (chmod 600)", 500
             )
+        key = (str(path), st.st_mtime_ns, st.st_size, st.st_ino, st.st_mode, st.st_ctime_ns, st.st_dev)
+        cached = self._local_token_cache
+        if cached is not None and cached[:7] == key:
+            return cached[7]
+        try:
+            token = path.read_text().strip()
+        except OSError:
+            self._local_token_cache = None
+            raise Problem("identity", "The local sign-in token file is missing or unreadable", 500) from None
+        self._local_token_cache = (*key, token)
         return token
 
     def local_owner(self, token):
@@ -693,13 +767,13 @@ class Auth:
         if not row:
             raise Problem("identity", "This account is not on the " + self.settings.app_name + " roster", 403)
         role = "owner" if email and email == self.owner_email else "human"
-        return Identity("human:" + row["id"], role, email=email)
+        return Identity("human:" + row["id"], role, email=email, local_bearer=True)
 
     def identity_from_personal_token(self, c, token):
         """The person behind a personal API token, or None when no live token has this hash.
 
-        A revoked or expired token is refused exactly like an unknown one. The lookup answers
-        with the same identity the browser sign-in builds for that person, marked `via_token`.
+        A revoked or expired token is refused exactly like an unknown one. Tokens issued to
+        external agents carry the person's identity for MCP, with separate provenance.
         """
         row = c.execute(
             "SELECT t.id,t.label,t.last_used_at,t.expires_at,t.revoked_at,h.id AS human,h.email "
@@ -715,11 +789,14 @@ class Auth:
             touch(c, "UPDATE human_tokens SET last_used_at=? WHERE id=?", (now, row["id"]))
         email = str(row["email"] or "").lower()
         role = "owner" if email and email == self.owner_email else "human"
+        agent_token = is_agent_token(c, row["id"])
         return Identity(
             "human:" + row["human"],
             role,
             email=email,
             via_token=True,
+            direct_human=not agent_token,
+            agent_token=agent_token,
             token_label=str(row["label"] or ""),
             token_id=row["id"],
         )
@@ -811,8 +888,7 @@ class Auth:
         reference), by hand or with their personal token (rooms.assistant_turn_person), or the Assistant's voice session in a call in that room that is theirs alone. Any other turn of the
         assistant bot (a Slack route, a meeting delivery, a group call, a routine) stays the bot's own.
 
-        Everyone's chat is the Assistant, the owner's too (backend/assistant.py): a Strategy Owner turn, even one queued
-        in the owner's earlier Strategy Owner chat (`rooms.STRATEGY_ROOM`), is the bot's own and never the owner's."""
+        Everyone's chat is the Assistant, the owner's too (backend/assistant.py)."""
         # Only a live lease: a token kept from a finished turn means nothing (validate_identity says the
         # same for the plain bot identity; this repeats it where the token turns into a person).
         room_key = rooms.ASSISTANT_ROOM if attempt["bot_id"] == self.settings.assistant_bot else None
@@ -908,17 +984,17 @@ class Auth:
         if token.startswith("tico_st_") and getattr(self.proxy, "sessions", False):
             # Guard S4 session policy: `tico_st_` is an interactive OIDC browser session token backed by the
             # `oidc_sessions` cookie table (backend/oidc.py), used by the frontend SPA when cross-origin fetch
-            # cannot attach SameSite cookies. It is intentionally treated identically to a live browser session
-            # (`direct_human=True`), strictly distinct from personal CLI/API tokens (`tico_pt_*`, `direct_human=False`)
-            # and local owner bearer tokens (`direct_human=False`).
+            # cannot attach SameSite cookies. It retains interactive browser session rights, unlike personal API
+            # tokens (`via_token=True`) and local owner bearer tokens (`local_bearer=True`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
+        live_runner = False
         with self.store.read() as c:
             self.sync_access(c)
             if token in self.settings.test_identities:
                 who = self.settings.test_identities[token]
             elif token and self.local_owner(token):
-                who = self.owner_identity(c)
+                who = replace(self.owner_identity(c), local_bearer=True)
             elif token and (who := self.identity_from_local_owner_token(c, token)):
                 pass
             elif token.startswith(service_keys.PREFIX):
@@ -931,6 +1007,10 @@ class Auth:
                     app_view.gate(path, method)
             elif token.startswith("tico_sa_"):
                 who = _support_sessions.identity(c, token, self.settings)
+            elif token.startswith(personal_tokens.PREFIX):
+                who = self.identity_from_personal_token(c, token)
+                if not who:
+                    raise Problem("identity", "Invalid credential", 401)
             elif token:
                 row = c.execute(
                     "SELECT id FROM runners WHERE token_hash=? AND revoked_at IS NULL", (digest(token),)
@@ -944,6 +1024,7 @@ class Auth:
                 )
                 if row:
                     who = Identity("runner:" + row["id"], "runner", runner_id=row["id"])
+                    live_runner = True
                 elif agent:
                     who = Identity("bot:" + agent["bot"], "bot", agent=agent["harness"])
                 else:
@@ -1010,7 +1091,9 @@ class Auth:
                     via_proxy=True,
                     direct_human=True,
                 )
-            validate_identity(c, who)
+            # A runner found by its token's hash is not revoked, and a hex hash never carries the REVOKING prefix.
+            if not live_runner:
+                validate_identity(c, who)
             from . import relationship_runs
 
             if who.actor == relationship_runs.ACTOR:
@@ -1020,10 +1103,8 @@ class Auth:
             if who.role == "guest" and path and not path.startswith(("/api/v2/live-meetings", "/api/v2/meetings")):
                 raise Problem("forbidden", "Guest access is scoped strictly to Meetings", 403)
             if action:
-                # The person's own click on something the Assistant proposed (backend/assistant.py
-                # confirm), and only that: never the Assistant's own identity or a token credential, and
-                # only with the secret made at confirm time, for the exact method and path stored (or a step of a bulk card), within
-                # two minutes of the click.
+                # The person's own confirmation requires its short-lived secret for the exact method and path
+                # stored on the card (or a step of a bulk card).
                 aid, _, secret = action.partition(".")
                 raw_step = headers.get("x-tico-assistant-step", "").strip()
                 step_idx: int | None = None
@@ -1031,18 +1112,16 @@ class Auth:
                     if not raw_step.isdigit():
                         raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
                     step_idx = int(raw_step)
-                from .assistant import covers
+                from .assistant import covers, own_click, person_tap, signed_in_person as tap_session
 
                 row = c.execute(
-                    "SELECT method,path,body,confirm_hash,running_since,proposer FROM assistant_actions "
+                    "SELECT method,path,body,confirm_hash,running_since,proposer,delegation_origin FROM assistant_actions "
                     "WHERE id=? AND owner=? AND status='running'",
                     (aid, who.actor),
                 ).fetchone()
                 secret_hash = digest(secret) if secret else ""
                 if (
-                    who.role not in ("owner", "human")
-                    or who.via
-                    or who.via_token
+                    not who.is_person_self()
                     or not secret
                     or not row
                     or not row["confirm_hash"]
@@ -1053,6 +1132,15 @@ class Auth:
                     raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
                 # Live-recheck caller authority right before running the confirmed action (never trust stale session state).
                 who = self.fresh_identity(c, who)
+                if step_idx is None and own_click(dict(row), path):
+                    # A comment's card for what only the person does themselves (backend/comment_cards.py OWN): the
+                    # server made it from their own comment, it is theirs alone, and this is their own click on it in
+                    # their own session (checked above), so the route sees exactly that and checks it as such. The
+                    # Assistant's card for what only they do signed in (assistant.person_tap) runs only from that
+                    # signed-in session: never a personal token.
+                    if person_tap(dict(row), path) and not tap_session(who):
+                        raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                    return replace(who, confirmed=True, action_id=aid, confirm_hash=secret_hash)
                 # Recorded via whoever proposed it (the Assistant, Agent Ops for what a person asked it for, or a page's
                 # owner bot for a page chat's card: backend/page_chat_cards.py).
                 who = replace(
@@ -1107,7 +1195,7 @@ class Auth:
     FULL = {"see": True, "read": True, "write": True}
 
     def system_bot(self, slug):
-        """The built-in bots (the Assistant, Agent Ops, the Librarian, the Strategy Owner, the Health Monitor, the General
+        """The built-in bots (the Assistant, Agent Ops, the Librarian, the Health Monitor, the General
         Manager, the Finance Owner, the Rules Owner, the Design Owner, the Updates Owner, the Automations Owner, the Tools Owner, the Loop Agent): they act for the whole company, so only the company owner changes them. Admins
         manage every other bot."""
         return slug in (
@@ -1115,7 +1203,6 @@ class Auth:
             "assistant",
             "botops",
             "librarian",
-            "strategy-owner",
             "health-monitor",
             "general-manager",
             "finance-owner",
@@ -1140,7 +1227,9 @@ class Auth:
         if self.bot_admin(who):
             return True
         row = (
-            c.execute("SELECT owner_id,bot_owners FROM bot_config WHERE bot=?", (slug,)).fetchone()
+            read_cache.value(
+                c, ("bot_configs_by_bot",), lambda: {r["bot"]: r for r in read_cache.configs(c)}, shared=True
+            ).get(slug)
             if config is False
             else config
         )
@@ -1199,9 +1288,8 @@ class Auth:
         ):
             return False
         me = H.actor_id(who.actor)
-        row = c.execute(
-            f"SELECT bc.reports_to,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (slug,)
-        ).fetchone()
+        rows = read_cache.configs(c, (slug,))
+        row = rows[0] if rows else None
         if not row or me == slug:
             return False
         declared = json.loads(row["config"]) if row["config"] else {}
@@ -1229,9 +1317,8 @@ class Auth:
             if H.actor_id(parent) != me:
                 return False
         else:
-            row = c.execute(
-                f"SELECT bc.reports_to,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (slug,)
-            ).fetchone()
+            rows = read_cache.configs(c, (slug,))
+            row = rows[0] if rows else None
             if not row:
                 return False
             declared = json.loads(row["config"]) if row["config"] else {}
@@ -1330,9 +1417,23 @@ class Auth:
         """Company tasks respect bot activity controls; private tasks also admit checked meeting participants.
 
         Type-wide work, task ancestry and delegation never widen private visibility.
-        `delegations` stays accepted for compatibility with the guarded SQL caller.
+        `delegations` stays accepted for compatibility with the guarded SQL caller; the rule reads nothing of it.
+        Worked out once a snapshot: one request asks for it many times over. The owner and Admins are in the key, since
+        another request's access change replaces them on this same Auth (sync_access).
         """
         self.task_snapshot(c)
+        fenced = None if unreadable is None else frozenset(unreadable)
+        key = (
+            "task_sql",
+            self,
+            getattr(self, "owner_email", ""),
+            frozenset(self.bot_admins),
+            who,
+            fenced,
+        )
+        return read_cache.value(c, key, lambda: self._task_sql(c, who, fenced), shared=True)
+
+    def _task_sql(self, c, who, unreadable):
         if who.role not in ("owner", "human", "bot"):
             return "0"
         from . import relationship_runs
@@ -1344,37 +1445,42 @@ class Auth:
             sponsor = self.task_sql(c, self.identity_for_actor(c, bound.sponsor))
             return f"({sponsor}) AND ({relationship_runs.task_sql(c, bound)})"
         hidden = ["bot:" + slug for slug in sorted(self.unreadable_bots(c, who) if unreadable is None else unreadable)]
-        # An unassigned company task has no owner to hide.
-        clear = (
-            "NOT (coalesce(owner_id,'') IN %s OR coalesce(requester_id,'') IN %s)" % ((A.qlist(hidden),) * 2)
-            if hidden
-            else "1"
-        )
-        from .task_rights import subjects
+        company = "coalesce(private,1)=0"
+        if hidden:
+            from .task_rights import subjects
 
+            parties, fenced = A.qlist(sorted(subjects(c, who.actor))), A.qlist(hidden)
+            # An unassigned company task has no owner to hide.
+            company = (
+                f"({company} AND (owner_id IN {parties} OR requester_id IN {parties} "
+                f"OR NOT (coalesce(owner_id,'') IN {fenced} OR coalesce(requester_id,'') IN {fenced})))"
+            )
         # Guard S4: non-direct-human credentials never receive reporting-line chain inheritance on private tasks.
         # Full org-chain access (human & bot reports + Owner/Admin) flows exclusively through `task_chain_sql`.
-        inherited_private = A.qlist([who.actor])
-        parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
-        from . import channel_hooks
+        from . import channel_hooks, visibility
 
         calls = channel_hooks.calls()
-        participant = calls.participant_access_sql(c, me)
+
+        def any_of(*rules):
+            return " OR ".join(rule for rule in rules if rule and rule != "0") or "0"
+
+        # A private task's readers (hubdb.task_reader: by name or through a group) read it as its two parties do.
+        chain_sql = visibility.task_chain_sql(c, visibility.viewer_for(c, self, who))
+        private = "coalesce(private,1)<>0"
+        if chain_sql != "1":
+            private_reader = any_of(
+                reader_sql(c, who.actor),
+                calls.participant_access_sql(c, me),
+                calls.follow_up_reader_sql(c, who.actor),
+                chain_sql,
+            )
+            private = f"({private} AND ({private_reader}))"
         # A person assignee reads the task as its requester does (hubdb.task_private_readable); an agent assignee gains
         # nothing, and nor does anyone's manager.
-        assignee = assignee_sql(who.actor) + " OR " if H.is_human(who.actor) else ""
-        # A private task's readers (hubdb.task_reader: by name or through a group) read it as its two parties do.
-        from . import visibility
-
-        chain_sql = visibility.task_chain_sql(c, visibility.viewer_for(c, self, who))
-        chain_term = f" OR ({chain_sql})" if chain_sql != "0" else ""
-        audience = (
-            f"({assignee}owner_id IN {inherited_private} OR requester_id IN {inherited_private} "
-            f"OR (coalesce(private,1)<>0 AND ({reader_sql(c, who.actor)} OR ({participant}) "
-            f"OR {calls.follow_up_reader_sql(c, who.actor)}{chain_term})) "
-            f"OR (coalesce(private,1)=0 AND (owner_id IN {parties} OR requester_id IN {parties} OR ({clear}))))"
-        )
+        assignee = assignee_sql(who.actor) if H.is_human(who.actor) else ""
+        # The company's tasks first: most rows are settled by that one column.
+        audience = "(" + any_of(company, assignee, f"owner_id={me}", f"requester_id={me}", private) + ")"
         if who.attempt_id and H.assistant_actor(c) in (who.actor, who.task_actor):
             # One Assistant serves everyone, in either form of its lease (its own run, or a person's own chat as them),
             # by the same rule as hubdb.task_private_readable (rooms.run_scope): in a person's own chat it reads the
@@ -1403,22 +1509,25 @@ class Auth:
             audience = f"(coalesce(private,1)=0 AND {audience})"
         elif who.task_actor:
             actor = A.q(who.task_actor)
-            carried = A.qlist([who.task_actor])
             from .task_asks import FILED_FOR_SQL, assistant_for
 
             # The person's own Assistant also reads the tasks filed for the OKs asked of her (task_asks.assistant_reads_own_ok).
             own_oks = (
-                (" OR id IN (" + FILED_FOR_SQL.replace("?", me) + ")")
-                if assistant_for(c, who.actor, who.task_actor)
-                else ""
+                "id IN (" + FILED_FOR_SQL.replace("?", me) + ")" if assistant_for(c, who.actor, who.task_actor) else ""
             )
             # A person assignee reads it as its requester does, whichever of the two they are here.
-            carried_assignee = assignee_sql(who.task_actor) + " OR " if H.is_human(who.task_actor) else ""
-            audience += (
-                f" AND (coalesce(private,1)=0 OR {carried_assignee}owner_id IN {carried} OR requester_id IN {carried} "
-                f"OR {reader_sql(c, who.task_actor)} OR ({calls.participant_access_sql(c, actor)}) "
-                f"OR {calls.follow_up_reader_sql(c, who.task_actor)}{own_oks})"
+            carried_assignee = assignee_sql(who.task_actor) if H.is_human(who.task_actor) else ""
+            carried = any_of(
+                "coalesce(private,1)=0",
+                carried_assignee,
+                f"owner_id={actor}",
+                f"requester_id={actor}",
+                reader_sql(c, who.task_actor),
+                calls.participant_access_sql(c, actor),
+                calls.follow_up_reader_sql(c, who.task_actor),
+                own_oks,
             )
+            audience += f" AND ({carried})"
         from . import counsel
 
         denied = counsel.denied_page_copies(c, self.run_viewer(c, who), self)
@@ -1700,18 +1809,18 @@ class Auth:
         self.task_snapshot(c)
         return self.task_row(c, who, H.task(c, task_id) if tags else H.task_untagged(c, task_id))
 
-    def resolve_task(self, c, who, ident, visible=None):
+    def resolve_task(self, c, who, ident, visible=None, *, suggest=True):
         """The full task id for what a caller typed: the id itself, a unique prefix of at least
-        TASK_PREFIX_MIN characters, a task's number (`#18945`), or a refusal. Models copy a long
-        UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is only
-        suggested, never used; for the same reason bare digits, which a cut-short id can be, are
-        never read as a number. Only tasks `visible` (default: what this caller may read) are
+        TASK_PREFIX_MIN characters, a task's number (`#18945`, or `18945`: a shell drops a word that
+        starts with `#`, and digits too few to be a prefix can only be a number), or a refusal. Models
+        copy a long UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is
+        only suggested, never used. Only tasks `visible` (default: what this caller may read) are
         matched, so a refusal never names a task the caller cannot see."""
         self.task_snapshot(c)
         if not isinstance(ident, str) or not ident.strip():
             return ident
         ident = ident.strip()
-        if H.task(c, ident):
+        if H.task_untagged(c, ident):
             return ident  # the caller's permission is auth.task's to decide, as before
         self.domain(who)
         visible = visible or self.task_sql(c, who)
@@ -1726,12 +1835,13 @@ class Auth:
                 found.append(row)
             return found
 
-        number = re.fullmatch(r"#(\d{1,18})", ident)
-        if number:
+        number = re.fullmatch(r"#?(\d{1,18})", ident)
+        if number and (ident[0] == "#" or len(ident) < TASK_PREFIX_MIN):
             rows = readable(
                 H._rows(
                     c.execute(
-                        "SELECT id,title,owner_id,requester_id FROM tasks WHERE number=? AND (" + visible + ")",
+                        "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
+                        "WHERE number=? AND (" + visible + ")",
                         (int(number.group(1)),),
                     )
                 )
@@ -1746,7 +1856,8 @@ class Auth:
             rows = readable(
                 H._rows(
                     c.execute(
-                        "SELECT id,title,owner_id,requester_id FROM tasks WHERE number=? AND upper(COALESCE(prefix, "
+                        "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
+                        "WHERE number=? AND upper(COALESCE(prefix, "
                         "(SELECT p.prefix FROM pipelines p WHERE p.id = tasks.pipeline_id), ''))=? AND ("
                         + visible
                         + ")",
@@ -1770,13 +1881,17 @@ class Auth:
             if entries:
                 visibility.record_chain_reads(self.store, c, visibility.viewer_for(c, self, who), entries)
 
-        if TASK_PREFIX_MIN <= len(ident) < 36:
+        if TASK_PREFIX_MIN <= len(ident) < 36 and "\x00" not in ident:
+            # A literal GLOB prefix lets SQLite seek the binary id index. Ordering by
+            # +created_at keeps it from walking the creation index until 50 matches.
+            prefix = ident.lower().translate(str.maketrans({"*": "[*]", "?": "[?]", "[": "[[]"}))
             rows = readable(
                 H._rows(
                     c.execute(
-                        "SELECT id,title,owner_id,requester_id FROM tasks WHERE substr(id,1,?)=? AND (" + visible + ") "
-                        "ORDER BY created_at LIMIT 50",
-                        (len(ident), ident.lower()),
+                        "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
+                        "WHERE id GLOB ? AND (" + visible + ") "
+                        "ORDER BY +created_at LIMIT 50",
+                        (prefix + "*",),
                     )
                 )
             )
@@ -1795,23 +1910,42 @@ class Auth:
                     ),
                     409,
                 )
-        if len(ident) >= 34:
-            near = []
+        if suggest and len(ident) >= 34:
+            from . import row_clock
+
             typed = ident.lower()
-            # Only ids that could be within two edits are read and compared (near_task_sql): checking every visible
-            # task took seconds on a large company, inside the write transaction of a bot's write.
-            close, params = near_task_sql(typed)
-            for row in H._rows(
-                c.execute(
-                    # In table order, as the scan of every task gave them: the first three of a tie are named.
-                    "SELECT id,title,owner_id,requester_id FROM tasks WHERE length(id) BETWEEN ? AND ? "
-                    "AND " + close + " AND (" + visible + ") ORDER BY rowid",
-                    (len(ident) - 2, len(ident) + 2, *params),
-                )
-            ):
-                distance = _edit_distance(typed, row["id"], 2)
+            lo, hi = len(typed) - 2, len(typed) + 2
+            p0, p1, p2 = typed[:12], typed[12:24], typed[24:]
+            split = bool(p0 and p1 and p2)
+            task_ids, _ = row_clock.refs(c)
+            matched = {}
+            for tid in task_ids:
+                if not (lo <= len(tid) <= hi):
+                    continue
+                if split and p0 not in tid and p1 not in tid and p2 not in tid:
+                    continue
+                distance = _edit_distance(typed, tid, 2)
                 if distance is not None:
-                    near.append((distance, row))
+                    matched[tid] = distance
+            near = []
+            if matched:
+                fetched = []
+                for part in H.chunks(sorted(matched)):
+                    marks = ",".join("?" * len(part))
+                    for row in H._rows(
+                        c.execute(
+                            # In table order, as the scan of every task gave them: the first three of a tie are named.
+                            "SELECT rowid AS _rowid,id,title,owner_id,requester_id,assignee_id,live_meeting_id "
+                            f"FROM tasks WHERE id IN ({marks}) AND ({visible}) ORDER BY rowid",
+                            part,
+                        )
+                    ):
+                        fetched.append(row)
+                if len(matched) > 500:
+                    fetched.sort(key=lambda r: r["_rowid"])
+                for row in fetched:
+                    row.pop("_rowid", None)
+                    near.append((matched[row["id"]], row))
             if near:
                 closest = min(d for d, _ in near)
                 best = readable([row for d, row in near if d == closest])[:3]
@@ -1843,7 +1977,7 @@ def actor_reads_task(c, actor, row):
     try:
         policy = Auth.read_policy(c)
         if opened and row:
-            row = H.task(c, row["id"])
+            row = H.task_untagged(c, row["id"])
         who = read_cache.value(c, ("task_read_identity", actor), lambda: teammate_access._viewer_for(c, actor))
         if who is None:
             return False

@@ -27,7 +27,9 @@ from . import (
     models_preset,
     plan_exits,
     providers,
+    read_cache,
     readiness,
+    roster_clock,
     runner_online,
     store,
     task_reads,
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
     from .deps import Deps
     from .config import Settings
     from .execution import Execution
+    from .store import Store
 
 Row = dict[str, Any]
 
@@ -54,6 +57,7 @@ _gateway: Any = gateway_connection
 _manifests: Any = harness_manifests
 _presets: Any = models_preset
 _provider_settings: Any = providers
+_roster: Any = roster_clock
 _runner_readiness: Any = readiness
 _harnesses: Any = harnesses
 _store: Any = store
@@ -77,6 +81,7 @@ BURST_BOT_IDLE_S = 20 * 60  # a sticky guest idle this long, its checkout publis
 _BASE_WAITS: dict[str, tuple[float, float]] = {}
 _BASE_WAITS_LOCK = threading.Lock()
 BASE_WAIT_FORGET = 5 * 60  # longer than a pool computer's claim poll, so its looks add up to one wait
+BASE_WAIT_SEEN = 60  # a wait last looked at this recently is still under way (`base_saturated`)
 
 
 def enabled(c: Connection) -> bool:
@@ -159,20 +164,41 @@ def slot_admission(c: Connection, executor: "Execution", runner: Any, *, burst: 
     return bool(people_only)
 
 
+class Demand:
+    """One read snapshot. Several workers can offer the same job, so check its home just once."""
+
+    def __init__(self, c: Connection):
+        self.homes = bases(c)
+        self.free: dict[str, bool] = {}
+        self.prewarm: Row | None = None
+
+    def runs_at_home(self, c: Connection, executor: "Execution", base: Row, job: Row) -> bool:
+        from . import cloud_machines
+        from .cloud_machines_manager import Manager
+
+        key = job["id"]
+        if key not in self.free:
+            self.free[key] = Manager.base_slot(c, executor, base, job, cast(Any, cloud_machines).now())
+        return self.free[key]
+
+
 def preparation_slot(
-    c: Connection, executor: "Execution", owner: str, job: Row | None = None
+    c: Connection, executor: "Execution", owner: str, job: Row | None = None, *, demand: Demand | None = None
 ) -> tuple[str | None, Row | None]:
     from . import cloud_machines
 
     machines: Any = cloud_machines
     if machines.cloud_access.frozen(c):
         return None, None
+    search = demand or Demand(c)
     for runner in open_slots(c, executor, owner):
         slot = runner["id"]
         if entry := candidate(
-            c, executor, runner, job=job, demand=True, company_paid=machines.burst_managed(c, slot), check_mismatch=True
+            c, executor, runner, job=job, demand=search, company_paid=machines.burst_managed(c, slot), open_slot=True
         ):
             return slot, entry
+    if demand is None and search.prewarm:
+        return search.prewarm["burst"]["runner_id"], search.prewarm
     return None, None
 
 
@@ -232,6 +258,72 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
     return at >= since + machines.BURST_WAIT
 
 
+def base_saturated(at: float) -> bool:
+    return bool(saturated_jobs(at))
+
+
+def saturated_jobs(at: float) -> set[str]:
+    """Jobs that waited BURST_WAIT at their most recent look within BASE_WAIT_SEEN."""
+    from . import cloud_machines
+
+    wait: float = cast(Any, cloud_machines).BURST_WAIT
+    with _BASE_WAITS_LOCK:
+        return {
+            job for job, (since, seen) in _BASE_WAITS.items() if seen >= at - BASE_WAIT_SEEN and seen - since >= wait
+        }
+
+
+def stays_put(worktrees: bool = True) -> str:
+    """SQL true for assignment `a`'s bot when nothing ties it to the computer it is on: no pin, no stay on an overflow
+    computer, no live call's voice turn, no turn out or of uncertain effect, and, with `worktrees`, no task worktree on
+    a computer still there. A move to another shared Base asks it with `worktrees` (cloud_machines_bases); an overflow
+    computer asks it without, since it runs none of the bot's task turns (`base_only`) and its checkouts stay on the
+    computer it left (`worktrees.left_behind`)."""
+    from .worktrees import WORKTREE_OWNER
+
+    rule = """NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
+          AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot)
+          AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs voice ON voice.id=x.voice_job
+                          WHERE x.bot=a.bot AND voice.state IN ('queued','leased','running','input','uncertain'))
+          AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=a.bot AND x.state IN ('leased','running'))
+          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')"""
+    if not worktrees:
+        return rule
+    return f"""{rule}
+          AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
+                          JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
+                          WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
+                          AND {WORKTREE_OWNER}='bot:'||a.bot)"""
+
+
+def bases(c: Connection) -> list[Row]:
+    """Enrolled homes with burst enabled, including the shared fleet before a Pool is configured."""
+    from .cloud_machines import BASE_ROW
+
+    return c.execute(
+        f"""SELECT r.*,p.id AS pool_id,x.tier AS pool_tier FROM runners_with_state r
+        LEFT JOIN compute_pool_members x ON x.runner_id=r.id
+        LEFT JOIN compute_pools p ON p.id=x.pool_id
+        LEFT JOIN cloud_machines m ON m.runner_id=r.id
+        WHERE r.revoked_at IS NULL AND (
+          (p.burst_enabled=1 AND x.draining=0 AND (m.bot IS NULL OR {BASE_ROW}))
+          OR ({BASE_ROW} AND NOT EXISTS (SELECT 1 FROM compute_pools)))
+        ORDER BY length(m.bot),m.bot,r.id"""
+    ).fetchall()
+
+
+def job_base(c: Connection, job: Row, homes: list[Row] | None = None) -> Row | None:
+    """A queued job can borrow only from its own Pool."""
+    home = c.execute(
+        """SELECT a.runner_id,b.pool_id FROM assignments a LEFT JOIN bot_pools b ON b.bot=a.bot
+        WHERE a.bot=?""",
+        (job["bot_id"],),
+    ).fetchone()
+    if homes is None:
+        homes = bases(c)
+    return next((r for r in homes if home and r["id"] == home[0] and r["pool_id"] == home[1]), None)
+
+
 def candidate(
     c: Connection,
     executor: "Execution",
@@ -241,45 +333,99 @@ def candidate(
     job: Row | None = None,
     skip: Iterable[str] = (),
     prepare: bool = True,
-    demand: bool = False,
+    demand: Demand | None = None,
     company_paid: bool = False,
-    check_mismatch: bool = False,
+    open_slot: bool = False,
 ) -> Row | None:
-    from . import cloud_machines, relationship_runs
-    from .models import Claim
-    from .worktrees import WORKTREE_OWNER
+    """Inspect one eligible offer per home. Discovery prefers homes that need help.
+    A claim checks the full wait at that home (base_busy) before moving the bot."""
+    from . import start_places
 
-    base = c.execute(
-        "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
-        "WHERE m.bot=? AND r.revoked_at IS NULL",
-        (cloud_machines.SHARED,),
-    ).fetchone()
-    if not base:
-        return None
+    places: Any = start_places
     auth: Any = executor.auth  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's auth service
-    if runner["owner_id"] != auth.owner_id(c):
+    homes = demand.homes if demand else bases(c)
+    if runner["owner_id"] != auth.owner_id(c) and not (
+        demand and company_paid and runner["id"] in {r["id"] for r in homes}
+    ):
         return None
-    bots: Row = {
-        row["bot"]: row
-        for row in c.execute(
-            f"""SELECT a.bot,a.runner_id,b.slug,{BS.CONFIG} AS config
-        FROM assignments a
-        JOIN cloud_machines p ON p.bot=a.bot AND p.mode='cloud' AND p.placement='shared'
-        JOIN bots b ON b.id=a.bot AND b.state='active'
-        JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}
-        WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
-          AND NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
-          AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot)
-          AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs voice ON voice.id=x.voice_job
-                          WHERE x.bot=a.bot AND voice.state IN ('queued','leased','running','input','uncertain'))
-          AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=a.bot AND x.state IN ('leased','running'))
-          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')
-          AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
-                          JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
-                          WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
-                          AND {WORKTREE_OWNER}='bot:'||a.bot)""",
-            (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
+    bound = c.execute(
+        "SELECT pool_id FROM cloud_machine_pools WHERE bot GLOB '_burst:[0-9]*' AND bot IN (SELECT bot FROM cloud_machines WHERE runner_id=?)",
+        (runner["id"],),
+    ).fetchone()
+    for base in homes:
+        if bound and bound[0] != base["pool_id"] and not (company_paid and demand and not open_slot):
+            continue
+        if base["pool_tier"] == 0 and not runner_online.is_online(base["last_seen_at"]):
+            continue
+        if places.paused(base):
+            continue  # its work waits until a person resumes it: a pause moves nothing
+        found = _candidate_on(
+            c,
+            executor,
+            runner,
+            base,
+            only=only,
+            job=job,
+            skip=skip,
+            prepare=prepare,
+            demand=demand is not None,
+            company_paid=company_paid,
+            open_slot=open_slot,
         )
+        if not found:
+            continue
+        if demand and job is None and demand.runs_at_home(c, executor, base, found):
+            # Only an open slot may prewarm. Keep looking for a home that needs help.
+            if open_slot and demand.prewarm is None:
+                demand.prewarm = found
+            continue
+        return found
+    return None
+
+
+def _candidate_on(
+    c: Connection,
+    executor: "Execution",
+    runner: Any,
+    base: Row,
+    *,
+    only: str | None,
+    job: Row | None,
+    skip: Iterable[str],
+    prepare: bool,
+    demand: bool,
+    company_paid: bool,
+    open_slot: bool,
+) -> Row | None:
+    from . import relationship_runs
+    from .models import Claim
+
+    # Each bot's declaration comes from the roster's shared map; a connection that cannot share it builds them here.
+    configs: dict[str, str] | None = _roster.configs(c)
+    config, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
+    bots: Row = {
+        row["bot"]: row if configs is None else {**dict(row), "config": configs[row["bot"]]}
+        for row in c.execute(
+            f"""SELECT a.bot,a.runner_id,b.slug,{config} AS config
+        FROM assignments a
+        LEFT JOIN cloud_machines p ON p.bot=a.bot
+        LEFT JOIN bot_pools intent ON intent.bot=a.bot
+        JOIN bots b ON b.id=a.bot AND b.state='active'
+        JOIN bot_config bc ON bc.bot=a.bot {join}
+        WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
+          AND ((? IS NULL AND p.mode='cloud' AND p.placement='shared') OR intent.pool_id=?)
+          AND NOT EXISTS (SELECT 1 FROM cloud_machines own WHERE own.bot=a.bot AND own.mode='cloud' AND own.placement='own')
+          AND {stays_put(worktrees=False)}""",
+            (
+                base["id"],
+                relationship_runs.BOT,
+                job["bot_id"] if job else None,
+                job["bot_id"] if job else None,
+                base["pool_id"],
+                base["pool_id"],
+            ),
+        )
+        if configs is None or row["bot"] in configs  # outside a snapshot the map can be older than this read
     }
     document: Row = _runner_readiness.local_sign_ins(readiness_document(runner["readiness"]))
     prepare_after: str | None = None
@@ -306,7 +452,7 @@ def candidate(
         executor_store: Any = executor.store  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's store
         job: Row = dict(row)
         assignment: Row = dict(bots[row["bot_id"]])
-        if company_paid and (check_mismatch or not prepare) and mismatch(c, runner, row["bot_id"]):
+        if company_paid and (open_slot or not prepare) and mismatch(c, runner, row["bot_id"]):
             return None
         if not prepare and not demand and not base_busy(c, executor, base, job):
             return None
@@ -340,26 +486,25 @@ def candidate(
 def _offer(
     c: Connection, settings: "Settings", runner: Any, document: Row, job: Any, *, company_paid: bool = False
 ) -> Row | None:
-    from . import agent_subscriptions, browser_commands, execution, inbox_isolation, shared_bots, views
+    from . import agent_subscriptions, execution, shared_bots
 
     work: Any = execution
-    isolation: Any = inbox_isolation
     shares: Any = shared_bots
-    people: Any = views
 
     rid = runner["id"]
     bot, base = job["bot_id"], job["runner_id"]
+    declared: Row = _H._json(job["config"], {}) or {}  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same stored JSON decoder as Base
+    # Cheapest first, as every queued job of a busy Base is asked: what the job itself says, then the two computers'
+    # answer (the same for all of them, so kept for the snapshot), then what is read for each job.
     if (
-        not work.source_idle(c, base, bot)
-        or fresh_recovery(job)
+        fresh_recovery(job)
+        or shares.source_of(declared)
+        or not read_cache.value(c, ("burst_placement", base, rid), lambda: placement_allowed(c, base, rid))
+        or not work.source_idle(c, base, bot)
         or work.continuation_run(c, job["id"])
         or H.folder_clash(c, bot, rid)
-        or browser_commands.host_id(c) in (base, rid)
-        or {base, rid} & isolation.inbox_only(c, people.roster(c))
+        or not (repo := work.runner_repository(c, settings, bot))
     ):
-        return None
-    declared: Row = _H._json(job["config"], {}) or {}  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same stored JSON decoder as Base
-    if shares.source_of(declared) or not (repo := work.runner_repository(c, settings, bot)):
         return None
     _, report = work._reported(c, base, bot)
     if report.get("published") is not True or (
@@ -422,6 +567,15 @@ def ready(runner: Any, entry: Row, config: Row | None = None) -> bool:
     runtime, harness = entry["runtime"], entry["harness"]
     if config is not None and (config.get("runtime"), resolve_harness(config)) != (runtime, harness):
         return False
+    if "burst_preparation" not in entry:
+        # A new home has no checkout until assignment. Check the tools now and any checkout it already has.
+        return tools_ready(document, runtime, harness) and (
+            not check.get("repository_present")
+            or (
+                check.get("configuration_valid") is True
+                and (check.get("runtime"), check.get("harness")) == (runtime, harness)
+            )
+        )
     checkout = entry["config"]
     return (
         check.get("burst_preparation") == entry["burst_preparation"]
@@ -438,8 +592,9 @@ def tools_ready(document: Row, runtime: str, harness: str) -> bool:
     manifest = manifest_row.get("manifest") or harness
     tool: Row = document.get("harnesses", empty).get(manifest) or empty
     return (
+        # Whatever its state: an update is staged beside the version in use, which works until the switch, and a daily
+        # one can wait days for quiet sessions. While a first install runs, `installed` is false unless PATH has a copy.
         tool.get("installed") is True
-        and tool.get("state") not in ("installing", "updating")
         and (document.get("runtimes", empty).get(runtime) or empty).get("installed") is True
     )
 
@@ -462,6 +617,13 @@ def move(c: Connection, entry: Row, generation: int) -> bool:
     c.execute(
         "INSERT INTO burst_guests(bot,runner_id,generation,base_runner) VALUES(?,?,?,?)",
         (bot, runner, generation, base),
+    )
+    # An existing unbound overflow machine belongs to the first Pool that borrows it.
+    c.execute(
+        """INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id)
+        SELECT m.bot,p.pool_id FROM cloud_machines m JOIN bot_pools p ON p.bot=?
+        WHERE m.runner_id=? AND m.bot GLOB '_burst:[0-9]*'""",
+        (bot, runner),
     )
     changed(c, bot, runner, generation)
     return True
@@ -502,13 +664,17 @@ def record_mismatch(c: Connection, attempt: Any, readiness: str) -> None:
     )
 
 
-def hold_for_recovery(c: Connection, attempt: Any, *, checkout: str | None = None, session: bool = False) -> bool:
+def hold_for_recovery(
+    c: Connection, attempt: Any, *, checkout: str | None = None, session: bool = False, reason: str = ""
+) -> bool:
+    """`reason`: why it is held, for one that never was on a Burst computer."""
+    told = reason
     reason = {
         "mismatch": "The prepared Burst checkout changed before the turn could start.",
         "unpublished": "Burst could not publish all checkout changes. Recover them before retrying.",
         "lost": "Burst was lost before the checkout could be confirmed published.",
-    }.get(checkout or "", "")
-    if session:
+    }.get(checkout or "", told)
+    if session and not told:
         reason += (" " if reason else "") + (
             "The saved Burst session is unavailable on Base. After reviewing the run, its operator can retry in a fresh session."
         )
@@ -561,6 +727,22 @@ def check_recovery(c: Connection, attempt_id: str, *, fresh_session: bool = Fals
         raise Problem("continuation_home", "Explicitly request a fresh session to recover this Burst job.", 409)
     if fresh_session and not session_held:
         raise Problem("continuation_home", "This job has no Burst session hold.", 409)
+
+
+def retire_session(c: Connection, job_id: str) -> None:
+    """Let a job stop waiting for the session an earlier run saved. The saved threads stay as evidence."""
+    c.execute(
+        "UPDATE attempts SET result=json_remove(result,'$.source_continue','$.capacity_continue',"
+        "'$.lease_continue','$.quota_continue') WHERE job_id=?",
+        (job_id,),
+    )
+
+
+def ask_fresh(c: Connection, job: Any) -> None:
+    """Have job `job` start in a session of its own (`fresh_recovery`)."""
+    release = _H._json(job["release"], {})  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - release can already be decoded
+    release = {**(cast(Row, release) if isinstance(release, dict) else {}), "burst_fresh_session": True}
+    c.execute("UPDATE jobs SET release=? WHERE id=?", (encode(release), job["id"]))
 
 
 def fresh_recovery(job: Any) -> bool:
@@ -700,13 +882,13 @@ def may_host(c: Connection, bot: str, runner_id: str) -> bool:
 
 
 def homed_on(c: Connection, runner_id: str) -> list[str]:
-    """The guests on pool computers whose way back leads to `runner_id`: the computer they left, or the shared
-    machine's (`return_guests`). A rule about which bots a computer may host counts them as its own."""
+    """The guests on pool computers whose way back leads to `runner_id`: the computer they left, or their shared Base's
+    (`return_guests`). A rule about which bots a computer may host counts them as its own."""
     return [
         str(row[0])
         for row in c.execute(
-            "SELECT g.bot FROM burst_guests g WHERE g.base_runner=? OR EXISTS "
-            "(SELECT 1 FROM cloud_machines m WHERE m.bot='_shared' AND m.runner_id=?) ORDER BY g.bot",
+            "SELECT g.bot FROM burst_guests g LEFT JOIN cloud_machines p ON p.bot=g.bot WHERE g.base_runner=? OR (p.mode='cloud' AND p.placement='shared' AND EXISTS "
+            "(SELECT 1 FROM cloud_machines m WHERE m.bot=coalesce(p.base,'_shared') AND m.runner_id=?)) ORDER BY g.bot",
             (runner_id, runner_id),
         )
     ]
@@ -731,6 +913,93 @@ def recall(c: Connection, runner_id: str, reason: str = "drain") -> None:
         (reason, runner_id, STICKY),
     ).rowcount:
         return_guests(c, runner_id)
+
+
+def recall_off_pools(c: Connection) -> None:
+    """Every guest whose Pool has Burst overflow off goes back to its home once its turns out there end. Its worker,
+    offered nobody new (`bases`), then empties and goes by the usual cooldown."""
+    for bot, runner_id in c.execute(
+        "SELECT g.bot,g.runner_id FROM burst_guests g JOIN bot_pools b ON b.bot=g.bot "
+        "JOIN compute_pools p ON p.id=b.pool_id WHERE p.burst_enabled=0 AND g.return_pending IN ('',?)",
+        (STICKY,),
+    ).fetchall():
+        send_home(c, runner_id, bot, "pool_off")
+
+
+def worker_off(c: Connection, key: str) -> bool:
+    """Whether overflow computer `key` has nobody left to lend it to: overflow is off for the company, for the Pool that
+    borrowed it, or for every Pool (the one that borrowed it may be deleted)."""
+    return not autoscale(c) or bool(
+        c.execute(
+            "SELECT 1 FROM cloud_machine_pools b JOIN compute_pools p ON p.id=b.pool_id "
+            "WHERE b.bot=? AND p.burst_enabled=0 "
+            "UNION ALL SELECT 1 WHERE EXISTS (SELECT 1 FROM compute_pools) "
+            "AND NOT EXISTS (SELECT 1 FROM compute_pools WHERE burst_enabled=1) LIMIT 1",
+            (key,),
+        ).fetchone()
+    )
+
+
+def held_there(c: Connection, runner_id: str | None) -> bool:
+    """Whether overflow computer `runner_id` still has a bot placed on it, or a turn, borrowed or not, whose end is still
+    uncertain for its own message or one steered into it: that disk may hold the only copy of its changes."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM assignments WHERE runner_id=? UNION ALL "
+            "SELECT 1 FROM attempts a JOIN jobs j ON j.attempt_id=a.id AND j.state='uncertain' "
+            "WHERE a.runner_id=? LIMIT 1",
+            (runner_id, runner_id),
+        ).fetchone()
+    )
+
+
+def pushed(c: Connection, worker: Row) -> bool:
+    """Whether everything turns changed on stopped overflow computer `worker` is on GitHub. A borrowed turn publishes
+    its checkout before it reports complete. Any other turn is pushed after, so it counts only when the computer then
+    stayed up for the whole cooldown, without a stop between."""
+    from . import cloud_machines
+
+    machines: Any = cloud_machines
+    last = c.execute(
+        "SELECT max(coalesce(a.finished_at,a.created_at)) FROM attempts a WHERE a.runner_id=? "
+        "AND NOT (a.state='completed' AND coalesce(json_extract(a.wake,'$.burst'),0)=1) "
+        "AND (a.started_at IS NOT NULL OR a.writes>0 OR EXISTS "
+        "(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind='tool'))",
+        (worker["runner_id"],),
+    ).fetchone()[0]
+    if last is None:
+        return True
+    ended, stopped = machines.epoch(last), machines.epoch(worker["stopped_at"])
+    if ended is None or stopped is None:
+        return False
+    up_since = max(ended, worker["woke_at"] or 0, machines.epoch(worker["started_at"]) or 0)
+    return stopped - up_since >= machines.BURST_COOLDOWN_S
+
+
+def removable(c: Connection, worker: Row, listed: Row | None) -> bool:
+    """Whether stopped overflow computer `worker` can be deleted for good: nobody left to lend it to, no guest, placed
+    bot or turn, nothing waiting for recovery or not yet on GitHub, no launch under way, and HQ lists this same machine
+    stopped with nothing pending."""
+    from . import cloud_machines, cloud_machines_bases
+
+    machines: Any = cloud_machines
+    checkouts: Any = cloud_machines_bases
+    rid = worker["runner_id"]
+    return bool(
+        worker["burst_managed"]
+        and worker["state"] == "stopped"
+        and not worker["deleting"]
+        and not any(worker[at] is not None for at in ("burst_launch_at", "create_asked_at", "start_asked_at"))
+        and listed
+        and listed["id"] == worker["machine_id"]
+        and listed["state"] == "stopped"
+        and not listed.get("pending")
+        and worker_off(c, worker["bot"])
+        and not machines.burst_work(c, rid, include_settled=True)
+        and not held_there(c, rid)
+        and pushed(c, worker)
+        and not checkouts.unsaved(c, rid)
+    )
 
 
 def return_idle(c: Connection) -> None:
@@ -764,9 +1033,10 @@ def _stall_max() -> int:
 def return_guests(c: Connection, runner: str) -> bool:
     guests = c.execute(
         """SELECT g.bot,coalesce(shared.id,base.id,own.id),g.return_pending,g.generation FROM burst_guests g
-        -- A shared machine being deleted is no home (an HQ refusal can leave the intent with its computer still
-        -- enrolled): treat it as no shared machine, so the fallbacks below apply.
-        LEFT JOIN cloud_machines m ON m.bot='_shared'
+        -- Its shared Base (`base`, NULL for Base 1). One being deleted is no home (an HQ refusal can leave the intent
+        -- with its computer still enrolled): treat it as no shared machine, so the fallbacks below apply.
+        LEFT JOIN cloud_machines p ON p.bot=g.bot
+        LEFT JOIN cloud_machines m ON m.bot=coalesce(p.base,'_shared') AND p.mode='cloud' AND p.placement='shared'
                                   AND NOT EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id=m.machine_id)
         LEFT JOIN runners shared ON shared.id=m.runner_id AND m.state NOT IN ('deleted','failed')
                                 AND shared.revoked_at IS NULL AND shared.id<>g.runner_id
@@ -856,55 +1126,86 @@ def _get_setting(request: Request, deps: "Deps", setting: str, name: str) -> dic
         return {"enabled": plan_exits.stored_flags(c, setting).get(setting) == "true"}
 
 
-def _put_setting(
-    request: Request, deps: "Deps", body: plan_exits.ChangeRouting, setting: str, name: str
-) -> dict[str, bool]:
+def _write_setting(c: Connection, store: "Store", actor: str, setting: str, enabled: bool) -> None:
+    """Save a company setting and carry out what it means for computers. The caller has checked who may."""
     from . import cloud_machines, events
 
     machines: Any = cloud_machines
-    store = deps.store
-    auth = deps.auth
-    mutate = deps.mutate
+    if setting == AUTOSCALE and enabled:
+        flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
+        if flags.get(SETTING) != "true":
+            raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
+        if flags.get(AUTOSCALE) != "true":
+            c.execute(
+                "DELETE FROM registry_metadata WHERE key IN (?,?)",
+                (machines.BURST_FAILURES, machines.BURST_NEXT),
+            )
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (setting, "true" if enabled else "false"),
+    )
+    if setting == SETTING:
+        pooled: Any = c  # the store adds after-commit hooks to its pooled connections
+        after_commit: list[Callable[[], None]] = pooled.after_commit
+
+        def _update_burst_rehome() -> None:
+            store.set_burst_rehome(enabled)  # pyright: ignore[reportUnknownMemberType] - Store is untyped
+
+        from .store import hold_writer
+
+        after_commit.append(hold_writer(_update_burst_rehome))
+        if not enabled:
+            c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
+    if not enabled:
+        machines.drain_managed_burst(c)
+        # Every guest goes back to Base once its turns end, a hand-made pool computer's too.
+        for (runner_id,) in c.execute("SELECT DISTINCT runner_id FROM burst_guests").fetchall():
+            recall(c, runner_id)
+    events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
+        c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
+    )
+    H.event(c, actor, "settings." + setting, setting, {"enabled": enabled})
+
+
+def follow_pool(c: Connection, deps: "Deps", who: Identity, on: bool) -> None:
+    """A Pool's Burst overflow was just turned `on` or off. On a self-hosted server linked to its company that switch is
+    the whole choice: the company settings it needs go on with it, and off with the last Pool that had it, so no paid
+    machine outlives it. A hosted company keeps its settings apart from its Pools. Either way a Pool turned off gets its
+    own bots back."""
+    from . import hybrid_cloud
+
+    if not on:
+        recall_off_pools(c)
+    if not hybrid_cloud.linked(c, deps.settings):
+        return
+    if not on and c.execute("SELECT 1 FROM compute_pools WHERE burst_enabled=1").fetchone():
+        return
+    flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
+    # Autoscaling needs re-home on first, and goes off with it.
+    behind = [s for s in ((SETTING, AUTOSCALE) if on else (SETTING,)) if (flags.get(s) == "true") is not on]
+    if behind:
+        _check(deps.auth, _denied("Burst overflow"), c, who)
+    for setting in behind:
+        _write_setting(c, deps.store, who.actor, setting, on)
+
+
+def stop_borrowing(c: Connection, store: "Store", actor: str) -> None:
+    """Turn the company settings overflow needs off when they are on: autoscaling goes with re-home."""
+    if "true" in plan_exits.stored_flags(c, SETTING, AUTOSCALE).values():
+        _write_setting(c, store, actor, SETTING, False)
+
+
+def _put_setting(
+    request: Request, deps: "Deps", body: plan_exits.ChangeRouting, setting: str, name: str
+) -> dict[str, bool]:
+    who: Identity = request.state.identity
 
     def work(c: Connection) -> dict[str, bool]:
-        if setting == AUTOSCALE and body.enabled:
-            flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
-            if flags.get(SETTING) != "true":
-                raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
-            if flags.get(AUTOSCALE) != "true":
-                c.execute(
-                    "DELETE FROM registry_metadata WHERE key IN (?,?)",
-                    (machines.BURST_FAILURES, machines.BURST_NEXT),
-                )
-        c.execute(
-            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (setting, "true" if body.enabled else "false"),
-        )
-        if setting == SETTING:
-            pooled: Any = c  # the store adds after-commit hooks to its pooled connections
-            after_commit: list[Callable[[], None]] = pooled.after_commit
-
-            def _update_burst_rehome() -> None:
-                store.set_burst_rehome(body.enabled)  # pyright: ignore[reportUnknownMemberType] - Store is untyped
-
-            from .store import hold_writer
-
-            after_commit.append(hold_writer(_update_burst_rehome))
-            if not body.enabled:
-                c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
-        if not body.enabled:
-            machines.drain_managed_burst(c)
-            # Every guest goes back to Base once its turns end, a hand-made pool computer's too.
-            for (runner_id,) in c.execute("SELECT DISTINCT runner_id FROM burst_guests").fetchall():
-                recall(c, runner_id)
-        events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
-            c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
-        )
-        H.event(c, request.state.identity.actor, "settings." + setting, setting, {"enabled": body.enabled})
+        _write_setting(c, deps.store, who.actor, setting, body.enabled)
         return {"enabled": body.enabled}
 
-    check_write: Callable[[Connection], None] = lambda c: _check(auth, _denied(name), c, request.state.identity)
-    return mutate(request, body, work, check=check_write)
+    check_write: Callable[[Connection], None] = lambda c: _check(deps.auth, _denied(name), c, who)
+    return deps.mutate(request, body, work, check=check_write)
 
 
 def get_burst_rehome(request: Request, deps: Injected) -> dict[str, bool]:

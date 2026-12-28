@@ -5,6 +5,7 @@ import { ApiError } from '@/api/client';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
+import { backCloses } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 import { faultReason } from '@/pagekinds';
 import type { PdfDoc } from './pdf';
@@ -289,10 +290,10 @@ export function PdfSign({
   return (
     <>
       <BaseDialog.Root open onOpenChange={(open) => !open && onClose()}>
-        <BaseDialog.Portal>
-          <BaseDialog.Backdrop className="scrim kit-scrim" />
+        <BaseDialog.Portal className="dialog-stack">
+          <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
           <BaseDialog.Viewport className="scrim kit-viewport fv-pdf-viewport">
-            <BaseDialog.Popup className="fv-pdf-full sg" aria-label={`Sign ${title}`}>
+            <BaseDialog.Popup ref={backCloses} className="fv-pdf-full sg" aria-label={`Sign ${title}`}>
               <div className="fv-pdf-bar sg-bar">
                 <span>{title}</span>
                 <span className="grow" />

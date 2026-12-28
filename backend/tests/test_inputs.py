@@ -364,7 +364,7 @@ def test_a_comment_in_the_room_a_task_moved_to_steers_the_turn_still_running_fro
 
 
 def test_a_task_agent_ops_files_from_a_persons_chat_lends_their_rights_to_its_own_run(api, agent_ops):
-    """HotMic, Oct 15: Agent Ops filed "Build a bot" citing `turn`; the task stored the literal and its own run, which starts
+    """A customer, Oct 15: Agent Ops filed "Build a bot" citing `turn`; the task stored the literal and its own run, which starts
     from the task notice, was refused bot registration."""
     from backend.tests.helpers.member_bots import register
 

@@ -1,5 +1,6 @@
+export { CompanyDefaults } from './CompanyDefaults';
 export { PermissionsPage } from './PermissionsPage';
-export { loadPermissions, permissionsSearch, type PermissionsSearch, type PermissionsTab } from './routing';
+export { capsSearch, loadPermissions, permissionsSearch, type PermissionsSearch, type PermissionsTab } from './routing';
 export {
   permissionsAuditQuery,
   permissionsExplainQuery,

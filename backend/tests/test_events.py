@@ -342,8 +342,9 @@ def test_the_log_is_installed_idempotently_and_follows_its_definitions(api, monk
 
 
 def test_a_task_link_rewritten_with_the_same_values_logs_nothing_and_a_change_to_any_column_logs_once(api):
-    """The link triggers fire on a real change to any column (read from the table), never on a rewrite with the same values:
-    a worktree heartbeat rewrote closed tasks' links every few minutes, and each write rebuilt every open board."""
+    """The link triggers fire on a real change to any column (read from the table), never on a rewrite with the same values
+    or on a new time stamp alone: a worktree heartbeat rewrote closed tasks' links every few minutes, a pull request read
+    again with the same answer moved its stamp, and each write rebuilt every open board."""
     store = api.app.state.store
     setup_attempt(api)
     task = post(api, "tasks", {"owner": "ben", "title": "Review the links", "body": "Please."})
@@ -369,8 +370,18 @@ def test_a_task_link_rewritten_with_the_same_values_logs_nothing_and_a_change_to
         ("tasks", "link"),
         ("runner", "worktrees"),
     }
+    assert logged("UPDATE task_links SET updated_at='2026-01-01T00:00:00+00:00' WHERE id='wt1'") == set()
+    # Any other link of the task is no news to the computer that holds its worktree.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at) VALUES('doc1',?,'doc','https://example.com/doc',?)",
+            (task["id"], H.now()),
+        )
+    assert logged("UPDATE task_links SET title='Notes', url='https://example.com/notes' WHERE id='doc1'") == {
+        ("tasks", "link")
+    }
     for column in columns:
-        if column in ("id", "task_id"):
+        if column in ("id", "task_id", "updated_at"):
             continue
         assert ("tasks", "link") in logged(f"UPDATE task_links SET {column}='x{column}' WHERE id='wt1'"), column
     # A pull request link is no worktree: the task still hears of it, the computers do not.
@@ -936,3 +947,404 @@ def test_each_trigger_is_five_strings_in_the_shape_ensure_reads():
         assert all(isinstance(part, str) for part in (name, event, table, body)), name
         assert when is None or isinstance(when, str), name
         assert event in ("INSERT", "UPDATE", "DELETE") or event.startswith("UPDATE OF "), name
+
+
+def test_a_poll_or_baseline_failure_resets_instead_of_aborting_the_stream(api, live, monkeypatch):
+    """An unexpected baseline or poll error logs and recovers via `ready`/`reset`; repeated failures close cleanly."""
+    with api.app.state.store.read() as c:
+        cursor = E.latest(c)
+    post(api, "tasks", {"owner": "ben", "title": "Trigger poll", "body": "Please."})
+
+    # 1) Failing baseline build still yields `ready` instead of aborting before ready (502 loop).
+    real_baseline = E.needs_baseline
+    monkeypatch.setattr(E, "needs_baseline", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("baseline boom")))
+    stream = live("ben-test", "?topics=needs,tasks&needs=changes")
+    assert ready(stream) > cursor
+    stream.close()
+    monkeypatch.setattr(E, "needs_baseline", real_baseline)
+
+    # 2) First failing poll yields `reset` to newest and keeps the stream alive.
+    real_read_in = E.read_in
+    calls = {"n": 0}
+
+    def boom_once(*args, **kwargs):
+        if args[4] == cursor and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("poll boom")
+        return real_read_in(*args, **kwargs)
+
+    monkeypatch.setattr(E, "read_in", boom_once)
+    resumed = live("ben-test", f"?topics=tasks&after={cursor}")
+    reset = resumed.until(topic("reset"))
+    assert reset["data"]["seq"] > cursor
+    after_reset = post(api, "tasks", {"owner": "ben", "title": "After reset", "body": "Works."})
+    assert resumed.until(task_event(after_reset["id"]))
+    resumed.close()
+
+    # 3) Two consecutive poll failures close the stream cleanly so the client backs off instead of reset-storming.
+    monkeypatch.setattr(E, "read_in", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("persistent boom")))
+    failing = live("ben-test", f"?topics=tasks&after={cursor}")
+    assert failing.until(topic("reset"))
+    post(api, "tasks", {"owner": "ben", "title": "Trigger second failure", "body": "Please."})
+    assert failing.until(topic("closed"))
+
+
+def test_trashed_visible_does_not_audit_and_fails_closed_on_malformed_row(api):
+    """_trashed_visible never triggers write-lock chain audits and returns False on KeyError/TypeError."""
+    store = api.app.state.store
+    who = store.settings.test_identities["ana-test"]
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_trash(task_id,owner,requester,private,readers,rows,deleted_at,deleted_by) "
+            "VALUES('t-bad','human:ben','human:ben',1,'[]','{}',?,?)",
+            (H.now(), "human:ben"),
+        )
+    seen_audit = []
+
+    class FakeAuth:
+        def task_row(self, c, who_, task, *, fresh=True, audit=True):
+            seen_audit.append((fresh, audit))
+            raise KeyError("missing_col")
+
+    with store.read() as c:
+        assert E._trashed_visible(c, FakeAuth(), who, "t-bad") is False
+    assert seen_audit == [(False, False)]
+
+
+def test_rounds_defers_chain_read_audit_off_the_write_lock(api):
+    """Rounds._round collects chain-read audits on the read connection and flushes them asynchronously off the lock."""
+    import asyncio
+    import threading
+    from dataclasses import replace
+
+    from backend import visibility
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    who = replace(store.settings.test_identities["ana-test"], direct_human=True)
+    served = E.rounds(store)
+    dispatched = []
+    dispatched_ready = threading.Event()
+    real_flush = E._flush_chain_audits_async
+
+    def _capture_flush(s, b):
+        dispatched.append((s, list(b)))
+        dispatched_ready.set()
+
+    E._flush_chain_audits_async = _capture_flush
+    try:
+        # Hold the global writer lock: if Rounds tried to open store.transaction() inline it would deadlock.
+        store.writer.acquire()
+        try:
+
+            def step(c, _snapshot, _cursor):
+                viewer = visibility.viewer_for(c, auth, who)
+                count = visibility.record_chain_reads(store, c, viewer, [("task:t-defer", "human:ben")])
+                return [], 0, False, bool(count)
+
+            async def run_one():
+                return await served.poll(lambda: None, step, 0)
+
+            res = asyncio.run(run_one())
+            assert res == ([], 0, False, True)
+            # Rounds dispatches the deferred audit batch on its worker thread right after setting the poll future.
+            assert dispatched_ready.wait(timeout=5)
+        finally:
+            store.writer.release()
+    finally:
+        E._flush_chain_audits_async = real_flush
+
+    assert len(dispatched) == 1
+    # Exercise the real async flush path end-to-end and confirm the audit row lands durably.
+    fut = E._flush_chain_audits_async(store, dispatched[0][1])
+    assert fut is not None and fut.result(timeout=5) == 1
+    with store.read() as c:
+        row = c.execute(
+            "SELECT object, via FROM audit_log WHERE actor=? AND object='task:t-defer'", (who.actor,)
+        ).fetchone()
+    assert row is not None and row["via"] == "org_chain"
+
+
+def test_needs_held_unchanged_when_read_bytes_cuts_before_needs(api, monkeypatch):
+    # When READ_BYTES cuts a poll before a needs event, needs_held must stay at the client's version so the next poll
+    # sends the real diff instead of base==version with empty changed/removed.
+    from backend import task_engine as TE
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    who = store.settings.test_identities["ana-test"]
+    task_view = api.app.state.task_view
+
+    with store.read() as c:
+        after = E.latest(c)
+        held = E.needs_baseline(c, auth, who, task_view)
+    base_version, base_marks = held["version"], dict(held["marks"])
+
+    # Create a large message first (lower seq), then add a Needs-you requirement for Ana (higher seq).
+    post(api, "chat/ops", {"text": "x" * 2000})
+    created = post(api, "tasks", {"owner": "ana", "title": "Needs attention", "body": "Please review."})
+    with store.transaction() as c:
+        version = H.task(c, created["id"])["version"]
+        TE.add_requirement(c, created["id"], "human:ana", "ok", "human:ana", "Ready?", seen_version=version)
+
+    monkeypatch.setattr(E, "READ_BYTES", 500)
+    with store.read() as c:
+        batch1, cursor1, reset1, more1 = E.read(
+            c, auth, who, after, topics=("messages", "needs"), task_view=task_view, needs_held=held
+        )
+    assert not reset1 and more1
+    assert [topic for _, topic, _ in batch1] == ["messages"]
+    assert held["version"] == base_version
+    assert held["marks"] == base_marks
+
+    monkeypatch.undo()
+    with store.read() as c:
+        batch2, _cursor2, reset2, _more2 = E.read(
+            c, auth, who, cursor1, topics=("messages", "needs"), task_view=task_view, needs_held=held
+        )
+    assert not reset2
+    needs_events = [data for _, topic, data in batch2 if topic == "needs"]
+    assert len(needs_events) == 1
+    ev = needs_events[0]
+    assert ev["base"] == base_version
+    assert ev["version"] != base_version
+    items = api.get("/api/v2/needs-you", headers=headers()).json()["items"]
+    [item_id] = [x["id"] for x in items if x["task_id"] == created["id"]]
+    assert ev["changed"] == [item_id]
+    assert held["version"] == ev["version"]
+
+
+def test_closing_personal_chat_emits_threads_closed_change(api):
+    # POST /api/v2/chat/{bot}/new sets conversations.closed_at; changes_threads_update must log a threads/closed row.
+    post(api, "chat/ops", {"text": "Hello ops"})
+    with api.app.state.store.read() as c:
+        after = E.latest(c)
+    r = api.post("/api/v2/chat/ops/new", json={}, headers=headers())
+    assert r.status_code == 200, r.text
+    closed = r.json()
+    with api.app.state.store.read() as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT topic, kind, subject_id FROM changes WHERE seq>? AND topic='threads' AND kind='closed'",
+                (after,),
+            )
+        ]
+    assert rows == [{"topic": "threads", "kind": "closed", "subject_id": closed["archived"]}]
+
+
+def test_beat_uses_auth_pool_executor_and_falls_back_on_shutdown():
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def run():
+        seen = []
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-auth-pool")
+        try:
+            beat = E.Beat(lambda: seen.append(threading.current_thread().name), executor=lambda: pool)
+            beat.start()
+            assert beat.pending is not None
+            await beat.pending
+            assert not beat.refused()
+            assert seen == ["test-auth-pool_0"]
+        finally:
+            pool.shutdown(wait=True)
+
+        # A shut-down executor falls back cleanly to asyncio.to_thread without dropping the check.
+        fallback_seen = []
+        beat_after = E.Beat(lambda: fallback_seen.append(threading.current_thread().name), executor=lambda: pool)
+        beat_after.start()
+        assert beat_after.pending is not None
+        await beat_after.pending
+        assert len(fallback_seen) == 1 and not fallback_seen[0].startswith("test-auth-pool")
+
+    asyncio.run(run())
+
+
+def test_runs_and_threads_batch_and_cache_snapshot_lookups(api):
+    from backend import threads
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    ana = store.settings.test_identities["ana-test"]
+    ben = store.settings.test_identities["ben-test"]
+    from backend.tests.helpers.api import runner
+
+    rid = runner(api, label="Batch")["runner_id"]
+
+    with store.transaction() as c:
+        t1 = threads.create(c, "human:ana", title="Alpha", audience="company")
+        t2 = threads.create(c, "human:ana", title="Beta", audience="company")
+        m1 = threads.post(c, "human:ana", t1["id"], "First message")
+        m2 = threads.post(c, "human:ana", t2["id"], "Second message")
+        threads.react(c, "human:ana", m1["id"], "+1")
+        threads.react(c, "human:ana", m2["id"], "heart")
+        now = H.now()
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id, thread_id, actor, reason, last_read_seq, created_at, updated_at) "
+            "VALUES('tf-1', ?, 'human:ana', 'read', 5, ?, ?), ('tf-2', ?, 'human:ana', 'read', 9, ?, ?)",
+            (t1["id"], now, now, t2["id"], now, now),
+        )
+        c.execute(
+            "INSERT INTO message_routes(message_id, thread_id, bot_ids, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?), (?, ?, ?, ?, ?)",
+            (m1["id"], t1["id"], '["bot:ops"]', now, now, m2["id"], t2["id"], '["bot:ops"]', now, now),
+        )
+        c.execute(
+            "INSERT INTO message_deliveries(id, message_id, recipient, thread_id, root_id, mode, reason, state, created_at, updated_at) "
+            "VALUES('md-1', ?, 'bot:ops', ?, ?, 'queue', 'mention', 'capped', ?, ?), "
+            "('md-2', ?, 'bot:ops', ?, ?, 'queue', 'mention', 'capped', ?, ?)",
+            (m1["id"], t1["id"], t1["id"], now, now, m2["id"], t2["id"], t2["id"], now, now),
+        )
+        j1 = "job-batch-1"
+        j2 = "job-batch-2"
+        a1 = "att-batch-1"
+        a2 = "att-batch-2"
+        c.execute(
+            "INSERT INTO jobs(id, message_id, bot_id, state, created_at, attempt_id) "
+            "VALUES(?, ?, 'ops', 'running', ?, ?), (?, ?, 'ops', 'queued', ?, ?)",
+            (j1, m1["id"], now, a1, j2, m2["id"], now, a2),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, job_id, bot_id, runner_id, generation, token_hash, state, lease_until, lane, created_at, started_at) "
+            "VALUES(?, ?, 'ops', ?, 1, 'ath-1', 'running', ?, 'l1', ?, ?), "
+            "(?, ?, 'ops', ?, 1, 'ath-2', 'leased', ?, 'l2', ?, NULL)",
+            (a1, j1, rid, now, now, now, a2, j2, rid, now, now),
+        )
+
+    thread_rows = [
+        {
+            "seq": 1,
+            "topic": "threads",
+            "kind": "read",
+            "subject_id": t1["id"],
+            "ref": "human:ana",
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 2,
+            "topic": "threads",
+            "kind": "read",
+            "subject_id": t2["id"],
+            "ref": "human:ana",
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 3,
+            "topic": "threads",
+            "kind": "reactions",
+            "subject_id": t1["id"],
+            "ref": m1["id"],
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 4,
+            "topic": "threads",
+            "kind": "reactions",
+            "subject_id": t2["id"],
+            "ref": m2["id"],
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 5,
+            "topic": "threads",
+            "kind": "routed",
+            "subject_id": t1["id"],
+            "ref": m1["id"],
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 6,
+            "topic": "threads",
+            "kind": "routed",
+            "subject_id": t2["id"],
+            "ref": m2["id"],
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 7,
+            "topic": "threads",
+            "kind": "capped",
+            "subject_id": t1["id"],
+            "ref": None,
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 8,
+            "topic": "threads",
+            "kind": "capped",
+            "subject_id": t2["id"],
+            "ref": None,
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 9,
+            "topic": "threads",
+            "kind": "pinned",
+            "subject_id": t1["id"],
+            "ref": "human:ana",
+            "conversation_id": t1["id"],
+        },
+    ]
+    run_rows = [
+        {
+            "seq": 10,
+            "topic": "runs",
+            "kind": "job",
+            "subject_id": "",
+            "ref": m1["id"],
+            "conversation_id": t1["id"],
+            "bot": "ops",
+        },
+        {
+            "seq": 11,
+            "topic": "runs",
+            "kind": "job",
+            "subject_id": "",
+            "ref": m2["id"],
+            "conversation_id": t2["id"],
+            "bot": "ops",
+        },
+        {
+            "seq": 12,
+            "topic": "runs",
+            "kind": "state",
+            "subject_id": a1,
+            "ref": None,
+            "conversation_id": t1["id"],
+            "bot": "ops",
+        },
+        {
+            "seq": 13,
+            "topic": "runs",
+            "kind": "state",
+            "subject_id": a2,
+            "ref": None,
+            "conversation_id": t2["id"],
+            "bot": "ops",
+        },
+    ]
+
+    with store.read() as c:
+        snap = E._Snapshot(c)
+        v_ana = E._Viewer(c, auth, ana, snapshot=snap)
+        v_ben = E._Viewer(c, auth, ben, snapshot=snap)
+        t_out = E._threads(v_ana, thread_rows)
+        by_kind = {}
+        for _, entry in t_out:
+            by_kind.setdefault(entry["kind"], []).append(entry)
+        assert {e["thread_id"]: e["read"]["last_read_seq"] for e in by_kind["read"]} == {t1["id"]: 5, t2["id"]: 9}
+        assert {e["thread_id"]: e["capped"] for e in by_kind["capped"]} == {t1["id"]: 1, t2["id"]: 1}
+        assert len(by_kind["reactions"]) == 2 and len(by_kind["routed"]) == 2 and len(by_kind["pinned"]) == 1
+        assert snap.capped == {t1["id"]: 1, t2["id"]: 1}
+
+        r_ana = E._runs(v_ana, run_rows)
+        r_ben = E._runs(v_ben, run_rows)
+        assert len(r_ana) == 4 and len(r_ben) == 4
+        assert set(snap.jobs) == {m1["id"], m2["id"]}
+        assert set(snap.attempts) == {a1, a2}
+        # Also verify the non-snapshot fallback path returns the exact same payloads.
+        v_solo = E._Viewer(c, auth, ana, snapshot=None)
+        assert [e for _, e in E._runs(v_solo, run_rows)] == [e for _, e in r_ana]
+        assert [e for _, e in E._threads(v_solo, thread_rows)] == [e for _, e in t_out]

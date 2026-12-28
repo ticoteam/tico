@@ -21,7 +21,7 @@ acceptance criteria (and a long one with none). A case may be `allow_unsure` (me
 unsure answer on it is left out of the bar's counts (live-c-fixes-2-v2, a pre-release page whose reviews are of an
 earlier commit than its checks). No customer data belongs in cases.json.
 
-Each case is one call per model, through the server's judge_once: every rubric is one yes/no question, met at 0.75 or
+Each case is one call per model, through the server's judge_once: every rubric is one yes/no question, met at 0.80 or
 more, not_met at 0.2 or less (MET_AT, NOT_MET_AT), and unsure between (the engine's rule: unsure passes the call up to a person and never passes the work). A call that raises is retried once after RETRY_WAIT_S
 seconds; a call that fails twice is an error and fails the bar. Per model the report gives accuracy, false "met" count
 (a met verdict where the label says not_met or unsure: it must be 0 to pass), the unsure rate, the retries, cost, p50

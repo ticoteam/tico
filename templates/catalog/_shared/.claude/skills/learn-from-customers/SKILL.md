@@ -28,7 +28,7 @@ Read `knowledge/product.md`. If it has a **Customers** section, skip this part. 
 2. **Who may I contact for research, and how often?** Default: customers who wrote to us or agreed to be contacted; at most one research request per customer in 90 days; never anyone marked do-not-contact, and never an account you name.
 3. **Who does the talking?** Default: I interview in writing, by email or chat. A live call is run by a person you name, or by a bot where the team has set that up; I prepare the guide and read the transcript.
 4. **Do we thank people with anything?** Default: no. A thank-you that costs money needs a budget from you first.
-5. **What are our customer segments, and how big is each?** Default: the segments in the strategy (`tico strategy show --section serve`), with account counts from the team's database on the day.
+5. **What are our customer segments, and how big is each?** Default: the segments in the strategy (`tico goal company`), with account counts from the team's database on the day.
 6. **What may be kept?** Default: transcripts stay where the meeting or mail tool keeps them. Into `knowledge/` I copy only quotes, account ids and segment, never names or contact details.
 
 ## Steps

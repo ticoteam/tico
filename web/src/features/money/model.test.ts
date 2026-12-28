@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { axis, budgetGroups, centsOf, count, loudHealth, pnlRange, stepRange } from './model';
+import { axis, budgetGroups, centsOf, count, pnlRange, stepRange } from './model';
 import { readState } from './parts';
 import type { Budget } from './queries';
 import { panelOf, validateFinanceSearch } from './search';
@@ -35,20 +35,6 @@ describe('money model', () => {
     const q = { isPending: true, isError: false, error: null };
     expect(readState({ ...q, fetchStatus: 'fetching' })).toBe('loading');
     expect(readState({ ...q, fetchStatus: 'paused' })).toBe('fault');
-  });
-
-  it('names the fresh Growth sources quietly and a stale one out loud, by name @s400', () => {
-    const h = {
-      basis: 'customers' as const,
-      unknown_share: 0,
-      stale_sources: ['source:2'],
-      reconciled: 'not_reconciled' as const,
-      sources: [
-        { source: 'source:1', name: 'Payments', as_of: '2026-11-18', pushed_at: '2026-11-19T10:00:00Z', stale: false },
-        { source: 'source:2', name: 'Ad sheet', as_of: '2026-10-01', pushed_at: null, stale: true },
-      ],
-    };
-    expect(loudHealth(h)).toEqual(['Stale: Ad sheet']);
   });
 });
 

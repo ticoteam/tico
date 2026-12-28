@@ -7,11 +7,14 @@ import json
 import re
 import shutil
 import sqlite3
+from contextlib import closing
 
 import pytest
 
+from backend import bot_settings
 from backend import hubdb as H
-from backend import migrations
+from backend import migrations, settings_admin
+from backend.tests.helpers import engine as X
 from backend.tests.helpers.migrations import boot, fresh, snapshot
 
 GOOD = {"sql": "CREATE TABLE half(x);\n", "py": "def up(conn):\n    conn.execute('CREATE TABLE half(x)')\n"}
@@ -65,6 +68,161 @@ def test_a_migration_written_after_the_baseline_runs_on_a_new_file(tmp_path, mon
     boot(path)
     with sqlite3.connect(path) as c:
         assert "later" in _tables(c) and "20991231000000_later" in _versions(c)
+
+
+STRATEGY_HANDOVER = "20261222091219_hand_over_strategy_owner_tasks"
+STRATEGY = "strategy-owner"
+
+
+@pytest.mark.parametrize(
+    ("kind", "source"),
+    [
+        ("sql", "UPDATE bots SET (state)=('archived') WHERE id='design-owner';"),
+        (
+            "sql",
+            "UPDATE bots SET display_name=(SELECT display_name FROM bots WHERE id='design-owner'), "
+            "state='archived' WHERE id='design-owner';",
+        ),
+        (
+            "sql",
+            "INSERT INTO bots SELECT * FROM bots WHERE id='design-owner' "
+            "ON CONFLICT(id) DO UPDATE SET state='archived';",
+        ),
+        (
+            "sql",
+            "UPDATE bots INDEXED BY sqlite_autoindex_bots_1 SET state='archived' WHERE id='design-owner';",
+        ),
+        (
+            "py",
+            "def set_state(conn, state):\n"
+            "    conn.execute('UPDATE bots SET state=? WHERE id=?', (state, 'design-owner'))\n"
+            "def up(conn):\n"
+            "    set_state(conn, 'archived')\n",
+        ),
+    ],
+    ids=["row-value", "subquery", "upsert", "indexed", "python-helper"],
+)
+def test_migration_rolls_back_an_archive_that_skips_app_handover(company, tmp_path, kind, source):
+    directory = tmp_path / "retirement"
+    directory.mkdir()
+    (directory / f"20991231000000_retire_design_owner.{kind}").write_text(source)
+    (retirement,) = migrations.files(directory)
+    with company.transaction() as c:
+        X.bot(c, "design-owner")
+        H.rename_bot(c, "design-owner", "sample-design-owner")
+        # A past archive event does not authorize another retirement after the bot was restored.
+        H.event(c, H.TICO_ACTOR, "bot.archived", "design-owner")
+
+    with closing(H.connect(company.settings.db_path)) as c:
+        with pytest.raises(migrations.MigrationError, match="retire_builtin_bot"):
+            migrations._run(c, retirement)
+        assert H.bot(c, "design-owner")["state"] == "active"
+        assert retirement.version not in _versions(c)
+
+
+def test_strategy_owner_handover_repairs_each_open_role_on_upgrade(company):
+    with company.transaction() as c:
+        strategy = X.bot(c, STRATEGY)
+        builder = X.bot(c, "builder")
+        reviewer = X.bot(c, "reviewer")
+        pipeline = X.pipeline(
+            c,
+            "eng",
+            "Engineering",
+            (
+                {
+                    "name": "Build",
+                    "owner": "pick",
+                    "pick": {"bots": [builder], "owns_task": True, "how": "turns", "prefer": "anyone"},
+                    "requirements": [{"kind": "owner_done"}],
+                },
+                {"name": "Review", "owner": reviewer, "requirements": [{"kind": "owner_done"}]},
+            ),
+        )
+        owned = H.task_create(c, X.ANA, "Prepare a strategy update", "", strategy, lint=False)["id"]
+        assigned = H.task_create(
+            c, X.ANA, "Ship the update", "", strategy, pipeline=pipeline["id"], private=False, lint=False
+        )["id"]
+        review = H.task_move(c, X.ANA, assigned, pipeline["stages"]["Review"], "Ready for review")
+        assert (review["owner_id"], review["assignee_id"]) == (reviewer, strategy)
+        asked = H.task_create(c, strategy, "Tell us what the team is for", "", "human:ben", lint=False)["id"]
+        ended = H.task_create(c, strategy, "Previous update", "", strategy, lint=False)["id"]
+        H.task_close(c, X.ANA, ended, "Finished")
+        c.execute("UPDATE bots SET state='archived' WHERE id=?", (STRATEGY,))
+        c.execute("DELETE FROM schema_migrations WHERE version=?", (STRATEGY_HANDOVER,))
+
+    with closing(H.connect(company.settings.db_path)) as c:
+        for task_id, expected in {
+            owned: (X.ANA, X.ANA, X.ANA, "reassign"),
+            assigned: (reviewer, builder, X.ANA, "assignee_id"),
+            asked: ("human:ben", "human:ben", X.ANA, "requester"),
+        }.items():
+            task = H.task(c, task_id)
+            assert (task["owner_id"], task["assignee_id"], task["requester_id"]) == expected[:3]
+            history = c.execute(
+                "SELECT kind, note FROM history_events WHERE subject_type='task' AND subject_id=? "
+                "AND actor_id=? AND old=? AND note<>''",
+                (task_id, H.TICO_ACTOR, strategy),
+            ).fetchall()
+            assert [row["kind"] for row in history] == [expected[3]]
+            assert STRATEGY in history[0]["note"]
+        assert H.task(c, ended)["requester_id"] == strategy
+        assert H.task(c, ended)["assignee_id"] == strategy
+
+        repair = next(m for m in migrations.files() if m.version == STRATEGY_HANDOVER)
+        before = c.total_changes
+        migrations._module(repair).up(c)
+        assert c.total_changes == before
+
+
+def test_strategy_owner_repair_uses_the_company_person_if_the_operator_left(company):
+    repair = next(m for m in migrations.files() if m.version == STRATEGY_HANDOVER)
+    with company.transaction() as c:
+        strategy = X.bot(c, STRATEGY)
+        task_id = H.task_create(c, strategy, "Prepare a strategy update", "", strategy, lint=False)["id"]
+        c.execute("UPDATE bot_config SET owner_id='departed' WHERE bot=?", (STRATEGY,))
+        c.execute("UPDATE bots SET state='archived' WHERE id=?", (STRATEGY,))
+
+        migrations._module(repair).up(c)
+
+        row = H.task(c, task_id)
+        assert (row["owner_id"], row["assignee_id"], row["requester_id"]) == (X.ANA, X.ANA, X.ANA)
+
+
+@pytest.mark.parametrize("via_release", [False, True], ids=["app", "release"])
+def test_retirement_archives_the_bot_and_hands_over_its_work_when_its_operator_left(company, tmp_path, via_release):
+    directory = tmp_path / "retirement"
+    directory.mkdir()
+    (directory / "20991231000000_retire_design_owner.py").write_text(
+        "from backend.migrations import retire_builtin_bot\n\n"
+        "def up(conn):\n    retire_builtin_bot(conn, 'design-owner')\n"
+    )
+    (retirement,) = migrations.files(directory)
+    with company.transaction() as c:
+        bot = X.bot(c, "design-owner")
+        task_id = H.task_create(c, bot, "Finish the design", "", bot, lint=False)["id"]
+        bot_settings.update(c, "design-owner", {"reports_to": "human:ana"})
+        c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot='design-owner'")
+        report = H.actor_id(X.bot(c, "direct-report"))
+        c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (bot, report))
+        assert X.wakes(c, task_id, bot)
+        c.execute("UPDATE bot_config SET owner_id='departed' WHERE bot='design-owner'")
+        if not via_release:
+            settings_admin.archive_bot(c, X.ANA, "design-owner")
+
+    with closing(H.connect(company.settings.db_path)) as c:
+        if via_release:
+            migrations._run(c, retirement)
+        assert H.bot(c, bot)["state"] == "archived"
+        assert bot_settings.read(c, "design-owner")["status"] == "archived"
+        assert not c.execute("SELECT 1 FROM assignments WHERE bot='design-owner'").fetchone()
+        assert c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (report,)).fetchone()[0] == X.ANA
+        assert not c.execute("SELECT 1 FROM jobs WHERE bot_id='design-owner' AND state='queued'").fetchone()
+        row = H.task(c, task_id)
+        assert (row["owner_id"], row["assignee_id"], row["requester_id"]) == (X.ANA, X.ANA, X.ANA)
+        before = c.total_changes
+        migrations._module(retirement).up(c)
+        assert c.total_changes == before
 
 
 def test_native_hub_participant_access_observes_meeting_deletion_without_cloud_boot(tmp_path):
@@ -157,6 +315,76 @@ def test_a_broken_reference_the_file_already_had_does_not_block_a_foreign_keys_o
         assert _versions(conn) == ["20261101000001_family", "20261101000002_rebuild"]
     finally:
         conn.close()
+
+
+SCOPED = REBUILD.replace("FOREIGN_KEYS_OFF = True\n", "FOREIGN_KEYS_OFF = True\nFOREIGN_KEY_TABLES = ('parent',)\n")
+
+
+def test_a_scoped_foreign_keys_off_migration_checks_its_tables_and_their_children(tmp_path):
+    conn, directory = _family(tmp_path, SCOPED.replace("SELECT * FROM parent_old", "SELECT * FROM parent_old WHERE 0"))
+    try:
+        conn.executescript(FAMILY)
+        assert migrations._checked_tables(conn, ("parent",)) == ["child", "parent"]
+        conn.executescript("DROP TABLE child; DROP TABLE parent;")
+        with pytest.raises(
+            migrations.MigrationError, match="20261101000002_rebuild left rows referring to missing rows"
+        ):
+            migrations.apply(conn, directory)
+        assert _versions(conn) == ["20261101000001_family"]
+    finally:
+        conn.close()
+
+
+def test_a_scoped_foreign_keys_off_migration_does_not_read_unrelated_tables(tmp_path, monkeypatch):
+    conn, directory = _family(tmp_path, SCOPED)
+    conn.execute("CREATE TABLE other(id TEXT PRIMARY KEY)")
+    conn.execute("CREATE TABLE elsewhere(id TEXT PRIMARY KEY, other_id TEXT REFERENCES other(id))")
+    checked = []
+    real = migrations._broken_references
+    monkeypatch.setattr(
+        migrations, "_broken_references", lambda c, tables=None: checked.append(tables) or real(c, tables)
+    )
+    try:
+        migrations.apply(conn, directory)
+        assert _versions(conn) == ["20261101000001_family", "20261101000002_rebuild"]
+        assert checked == [["child", "parent"], ["child", "parent"]]
+    finally:
+        conn.close()
+
+
+def test_a_scoped_rebuild_that_renames_a_parent_aside_still_counts_the_children_it_breaks(tmp_path):
+    """Without legacy_alter_table the rename repoints child at parent_old, so only the list from before names it."""
+    conn, directory = _family(tmp_path, SCOPED.replace("SELECT * FROM parent_old", "SELECT * FROM parent_old WHERE 0"))
+    conn.execute("PRAGMA legacy_alter_table=OFF")
+    try:
+        with pytest.raises(migrations.MigrationError, match="left rows referring to missing rows"):
+            migrations.apply(conn, directory)
+        assert _versions(conn) == ["20261101000001_family"]
+    finally:
+        conn.close()
+
+
+def test_named_tables_match_whatever_their_case(tmp_path):
+    conn = sqlite3.connect(tmp_path / "hub.sqlite", isolation_level=None)
+    try:
+        conn.executescript(FAMILY)
+        assert migrations._checked_tables(conn, ("PARENT",)) == ["child", "parent"]
+    finally:
+        conn.close()
+
+
+def test_every_new_foreign_keys_off_migration_names_the_tables_it_checks():
+    """A whole-database foreign_key_check took ~10 minutes of start on TIDY (8.5 GB) and rolled two releases back."""
+    unscoped = []
+    for migration in migrations.files():
+        if migration.kind != "py" or migration.version < "20261218225657":
+            continue
+        module = migrations._module(migration)
+        if getattr(module, "FOREIGN_KEYS_OFF", False) and not (
+            getattr(module, "FOREIGN_KEY_TABLES", None) or migrations.FOREIGN_KEY_TABLES.get(migration.version)
+        ):
+            unscoped.append(migration.version)
+    assert unscoped == []
 
 
 @pytest.mark.parametrize("kind", ["sql", "py"])

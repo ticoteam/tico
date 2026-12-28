@@ -37,6 +37,7 @@ _HARNESS_WORDS = (
     "container_login",
     "mcp_unsupported",
     "model_list",
+    "model_report",
     "profile_home",
     "resume_command",
     "sign_in_status",
@@ -161,7 +162,10 @@ SCHEMAS.update(
                     "type": ["object", "null"],
                     "description": "On a shared copy: the original's session settings",
                 },
-                "fallback": {"type": ["object", "null"], "description": "On a shared copy: the original's fallback"},
+                "fallback": {
+                    "type": ["object", "null"],
+                    "description": "The stored fallback, inherited on shared copies",
+                },
                 "temp": "b",
                 "output_style": {"enum": ["Concise", "Explanatory", "Learning", "Proactive", None]},
                 "verbosity": {"enum": ["low", "medium", "high", None]},
@@ -210,6 +214,10 @@ SCHEMAS.update(
             },
             required=["slug", "display_name", "state", "owners", "access"],
         ),
+        "BotFallbackSetting": obj(
+            {"harness": "s", "model": "s", "reasoning_effort": "s", "runtime": "s", "compact_at": "i"},
+            required=["harness", "model", "reasoning_effort", "runtime"],
+        ),
         "BotDetail": obj(
             {
                 "id": {
@@ -235,6 +243,8 @@ SCHEMAS.update(
                     "type": ["integer", "null"],
                     "description": "Its settings' revision (null with none saved): a definition write sends it back",
                 },
+                "shared_from": {"type": "string", "description": "The original bot id for a shared copy, else empty"},
+                "fallback": {"oneOf": [ref("BotFallbackSetting"), {"type": "null"}]},
                 "compact_at": {
                     "type": ["integer", "null"],
                     "description": "For a caller who can read it: where its conversation compacts, in tokens",
@@ -576,8 +586,8 @@ SCHEMAS["BotSidebar"] = obj(
                 {
                     "id": {
                         "type": "string",
-                        "description": "A built-in (updates, tasks, files, tools), a pinned page (page:<file id>) or a card "
-                        "(card:<id>), whose content GET /api/v2/places/bot:<bot> gives the caller",
+                        "description": "A built-in (updates, tasks, files, tools) or a pinned page (page:<file id>), "
+                        "whose content GET /api/v2/places/bot:<bot> gives the caller",
                     },
                     "hidden": "b",
                     "height": {
@@ -618,7 +628,7 @@ SCHEMAS["BotSidebar"] = obj(
 
 SCHEMAS.update(
     {
-        # backend/bot_settings_routes.py bot_pause_state: the pause banner, without billing amounts.
+        # backend/bot_settings_routes.py bot_pause_state.
         "BotPauseState": obj(
             {
                 "state": "s",
@@ -627,16 +637,15 @@ SCHEMAS.update(
                     "description": "Its settings' revision (null with none saved): a pause or resume sends it back",
                 },
                 "can_control": "b",
-                "owner_id": {"type": "string", "description": "Its operator's name (or id) for the banner"},
+                "owner_id": {"type": "string", "description": "Its operator's name (or id)"},
                 "paused_by": {
                     "type": ["object", "null"],
                     "properties": {"name": {"type": "string"}, "at": {"type": "string"}},
                     "description": "The person who paused it and when, or null",
                 },
                 "open_tasks": "i",
-                "company_paused": "b",
             },
-            required=["state", "revision", "can_control", "open_tasks", "company_paused"],
+            required=["state", "revision", "can_control", "open_tasks"],
         ),
         # backend/people_routes.py models: the model catalog (providers.MODEL_CATALOG with harnesses attached) and the
         # harnesses (harnesses.HARNESS_CATALOG).
@@ -653,6 +662,10 @@ SCHEMAS.update(
                 "recommended": "b",
                 "harnesses": items("s"),
                 "compact_default": {"type": ["integer", "null"]},
+                "served": {
+                    "type": "boolean",
+                    "description": "A provider the company turned on runs it (OpenRouter runs every pi model)",
+                },
                 "maker": "s",
                 "description": "s",
                 "meeting": {"type": "boolean", "description": "Meetings may reply on it"},

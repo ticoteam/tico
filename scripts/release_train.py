@@ -15,6 +15,8 @@ person is needed (docs/releasing.md#approval).
 The workflows (.github/workflows/train.yml, hotfix.yml) call it. Environment:
 
     GITHUB_TOKEN, GITHUB_REPOSITORY        the Actions token and repository
+    OPS_ISSUES_REPO, OPS_ISSUES_TOKEN      optional repository and token for ops issues (release-train,
+                                           release-blocker, release-approval); default to GITHUB_REPOSITORY/TOKEN
     GITHUB_EVENT_NAME                      schedule, push, workflow_run or workflow_dispatch
     SCHEDULE                               schedule only: the cron that fired (the backstop)
     RUN_EVENT, RUN_CONCLUSION, RUN_TITLE,  workflow_run only: the Release validation run that finished
@@ -53,6 +55,7 @@ backend/service_keys.py), never /healthz, which a proxy may not route. The HTTP 
 """
 
 import argparse
+import functools
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
@@ -76,11 +79,14 @@ ROLLOUT_PATH = ROOT / "templates/catalog/release-notes-writer/software/rollout.p
 NOTES_PATH = ROOT / "scripts/release_notes.py"
 LOS_ANGELES = ZoneInfo("America/Los_Angeles")  # times in the log read as the team's clock
 CUT_HOURS = (7, 11, 15, 21)  # 4x/day PT cut windows (America/Los_Angeles)
-DAILY_FULL_PRECHECK = 11  # pre-check below ci.yml's 12/day UTC ceiling so manual/hotfix runs keep headroom
+DAILY_FULL_CAP = 20  # ci.yml's hard backstop
+DAILY_FULL_PRECHECK = 19  # pre-check below ci.yml's 20/day UTC ceiling so manual/hotfix runs keep headroom
 # A backstop for a missed event (a workflow_run that does not fire, say): it takes a step like a push does, and runs the
 # job for a release waiting for stable or for latest. Minutes 5, 25 and 45.
 BACKSTOP_CRON = "5-59/20 * * * *"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+PAGE_SECURITY_MARKER = ".browser-security-release"
+CLEAN_PAGES_SUFFIX = " (no previous page files)"
 TITLE = re.compile(r"^Validate ([0-9a-f]{40}) as (v\S+) from (v\S+)(?: \(incremental on ([0-9a-f]{40})\))?$")
 UNFINISHED = {"queued", "pending", "waiting", "requested", "in_progress"}
 # A candidate that did not pass: refused, or cancelled. Main's head is not validated again until the next push (or a
@@ -88,8 +94,8 @@ UNFINISHED = {"queued", "pending", "waiting", "requested", "in_progress"}
 FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 ISSUE_LABEL = "release-train"
 BLOCKER_LABEL = "release-blocker"
-# ci.yml's ceiling: 12 full validations a UTC day, manual ones included. A run it stops is a hold, not a failure.
-CEILING_HOLD = "Full runs: ceiling reached (12/day) · next after 00:00 UTC"
+# ci.yml's ceiling: 20 full validations a UTC day, manual ones included. A run it stops is a hold, not a failure.
+CEILING_HOLD = "Full runs: ceiling reached (20/day) · next after 00:00 UTC"
 CEILING_ERROR = re.compile(r"^(?:\S+ )?##\[error\]\d+ full runs today; ceiling reached$", re.MULTILINE)
 APPROVAL_LABEL = "release-approval"
 APPROVED = "approved"
@@ -120,20 +126,26 @@ POLL = 20
 # (the canary reported healthy up to 20 s before the train saw it), and GitHub, for the release it started or the
 # validation run it dispatched (two reads a poll). READ_TRIES' retries of an unreadable status stay POLL apart.
 UPDATE_POLL = 5
+# How long stable's status is read, after an update request whose answer does not say whether it started (a 5xx or no
+# answer), for that update under way before the step says it is uncertain. Nov 30: stable answered 503 busy to v0.6.422
+# and was running it 47 seconds later (its hub starts the updater before it records the update).
+RECONCILE_WAIT = 3 * 60
 GITHUB_POLL = 5
-# The speed check (backend/flight.py `update_speed`): each route's p95 since an install took a release against the hour
+# The speed check (backend/flight.py `update_speed`): each route's p95 since an install took a release against the day
 # before. A route answering SPEED_SLOWER times slower, with SPEED_MIN requests in both windows and at least
-# SPEED_FLOOR_MS more, holds stable when the canary shows it; any route over SPEED_TARGET_MS at p95 is listed. The
+# SPEED_FLOOR_MS more, holds stable when the canary shows it; any route over SPEED_TARGET_MS at p95 is listed. With
+# under SPEED_TAIL requests in a window a p95 is its few slowest requests, so the medians are compared instead. The
 # canary runs the release SPEED_AFTER seconds first, so its routes have requests to compare.
 SPEED_PATH = UPDATE_PATH + "/speed"
 SPEED_AFTER = 6 * 60
 RISKY_DWELL = 15 * 60  # minimum canary dwell for migrations, runner wire changes or High risk notes
 SPEED_MIN = 30
+SPEED_TAIL = 100
 SPEED_SLOWER = 2.0
 SPEED_FLOOR_MS = 200
 SPEED_TARGET_MS = 1000
-# The flight recorder's p95 is the upper edge of a bucket 1.25x wide: a route counts as SPEED_SLOWER only when its
-# bucket's lower edge is, so rounding never makes 1.96x look like 2.4x.
+# The flight recorder's p50 and p95 are the upper edge of a bucket 1.25x wide: a route counts as SPEED_SLOWER only when
+# its bucket's lower edge is, so rounding never makes 1.96x look like 2.4x.
 SPEED_BUCKET = 1.25
 # Not judged: routes whose time is mostly another service's (a vendor behind the tool proxy, GitHub's token minting,
 # a model provider, HQ, a live Gmail or calendar read, a fetched page), routes that wait on purpose (the inbound mail
@@ -149,7 +161,6 @@ SPEED_OUTSIDE = (
     "/support/tickets/refresh",
     "/mail/messages",
     "/calendar/events",
-    "/market/import",
 )
 REPUBLISH_AFTER = timedelta(minutes=30)  # a tag still unpublished this long after its Release run started
 RELEASE_RUNS = 2  # the first Release run on a tag, and one more
@@ -228,21 +239,26 @@ def off_line(newest):
     )
 
 
-def title(sha, version, previous, anchor=None):
-    """Release validation's run-name; release.yml finds a run by its prefix. An incremental validation names its anchor."""
+def title(sha, version, previous, anchor=None, *, omit_previous_page_assets=False):
+    """Release validation's run-name identifies its candidate, upgrade base and page asset mode."""
+    label = "Validate %s as %s from %s" % (sha, version, previous)
     if anchor:
-        return "Validate %s as %s from %s (incremental on %s)" % (sha, version, previous, anchor)
-    return "Validate %s as %s from %s" % (sha, version, previous)
+        label += " (incremental on %s)" % anchor
+    return label + CLEAN_PAGES_SUFFIX if omit_previous_page_assets else label
+
+
+def clean_pages(text):
+    return str(text or "").endswith(CLEAN_PAGES_SUFFIX)
 
 
 def parse_title(text):
-    match = TITLE.match(str(text or ""))
+    match = TITLE.fullmatch(str(text or "").removesuffix(CLEAN_PAGES_SUFFIX))
     return match.group(1, 2, 3) if match else None
 
 
 def parse_anchor(text):
     """The anchor commit an incremental validation builds on, or None for a full one (or a title that is not one)."""
-    match = TITLE.match(str(text or ""))
+    match = TITLE.fullmatch(str(text or "").removesuffix(CLEAN_PAGES_SUFFIX))
     return match.group(4) if match else None
 
 
@@ -359,6 +375,15 @@ def validation_record(run):
     }
 
 
+def full_validations_on(runs, day):
+    # ci.yml's ceiling excludes any dispatch title with this marker, even if its anchor is invalid.
+    return sum(
+        1
+        for run in runs
+        if (run.get("created_at") or "").startswith(day) and " (incremental on " not in (run.get("display_title") or "")
+    )
+
+
 def ceiling_stops(gh, runs, now):
     """The day's validation runs that ci.yml's ceiling stopped: failed runs created on this UTC day whose ceiling job said
     so. The count only grows until 00:00 UTC, so one stopped today means the day's ceiling is reached. The ceiling counts
@@ -370,9 +395,15 @@ def ceiling_stops(gh, runs, now):
         for run in runs
         if (run.get("created_at") or "").startswith(day)
         and run.get("conclusion") == "failure"
-        and parse_anchor(run.get("display_title")) is None
-        and gh.ceiling_stopped(run)
+        and ceiling_held(gh, run)
     ]
+
+
+def ceiling_held(gh, run):
+    """Whether ci.yml's ceiling stopped this full validation before any part ran: a hold until 00:00 UTC, not a failed
+    validation. Only the ceiling job's own message counts (GitHub.ceiling_stopped); an error, a skipped check or a run
+    that cannot be read is no hold. The ceiling never stops an incremental run, so its jobs are not read."""
+    return parse_anchor(run.get("display_title")) is None and gh.ceiling_stopped(run)
 
 
 def receipt_from_zip(data):
@@ -390,8 +421,24 @@ def receipt_from_zip(data):
 class GitHub:
     """The few REST calls the release jobs make, with the Actions token."""
 
-    def __init__(self, repo, token, api="https://api.github.com"):
+    def __init__(self, repo, token, api="https://api.github.com", issues_repo=None, issues_token=None):
         self.repo, self.token, self.api = repo, token, api.rstrip("/")
+        self.issues_repo = (issues_repo or "").strip() or repo
+        self.issues_token = ((issues_token or "").strip() or token) if self.issues_repo != repo else token
+
+    @classmethod
+    def from_env(cls, env, default_repo="ticoteam/tico"):
+        return cls(
+            env.get("GITHUB_REPOSITORY") or default_repo,
+            env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or "",
+            issues_repo=env.get("OPS_ISSUES_REPO") or "",
+            issues_token=env.get("OPS_ISSUES_TOKEN") or "",
+        )
+
+    def _issues_client(self):
+        if self.issues_repo == self.repo and self.issues_token == self.token:
+            return self
+        return GitHub(self.issues_repo, self.issues_token, api=self.api)
 
     def call(self, method, path, body=None, token=None):
         url = path if path.startswith("http") else "%s/repos/%s/%s" % (self.api, self.repo, path.lstrip("/"))
@@ -460,6 +507,11 @@ class GitHub:
     def head(self, ref="main"):
         return self.get("commits/" + urllib.parse.quote(ref, safe=""))["sha"]
 
+    def browser_security_marker(self, ref):
+        """Read the marker object from a commit or tag, including in the read-only guard's shallow checkout."""
+        tree = self.get("git/trees/" + urllib.parse.quote(ref, safe=""))["tree"]
+        return next((entry["sha"] for entry in tree if entry["path"] == PAGE_SECURITY_MARKER), None)
+
     def compare(self, base, head):
         """GitHub's status of head against base: ahead, behind, identical or diverged."""
         return self.get("compare/%s...%s" % (base, head))["status"]
@@ -477,6 +529,13 @@ class GitHub:
         return self.get("actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&per_page=100")[
             "workflow_runs"
         ]
+
+    def daily_validation_runs(self, day):
+        """Validation dispatches on all refs, as counted by the ceiling in ci.yml."""
+        return self.page_items(
+            "actions/workflows/ci.yml/runs?event=workflow_dispatch&created=%s&per_page=100" % day,
+            key="workflow_runs",
+        )
 
     def ceiling_stopped(self, run):
         """Whether ci.yml's ceiling job stopped this validation run: that job failed on the ceiling's message (an API
@@ -663,19 +722,34 @@ class GitHub:
 
     def issues(self, label, state="open"):
         query = urllib.parse.urlencode({"labels": label, "state": state, "per_page": 20})
-        return [issue for issue in self.get("issues?" + query) if "pull_request" not in issue]
+        return [issue for issue in self._issues_client().get("issues?" + query) if "pull_request" not in issue]
 
     def approval_issues(self, state="open"):
         query = urllib.parse.urlencode(
             {"labels": APPROVAL_LABEL, "state": state, "per_page": 100, "sort": "created", "direction": "desc"}
         )
-        return (issue for issue in self.page_items("issues?" + query, limit=3) if "pull_request" not in issue)
+        return (
+            issue
+            for issue in self._issues_client().page_items("issues?" + query, limit=3)
+            if "pull_request" not in issue
+        )
+
+    def issue(self, number):
+        return self._issues_client().get("issues/%d" % number)
+
+    def issue_events(self, number):
+        return self._issues_client().pages("issues/%d/events?per_page=100" % number)
+
+    def issue_comments(self, number):
+        return self._issues_client().pages("issues/%d/comments?per_page=100" % number)
 
     def ensure_label(self, name, color, description):
-        self.call("POST", "labels", {"name": name, "color": color, "description": description})  # 422: exists
+        self._issues_client().call(
+            "POST", "labels", {"name": name, "color": color, "description": description}
+        )  # 422: exists
 
     def create_issue(self, title_, body, labels):
-        code, data, _ = self.call("POST", "issues", {"title": title_, "body": body, "labels": labels})
+        code, data, _ = self._issues_client().call("POST", "issues", {"title": title_, "body": body, "labels": labels})
         if code != 201:
             raise Fail("opening the %s issue: %s %s" % (labels[0], code, data.get("message", "")))
         return data
@@ -688,7 +762,7 @@ class GitHub:
             fields["state_reason"] = "completed"
         if title:
             fields["title"] = title
-        code, data, _ = self.call("PATCH", "issues/%d" % number, fields)
+        code, data, _ = self._issues_client().call("PATCH", "issues/%d" % number, fields)
         if code != 200:
             raise Fail("updating #%d: %s %s" % (number, code, data.get("message", "")))
         return data
@@ -698,16 +772,16 @@ class GitHub:
         count = int(issue.get("comments") or 0)
         if not count:
             return issue.get("body") or ""
-        last = self.get("issues/%d/comments?per_page=1&page=%d" % (issue["number"], count))
+        last = self._issues_client().get("issues/%d/comments?per_page=1&page=%d" % (issue["number"], count))
         return (last[-1].get("body") or "") if last else ""
 
     def comment(self, number, body):
-        code, data, _ = self.call("POST", "issues/%d/comments" % number, {"body": body})
+        code, data, _ = self._issues_client().call("POST", "issues/%d/comments" % number, {"body": body})
         if code != 201:
             raise Fail("commenting on #%d: %s %s" % (number, code, data.get("message", "")))
 
     def close(self, number):
-        self.call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "completed"})
+        self._issues_client().call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "completed"})
 
     def permission(self, login):
         """The repository role of a login, as the write levels it counts for: whether it may approve a release."""
@@ -841,13 +915,17 @@ def running(target):
 BUSY = ("pulling", "restarting", "uncertain")
 
 
-def update_install(target, version, timeout=UPDATE_WAIT):
+def update_install(target, version, timeout=UPDATE_WAIT, *, reconcile=False):
     """Update to the version through the install's updater and wait until it reports healthy on it (30 minutes); a
     rollback or failure fails the step. Only the update key's routes are used, never /healthz.
 
     A rollback or failure counts only once this update is seen under way (the updater answers the request with
     `pulling`, then restarts the server; or its state, target or message is no longer what it said before the request):
-    an earlier update's outcome, even one to the same version, is never judged."""
+    an earlier update's outcome, even one to the same version, is never judged.
+
+    `reconcile` (stable): when the update request gets a 5xx or no answer, the update may still have started. Its status
+    is read for up to RECONCILE_WAIT for this target under way, healthy, or freshly rolled back or failed; the request is
+    never sent again. Seen under way, it is followed as above; not seen, the step fails as uncertain, naming the answer."""
     want, name = rollout.plain(version), target["name"]
     why = release_floor.refused(want)
     if why:
@@ -868,26 +946,47 @@ def update_install(target, version, timeout=UPDATE_WAIT):
         code, started = rollout.call(target, "POST", UPDATE_PATH, {"version": want})
     except rollout.Stop as exc:  # the update key is not granted: nothing was sent
         raise Fail(str(exc.args[0]), unsent=True) from exc
+    window = None  # while set and the update not seen under way: when its answer is judged uncertain
     if code != 200:
         # A 4xx is the updater's refusal; no answer, or a 5xx from its proxy, leaves unknown whether it started.
-        raise Fail(
-            "%s refused the update to v%s (%s): %s"
-            % (name, want, code, unread(code, started) if code == 402 else json.dumps(started)[:300]),
-            unsent=400 <= code < 500,
+        refused, said = 400 <= code < 500, unread(code, started) if code == 402 else json.dumps(started)[:300]
+        if refused or not reconcile:
+            raise Fail("%s refused the update to v%s (%s): %s" % (name, want, code, said), unsent=refused)
+        answer = "%s %s" % ("HTTP %s" % code if code else "no answer", said)
+        note(
+            "%s: the update to v%s answered %s; reading its status for up to %d seconds, without sending it again"
+            % (name, want, answer, RECONCILE_WAIT)
         )
-    note("%s updating v%s -> v%s" % (name, before, want))
-    started = isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
-    deadline, state = time.monotonic() + timeout, ""
+        started, window = False, time.monotonic() + RECONCILE_WAIT
+    else:
+        note("%s updating v%s -> v%s" % (name, before, want))
+        started = (
+            isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
+        )
+    deadline, state, last = time.monotonic() + timeout, "", "none read"
     while time.monotonic() < deadline:
+        if window is not None and not started and time.monotonic() >= window:
+            raise Fail(
+                "%s: the update to v%s is uncertain: its request answered %s, and %d seconds of status reads did not"
+                " show it under way (last status: %s)" % (name, want, answer, RECONCILE_WAIT, last)
+            )
         sleep(UPDATE_POLL)
-        status = update_status(target)
+        status, why = status_answer(target)
         if status is None:
-            started = True  # the server is restarting
+            last = why
+            if window is None:
+                started = True  # the server is restarting
             continue
         state = status.get("state") or ""
-        if (rollout.plain(status.get("to")) == want and state in BUSY) or any(
-            status.get(field) != snapshot.get(field) for field in ("state", "to", "message")
-        ):
+        to = rollout.plain(status.get("to"))
+        last = "%s, to %s, running %s" % (
+            state or "unknown",
+            to or "none",
+            rollout.plain(status.get("running")) or "none",
+        )
+        fresh = any(status.get(field) != snapshot.get(field) for field in ("state", "to", "message"))
+        # After an uncertain answer only this target counts: another change is not this request's.
+        if (to == want and state in BUSY) or (fresh and (window is None or to == want)):
             started = True  # not what the updater said before the request
         if started and rollout.plain(status.get("to")) == want and state in ("rolled_back", "failed"):
             raise Fail("%s: update to v%s %s (%s)" % (name, want, state, status.get("message") or ""))
@@ -1090,6 +1189,12 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
         plan.update(action="wait", held=held, why=held)
         return plan
     runs = gh.validation_runs()
+    base_marker = gh.browser_security_marker(newest)
+
+    @functools.cache
+    def needs_clean_pages(sha):
+        return gh.browser_security_marker(sha) != base_marker
+
     # A run the ceiling stopped ran no suite: it is no red candidate and does not consume a cut window.
     stopped = ceiling_stops(gh, runs, now)
     stopped_urls = {run.get("html_url") for run in stopped}
@@ -1104,7 +1209,11 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     finished_red = None  # the finished red candidate, as the runs list has it (its id and run_attempt)
     if finished and finished["conclusion"] in FAILED and finished["url"] not in stopped_urls:
         parsed = parse_title(finished["title"])
-        if parsed and parsed[1:] == (version, newest):
+        if (
+            parsed
+            and parsed[1:] == (version, newest)
+            and clean_pages(finished["title"]) == needs_clean_pages(parsed[0])
+        ):
             url = finished["url"]
             run = next((run for run in runs if run.get("html_url") == url), None)
             # A delayed finish can reach the train after the UTC reset. Check it before reporting a red.
@@ -1125,6 +1234,7 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     if gh.compare(newest, head) != "ahead":
         plan["why"] = "main is at %s, nothing new" % newest
         return plan
+    omit_previous_page_assets = needs_clean_pages(head)
     head_failed = None
     for run in runs:
         parsed = parse_title(run.get("display_title"))
@@ -1133,6 +1243,8 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
         if parsed[1:] != (version, newest) or run.get("status") != "completed":
             continue
         sha = parsed[0]
+        if clean_pages(run.get("display_title")) != needs_clean_pages(sha):
+            continue
         if run.get("conclusion") == "success":
             # The newest green candidate of the next release ships: it was validated after the newest release.
             if gh.compare(newest, sha) == "ahead" and gh.contains("main", sha):
@@ -1215,16 +1327,12 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
                 % (head[:12], head_failed.get("conclusion"), head_failed.get("html_url")),
             )
             return plan
-        # 4. Ceiling pre-check: stay below ci.yml's 12/day UTC cap so manual/hotfix runs keep headroom.
-        full_today = sum(
-            1
-            for run in runs
-            if (run.get("created_at") or "").startswith(day) and parse_anchor(run.get("display_title")) is None
-        )
+        # 4. Ceiling pre-check: stay below ci.yml's 20/day UTC cap so manual/hotfix runs keep headroom.
+        full_today = full_validations_on(runs, day)
         if full_today >= DAILY_FULL_PRECHECK:
             plan.update(
                 action="wait",
-                why="Full runs: %d already started today UTC (pre-check limit %d/12); waiting for 00:00 UTC"
+                why="Full runs: %d already started today UTC (pre-check limit %d/20); waiting for 00:00 UTC"
                 % (full_today, DAILY_FULL_PRECHECK),
             )
             return plan
@@ -1232,6 +1340,7 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     plan.update(
         action="dispatch",
         mode="full",
+        omit_previous_page_assets=omit_previous_page_assets,
         anchor=None,
         carried=None,
         why="validate %s as %s from %s: full validation (%s)"
@@ -1354,13 +1463,24 @@ def wait_release(gh, version, since, timeout=RELEASE_WAIT):
 
 
 def dispatch_candidate(
-    gh, sha, version, previous, timeout=DISPATCH_WAIT, anchor=None, carried=None, anchor_previous=""
+    gh,
+    sha,
+    version,
+    previous,
+    timeout=DISPATCH_WAIT,
+    anchor=None,
+    carried=None,
+    anchor_previous="",
+    *,
+    omit_previous_page_assets=False,
 ):
     """Dispatch Release validation and wait until GitHub lists the run, so the next release job (which runs after
     this one, in the same concurrency group) sees it running and does not dispatch it again. An incremental one names
     the anchor it builds on, the failed tests it carries (`carried`) and the release the anchor validated against; it
     makes its own plan from its checkout, so the dispatch stays small. A full one carries no extra inputs."""
     inputs = {"candidate_sha": sha, "previous_release": previous, "version": version}
+    if omit_previous_page_assets:
+        inputs["omit_previous_page_assets"] = "true"
     if anchor is not None:
         inputs.update(
             anchor=anchor,
@@ -1368,7 +1488,7 @@ def dispatch_candidate(
             anchor_previous=anchor_previous or "",
         )
     want, since = (
-        title(sha, version, previous, anchor),
+        title(sha, version, previous, anchor, omit_previous_page_assets=omit_previous_page_assets),
         datetime.now(timezone.utc) - SKEW,
     )
     gh.dispatch("ci.yml", "main", inputs)
@@ -1424,12 +1544,12 @@ def person_approval(gh, issue):
     number = issue["number"]
     approver = ""
     if APPROVED in names:
-        for event in reversed(gh.pages("issues/%d/events?per_page=100" % number)):
+        for event in reversed(gh.issue_events(number)):
             if event.get("event") == "labeled" and (event.get("label") or {}).get("name") == APPROVED:
                 approver = approver_of(gh, event.get("actor") or {})
                 break
     if not approver:
-        for comment in reversed(gh.pages("issues/%d/comments?per_page=100" % number)):
+        for comment in reversed(gh.issue_comments(number)):
             lines = str(comment.get("body") or "").strip().splitlines()
             if lines and lines[0].strip().lower() == "/approve":
                 approver = approver_of(gh, comment.get("user") or {})
@@ -1532,7 +1652,7 @@ def ship_canary(gh, env, canary, version, sha, notes, validated):
         if previous:
             # After a failed rollout the old candidate still needs a record. Approval or hold added during the rollout
             # belongs to the new candidate, so keep that record if somebody acted on it.
-            issue = gh.get("issues/%d" % issue["number"])
+            issue = gh.issue(issue["number"])
             if not any(person_approval(gh, issue)):
                 gh.edit(issue["number"], previous.get("body") or "", "open", title=previous["title"])
                 raise
@@ -1575,7 +1695,7 @@ def approval_waits(issue, approval, held, why=""):
     return []
 
 
-# ---- the speed check: each route's p95 since the release, against the hour before ----
+# ---- the speed check: each route's p95 since the release, against the day before ----
 
 
 def judged(route):
@@ -1585,10 +1705,10 @@ def judged(route):
 
 def speed_check(target, version, base):
     """(lines, regressions) for an install that runs `version`: waits until it has run it SPEED_AFTER, then compares each
-    judged route's p95 since then with the last hour the install ran `base` (SPEED_SLOWER with SPEED_MIN requests in
-    each window and SPEED_FLOOR_MS more), and lists the routes over SPEED_TARGET_MS. An answer it cannot read is one
-    line and no regression: an older release has no speed route, and the check never holds stable on a read that
-    failed."""
+    judged route's p95 since then (its p50 under SPEED_TAIL requests) with the day before the install left `base`
+    (SPEED_SLOWER with SPEED_MIN requests in each window and SPEED_FLOOR_MS more), and lists the routes over
+    SPEED_TARGET_MS. An answer it cannot read is one line and no regression: an older release has no speed route, and
+    the check never holds stable on a read that failed."""
     want, name, base = rollout.plain(version), target["name"], rollout.plain(base)
     path = SPEED_PATH + "?" + urllib.parse.urlencode({"base": base})
 
@@ -1618,22 +1738,22 @@ def speed_check(target, version, base):
         route = r.get("route") if isinstance(r, dict) else ""
         before, after = (r.get("before") or {}, r.get("after") or {}) if isinstance(r, dict) else ({}, {})
         try:
-            b, a, nb, na = (
-                float(before.get("p95") or 0),
-                float(after.get("p95") or 0),
-                int(before.get("n") or 0),
-                int(after.get("n") or 0),
-            )
+            nb, na = int(before.get("n") or 0), int(after.get("n") or 0)
+            # An install on an older release sends no p50.
+            mark = "p50" if min(nb, na) < SPEED_TAIL and "p50" in before and "p50" in after else "p95"
+            b, a, tail = (float(x or 0) for x in (before.get(mark), after.get(mark), after.get("p95")))
         except (TypeError, ValueError):
             continue
         if not judged(route) or na < SPEED_MIN:
             continue
         judged_routes += 1
         compared += nb >= SPEED_MIN
-        if a > SPEED_TARGET_MS:
-            over.append("%s %.0f ms (%d requests)" % (route, a, na))
+        if tail > SPEED_TARGET_MS:
+            over.append("%s %.0f ms (%d requests)" % (route, tail, na))
         if nb >= SPEED_MIN and b and a / SPEED_BUCKET >= SPEED_SLOWER * b and a - b >= SPEED_FLOOR_MS:
-            regressions.append("%s p95 %.0f ms, was %.0f ms on v%s (%d and %d requests)" % (route, a, b, base, na, nb))
+            regressions.append(
+                "%s %s %.0f ms, was %.0f ms on v%s (%d and %d requests)" % (route, mark, a, b, base, na, nb)
+            )
     window = "%d minutes on v%s against v%s" % ((data["now"] - data["since"]) // 60, want, base)
     recorder = data.get("flight_db")  # "missing" or "unreadable": the install's recorder file, not its traffic
     if not judged_routes:
@@ -1787,7 +1907,7 @@ def promote(gh, env, now=None):
         note("Promote: holding %s on the canary, %s" % (want, "; ".join(waits)))
         return None
     note("Promote: stable %s -> %s (%s)" % (have, want, approval))
-    update_install(stable, want)
+    update_install(stable, want, reconcile=True)
     retire_approvals(gh, want, "Promoted to stable (TIDY), %s." % approval, inclusive=True)
     mark_latest(gh, want)
     return want, have
@@ -1869,6 +1989,7 @@ def cmd_step(gh, env, now=None):
             anchor=chosen.get("anchor"),
             carried=chosen.get("carried"),
             anchor_previous=chosen.get("anchor_previous"),
+            omit_previous_page_assets=chosen.get("omit_previous_page_assets", False),
         )
 
     step(
@@ -2025,7 +2146,8 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
     if off_line(newest):
         raise Fail(off_line(newest))
     version = next_patch(newest)
-    want = title(sha, version, newest)
+    omit_previous_page_assets = gh.browser_security_marker(sha) != gh.browser_security_marker(newest)
+    want = title(sha, version, newest, omit_previous_page_assets=omit_previous_page_assets)
     since = datetime.now(timezone.utc)
     existing = next(
         (
@@ -2044,7 +2166,13 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
             since = parse_time(existing.get("created_at")) or since
             note("Waiting for the running validation: %s" % existing.get("html_url"))
         else:
-            gh.dispatch("ci.yml", "main", {"candidate_sha": sha, "previous_release": newest, "version": version})
+            day = datetime.now(timezone.utc).date().isoformat()
+            if full_validations_on(gh.daily_validation_runs(day), day) >= DAILY_FULL_CAP:
+                raise Fail(CEILING_HOLD)
+            inputs = {"candidate_sha": sha, "previous_release": newest, "version": version}
+            if omit_previous_page_assets:
+                inputs["omit_previous_page_assets"] = "true"
+            gh.dispatch("ci.yml", "main", inputs)
             note("Dispatched Release validation: " + want)
         green = wait_validation(gh, want, since - SKEW)
     notes = release_notes_for(gh, env, sha, newest)
@@ -2083,7 +2211,7 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
             "Stable: HOLD OVERRIDDEN by %s (override_hold): %s"
             % (env.get("GITHUB_ACTOR") or "unknown", "; ".join(held))
         )
-    update_install(stable, version)
+    update_install(stable, version, reconcile=True)
     retire_approvals(gh, version, "Promoted to stable (TIDY) by hotfix %s." % version, inclusive=True)
     mark_latest(gh, version)
     return version
@@ -2144,6 +2272,16 @@ def cmd_status(gh, env, now):
     return 0
 
 
+def cmd_ceiling_held(gh, run_id):
+    """ci.yml's hand-off: `held=true` when the ceiling stopped this validation run (its other jobs are done by then),
+    so a hold is not handed to the Release Owner as a red validation. A run that cannot be read raises Fail and sets no
+    output: the Release Owner is told, as for any red run."""
+    held = ceiling_held(gh, gh.workflow_run(run_id))
+    print(CEILING_HOLD if held else "not a ceiling stop: a red validation")
+    output(held=str(held).lower())
+    return 0
+
+
 def cmd_notes(gh, base, head):
     """The release notes for head since base, on stdout (read-only)."""
     print(release_notes.build(gh, base, head))
@@ -2154,14 +2292,15 @@ def main(argv=None, env=None, now=None):
     env = dict(os.environ if env is None else env)
     now = now or datetime.now(timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["guard", "step", "promote", "hotfix", "status", "notes"])
+    parser.add_argument("command", choices=["guard", "step", "promote", "hotfix", "status", "notes", "ceiling-held"])
     parser.add_argument("refs", nargs="*", help="notes: BASE HEAD")
+    parser.add_argument("--run", type=int, help="ceiling-held: the validation run id")
     parser.add_argument("--sha", default="")
     parser.add_argument("--reason", default="")
     parser.add_argument("--promote-stable", default="true")
     parser.add_argument("--override-hold", default="false")
     args = parser.parse_args(argv)
-    gh = GitHub(env.get("GITHUB_REPOSITORY") or "ticoteam/tico", env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or "")
+    gh = GitHub.from_env(env)
     try:
         if args.command == "guard":
             return cmd_guard(gh, env, now)
@@ -2178,6 +2317,11 @@ def main(argv=None, env=None, now=None):
             )
         if args.command == "status":
             return cmd_status(gh, env, now)
+        if args.command == "ceiling-held":
+            if args.run is None:
+                print("usage: release_train.py ceiling-held --run RUN_ID", file=sys.stderr)
+                return 2
+            return cmd_ceiling_held(gh, args.run)
         if args.command == "notes":
             if len(args.refs) != 2:
                 print("usage: release_train.py notes BASE HEAD", file=sys.stderr)

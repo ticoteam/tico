@@ -87,7 +87,6 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | **Books check** | Reads the [Finance Owner](bookkeeper.md)'s Finance work queue in plain code and opens one "Books check" task for it only when something is new. Nothing new is a quiet run: no task, no model call. Opens nothing while the Finance Owner is paused. | Hourly | a Finance Owner bot |
 | **Books watch** | Reads runway, unusual spend, duplicate charges, price increases and unused subscriptions in plain code and opens one "Watch" task for the [Finance Owner](bookkeeper.md) only when something new is found. Not a switch: the Finance Owner's pause stops it. | Daily | a Finance Owner bot |
 | **Rules digest** | Once a week, opens the Finance Owner's "Rules digest" task for the posting rules made in the last seven days. No new rules is a quiet run. Not a switch. | Weekly | a Finance Owner bot |
-| **Page monitors** | Reads each competitor page the Librarian or owner watches (at most 50 a day, the longest unchecked first) and files a market insight only when one changed. See [Market watch](market-watch.md). | Daily | a watched page |
 | **Goal colours** | Works out every goal's colour again as its data ages. | Hourly |  |
 | **Gateway key check** | Asks the Tico AI Gateway whether this server's key still works and how much of the month's cap is used. | Hourly | a Gateway key |
 | **Billing check** | Reads HQ's nightly billing check for the owner's Health page. | Hourly | HQ's staff key (Tico's own server) |
@@ -100,7 +99,7 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | **Skill usage** | Folds skill uses into daily counts for Library › Skills and deletes raw uses, and the daily counts of skills outside the directory, older than 90 days. | Hourly | |
 | **Tasks reading** | Checks the rules that hold at all times over every open task (each waits on something, each bot's turn has a run, a wake or a next try) and counts the tasks on a retry, with a manager, with a person or unable to run, for Health. Plain code: no model, no wake. | Hourly | |
 | **Production checks** | Reads a few production invariants in plain code and shows each failing one on Health. | Every 15 minutes | |
-| **Skill screening** (AI) | Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it, a few a pass, oldest first. Mandatory: no switch, and no other model answers in its place. See [Skills](skills.md#screening). | As skills are proposed | a skill proposal |
+| **Skill screening** (AI) | Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it, a few a pass, oldest first. With no Gateway, the team's own model screens. Mandatory: no switch, and no other model answers when it fails. See [Skills](skills.md#screening). | As skills are proposed | a skill proposal |
 | **Tico company heartbeat** | Tells app.tico.dev this server's version once a day. | Daily | a linked Tico company |
 | **Scheduled update** | Updates a hosted server to the release Tico support scheduled, once no bot turn runs. | Every minute | a hosted server |
 | **Outside text check** | Screens outside text a restart left waiting. | Every 10 seconds | |

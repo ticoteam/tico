@@ -1,7 +1,8 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { useAction } from '@/actions';
+import { refusalFor, useAction } from '@/actions';
 import { configQuery, meQuery, useActorIdentity, useActors, type Actor } from '@/data';
+import { nodePlanQuery, PlanChip } from '@/features/alignment/exports';
 import { goalLink, goalsTreeQuery } from '@/features/company/exports';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
@@ -10,6 +11,8 @@ import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Row, TaskRow } from '@/kit/Row';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { SwitchLine } from '@/kit/Switch';
+import { toast } from '@/kit/Toast';
 import { FiguresStrip, Record as RecordPage, Section } from '@/pagekinds';
 import { useNeedsYou } from '@/features/tasks/routing';
 import { bareId, slackTitle, startOfMonth, teamOf } from './model';
@@ -23,8 +26,10 @@ import {
   openTasksQuery,
   peopleQuery,
   reachLine,
+  setMemberPermission,
   slackQuery,
   teammateAccessQuery,
+  type AccessPerson,
   type SlackThread,
 } from './queries';
 
@@ -43,6 +48,7 @@ export function PersonPage({ actor, settings, slack }: PersonPageProps) {
   const open = useAction('team.open');
   const rename = useAction('people.rename');
   const { data: access } = useQuery(accessQuery);
+  const { data: plan } = useQuery(nodePlanQuery(actor.id));
   const admin = access?.you === 'owner' || access?.you === 'admin';
   const head: Head = {
     title: actor.name,
@@ -51,7 +57,13 @@ export function PersonPage({ actor, settings, slack }: PersonPageProps) {
     size: 'large',
     onRename: admin ? (name) => void rename.run({ person: id, name }) : undefined,
     lead: <Avatar kind="person" name={actor.name} hue={actor.hue} size={36} />,
-    after: actor.title ? <p className="col-sub">{actor.title}</p> : undefined,
+    after:
+      actor.title || plan ? (
+        <>
+          {actor.title && <p className="col-sub">{actor.title}</p>}
+          <PlanChip target={actor.id} plan={plan} />
+        </>
+      ) : undefined,
     actions: (
       <IconButton
         icon="gear"
@@ -167,6 +179,41 @@ const PERMISSIONS = [
   { value: 'admin', label: 'Admin' },
 ];
 
+function MemberPermissions({ person, companyAllowsAgents }: { person: AccessPerson; companyAllowsAgents: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const change = async (field: 'create_bots' | 'add_people', enabled: boolean) => {
+    setSaving(true);
+    try {
+      await setMemberPermission(person.id, field, enabled);
+    } catch (error) {
+      toast(refusalFor(error, "Couldn't save permission"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="member-permissions">
+      <SwitchLine
+        label="Can create agents"
+        target="setting:member-create-agents"
+        checked={companyAllowsAgents && person.create_bots === true}
+        disabled={saving || !companyAllowsAgents}
+        detail={!companyAllowsAgents && (
+          <>Off in <Link href="/rules?panel=defaults">Company defaults</Link> under “Members add agents and keys”.</>
+        )}
+        onChange={(on) => void change('create_bots', on)}
+      />
+      <SwitchLine
+        label="Can add people"
+        target="setting:member-add-people"
+        checked={person.add_people === true}
+        disabled={saving}
+        onChange={(on) => void change('add_people', on)}
+      />
+    </div>
+  );
+}
+
 function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: Head }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
@@ -182,6 +229,8 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
   const role = access?.people.find((x) => x.id === id);
   const admin = access?.you === 'owner' || access?.you === 'admin';
   const self = me?.id === actor.id;
+  const passwords = !!access?.account_password;
+  const removable = role?.removable !== false && role?.role !== 'owner';
   const manage = !!reach?.you?.manage;
   const team = teamOf(groups.data ?? [], 'person', id);
   const boss = useActorIdentity(p?.reports_to);
@@ -223,6 +272,9 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
                 input={(r) => ({ person: id, role: r })}
               />
             )}
+            {admin && role?.role === 'member' && (
+              <MemberPermissions key={id} person={role} companyAllowsAgents={access?.rules?.members_add_bots_and_keys !== false} />
+            )}
             {reach?.you?.manage && (
               <LabelValue label="Access" onEdit={() => setEditing('access')}>
                 {reachLine(reach)}
@@ -235,12 +287,14 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
               </LabelValue>
             )}
           </Facts>
-          {admin && !self && (
+          {admin && !self && (passwords || removable) && (
             <Foot>
-              <button className="verb" type="button" onClick={() => setEditing('password')}>
-                Make a password
-              </button>
-              {role?.removable !== false && role?.role !== 'owner' && (
+              {passwords && (
+                <button className="verb" type="button" onClick={() => setEditing('password')}>
+                  Make a password
+                </button>
+              )}
+              {removable && (
                 <button className="verb" type="button" onClick={() => setEditing('remove')}>
                   Remove from {company}
                 </button>
@@ -300,7 +354,8 @@ function SlackRow({ t }: { t: SlackThread }) {
  * else, and while it loads or if it fails, the column goes on without it.
  */
 function SlackSection({ id, path, handle }: { id: string; path: string; handle?: string }) {
-  const { data: threads } = useQuery(slackQuery(id));
+  const me = useQuery(meQuery).data;
+  const { data: threads } = useQuery({ ...slackQuery(id), enabled: !!me && (me.role === 'owner' || bareId(me.id) === id) });
   if (!threads) return null;
   if (!threads.length)
     return (

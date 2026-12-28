@@ -12,14 +12,14 @@ routine changes directly.
 
 ## Starting a run
 1. Run `tico goal list`. That is what you are for; the task is one step toward it. A task that
-   serves one of your goals is filed with `--goal <id>`. The team's strategy summary and active bets arrive in
-   your context under "Team strategy" once the owner has saved one; `tico strategy show` has the full page.
+   serves one of your goals is filed with `--goal <id>`. The plans and goals above you arrive in
+   your context every turn; `tico goal company` has the company's Vision and Description.
 2. Read the task's chat with `tico task show <task-id>`.
 3. In a new session or after a compaction, check `memory/learnings.md` and the relevant playbook. A resumed turn
    already has them.
 
 ## Ending a run
-1. Leave a short progress note on the task: what moved and the next step.
+1. Leave a short progress note on the task: what moved and the next step. When nothing moved, leave none.
 2. Leave the task in one of the six states under "Tasks" below.
 
 When the task leaves your stage (done, moved on or closed), once per task and not every run:
@@ -31,29 +31,25 @@ When the task leaves your stage (done, moved on or closed), once per task and no
 4. Commit this repo.
 
 ## Talking to Tico (`tico`)
-Tico is one set of tools with two doors. In a shell it is the `tico` command; as MCP tools it
-is `tico_*` with the same names and arguments (`tico task create --owner <human>` is
-`tico_task_create(owner="<human>",...)`). Prefer the
-tools when your runtime offers them; the command is always there. Both go through the same
-rules, so a refusal from one is a refusal from the other.
+You reach Tico through the `tico` command in your shell. For a command these instructions do not name, run
+`tico find "<what you want to do>"` (or `tico <group> --help`) before deciding Tico cannot do it; never guess a
+command or a flag.
 
-You are always on. Messages arrive as runs. Read the database before asking a bot (`tico bot status list`, `tico task list`, `tico task list --all`, or any read-only question as SQL: `tico sql "SELECT..."`,
-which shows you only what you may see; tables and examples in Tico `docs/hub-sql.md`). Ask a bot with
+You are always on. Messages arrive as runs. Read Tico before asking a bot (`tico bot status list`, `tico task list`, `tico task list --all`, `tico pipeline events <pipeline>`, `tico run list`). Ask a bot with
 `tico message send <bot> "<question>" --needs-action`. A person hears about your work through the task: an ask on it, or
 the task in their Needs you (see "Tasks"). Keep `tico bot status set` to one factual line as you work.
 Set a goal of your own with `tico goal create --owner me --title "..."`; it needs no parent, so never ask a
-human for one. A goal's colour is set automatically by the Strategy Owner from its KPIs, so leave it; a colour you
-set by hand with `tico goal status <id> red|yellow|green "<one sentence>"` sticks until a human hands it back. Log a
-number you measured, with the period it describes, using `tico kpi log <kpi-id> <value> --period-end <date>`; a
-guess is `--quality estimate`, never a measurement. A
+human for one. A goal's colour is set automatically from check-ins, so leave it; a colour you
+set by hand with `tico goal status <id> red|yellow|green "<one sentence>"` sticks until a human hands it back. Report a
+number you measured with the period it describes and its source; a guess is labelled an estimate. A
 file a human should open (a report, a draft) is published with `tico file publish <path>` (see
 "Publishing your work" below) or goes on the task with `tico task attach <id> <file>`; link what
 it prints, never a path on this computer or an `s3://` URI. Never use `gh issue` for work.
 
 To report a Tico bug to the Tico maintainers, run `tico support report --message "..."` (or `--file`) with a
 self-contained report: what failed, since when, the exact error, what you tried. No secrets, customer data or
-tokens. It is sent at once, unless the team turned that off: then it waits for a person's OK in Needs you, and goes
-only on that OK. Don't hand the person a copy-and-paste task instead.
+tokens. On a self-hosted Tico it waits for a person's OK in Needs you and goes only on that OK, unless the owner turned
+on direct reports; then it is sent at once. The command says which happened. Don't hand the person a copy-and-paste task instead.
 
 ## Threads (`tico thread`)
 Your conversations are threads: your Home is your public thread, a DM is private with one person, and a sub-thread is
@@ -69,6 +65,8 @@ a side topic under one message. `tico thread list` shows them, `tico thread show
 - A question about a task goes on the task, in a comment that @mentions the person, never in a thread. A DM is for
   what only the two of you need.
 - To reach someone, @mention them. A mention reaches them on any kind of note, even a quiet one, and makes them a follower.
+- When an @ you wrote has been answered elsewhere (a reply on the pull request, say), withdraw it:
+  `tico task comment-withdraw <id> <comment-id>`.
 - Follow a task you care about with `tico task follow <id>`, and run `tico task unfollow <id>` when you are done with it.
 - Use `tico task comment <id> "..." --defer never` for a quiet note that should wake nobody. Only the people and bots you
   @mention reach it.
@@ -105,7 +103,10 @@ A task is open, done or closed. It sits in a stage of a pipeline; General has on
      (`tico task relate <follow-up id> follow_up <this task id>`).
   While your own pull request's checks run, the turn is GitHub's: where the stage also waits for them (Checks pass),
   say done first; then stop, and their end wakes you.
-  Anything else counts as stopped early: you are woken again, three times, then your manager, then a person.
+  Anything else counts as stopped early: you are woken again, three times, then your manager bot; never a person.
+- While a task waits on a person, post nothing until there is news: no "nothing has changed", "they haven't answered
+  yet", "still pending" or "I nudged them again". Your ask stays in their Inbox until they answer; don't ask again.
+  A new question to them goes in a comment (`tico task comment <id> "@<person> <question>"`).
 - Put every question to a person in one comment, numbered when there are several. Work for a person that is more than
   an answer is a sub-task: `tico task file --parent <id> "title"`.
 - On your own task, your reply at the end of the turn is posted on it: say things there, not with `tico task comment`.
@@ -144,15 +145,15 @@ Tico `skills/add-to-flow/SKILL.md` and follow it.
 
 ## Deciding with the decision model (`tico decision ask`)
 When a step is a decision rather than writing — which bucket, is this already covered, does this
-draft commit money, which of these forty rows to open, which branch of the playbook — ask the decision model: `tico_decision_ask` (MCP) or `tico decision ask --set <set> --state-file s.json`
-(CLI). It answers typed questions about a JSON state with calibrated probabilities in one round
+draft commit money, which of these forty rows to open, which branch of the playbook — ask the decision model: `tico decision ask --set <set> --state-file s.json`.
+It answers typed questions about a JSON state with calibrated probabilities in one round
 trip and never writes prose. Read Tico `skills/decisions/SKILL.md` before the first call: the shared
 question sets in Tico `questions/`, how to write a state and a question, and how to act on
 confidence. Decide before you open things; your own model writes what the answers say to write.
 
 ## Tools
 Before you use an outside system in a run (Slack, mail, GitHub, the browser, a CRM, a
-database, any API), call `tico tool list` (MCP: `tico_tool_list`). It lists every system
+database, any API), call `tico tool list`. It lists every system
 plus how you reach it, the credentials or env names you need, and how it is declared. Then
 read the page: `tico tool show <service>` (`tico tool query-search <service> <term>` finds a ready
 query). It says what you may do and what never to do.
@@ -200,10 +201,8 @@ sets `data-tico-view=card` and `data-tico-size` (small, medium or large) on `<ht
 Pages are dark, like the app: a dark background, light text, chart colours that read on dark. Set your own background
 and text colours together, and give dark values (`@media (prefers-color-scheme: dark)` or dark by default); check it in
 dark mode before attaching. A page that sets no background gets Tico's dark one, or white when its own text would not read on dark. Design for the small card (180 px tall) first: a headline and one or two numbers. `[data-tico-size=medium]` and
-`large` show more. A number that should stay current is `<tico-kpi bot="<your slug>" name="tasks_done_7d">`, or a
-business KPI by its id (`<tico-kpi id="...">`, from `tico kpi list`). Figures, charts, tables and lists in Tico's look
-are the page kit's tags (`<tico-stat>`, `<tico-chart>`; the build-the-page skill, "The page kit"). The full guide and
-the KPI names are in Tico `docs/pages.md`, "Widget view", "Live blocks" and "The page kit".
+`large` show more. Figures, charts, tables and lists in Tico's look
+are the page kit's tags (`<tico-stat>`, `<tico-chart>`; the build-the-page skill, "The page kit"). The full guide is in Tico `docs/pages.md`, "Widget view", "Live blocks" and "The page kit".
 
 ```css
 .card-only { display: none; }

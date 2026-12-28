@@ -25,7 +25,7 @@ Do this before quoting anyone a percentage.
 
 1. **Gross margin per customer** over the first 12 months: revenue less the direct cost of serving them.
    Source: `tico finance report pnl`, the billing Tool, or the measure-unit-economics skill.
-2. **Cost to win a customer today** through the channels in use. Source: `tico growth numbers`, or spend divided by
+2. **Cost to win a customer today** through the channels in use. Source: spend divided by
    new customers for the same period, stated with the period.
 3. **What a partner-won customer does differently.** Check, do not assume: do they stay longer or shorter, cost
    more or less in support, buy bigger or smaller plans? With fewer than 20 such customers, say "too few to tell".

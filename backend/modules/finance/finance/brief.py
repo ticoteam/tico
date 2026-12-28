@@ -318,12 +318,15 @@ def on_demand(store: Any, reader: str, at: str | None = None) -> Row:
         with store.read_transaction() as c:
             lines = compute(c, reader, now)
             seen, version = _row(c, reader), R.view_version(c)
+        digest = fingerprint(lines)
+        if seen is not None and seen["fingerprint"] == digest:
+            return _answer(seen, lines, digest, now, version)
         with store.transaction() as c:
             # Stored only as of the snapshot the lines came from: a grant revoked since (the reader may see less now) or
             # a brief stored since (a turn start's, newer) means they are worked out again.
             row = _row(c, reader)
             if row == seen and R.view_version(c) == version:
-                return _save(c, reader, lines, fingerprint(lines), now, row, deliver=False)
+                return _save(c, reader, lines, digest, now, row, deliver=False)
     # Moved under it twice: answered from one more snapshot, as that snapshot's view reads it, and stored by the next
     # brief. Working it out under the write lock would hold every other write for as long as the ledger read takes.
     with store.read_transaction() as c:

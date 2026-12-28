@@ -1,4 +1,5 @@
 import type { IconName } from '@/kit/Icon';
+import { decodePart, decodePartOrEmpty } from '@/lib/decode';
 import { newAddressFor } from '@/oldAddress/map';
 
 /* What an address in a message points at, read from the address alone (thread-content.html, "What is in a thread"):
@@ -7,7 +8,7 @@ import { newAddressFor } from '@/oldAddress/map';
 
 export type Pointer =
   | { kind: 'file'; file: string; version?: number }
-  | { kind: 'app'; to: string; icon: IconName; what: 'task' | 'teammate' | 'thread' | 'doc' | 'page' }
+  | { kind: 'app'; to: string; icon: IconName; what: 'task' | 'teammate' | 'thread' | 'doc' | 'support' | 'page' }
   | { kind: 'web'; href: string; icon: IconName; label: string; site: string };
 
 /** An app file id: `file-<hex>` (a page, a spec) or any id the files route takes. */
@@ -18,18 +19,20 @@ const whole = (n: string | null) => (n && /^[1-9]\d{0,8}$/.test(n) ? Number(n) :
 /** A file the app serves: `/api/v2/files/<id>`, its `/versions/<n>`, or `?v=<n>`. */
 function fileAt(path: string, search: URLSearchParams): Pointer | null {
   const m = /^\/api\/v2\/files\/([^/]+)(?:\/versions\/(\d+))?\/?$/.exec(path);
-  if (!m || !FILE_ID.test(decodeURIComponent(m[1]!))) return null;
-  return { kind: 'file', file: decodeURIComponent(m[1]!), version: whole(m[2] ?? search.get('v')) };
+  if (!m || !FILE_ID.test(decodePart(m[1]!))) return null;
+  return { kind: 'file', file: decodePart(m[1]!), version: whole(m[2] ?? search.get('v')) };
 }
 
-/** A page of this app, by its new address (path and search). Files in the library open as files. */
+/** A page of this app, by its new address (path and search). Files and pages in the library open as files, over the
+    page: a link never leaves for Files. */
 function appAt(to: string): Pointer {
   const u = new URL(to, 'http://app');
   const p = u.pathname;
-  if (p === '/library/files' && u.searchParams.get('file')) {
-    return { kind: 'file', file: u.searchParams.get('file')!, version: whole(u.searchParams.get('v')) };
+  const file = u.searchParams.get('file');
+  if ((p === '/library/files' || p === '/library/pages') && file && FILE_ID.test(file)) {
+    return { kind: 'file', file, version: whole(u.searchParams.get('v')) };
   }
-  if (p === '/library/pages' && u.searchParams.get('file')) return { kind: 'app', to, icon: 'tobar', what: 'page' };
+  if (u.searchParams.get('chat') === 'support') return { kind: 'app', to, icon: 'help', what: 'support' };
   if (/^\/(task|flow)\/[^/]+|^\/tasks\/[^/]+\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'tasks', what: 'task' };
   if (/^\/team\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'people', what: 'teammate' };
   if (/^\/threads\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'threads', what: 'thread' };
@@ -42,7 +45,7 @@ const bareHost = (h: string) => h.replace(/^www\./, '').replace(/\.$/, '');
 
 /** A path's last part in words, when it is words ("cedar-raised-bed-4ft" → "Cedar raised bed 4ft"); else ''. */
 function slugWords(path: string): string {
-  const last = decodeURIComponent(path.split('/').filter(Boolean).pop() ?? '').replace(/\.(html?|php|aspx?)$/i, '');
+  const last = decodePart(path.split('/').filter(Boolean).pop() ?? '').replace(/\.(html?|php|aspx?)$/i, '');
   if (!/[a-z]{3,}[-_][a-z]{2,}/i.test(last) || /^[\w]{20,}$/.test(last)) return '';
   const words = last.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -53,7 +56,7 @@ function slugWords(path: string): string {
 function webAt(u: URL): Pointer {
   const href = u.href;
   const host = bareHost(u.hostname.toLowerCase());
-  const parts = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+  const parts = u.pathname.split('/').filter(Boolean).map(decodePart);
   const web = (icon: IconName, label: string): Pointer => ({ kind: 'web', href, icon, label, site: host });
   if (host === 'github.com' && parts.length >= 2) {
     const [, repo, what, n] = parts;
@@ -110,7 +113,8 @@ export function pointerOf(href: string, origin: string): Pointer | null {
     const f = fileAt(u.pathname, u.searchParams);
     if (f) return f;
     if (u.pathname.startsWith('/api/')) return null;
-    return appAt(u.pathname.replace(/^\/next(?=\/|$)/, '') + u.search);
+    // one slash first: `//` would name a host, and an address with none throws while the message draws
+    return appAt(u.pathname.replace(/^\/next(?=\/|$)/, '').replace(/^\/+/, '/') + u.search);
   }
   return webAt(u);
 }
@@ -119,25 +123,21 @@ export function pointerOf(href: string, origin: string): Pointer | null {
     code. */
 const REF = /(^|[\s(,;:])(?:page:)?(file-[0-9a-f]{12,40})(?:@(\d{1,6}))?(?=$|[\s),.;:!?])/g;
 
-export function withFileRefs(text: string): string {
-  if (!text.includes('file-')) return text;
+/** The text with `change` made to its words alone: its code, and the links it writes out, stay as they are. */
+export function outsideCode(text: string, change: (part: string) => string): string {
   return text
     .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/)
-    .map((part, i) => (i % 2 ? part : part.replace(REF, (_m, pre: string, id: string, v?: string) => `${pre}[${id}](/api/v2/files/${id}${v ? `/versions/${v}` : ''})`)))
+    .map((part, i) => (i % 2 ? part : change(part)))
     .join('');
+}
+
+export function withFileRefs(text: string): string {
+  if (!text.includes('file-')) return text;
+  return outsideCode(text, (part) => part.replace(REF, (_m, pre: string, id: string, v?: string) => `${pre}[${id}](/api/v2/files/${id}${v ? `/versions/${v}` : ''})`));
 }
 
 /** The words a chip shows for words that are only an address or a ref: nothing to keep. */
 export const isRawWords = (words: string, href: string) => words === href || /^(page:)?file-[0-9a-f]{12,40}(@\d+)?$/.test(words) || /^https?:\/\//.test(words);
-
-/** A path part decoded, or '' when its escape is malformed (it names nothing). */
-function decoded(part: string): string {
-  try {
-    return decodeURIComponent(part);
-  } catch {
-    return '';
-  }
-}
 
 /** The task one address links to (`/tasks/<pipeline>/<n>`, `/task/<id>`, `/flow/<n>`, an old `#/task/…`), by its
     number or id (the route's task reference); null for any other address. */
@@ -147,5 +147,5 @@ export function taskRefOf(href: string, origin: string): string | null {
   const [, kind, a = '', b = ''] = /^\/(tasks|task|flow)\/([^/]+)(?:\/([^/]+))?/.exec(new URL(p.to, 'http://app').pathname) ?? [];
   // the pipeline's editor (`/tasks/<pipeline>/edit`) is no task
   if (kind === 'tasks' && b === 'edit') return null;
-  return decoded(kind === 'tasks' ? b : a) || null;
+  return decodePartOrEmpty(kind === 'tasks' ? b : a) || null;
 }

@@ -19,7 +19,7 @@ from pydantic import Field
 
 from . import api_routing
 from . import auth as auth_mod
-from . import cards
+from . import pins
 from . import models as M
 from . import names
 from . import page_access
@@ -136,6 +136,23 @@ def page_list_filters(c, *, kind="", stale=False):
     return where, args
 
 
+def _primed_versions(c, rows):
+    """list_marks's version rows from the ones prime_views kept in this snapshot, or None when any is not there. A file
+    with no version row is left out, as the join in list_marks's own query leaves it out."""
+    primed, found = read_cache.cache(c) or {}, {}
+    for r in rows:
+        if not r["current_version"]:
+            continue
+        key = ("one", VIEW_VERSION_SQL, (r["id"], r["current_version"]))
+        if key not in primed or not {"cadence", "live", "live_version"}.issubset(r.keys()):
+            return None
+        if (v := primed[key]) is not None:
+            live = r["live_version"] == v["version"] and r["live"]
+            marks = {"cadence": r["cadence"], "live": live, "has_app": v["app"] is not None}
+            found[r["id"]] = {**dict(v), "file_id": r["id"], **marks}
+    return found
+
+
 def list_marks(c, who, rows):
     """Version marks for rows the caller already may read."""
     from . import file_reviews
@@ -143,8 +160,9 @@ def list_marks(c, who, rows):
     current = sorted({r["id"] for r in rows if r["current_version"]})
     if not current:
         return {}
-    version_data = {}
-    for part in H.chunks(current):
+    primed = _primed_versions(c, rows)
+    version_data = primed or {}
+    for part in H.chunks(current if primed is None else []):
         marks = ",".join("?" * len(part))
         version_data.update(
             (v["file_id"], v)
@@ -170,28 +188,49 @@ def list_marks(c, who, rows):
     }
 
 
-VIEW_VERSION_SQL = "SELECT version,actor,created_at,app FROM bot_file_versions WHERE file_id=? AND version=?"
+VIEW_VERSION_SQL = (
+    "SELECT version,actor,created_at,app,COALESCE(source_digest,digest) AS digest "
+    "FROM bot_file_versions WHERE file_id=? AND version=?"
+)
+REPLACED_FILE_COLUMNS = (
+    "id,bot_id,scope,identity,title,kind,locator,current_version,state,task_id,conversation_id,archived"
+)
+REPLACED_FILE_SQL = f"SELECT {REPLACED_FILE_COLUMNS} FROM bot_files WHERE id=?"
 
 
 def prime_views(c, rows):
-    """Read the current version of each file in `rows` (bot_files rows), one query a chunk, and seed what
-    Pages.view reads for each, so a page list takes no version statement of its own."""
+    """Read the current version and replacement row of each file in `rows` (bot_files rows), one query a chunk, and
+    seed what Pages.view reads for each, so a page list takes no per-row version or replacement statement."""
     if read_cache.cache(c) is None or not rows:
         return
     page_links.prime(c, rows)
     page_access.prime_containers(c, rows)
     current = {row["id"]: row["current_version"] for row in rows}
     found = {}
+    cols = ("version", "actor", "created_at", "app", "digest")
     for part in H.chunks(sorted(current)):
         marks = ",".join("?" * len(part))
         for v in c.execute(
-            "SELECT v.file_id,v.version,v.actor,v.created_at,v.app FROM bot_file_versions v JOIN bot_files f "
-            "ON f.id=v.file_id AND f.current_version=v.version WHERE v.file_id IN (%s)" % marks,
+            "SELECT v.file_id,v.version,v.actor,v.created_at,v.app,COALESCE(v.source_digest,v.digest) AS digest "
+            "FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id AND f.current_version=v.version "
+            "WHERE v.file_id IN (%s)" % marks,
             part,
         ):
-            found[v["file_id"]] = v
+            found[v["file_id"]] = read_cache.projected(v, cols)
     # The query joins each file to its current version only, so a file's row is its current_version's, or none.
     read_cache.prime(c, VIEW_VERSION_SQL, {(fid, ver): found.get(fid) for fid, ver in current.items()})
+    replaced_ids = sorted({r["replaced_by_id"] for r in rows if "replaced_by_id" in r.keys() and r["replaced_by_id"]})
+    if replaced_ids:
+        from .files import prime_visible
+
+        replaced_rows = {}
+        for part in H.chunks(replaced_ids):
+            marks = ",".join("?" * len(part))
+            for other in c.execute(f"SELECT {REPLACED_FILE_COLUMNS} FROM bot_files WHERE id IN ({marks})", part):
+                replaced_rows[other["id"]] = other
+        read_cache.prime(c, REPLACED_FILE_SQL, {(fid,): replaced_rows.get(fid) for fid in replaced_ids})
+        if replaced_rows:
+            prime_visible(c, list(replaced_rows.values()))
 
 
 def may_manage(c, auth, who, row):
@@ -359,7 +398,7 @@ class Pages:
         updated = v["created_at"] if v else row["last_activity_at"]
         replaced, replaced_title = page["replaced_by_id"], None
         if replaced:
-            other = c.execute("SELECT * FROM bot_files WHERE id=?", (replaced,)).fetchone()
+            other = read_cache.one(c, REPLACED_FILE_SQL, (replaced,))
             if other and other["state"] != "deleted" and self.files.visible(c, who, other, cache):
                 replaced_title = other["title"]
             else:
@@ -442,7 +481,7 @@ class Pages:
                 "can_share": can_share,
                 "can_convert": can_share and mode == "inherit",
                 "can_request_access": not can_share and page_access.is_restricted_audience(r["audience"]),
-                "pinned": cards.pinned_places(cards.Ctx(c, self.auth, who, self.store.settings), fid),
+                "pinned": pins.pinned_places(pins.Ctx(c, self.auth, who, self.store.settings), fid),
             }
 
     def many(self, who, ids):
@@ -495,21 +534,19 @@ class Pages:
             "(p.archived=1 OR f.archived=1)" if archived else "p.archived=0 AND f.archived=0",
         ]
         params = []
-        if bot:
-            with self.store.read() as c:
-                bot = (H.resolve_bot(c, H.actor_id(bot)) or {}).get("id", H.actor_id(bot))
-            where.append(
-                "f.id IN (SELECT id FROM bot_files WHERE bot_id=? UNION SELECT page_id FROM page_links WHERE target=?)"
-            )
-            params += [bot, "bot:" + bot]
-        if task:
-            with self.store.read() as c:
-                task = self.auth.resolve_task(c, who, task)
-            where.append("f.id IN (" + page_links.TASK_FILE_IDS + ")")
-            params += [task, "task:" + task, "task:" + task]
         with self.store.read_transaction() as c:
+            if bot:
+                bot = (H.resolve_bot(c, H.actor_id(bot)) or {}).get("id", H.actor_id(bot))
+                where.append(
+                    "f.id IN (SELECT id FROM bot_files WHERE bot_id=? "
+                    "UNION SELECT page_id FROM page_links WHERE target=?)"
+                )
+                params += [bot, "bot:" + bot]
             if task:
-                self.auth.task(c, who, task)
+                task = self.auth.resolve_task(c, who, task)
+                self.auth.task(c, who, task, tags=False)
+                where.append("f.id IN (" + page_links.TASK_FILE_IDS + ")")
+                params += [task, "task:" + task, "task:" + task]
             cache = {}
             predicates, values = page_list_filters(c, kind=page_kind, stale=stale)
             where.extend(predicates)
@@ -520,8 +557,8 @@ class Pages:
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
                 found, nxt = scan(
                     c,
-                    "SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.own_permissions,p.archived AS page_archived "
-                    "FROM pages p JOIN bot_files f ON f.id=p.file_id",
+                    "SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.own_permissions,p.archived AS page_archived,"
+                    "p.live,p.live_version FROM pages p JOIN bot_files f ON f.id=p.file_id",
                     [*where, *sql],
                     [*params, *args],
                     limit,
@@ -766,9 +803,7 @@ class Pages:
                 if not dup_prov.get("everyone") and page_access.is_widening_beyond_audience(c, dup_prov, copy_aud):
                     msg = (
                         "Private task files stay on their task"
-                        if any(
-                            H.task_private(c, H.task(c, tid)) for tid in task_privacy.attempt_tasks(c, who.attempt_id)
-                        )
+                        if task_privacy.private_tasks(c, task_privacy.attempt_tasks(c, who.attempt_id))
                         else "Private run files stay within their provenance"
                     )
                     raise Problem("privacy", msg, 403)
@@ -836,6 +871,29 @@ class Pages:
                 "created": result["created"],
             }
 
+    def _require_plan_editor(self, c, who, selected):
+        """Who may set or clear a node's plan link: owner/admin for Company, the bot or a bot writer for a bot,
+        and the person, an admin/owner, or a manager above them on the org chart for a person."""
+        kind, _, ident = selected.partition(":")
+        if kind == "company":
+            if who.role == "owner" or (who.role == "human" and self.auth.company_role(who) in ("owner", "admin")):
+                return
+            raise Problem("forbidden", "Only the owner or an admin may change the company plan", 403)
+        if kind == "bot":
+            if who.actor == selected or who.role == "owner" or self.auth.bot_access(c, who, ident)["write"]:
+                return
+            raise Problem("forbidden", "You do not have write access to change this bot's plan", 403)
+        if kind == "human":
+            if who.actor == selected or who.role == "owner":
+                return
+            if who.role == "human" and self.auth.company_role(who) in ("owner", "admin"):
+                return
+            from . import goal_routes
+
+            if goal_routes.stands_above(c, who, selected):
+                return
+            raise Problem("forbidden", "Only this person, their manager, or an admin may change their plan", 403)
+
     def change_link(self, request, fid, target, role, *, remove=False):
         who = request.state.identity
 
@@ -854,7 +912,7 @@ class Pages:
             if kind == "task":
                 ident = self.auth.resolve_task(c, who, ident)
                 if not remove:
-                    self.auth.task(c, who, ident)
+                    self.auth.task(c, who, ident, tags=False)
                 selected = "task:" + ident
                 if not remove and chosen_role not in ("writer", "related"):
                     from .task_reads import page_rights
@@ -867,13 +925,13 @@ class Pages:
                     raise Problem("not_found", "No such link on this page", 404)
                 if not remove and chosen_role == "memory":
                     self.shared_memory(c, row)
+            elif kind == "bot" and (not remove or chosen_role == "plan"):
+                bot = H.resolve_bot(c, ident)
+                if not bot or not self.auth.bot_access(c, who, bot["id"])["see"]:
+                    raise Problem("not_found", "Bot not found", 404)
+                selected = "bot:" + bot["id"]
             elif not remove:
-                if kind == "bot":
-                    bot = H.resolve_bot(c, ident)
-                    if not bot or not self.auth.bot_access(c, who, bot["id"])["see"]:
-                        raise Problem("not_found", "Bot not found", 404)
-                    selected = "bot:" + bot["id"]
-                elif kind == "human":
+                if kind == "human":
                     if not c.execute("SELECT 1 FROM humans WHERE id=?", (ident,)).fetchone():
                         raise Problem("not_found", "Person not found", 404)
                 elif kind == "goal":
@@ -883,6 +941,9 @@ class Pages:
                     other = self.rows(c, [ident]).get(ident)
                     if not other or not self.files.visible(c, who, other, {}):
                         raise Problem("not_found", "Page not found", 404)
+            if chosen_role == "plan" and kind != "task":
+                page_links._target(selected, chosen_role)
+                self._require_plan_editor(c, who, selected)
             if remove and kind == "entity":
                 changed = True  # taken off above
             elif remove:
@@ -891,7 +952,7 @@ class Pages:
                     changed = drop_task_pin(c, fid, selected) or changed
             else:
                 changed = page_links.link(c, fid, selected, chosen_role, who.actor)
-            if changed and kind == "task" and chosen_role not in ("related", "writer"):
+            if changed and kind == "task" and chosen_role != "writer":
                 from . import task_pages
 
                 task_pages.submit(c, ident, chosen_role, fid, None, who.actor)

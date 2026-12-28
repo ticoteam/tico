@@ -33,6 +33,7 @@ def seed(api):
         H.event(c, "bot:inbox", "credential.revealed", "k1", {"attempt": None})
         H.event(c, "human:ana", "automation.send_off", "auto-1", {"run": "r1"})
         H.event(c, "human:ana", "bot.owners_changed", "ops", {"owners": ["ana"]})
+        H.event(c, "human:ana", "strategy.draft", "", {"fields": ["summary"]})
         H.event(c, "human:ana", "message.say", "m1", {})  # not a kind the Log shows
     # Each answers ops in their own chat with it, which is theirs alone: not even the owner reads Cara's.
     for who, words in (("ana", "Send it Monday"), ("cara", "Yes, ship it")):
@@ -79,14 +80,13 @@ def test_the_log_shows_every_recorded_kind_and_a_member_only_what_sql_shows_them
     for hidden in ("Acme layoffs plan", secret["id"], "Stripe", "k1", "auto-1"):
         assert hidden not in seen
     assert not {"credential.revealed", "outbound.blocked"} & set(kinds(cara))
-    # Each of Cara's rows is one her own SQL reads.
-    sql = post(
+    # Each of Cara's rows is one her own guarded SQL views read.
+    from backend.tests.helpers.sql import query as sql_query
+
+    sql = sql_query(
         api,
-        "sql",
-        {
-            "sql": "SELECT 'task:'||id FROM history_events WHERE subject_type='task' UNION ALL SELECT 'decision:'||id FROM messages "
-            "UNION ALL SELECT 'permission.changed:'||id FROM events"
-        },
+        "SELECT 'task:'||id FROM history_events WHERE subject_type='task' UNION ALL SELECT 'decision:'||id FROM messages "
+        "UNION ALL SELECT 'permission.changed:'||id FROM events",
         token="cara-test",
     )
     assert {i["id"] for i in cara["items"]} <= {row[0] for row in sql["rows"]}
@@ -389,3 +389,22 @@ def test_history_source_queries_stream_order_indexes_without_temp_sort(api):
                         line for line in plan if "SEARCH main.events USING INDEX events_action_created_id" in line
                     ]
                     assert len(searches) == len(source[1]), (source[0], plan)
+
+
+def test_a_members_doc_changes_are_read_newest_first_not_every_docs_text(api):
+    """The Log's shared doc changes stop at the page: they follow the newest-first index, and each version asks about
+    its own doc, so no list of every doc the reader sees is made first."""
+    from backend import history_log
+
+    store = api.app.state.store
+    who = Identity("human:ben", "human")
+    source, ident = history_log._shared_change_sources()[0]
+    with store.read() as c:
+        with closing(
+            sql.connect(store.settings.db_path, c, api.app.state.auth, who, seconds=5, statement=source[1])
+        ) as conn:
+            stmt, args = history_log._query(source, None, "", "", None, 50, [], (), ident_col=ident)
+            plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + stmt, args)]
+    assert any("main.doc_versions USING INDEX doc_versions_newest" in line for line in plan), plan
+    assert any("SEARCH main.docs USING INDEX" in line for line in plan), plan
+    assert not any("TEMP B-TREE" in line or "SCAN main.docs" in line for line in plan), plan

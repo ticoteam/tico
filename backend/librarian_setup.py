@@ -1,18 +1,10 @@
-"""The Librarian's first-run setup of Docs and Market (docs/librarian.md#first-run-setup).
+"""The Librarian's first-run setup of Docs (docs/librarian.md#first-run-setup).
 
-The Librarian is built in and active on day one, and still has two guided first runs:
-
-- **Docs.** On a first Docs visit, while Docs holds nothing a person wrote or linked, it asks where the team's docs
+The Librarian is built in and active on day one, and still has a guided first run: on a first Docs visit, while Docs holds nothing a person wrote or linked, it asks where the team's docs
   are. The addresses become linked sources at once (a public GitHub repository is indexed, as with Add source), and
   one task, "Set up Docs", has the Librarian read them and build the map of the docs (`playbooks/docs-setup.md`).
   "Skip for now" is each person's own choice; Set up with the Librarian in the Docs menu brings it back.
-- **Market.** On a first Market visit the owner answers four questions, one at a time: what you sell, who buys it,
-  who you compete with, what to watch. Each answer is kept as it is given, so the owner can skip and pick up where
-  they left off, from any browser. The last one files "Set up the market map" (`playbooks/market-setup.md`), which
-  builds the map from the answers and writes what Market tracks.
-
-What a person chose is a row in `preferences`, theirs alone (the same store as `/api/v2/preferences/{key}`). The
-market answers are the owner's, since only the owner and the Librarian change the market.
+What a person chose is a row in `preferences`, theirs alone (the same store as `/api/v2/preferences/{key}`).
 """
 
 import json
@@ -22,8 +14,6 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
-from . import area_hooks
-from . import getting_started as GS
 from . import librarian as L
 from . import models as M
 from .store import H, Problem, encode
@@ -31,18 +21,9 @@ from .api_contract import api_v2
 from .deps import Injected
 
 DOCS_KEY = "librarian.docs_setup"
-MARKET_KEY = "librarian.market_setup"
 DOCS_TASK = "Set up Docs"
 DOCS_PLAYBOOK = "playbooks/docs-setup.md"
 MAX_SOURCES = 20
-# The four market questions, in the order the Librarian asks them. Only the first must be answered.
-QUESTIONS = ("sell", "buyers", "competitors", "watch")
-HEADINGS = {
-    "sell": "What we sell",
-    "buyers": "Who buys it",
-    "competitors": "Who we compete with",
-    "watch": "What to watch",
-}
 # The Librarian's own map and FAQ, and the built-in constitution (docs.CONSTITUTION_PATH), are not a person's docs:
 # Docs is still empty with only those.
 OWN_DOCS = "path NOT LIKE '\\_librarian/%' ESCAPE '\\' AND path != 'FAQ.md' AND path != 'rules/constitution.md'"
@@ -52,19 +33,6 @@ class DocsSetup(M.Contract):
     sources: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=MAX_SOURCES)
     note: str = Field(default="", max_length=4000)
     skip: bool = False
-
-
-class MarketAnswers(M.Contract):
-    sell: str = Field(default="", max_length=4000)
-    buyers: str = Field(default="", max_length=4000)
-    competitors: str = Field(default="", max_length=4000)
-    watch: str = Field(default="", max_length=4000)
-
-
-class MarketSetup(M.Contract):
-    answers: MarketAnswers = Field(default_factory=MarketAnswers)
-    step: int = Field(default=0, ge=0, le=len(QUESTIONS) - 1)
-    action: str = Field(default="save", pattern="^(save|skip|finish)$")
 
 
 def _load(c, actor, key):
@@ -112,19 +80,11 @@ def docs_empty(c):
     return not c.execute(f"SELECT 1 FROM docs WHERE archived=0 AND {OWN_DOCS} LIMIT 1").fetchone()
 
 
-def _answers(stored):
-    raw = stored.get("answers") if isinstance(stored.get("answers"), dict) else {}
-    return {key: str(raw.get(key) or "") for key in QUESTIONS}
-
-
 def view(c, who):
     available = L.availability(c, who)["available"]
     docs = _load(c, who.actor, DOCS_KEY)
     task = _docs_task(c)
     empty = docs_empty(c)
-    owner = who.role == "owner"
-    market = _load(c, who.actor, MARKET_KEY) if owner else {}
-    step = market.get("step") if isinstance(market.get("step"), int) else 0
     return {
         "available": available,
         "docs": {
@@ -132,13 +92,6 @@ def view(c, who):
             "empty": empty,
             "skipped": bool(docs.get("skipped")),
             "task": task,
-        },
-        "market": {
-            "can_answer": owner,
-            "answers": _answers(market),
-            "step": max(0, min(step, len(QUESTIONS) - 1)),
-            "skipped": bool(market.get("skipped")),
-            "task": _task(c, market.get("task_id"), who.actor) if owner else None,
         },
     }
 
@@ -207,58 +160,6 @@ def setup_docs(c, auth, who, body):
     return {"task_id": task["id"], "bot": L.LIBRARIAN, "sources": sources}
 
 
-def market_text(answers, serves=()):
-    lines = [
-        "Build our market map from the owner's answers, and set what Market tracks from them. "
-        "Follow playbooks/market-setup.md.",
-        "",
-        "The owner answered the Librarian's four market questions on the Market page. "
-        "A blank answer means: find it yourself.",
-        "",
-    ]
-    for key in QUESTIONS:
-        lines += ["## " + HEADINGS[key], "", answers[key] or "(blank)", ""]
-    if serves:  # where the company serves: the sizes are for these places
-        lines += [
-            "Serves: " + area_hooks.market().for_task("; ".join(serves)) + ". Size the market for these places.",
-            "",
-        ]
-    lines += [
-        "What Market tracks: start the Coverage universe page with a section \"What Market tracks\": the "
-        "competitors (core unless a source shows otherwise), the buyer segments, and the channels, topics, "
-        "rules and people to watch, each with its entity id once it is in the graph. The daily curate "
-        "routine keeps these current.",
-        "",
-        "After the map, follow playbooks/size-the-market.md.",
-    ]
-    return "\n".join(lines)
-
-
-def setup_market(c, auth, who, body):
-    GS._owner(who, "sets up the market")
-    answers = {key: getattr(body.answers, key).strip() for key in QUESTIONS}
-    state = {**_load(c, who.actor, MARKET_KEY), "answers": answers, "step": body.step, "skipped": body.action == "skip"}
-    if body.action == "finish":
-        if not answers["sell"]:
-            raise Problem("validation", "Say what you sell, or give your website", 422)
-        if not GS._active(c, GS.LIBRARIAN):
-            raise Problem("librarian", "The Librarian is not running yet. It starts once a computer hosts it.", 409)
-        from . import onboarding
-
-        task = GS._task(
-            c,
-            auth,
-            who,
-            GS.LIBRARIAN,
-            GS._market_title(c, "bot:" + GS.LIBRARIAN, who.actor),
-            market_text(answers, onboarding.regions(c)),
-        )
-        state["task_id"] = task["id"]
-        H.event(c, who.actor, "getting_started.market_requested", GS.LIBRARIAN, {"task": task["id"], "questions": True})
-    _save(c, who.actor, MARKET_KEY, state)
-    return view(c, who)["market"]
-
-
 router = api_routing.router()
 
 
@@ -267,7 +168,7 @@ router = api_routing.router()
     **api_v2(
         "Docs",
         "getLibrarianSetup",
-        "The Librarian's first-run setup for the caller: whether Docs asks where the docs are, and the owner's market answers so far",
+        "The Librarian's first-run setup for the caller: whether Docs asks where the docs are",
         "LibrarianSetup",
     ),
 )
@@ -294,20 +195,3 @@ def docs(request: Request, body: DocsSetup, deps: Injected):
     who = L.person(request)
     auth.domain(who)
     return mutate(request, body, lambda c: setup_docs(c, auth, who, body))
-
-
-@router.post(
-    "/api/v2/librarian/setup/market",
-    **api_v2(
-        "Docs",
-        "setUpMarket",
-        "Owner only: keep the answers to the Librarian's four market questions (`save`, `skip`), or `finish` and file \"Set up the market map\", which builds the map and sets what Market tracks",
-        "LibrarianMarketSetup",
-    ),
-)
-def market(request: Request, body: MarketSetup, deps: Injected):
-    auth = deps.auth
-    mutate = deps.mutate
-    who = L.person(request)
-    auth.domain(who)
-    return mutate(request, body, lambda c: setup_market(c, auth, who, body))
