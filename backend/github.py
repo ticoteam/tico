@@ -2948,7 +2948,7 @@ def _actions(service, repo, path, field, per_page, **params):
     return found
 
 
-def _workflow_runs(service, repo, head):
+def _gate_runs(service, repo, head):
     """The GitHub Actions workflow runs on `head`; none when the App may not read them, so nothing is replaced."""
     return _actions(service, repo, "", "workflow_runs", 100, head_sha=head) or []
 
@@ -2991,11 +2991,11 @@ def _settled(service, repo, sha, listed, saved=()):
     def answers(run, check):
         return proven(run) and RUNS.answered(check, run, _job_checks(run, jobs_of(run)))
 
-    checks, runs = listing(), _workflow_runs(service, repo, sha)
+    checks, runs = listing(), _gate_runs(service, repo, sha)
     for _ in range(4):
         if not RUNS.moment(runs):
             break
-        checks, before, runs = listing(), runs, _workflow_runs(service, repo, sha)
+        checks, before, runs = listing(), runs, _gate_runs(service, repo, sha)
         if RUNS.moment(runs) == RUNS.moment(before):
             break
     else:
