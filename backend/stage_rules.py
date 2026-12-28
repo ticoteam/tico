@@ -451,13 +451,16 @@ def _line(rule: Any, said: str) -> str:
 
 
 # ----------------------------------------------------------------------------- owner: enters, owner changes
-def owner_check(conn: Any, task_row: Any, stage_row: Any, owner: Any, event: str) -> tuple[dict[str, Any], str] | None:
+def owner_check(
+    conn: Any, task_row: Any, stage_row: Any, owner: Any, event: str, *, condition: str | None = None
+) -> tuple[dict[str, Any], str] | None:
     """The first Block rule on `event` (`enters` or `owner_changes`) that refuses `owner` for the task in `stage_row`,
-    with the history line naming it; None when no rule refuses. A rule with a decision model question never holds."""
+    with the history line naming it; None when no rule refuses. `condition` limits the check to rules with that key.
+    A rule with a decision model question never holds."""
     if not owner or stage_row.get("kind") != "work" or from_rule():
         return None
     for rule in applying(conn, task_row.get("pipeline_id"), stage_row["id"], event):
-        if rule["then"] != "block":
+        if rule["then"] != "block" or (condition and condition not in rule["cond"]):
             continue
         held, said = matches(conn, rule, {**task_row, "stage_id": stage_row["id"]}, owner=owner)
         if held:
