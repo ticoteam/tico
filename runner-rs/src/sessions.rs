@@ -1841,15 +1841,18 @@ pub async fn evict_one(
         return None;
     }
     // Only space on the workspace volume counts; a worktree elsewhere frees none of it and stays.
-    let bytes = crate::disk_clean::size_on(path, workspace);
+    let (tree, volume) = (path.to_path_buf(), workspace.to_path_buf());
+    let bytes = crate::util::off_worker(move || crate::disk_clean::size_on(&tree, &volume)).await;
     if bytes == 0 {
         return None;
     }
     let _git = lanes.git_lock(main).lock_owned().await;
-    // A command a turn left running could still write here after the snapshot. Only Linux can tell.
+    // A command a turn left running could still write here after the snapshot. Only Linux can tell, and there not
+    // knowing keeps it.
     let held = crate::util::off_worker(crate::disk_clean::held_paths).await;
-    if held.is_some_and(|held| crate::disk_clean::held_under(path, &held))
-        || session_in_use(lanes, bot, task)
+    if held.map_or(cfg!(target_os = "linux"), |held| {
+        crate::disk_clean::held_under(path, &held)
+    }) || session_in_use(lanes, bot, task)
         || crate::files_publish::pending_under(state, path)
     {
         return None;
@@ -3856,19 +3859,24 @@ impl Runner {
         all
     }
 
-    /// Take the longest idle session worktrees of each bot over SESSION_CAP away until it is back at the cap, at most
-    /// MOVED_AT_ONCE in one sweep. `last_turn`: when each bot's last turn on a task ended, as the server has it.
+    /// Take session worktrees of each bot over SESSION_CAP away until it is back at the cap, finished tasks' first, then
+    /// the longest idle, at most MOVED_AT_ONCE in one sweep. `last_turn` (when each bot's last turn on a task ended) and
+    /// `closed` (the (bot, task) pairs that are finished) are as the server has them.
     async fn trim_to_cap(
         &self,
         configs: &HashMap<String, Value>,
         found: Vec<((String, String), PathBuf)>,
         last_turn: &HashMap<String, HashMap<String, f64>>,
+        closed: &HashSet<(String, String)>,
         env: &Env,
     ) {
         let workspace = self.config.projects_dir();
         let unknown = HashMap::new();
         let mut room = MOVED_AT_ONCE;
         for trees in found.chunk_by(|a, b| a.0 .0 == b.0 .0) {
+            if room == 0 || self.stopping() {
+                break;
+            }
             let bot = &trees[0].0 .0;
             let here: Vec<_> = trees.iter().filter(|t| t.1.exists()).cloned().collect();
             let mut over = here.len().saturating_sub(SESSION_CAP);
@@ -3876,7 +3884,10 @@ impl Runner {
                 continue;
             }
             let main = local_path(&self.config, bot, &configs[bot]);
-            for (task, path) in cap_order(here, last_turn.get(bot).unwrap_or(&unknown)) {
+            let finished = |task: &str| closed.contains(&(bot.clone(), task.to_string()));
+            let mut order = cap_order(here, last_turn.get(bot).unwrap_or(&unknown));
+            order.sort_by_key(|(task, _)| !finished(task));
+            for (task, path) in order {
                 if over == 0 || room == 0 || self.stopping() {
                     break;
                 }
@@ -3887,7 +3898,7 @@ impl Runner {
                     &path,
                     bot,
                     &task,
-                    false,
+                    finished(&task),
                     &workspace,
                     env,
                 );
@@ -3910,6 +3921,7 @@ impl Runner {
         let (configs, found) = self.session_folders(assignments);
         let env = crate::env::process_environment();
         let mut last_turn: HashMap<String, HashMap<String, f64>> = HashMap::new();
+        let mut closed = HashSet::new();
         for body in session_queries(&found) {
             let reply = match self
                 .client
@@ -3935,6 +3947,7 @@ impl Runner {
                 if !CLOSED.contains(&text_of(&row["status"]).as_str()) {
                     continue;
                 }
+                closed.insert(key.clone());
                 let Ok(index) = found.binary_search_by(|(candidate, _)| candidate.cmp(&key)) else {
                     continue;
                 };
@@ -3963,7 +3976,8 @@ impl Runner {
                 }
             }
         }
-        self.trim_to_cap(&configs, found, &last_turn, &env).await;
+        self.trim_to_cap(&configs, found, &last_turn, &closed, &env)
+            .await;
         interval
     }
 }
@@ -4268,7 +4282,8 @@ mod tests {
             let tree = path(&task);
             let (at, branch) = (tree.display().to_string(), format!("{BRANCH}{task}"));
             sh(&ops, &["worktree", "add", "-q", "-b", &branch, &at, "main"]);
-            if n < 2 {
+            let finished = n == count - 1;
+            if n < 2 || finished {
                 sh(&tree, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
                 std::fs::write(tree.join("AGENT.md"), "edited").unwrap();
                 std::fs::write(tree.join("draft.md"), "untracked").unwrap();
@@ -4279,7 +4294,8 @@ mod tests {
                 .set_modified(at)
                 .unwrap();
             let last = format!("2026-11-20T10:{n:02}:00+00:00");
-            rows.push(json!({"bot": "ops", "task": task, "status": "open", "last_turn_at": last}));
+            let status = if finished { "done" } else { "open" };
+            rows.push(json!({"bot": "ops", "task": task, "status": status, "last_turn_at": last}));
         }
         let commit = sh(&path("t01"), &["rev-parse", "HEAD"]);
         let reply: &'static str = Box::leak(json!({"sessions": rows}).to_string().into_boxed_str());
@@ -4308,7 +4324,25 @@ mod tests {
         }
         assert_eq!(left, [count - MOVED_AT_ONCE, SESSION_CAP, SESSION_CAP]);
         assert!(path("t00").exists(), "a turn is on it");
-        assert!(!path("t01").exists() && !path("t12").exists() && path("t13").exists());
+        // The finished one went before them all, though its last turn is the newest: the sweep keeps its unsaved work.
+        assert!(!path("t41").exists() && !path("t01").exists());
+        assert!(!path("t11").exists() && path("t12").exists());
+        let draft = format!("{}^3:draft.md", eviction_ref("t41"));
+        assert_eq!(sh(&ops, &["show", &draft]), "untracked");
+
+        // A finished one with nothing unsaved, which the sweep skipped while Git was busy, leaves no branch behind.
+        let at = path("extra").display().to_string();
+        let branch = format!("{BRANCH}extra");
+        sh(&ops, &["worktree", "add", "-q", "-b", &branch, &at, "main"]);
+        let (configs, found) = runner.session_folders(&here);
+        assert_eq!(found.len(), SESSION_CAP + 1);
+        let closed = HashSet::from([("ops".to_string(), "t40".to_string())]);
+        let env_here = crate::env::process_environment();
+        runner
+            .trim_to_cap(&configs, found, &HashMap::new(), &closed, &env_here)
+            .await;
+        assert!(!path("t40").exists() && path("t12").exists() && path("extra").exists());
+        assert_eq!(sh(&ops, &["branch", "--list", "tico-session/t40"]), "");
 
         assert_eq!(sh(&ops, &["rev-parse", "tico-session/t01"]), commit);
         let draft = format!("{}^3:draft.md", eviction_ref("t01"));

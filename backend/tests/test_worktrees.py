@@ -1239,25 +1239,41 @@ def test_a_computer_reads_only_its_sessions_tasks_and_finished_ones_of_bots_assi
                 (aid, job, runner, 'synthetic-' + aid, H.now(), H.now(), lane),
             )
         end(c, tid, 'done'), end(c, other, 'done')
-        unfinished = H.task_create(c, 'human:ana', 'More work', 'Implement more', 'bot:cmo')['id']
+        unfinished, owned = (
+            H.task_create(c, 'human:ana', title, 'Implement more', 'bot:cmo')['id']
+            for title in ('More work', 'Old work')
+        )
+        end(c, owned, 'done')
+        # Finished tasks of a bot that is not here: this computer's own bot never had a turn on them.
+        foreign, private = (
+            H.task_create(c, 'human:ana', title, 'Implement more', 'bot:cpo')['id'] for title in ('Theirs', 'Secret')
+        )
+        end(c, foreign, 'done'), end(c, private, 'done')
+        c.execute('UPDATE tasks SET private=1 WHERE id=?', (private,))
     asked = {
         'sessions': [
             {'bot': 'cmo', 'task': tid},
             {'bot': 'cpo', 'task': tid},
             {'bot': 'cmo', 'task': other},
             {'bot': 'cpo', 'task': other},
+            {'bot': 'cmo', 'task': owned},
             {'bot': 'cmo', 'task': unfinished},
             {'bot': 'cmo', 'task': 'no-such-task'},
         ]
     }
     response = post(api, path, asked, 'runner-test')
     assert response.status_code == 200, response.text
-    # A finished task this computer has no turn for is answered for its own bot only, and says no more than that. A bot
-    # not assigned here, an open task with no turn here and an unknown task are left out, not refused.
-    ran, finished = response.json()['sessions']
+    # A finished task this computer has no turn for is answered when its bot had one elsewhere or owns it, and says no
+    # more than that. A bot not assigned here, an open task with no turn here and an unknown task are left out, not
+    # refused.
+    ran, *finished = response.json()['sessions']
     assert (ran['bot'], ran['task'], ran['status'], ran['owner']) == ('cmo', tid, 'done', 'bot:cmo')
     assert ran['last_turn_at']
-    assert finished == {'bot': 'cmo', 'task': other, 'status': 'done', 'owner': '', 'last_turn_at': ''}
+    assert finished == [
+        {'bot': 'cmo', 'task': task, 'status': 'done', 'owner': '', 'last_turn_at': ''} for task in (other, owned)
+    ]
+    theirs = {'sessions': [{'bot': 'cmo', 'task': foreign}, {'bot': 'cmo', 'task': private}]}
+    assert post(api, path, theirs, 'runner-test').json()['sessions'] == []
     assert post(api, path, asked, 'bot-test').status_code == 403
     assert post(api, path, {'sessions': [{'bot': 'cmo', 'task': tid}] * 501}, 'runner-test').status_code == 422
 
