@@ -230,8 +230,8 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-pill-t::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
 .rr .rr-pill-n{font-weight:var(--w-text);font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 /* suggested rules waiting: one amber line over the table, Review opens them in place */
-.rr .rr-sugg-bar{display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);margin:0 var(--s-8) var(--s-2);padding:0 var(--s-1) 0 var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 3px 0 0 var(--goal-yellow);font-size:var(--t-sm);color:var(--ink-2)}
-.rr .rr-sugg-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--goal-yellow)}
+.rr .rr-sugg-bar{display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);margin:0 var(--s-8) var(--s-2);padding:0 var(--s-1) 0 var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 3px 0 0 var(--st-ask);font-size:var(--t-sm);color:var(--ink-2)}
+.rr .rr-sugg-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
 .rr .rr-sugg-text{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rr .rr-sugg{padding-bottom:var(--s-2)}
 .rr .rr-who-bar{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-8) var(--s-2);color:var(--muted);font-size:var(--t-sm)}
