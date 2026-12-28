@@ -1205,7 +1205,7 @@ def _status_key(context):
 
 
 # What a key among a head's checks starts with when it is not a check run's name.
-KEY_KINDS = ("status:", "suite:", "workflow:", "job:")
+KEY_KINDS = ("status:", "suite:", "workflow:", "job:", "old:")
 
 
 def _job_key(name):
@@ -1215,29 +1215,26 @@ def _job_key(name):
     return "job:" + name if name.startswith(KEY_KINDS) else name
 
 
-# A link's `detail` key: its checks are keyed as `_status_key` and `_job_key` say. A link stored before has job and
-# status under their plain names, where one key can be either's.
+# A link's `detail` key: its checks are keyed as `_status_key` and `_job_key` say. A link stored before has every check
+# under its plain name, where one key can be a job's, a commit status's, a suite's or a workflow's.
 OWN_KEYS = "own_keys"
 
 
 def _own_keys(detail, checks):
-    """Key a link stored before `OWN_KEYS` anew, before the first news is written on it. What failed there can be a job's
-    or a commit status's, so it is kept as both: no other check's news clears it, and a full read (`apply_checks`)
-    settles which it was. What reads as another kind of key moves to a job's; the rest stays until its own news."""
+    """Key a link stored before `OWN_KEYS` anew, before the first news is written on it. Its keys do not say which kind of
+    check failed, so each failure is also kept under an `old:` key: no news is written there, and only a full read
+    (`apply_checks`) takes it out, by storing the head's whole list again."""
     from .item_sources.github import MERGE_OK
 
     if detail.get(OWN_KEYS):
         return
     detail[OWN_KEYS] = True
     old = dict(checks)
+    failed = [key for key, state in _counted(old, detail.get(SUITE_RUNS)).items() if state == "failing"]
     checks.clear()
     for key, state in old.items():
-        if key == MERGE_OK or key.startswith(("suite:", "workflow:")):
-            checks[key] = state
-            continue
-        checks[_job_key(key)] = state
-        if state == "failing":
-            checks[_status_key(key)] = state
+        checks[key if key == MERGE_OK or key.startswith(("suite:", "workflow:")) else _job_key(key)] = state
+    checks.update({"old:" + key: "failing" for key in failed})
     if detail.get(SUITE_RUNS):
         detail[SUITE_RUNS] = {suite: [_job_key(name) for name in names] for suite, names in detail[SUITE_RUNS].items()}
 
@@ -1569,16 +1566,14 @@ def _finish(c, task, link, detail, full, checks):
     Returns (head, outcome) either way."""
     counted = _counted(checks, detail.get(SUITE_RUNS))
 
+    def shown(key):
+        key = key.removeprefix("old:")
+        if key.startswith("suite:"):
+            return key[6:].split("#")[0]
+        return key.removeprefix("job:" if key.startswith("job:") else "status:")
+
     def named(state):
-        return list(
-            dict.fromkeys(
-                k[6:].split("#")[0]
-                if k.startswith("suite:")
-                else k.removeprefix("job:" if k.startswith("job:") else "status:")
-                for k, v in counted.items()
-                if v == state
-            )
-        )
+        return list(dict.fromkeys(shown(k) for k, v in counted.items() if v == state))
 
     failed, cancelled = named("failing"), named("cancelled")
     if named("approval") and not failed:
@@ -1850,6 +1845,8 @@ def refresh_pending_checks(service):
 def apply_checks(c, link_id, head, checks, since=None):
     """Rebuild a PR link's checks from a fresh read (`read_checks`) at the head the link is at now. Checks that leave
     pending this way finish the head as a webhook's last check would (`_finish`).
+    Only a full read settles which kind of check each key is (`OWN_KEYS`): the stored copy judged again
+    (`recheck_required`) leaves an older link's keys as they were.
     `since` is the link's updated stamp when the read began: a link written after it (a webhook during the read) keeps
     its checks, which are newer than the read. A failed head whose stored copy had a pending check and whose read has
     none finishes too, though it read "failing" before and after: the pending check is what kept it from finishing.
@@ -1862,6 +1859,7 @@ def apply_checks(c, link_id, head, checks, since=None):
         return None
     if since is not None and link.get("updated_at") != since:
         return None
+    full = isinstance(checks, ReadChecks)
     # The state and the failures named come from the whole read; only the stored copy is cut.
     suite_runs = getattr(checks, "suite_runs", None)
     if suite_runs is not None:
@@ -1883,12 +1881,13 @@ def apply_checks(c, link_id, head, checks, since=None):
         and (detail.get(SUITE_RUNS) or {}) == suite_runs
         and (detail.get(REPLACING_JOBS) or {}) == jobs
         and detail.get("merge_gate") == _merge_gate(checks)
-        and detail.get(OWN_KEYS)
+        and (detail.get(OWN_KEYS) or not full)
         and not held
     ):
         return state
     detail["checks"] = kept
-    detail[OWN_KEYS] = True
+    if full:
+        detail[OWN_KEYS] = True
     detail["merge_gate"] = _merge_gate(checks)
     _set_suite_runs(detail, suite_runs)
     _set_jobs(detail, jobs)

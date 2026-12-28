@@ -684,8 +684,8 @@ def _run(api, name, suite, status, conclusion=None, sha='a' * 40, suite_status='
     )
 
 
-def _workflow(api, suite, conclusion, workflow=7, sha='a' * 40):
-    run = {'name': 'CI', 'workflow_id': workflow, 'check_suite_id': suite, 'event': 'pull_request', 'head_sha': sha}
+def _workflow(api, suite, conclusion, workflow=7, sha='a' * 40, name='CI'):
+    run = {'name': name, 'workflow_id': workflow, 'check_suite_id': suite, 'event': 'pull_request', 'head_sha': sha}
     run |= {'status': 'completed', 'conclusion': conclusion, 'pull_requests': [{'number': 412}]}
     hook(
         api, 'workflow_run', {'action': 'completed', 'repository': {'full_name': 'ticoteam/tico'}, 'workflow_run': run}
@@ -889,6 +889,9 @@ OLD_LINKS = {  # what failed, as a link stored it before a status had its own ke
     'the same, then the job of that name passes': ('status:lint', {SUITE_2: ['status:lint']}, 'job', 'status:lint'),
     'the status lint, then a job called lint passes': ('lint', {}, 'job', 'lint'),
     'the status lint, then the status status:lint passes': ('lint', {}, 'status', 'status:lint'),
+    'the first, once the required checks were read again': ('status:lint', {}, 'recheck', 'lint'),
+    'a status called workflow:lint, then the workflow lint passes': ('workflow:lint', {}, 'workflow', 'lint'),
+    'a status called as the suite is, then that suite passes': (SUITE_2, {}, 'suite', SUITE_2),
 }
 
 
@@ -920,11 +923,20 @@ def test_a_link_stored_before_keeps_its_failed_status_until_a_read_settles_it(ap
         G._pending_reads.clear()
         G.refresh_pending_checks(SimpleNamespace(store=store, row=lambda c: {'org': 'ticoteam'}))
 
-    old = {'head_sha': 'a' * 40, 'checks': {failed: 'failing', SUITE_2: 'passing', 'docs': 'passing'}}
+    old = {'head_sha': 'a' * 40, 'checks': {SUITE_2: 'passing', 'docs': 'passing', failed: 'failing'}}
     old |= {'suite_runs': names}
     with store.transaction() as c:
         c.execute("UPDATE task_links SET checks='failing',detail=? WHERE id=?", (json.dumps(old), link()['id']))
-    if kind == 'job':
+    if kind == 'recheck':
+        with store.transaction() as c:
+            G.recheck_required(c, 'ticoteam/tico', 412, {})
+        assert link()['checks'] == 'failing'
+        status(passes, 'success')
+    elif kind == 'workflow':
+        _workflow(api, 2, 'success', name=passes)
+    elif kind == 'suite':
+        _suite(api, 'github-actions', 'completed', 'success', id=2)
+    elif kind == 'job':
         _run(api, passes, 2, 'completed', 'success', suite_status='completed')
     else:
         status(passes, 'success')
@@ -936,13 +948,40 @@ def test_a_link_stored_before_keeps_its_failed_status_until_a_read_settles_it(ap
     monkeypatch.setattr(G, '_fresh_checks', unavailable)
     refresh()
     assert link()['checks'] == 'failing'
-    passed = G._job_key(passes) if kind == 'job' else G._status_key(passes)
+    keys = {'job': G._job_key, 'workflow': 'workflow:{}'.format, 'suite': str}
+    passed = keys.get(kind, G._status_key)(passes)
     now = {G._status_key(failed): 'failing', passed: 'passing', SUITE_2: 'passing', 'docs': 'passing'}
     monkeypatch.setattr(G, '_fresh_checks', lambda *_: G.ReadChecks(now, {}, {}))
     refresh()
     assert (link()['checks'], json.loads(link()['detail'])['checks']) == ('failing', now)
     status(failed, 'success')
     assert link()['checks'] == 'passing'
+
+
+def test_an_older_link_holds_no_red_merge_gate_and_names_a_held_failure_once(api):
+    """Tico's own gate is red on every head not yet queued, so an older link that keeps its failures keeps none of the
+    gate or its suite; a failure it does keep is told by the check's name."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'An older gate', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+
+    def docs_pass_beside(checks):
+        gate = {'tico/merge-ok': 'failing', 'suite:example-app#9': 'failing', SUITE_2: 'pending', 'docs': 'pending'}
+        old = {
+            'head_sha': 'a' * 40,
+            'checks': {**gate, **checks},
+            'suite_runs': {'suite:example-app#9': ['tico/merge-ok']},
+        }
+        with api.app.state.store.transaction() as c:
+            c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(old), link_id))
+        _run(api, 'docs', 2, 'completed', 'success', suite_status='completed')
+        _suite(api, 'github-actions', 'completed', 'success', id=2)
+        return get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks']
+
+    assert docs_pass_beside({}) == 'passing'
+    assert docs_pass_beside({'lint': 'failing'}) == 'failing'
+    assert f"Checks finished on tico#412: failed (lint) {PR}/checks at {'a' * 12}" in _burst(api, task['id'])
 
 
 def test_a_read_that_finds_an_older_link_unchanged_still_settles_whose_failure_it_holds(api):
