@@ -20,9 +20,9 @@
 //!    the clone's lock while other bots' worktree steps wait;
 //! 7. on a cloud machine Tico manages, Docker build cache unused for an hour (DOCKER_PRUNE, 60 s timeout,
 //!    best-effort): never containers, volumes or images, and never a daemon other projects share;
-//! 8. session worktrees (`sessions/bot-<slug>/<task>`) of finished tasks, then open tasks idle a day,
-//!    only when they hold nothing unsaved (sessions.rs `evict_idle_sessions`): the next turn on the
-//!    task checks one out again.
+//! 8. session worktrees (`sessions/bot-<slug>/<task>`) of finished tasks, then open tasks idle a day
+//!    (sessions.rs `evict_idle_sessions`): what is unsaved in one stays in the bot's repository, and the next turn on
+//!    the task checks it out again with that work.
 //!
 //! Between the low mark and 35% free, steps 4 (with the 24-hour temp cutoff) and 5 and departed bots' `.data` folders
 //! alone run at most once a day (`sweep_mark`), so they do not grow until the volume is low.
@@ -299,8 +299,8 @@ pub trait Sessions: Send + Sync + 'static {
         enough: &'a (dyn Fn() -> bool + Send + Sync),
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Moved> + Send + 'a>>;
 
-    /// Remove clean session worktrees of finished tasks, then open tasks idle a day, until
-    /// `enough`; each one removed, with the bytes it freed on the workspace volume.
+    /// Remove session worktrees of finished tasks, then open tasks idle a day, until `enough`, the unsaved work in each
+    /// staying in its bot's repository; each one removed, with the bytes it freed on the workspace volume.
     fn evict_idle<'a>(
         &'a self,
         enough: &'a (dyn Fn() -> bool + Send + Sync),

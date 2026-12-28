@@ -1876,9 +1876,10 @@ def token(request: Request, link_id: str, deps: Injected):
 @router.post('/api/v2/runners/me/session-tasks')
 async def session_tasks(request: Request, body: SessionTasks, deps: Injected):
     """The status of each task a bot's session checkout on this computer is kept for (runner-rs/src/sessions.rs),
-    so the computer can take away the checkouts of finished tasks between turns, and idle ones on a low disk. Only
-    a task this computer ran a turn of that bot in that task's lane is answered; any other is left out, and the
-    computer keeps it."""
+    so the computer can take away the checkouts of finished tasks between turns, and idle ones over the cap or on a low
+    disk. A task this computer ran no turn of that bot for, in that task's lane, is answered only when it is finished,
+    the bot is assigned here, and the bot owns it or had a turn in that lane elsewhere; its owner is not said. Any other
+    is left out."""
     return await anyio.to_thread.run_sync(
         answering_json(_session_tasks), request, body, deps, limiter=request.app.state.runner_threads
     )
@@ -1897,18 +1898,25 @@ def _session_tasks(request: Request, body: SessionTasks, deps: Injected):
             # low disk take away idle worktrees of open tasks, other bots' tasks first (runner-rs/src/disk_clean.rs).
             row = c.execute(
                 "SELECT t.status, t.owner_id, (SELECT MAX(COALESCE(a.finished_at, a.started_at, a.created_at)) "
-                "FROM attempts a WHERE a.runner_id=? AND a.bot_id=? AND a.lane=?) AS last_turn_at "
+                "FROM attempts a WHERE a.runner_id=? AND a.bot_id=? AND a.lane=?) AS last_turn_at, "
+                "EXISTS(SELECT 1 FROM assignments s WHERE s.bot=? AND s.runner_id=?) AND (t.owner_id=? OR "
+                "EXISTS(SELECT 1 FROM attempts b WHERE b.bot_id=? AND b.lane=?)) AS own "
                 "FROM tasks t WHERE t.id=?",
-                (who.runner_id, item.bot, 'task:' + item.task, item.task),
+                (
+                    *(who.runner_id, item.bot, 'task:' + item.task),
+                    *(item.bot, who.runner_id, 'bot:' + item.bot),
+                    *(item.bot, 'task:' + item.task, item.task),
+                ),
             ).fetchone()
-            if row and row['last_turn_at']:
+            # A computer registered again keeps its checkouts, but its earlier turns are under its old registration.
+            if row and (row['last_turn_at'] or (row['status'] in CLOSED and row['own'])):
                 out.append(
                     {
                         'bot': item.bot,
                         'task': item.task,
                         'status': row['status'],
-                        'owner': row['owner_id'] or '',
-                        'last_turn_at': row['last_turn_at'],
+                        'owner': (row['owner_id'] or '') if row['last_turn_at'] else '',
+                        'last_turn_at': row['last_turn_at'] or '',
                     }
                 )
         return {'sessions': out}

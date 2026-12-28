@@ -67,7 +67,7 @@ fn usage(root: &Path, dev: u64, seen: &mut HashSet<u64>) -> Result<u64, String> 
 }
 
 /// (count, bytes) of each bot's session worktrees under `sessions`: every real folder in `bot-<bot>/` on the same
-/// volume as `sessions`, symlinks never followed. A folder whose name is no bot id the server takes (sessions.rs
+/// volume as `sessions` but the ones being deleted (sessions.rs PARKED), symlinks never followed. A folder whose name is no bot id the server takes (sessions.rs
 /// slug_ok) is left out rather than sent. No `sessions` folder is no worktrees; any folder or file that cannot be read
 /// is an error, so a partial count never replaces the last whole one.
 pub fn measure(sessions: &Path) -> Result<BTreeMap<String, (u64, u64)>, String> {
@@ -96,6 +96,10 @@ pub fn measure(sessions: &Path) -> Result<BTreeMap<String, (u64, u64)>, String> 
         }
         let (mut count, mut bytes, mut seen) = (0u64, 0u64, HashSet::new());
         for tree in entries(&folder)? {
+            let name = tree.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with(crate::sessions::PARKED) {
+                continue;
+            }
             if meta(&tree)?.is_some_and(|m| m.is_dir() && m.dev() == dev) {
                 count += 1;
                 bytes = bytes.saturating_add(usage(&tree, dev, &mut seen)?);
@@ -201,6 +205,7 @@ mod tests {
         file(&root.join("elsewhere/big.bin"), 1024 * 1024);
         std::os::unix::fs::symlink(root.join("elsewhere"), sessions.join("bot-qa/linked")).unwrap();
         std::fs::create_dir_all(sessions.join("bot-empty")).unwrap();
+        file(&sessions.join("bot-qa/.evicted-t4-0/big.bin"), 1024 * 1024); // on its way out
         std::fs::create_dir_all(sessions.join("not-a-bot/t1")).unwrap();
 
         let found = measure(&sessions).unwrap();

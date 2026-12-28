@@ -161,8 +161,9 @@ Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `
 up to 30 of these session worktrees on a computer, and a new one is made only while the computer has at least 5 GB
 free. This limit is separate from the 100 code worktrees a bot can hold ([Task worktrees](worktrees.md)). At
 the limit the longest idle one makes room: its commits and unsaved files stay in the bot's repository on that computer,
-all but build output, and the next turn on its task puts them back. When none is idle, a task that gets no session
-worktree waits up to two minutes for one, then its turn runs in the bot's own checkout, one turn at a time, and the
+all but build output, and the next turn on its task puts them back. A bot already over the limit is brought back to it
+the same way, finished tasks first, then the longest idle, up to ten worktrees a minute on each computer. When none is
+idle, a task that gets no session worktree waits up to two minutes for one, then its turn runs in the bot's own checkout, one turn at a time, and the
 turn's log says why. A computer writes one new session worktree at a time: a turn in line for that takes no start
 place, and its two minutes begin when its own copy does. A copy that runs out of time is removed and the turn goes back
 to the queue unstarted, to try again after a wait. It never runs in the bot's own checkout for that, and after three
@@ -170,9 +171,9 @@ tries that end the same way the run stops and says so. A task that already has i
 or on a low disk. A task's
 worktree goes when the task is finished: at the end of that bot's turn, or within about 10 minutes for another bot's
 copy or one whose files were still uploading. A finished task's worktree with unsaved changes, or commits that are on no
-remote, stays until someone saves or discards them. On a low disk, the computer's own clean-up also takes away an open
-task's worktree that its bot has had no turn in for 24 hours and that holds nothing unsaved, other bots' tasks first;
-the next turn on the task checks it out again ([Low disk](worktrees.md#low-disk)). When a bot moves away from a Linux
+remote, stays until someone saves or discards them, the bot is over the limit or the disk is low. On a low disk, the
+computer's own clean-up takes those away, then open tasks' worktrees that their bot has had no turn in for 24 hours,
+other bots' tasks first, keeping their work as at the limit ([Low disk](worktrees.md#low-disk)). When a bot moves away from a Linux
 computer, the worktrees it leaves go a day after they last changed, oldest first and ten at a time, at the first look
 after a start or a wake, hourly, and on a low disk. Their work is kept and put back as at the limit.
 Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
