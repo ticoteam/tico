@@ -23,7 +23,7 @@ ENDS = {"failure": "failure", "timed_out": "failure", "startup_failure": "failur
 
 HELD = "held"  # marks a check that had not passed, kept as pending until a full read says what answers it
 WAS = "was"  # the state of a `HELD` check before it was held
-KEPT = "kept"  # marks a check that had not passed, beside the later one of its name that does not answer it yet
+KEPT = "kept"  # marks a check that had not passed and that no verified result answers yet: a row of its own, by its id
 
 
 def red(checks: Iterable[Row]) -> bool:
@@ -58,6 +58,11 @@ def attempt(run: Row) -> int:
 
 def again(run: Row) -> bool:
     return attempt(run) > 1
+
+
+def next_attempt(run: Row) -> Row:
+    """The workflow `run` started again, which GitHub's list does not show yet: the last of its workflow to start."""
+    return {**run, "run_attempt": attempt(run) + 1, "status": "queued", "conclusion": None, "run_started_at": "9999"}
 
 
 def wants_read(checks: Iterable[Row], run: Row) -> bool:
@@ -186,7 +191,8 @@ def proven(run: Row, jobs: Iterable[Row], checks: Iterable[Row]) -> bool:
     each job, the check listed under its name in the run's suite is that attempt's own (a job's id is its check run's),
     and one is red when the run failed. An attempt gives every job a new check run, so when the list of runs still
     shows an attempt that was started again, its jobs are no longer the ones listed. A check `KEPT` from an attempt
-    before does not count here. False for a run with no job."""
+    before does not count here; that no other check is of a later attempt is the caller's to know. False for a run with
+    no job."""
     jobs = list(jobs)
     ids = {job.get("id") for job in jobs}
     own = [c for c in own_checks(checks, run) if not (c.get(KEPT) and c.get("id") not in ids)]
@@ -196,7 +202,7 @@ def proven(run: Row, jobs: Iterable[Row], checks: Iterable[Row]) -> bool:
     names = {str(job.get("name") or "Checks")[:200] for job in jobs}
     if not all(listed.get(name) and listed[name] <= ids for name in names):
         return False
-    return bool(names) and (run.get("conclusion") in PASSING or red(own))
+    return bool(names) and (run.get("conclusion") in PASSING or red(c for c in own if c.get("id") in ids))
 
 
 def _in_order(run: Row) -> tuple[str, int]:

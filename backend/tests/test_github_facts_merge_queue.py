@@ -307,7 +307,7 @@ def test_a_cancelled_run_wakes_its_owner_to_re_run_it_and_a_newer_run_supersedes
     assert hook(10, 1, "cancelled") == "pending"  # the cancelled one, delivered again late, is read again
 
 
-def test_check_run_webhooks_keep_two_suites_apart_and_a_late_older_run_changes_nothing(c):
+def test_check_run_webhooks_keep_two_suites_apart_and_a_late_older_run_is_read_again(c):
     engineering(c)
     new(c, 1)
     F.save_pr(c, REPO, 1, {"state": "open", "head_sha": "h1", "checks": []}, 1)
@@ -334,8 +334,8 @@ def test_check_run_webhooks_keep_two_suites_apart_and_a_late_older_run_changes_n
     read = [x for x in F.pr(c, REPO, 1)["checks"] if x["state"] == "success"]
     assert F.save_pr(c, REPO, 1, {"checks": read}, F.version_now())
     assert F.pr(c, REPO, 1)["checks_state"] == "success"
-    assert hook(11, 2, "failure") == "success"  # suite 2's old red run, delivered late, is older than its re-run
-    assert len(F.pr(c, REPO, 1)["checks"]) == 2
+    assert hook(11, 2, "failure") == "pending"  # suite 2's old red run, delivered late, is read again
+    assert F.due_reads(c, H.now()) == [(REPO, 1)]
 
 
 def test_the_app_reads_every_check_run_and_never_keeps_only_the_first_of_a_name():

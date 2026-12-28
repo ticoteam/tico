@@ -408,15 +408,19 @@ def latest_checks(checks: list[Row], *, hold: bool = True) -> list[Row]:
     workflows one App, so there a name proves nothing: such a cancelled run is held as pending until a full
     read, which keeps it (`hold` False) and leaves out only what a newer run of its workflow replaced
     (`github_runs.replaced`). In the same way an Actions check that had not passed is held beside the later one of its
-    name: a later id does not say which attempt, or which of two jobs of one name, it is of."""
+    name, whichever webhook came first: a later id does not say which attempt, or which of two jobs of one name, it is
+    of."""
     out: dict[str, Row] = {}
     for check in checks:
         key = check_key(check)
         old = out.get(key)
-        if old is None or int(check.get("id") or 0) >= int(old.get("id") or 0):
-            if hold and old and old.get("id") and old["id"] != check.get("id") and check.get("app") == RUNS.ACTIONS:
-                for kept in map(RUNS.held, RUNS.not_passed([old])):
+        later = old is None or int(check.get("id") or 0) >= int(old.get("id") or 0)
+        if hold and check.get("app") == RUNS.ACTIONS:
+            older = old if later else check
+            if old and older and older.get("id") and old.get("id") != check.get("id"):
+                for kept in map(RUNS.held, RUNS.not_passed([older])):
                     out[check_key(kept)] = kept
+        if later:
             out[key] = check
     newest: dict[tuple[str, str], int] = {}
     for check in out.values():

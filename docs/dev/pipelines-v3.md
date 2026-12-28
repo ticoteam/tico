@@ -1512,12 +1512,13 @@ late. Nothing depends on the exact 10 seconds.
   GitHub's webhook on. Tico reads the workflow runs to know which workflow each is, so a red run is never hidden behind
   another workflow, nor behind a newer run that was cancelled, skipped or never started. One rule covers what GitHub's
   lists leave out, refuse or replace: a check or run seen not to have passed at this commit counts until a verified
-  result answers it. An attempt is verified when it has finished and its own jobs are the checks GitHub lists. It
-  answers a failed check when its job of that name ran to a result, or when it has no such job; a job that was skipped
-  or cancelled answers no failure. A later check of the same name alone proves nothing, so the failed one waits beside
-  it as running from the later one's webhook until the read that webhook asks for. When GitHub refuses the workflow
-  runs or an attempt's jobs, a failure stays failed and a run started again stays running, with no time limit; so does
-  a run that was deleted. A new commit starts with nothing held. When a run changes during the read, the read starts
+  result answers it, whichever webhook or list showed it first. An attempt is verified when it has finished, its own
+  jobs are listed, and every GitHub Actions check of its suite is a job of it or of an attempt before; a check of none
+  of them says that a later attempt has started, and the run is running. It answers a failed check when its job of that
+  name ran to a result, or when it has no such job; a job that was skipped or cancelled answers no failure. A check of
+  the same name alone proves nothing, whatever its id, so the failed one waits beside it as running until the read its
+  webhook asks for. When GitHub refuses the workflow runs or an attempt's jobs, a failure keeps the task from passing
+  and a run started again stays running, with no time limit; so does a run that was deleted. A new commit starts with nothing held. When a run changes during the read, the read starts
   over; if they keep changing, the task keeps what it had. A cancelled run with a newer check of the same name waits as
   running until that read. This is the task's Checks pass; a pull request link keeps its own state and can still show
   the older failure, and the read just before a pull request is queued asks only for the checks and statuses. When
