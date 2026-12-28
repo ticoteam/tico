@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -88,6 +89,7 @@ def machine(tmp_path):
             sleep=lambda s: None,
             etc=etc,
             which=lambda name: None,  # no Docker, whatever the computer running the tests has
+            cgroups=home.parent / "cgroup",
         )
         return m, fake
 
@@ -767,6 +769,7 @@ class Docker:
 
     def __init__(self, driver="systemd", ps="", restarts=(0,)):
         self.calls, self.driver, self.ps, self.restarts, self.active = [], driver, ps, list(restarts), False
+        self.started = 0
 
     def __call__(self, command, **kw):
         self.calls.append(command)
@@ -779,12 +782,18 @@ class Docker:
             code = 0 if self.active else 3
         elif command == ["systemctl", "start", cm.DOCKER_SLICE]:
             self.active = True
+        elif command == STOP:
+            self.active = False
+        elif command[0] == "busctl":
+            out = f"t {self.started}\n"
         elif command == RESTART:
             code = self.restarts.pop(0)
+            self.started = time.time_ns() // 1000
         return subprocess.CompletedProcess(command, code, out, "")
 
 
 RESTART = ["systemctl", "restart", "docker.service"]
+STOP = ["systemctl", "stop", "tico-docker.slice"]
 
 
 def docker_machine(machine, settings=None, **kw):
@@ -803,7 +812,7 @@ def test_docker_gets_its_slice_and_keeps_its_other_settings(machine):
     m, run, daemon = docker_machine(machine, json.dumps(kept))
     assert cm.ensure_docker_slice(m)
     unit = machine.etc / "systemd" / "system" / "tico-docker.slice"
-    assert {"MemoryMax=35%", "MemorySwapMax=0", "TasksMax=8192"} <= set(unit.read_text().splitlines())
+    assert {"MemoryMax=28%", "MemorySwapMax=0", "TasksMax=8192"} <= set(unit.read_text().splitlines())
     assert json.loads(daemon.read_text()) == {**kept, "cgroup-parent": "tico-docker.slice"}
     assert oct(daemon.stat().st_mode & 0o777) == "0o644"
     # The slice is up before Docker comes back and puts containers in it.
@@ -811,26 +820,47 @@ def test_docker_gets_its_slice_and_keeps_its_other_settings(machine):
     assert run.calls.index(["systemctl", "daemon-reload"]) < run.calls.index(start) < run.calls.index(RESTART)
     run.calls.clear()
     assert cm.ensure_docker_slice(m)  # again: nothing to write, start or restart
-    assert run.calls == [
-        ["systemctl", "is-active", "tico-docker.slice"],
-        ["docker", "info", "--format", "{{.CgroupDriver}}"],
+    assert [command[:2] for command in run.calls] == [
+        ["systemctl", "is-active"],
+        ["docker", "info"],
+        ["busctl", "get-property"],
     ]
+    assert run.active
 
 
 @pytest.mark.parametrize("ps", ["4f1c2d3e\n", None])
 def test_docker_is_never_restarted_unless_it_says_it_runs_no_container(machine, ps):
     m, run, daemon = docker_machine(machine, ps=ps)
-    assert cm.ensure_docker_slice(m)
-    assert json.loads(daemon.read_text()) == {"cgroup-parent": "tico-docker.slice"}  # for its next start
-    assert RESTART not in run.calls
+    for _ in range(2):  # the second time the settings are there, and Docker still has not read them
+        assert not cm.ensure_docker_slice(m)
+        assert json.loads(daemon.read_text()) == {"cgroup-parent": "tico-docker.slice"}  # for its next start
+        assert RESTART not in run.calls
+        assert not run.active, "turns and jobs keep the memory Docker does not use the slice for"
     assert any("not restarted" in line for line in machine.said)
+    run.ps = ""
+    assert cm.ensure_docker_slice(m)  # idle at a later start: now it reads them
+    assert run.calls.count(RESTART) == 1 and run.active
+
+
+def test_a_slice_that_holds_a_container_is_never_stopped(machine):
+    # systemd stops everything in a slice along with it.
+    m, run, _ = docker_machine(machine, ps="4f1c2d3e\n")
+    cgroup = m.cgroups / "tico.slice" / "tico-docker.slice"
+    cgroup.mkdir(parents=True)
+    (cgroup / "cgroup.events").write_text("populated 1\nfrozen 0\n")
+    cm.ensure_docker_slice(m)
+    assert STOP not in run.calls
+    (cgroup / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+    cm.ensure_docker_slice(m)
+    assert STOP in run.calls
 
 
 @pytest.mark.parametrize("settings", ['{"log-driver": "local",', '["local"]'])
 def test_docker_settings_that_are_not_an_object_are_left_alone(machine, settings):
     m, run, daemon = docker_machine(machine, settings)
     assert not cm.ensure_docker_slice(m)
-    assert daemon.read_text() == settings and RESTART not in run.calls
+    assert daemon.read_text() == settings
+    assert run.calls == []  # and no slice takes memory from turns for a Docker that is not in it
 
 
 @pytest.mark.parametrize(
@@ -853,7 +883,7 @@ def test_a_docker_that_does_not_come_back_gets_its_old_settings_again(machine, s
     m, run, daemon = docker_machine(machine, settings, restarts=(1, 0))
     assert not cm.ensure_docker_slice(m)
     assert (daemon.read_text() if daemon.exists() else None) == settings
-    assert run.calls.count(RESTART) == 2
+    assert run.calls.count(RESTART) == 2 and not run.active
 
 
 def test_a_slice_that_does_not_start_leaves_docker_as_it_is(machine):

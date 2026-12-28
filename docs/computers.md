@@ -441,7 +441,8 @@ tico compute stop <job>
 - The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
   come back with `tico compute get`. Larger data moves by the command's own links.
 - With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
-  half of a computer's memory.
+  half of a computer's memory, or half of what turns and jobs share there where that is less: 31% of the memory of a
+  Tico machine with Docker. What a `--docker` job asks for also has to fit in Docker's own 28%.
 - One paused Tico machine with the room is woken for a waiting job. After 15 minutes without room anywhere, a Pool whose
   **Tico machines** are on **Automatic** adds one, if a new machine would have the room: one per job at most. A Pool on
   **Off** or **Fixed** adds none, and a computer whose CPU is only busy is waited for.

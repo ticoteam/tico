@@ -86,11 +86,14 @@ APT = Path("/etc/apt")
 DOCKER_SLICE = "tico-docker.slice"
 DOCKER_SLICE_FILE = Path("systemd") / "system" / DOCKER_SLICE
 DOCKER_SLICE_CGROUP = Path("tico.slice") / DOCKER_SLICE
-DOCKER_SLICE_TEXT = """[Unit]
+# Turns and jobs get the rest of 90%, so 62%: over the 60% one turn may use, so a runaway turn ends at its own limit and
+# not at the one it shares. backend/compute_jobs.py DOCKER_SHARE is the same number.
+DOCKER_SHARE = "28%"
+DOCKER_SLICE_TEXT = f"""[Unit]
 Description=Tico Docker containers
 [Slice]
 MemoryAccounting=yes
-MemoryMax=35%
+MemoryMax={DOCKER_SHARE}
 MemorySwapMax=0
 TasksMax=8192
 """
@@ -250,9 +253,11 @@ class Machine:
         sleep=time.sleep,
         etc: Path = Path("/etc"),
         which=shutil.which,
+        cgroups: Path = Path("/sys/fs/cgroup"),
     ):
         self.user, self.home, self.uid, self.gid, self.root = user, home, uid, gid, root
         self.run, self.say, self.sleep, self.etc, self.which = run, say, sleep, etc, which
+        self.cgroups = cgroups
 
     @classmethod
     def for_user(cls, user: str, root: Path, **kw) -> "Machine":
@@ -651,8 +656,17 @@ def start_docker_slice(m: Machine) -> bool:
     if not reloaded(m) or answer(m, "systemctl", "start", DOCKER_SLICE) is None:
         m.say(f"{DOCKER_SLICE} did not start: Docker's settings stay as they are")
         return False
-    m.say(f"started {DOCKER_SLICE}: Docker's containers may use 35% of the memory together")
+    m.say(f"started {DOCKER_SLICE}: Docker's containers may use {DOCKER_SHARE} of the memory together")
     return True
+
+
+def docker_has_read(m: Machine, path: Path) -> bool:
+    """Whether the Docker that runs now started after its settings were last written: it reads them only then."""
+    unit = "/org/freedesktop/systemd1/unit/docker_2eservice"
+    service = "org.freedesktop.systemd1.Service"
+    said = answer(m, "busctl", "get-property", "org.freedesktop.systemd1", unit, service, "ExecMainStartTimestamp")
+    started = (said or "").removeprefix("t ")  # `t <microseconds since 1970>`, 0 when it never started
+    return started.isdecimal() and int(started) >= path.stat().st_mtime_ns // 1000
 
 
 def restart_idle_docker(m: Machine) -> bool | None:
@@ -661,40 +675,57 @@ def restart_idle_docker(m: Machine) -> bool | None:
     running = answer(m, "docker", "ps", "-q")
     if running is None or running:
         why = "Docker does not answer" if running is None else "containers are running"
-        m.say(f"warning: {why}, so Docker is not restarted: its next start uses {DOCKER_SLICE}")
+        m.say(f"warning: {why}, so Docker is not restarted and its containers have no limit yet")
         return None
     return answer(m, "systemctl", "restart", "docker.service", timeout=60) is not None
 
 
+def stop_empty_docker_slice(m: Machine) -> None:
+    """Give the slice's memory back to turns and jobs while Docker does not use it. systemd stops whatever is in a slice
+    along with it, so one that holds a container stays: that container has its limit."""
+    cgroup = m.cgroups / DOCKER_SLICE_CGROUP
+    if cgroup.exists() and "populated 0" not in read(cgroup / "cgroup.events"):
+        return
+    answer(m, "systemctl", "stop", DOCKER_SLICE)
+
+
 def ensure_docker_slice(m: Machine) -> bool:
     """Give Docker's containers a memory limit of their own, as root: the slice first, then Docker's `cgroup-parent`,
-    then a restart of Docker if it runs no container. Safe to run again: with all of it in place it changes nothing.
-    A Docker that does not come back gets its old settings again. False when something is still missing; every caller
-    goes on without it, since a machine without the limit still works."""
+    then a restart of Docker if it has not read that and runs no container. Safe to run again: with all of it in place
+    it changes nothing. The slice takes its memory from turns and jobs, so it does not stay up empty beside a Docker
+    that does not use it. A Docker that does not come back gets its old settings again. False when something is still
+    missing; every caller goes on without it, since a machine without the limit still works, and the next runner start
+    tries again."""
     if not docker_installed(m.etc, m.which):
         return True
     path = m.etc / DAEMON_FILE
     try:
-        if not start_docker_slice(m):
-            return False
         settings = docker_settings(m.etc)
         if settings is None:
             m.say(f"warning: {path} is not readable as a JSON object: left as it is, so containers have no limit")
             return False
+        if not start_docker_slice(m):
+            return False
         parent = cgroup_parent(m, settings)
-        if settings.get("cgroup-parent") == parent:
+        if settings.get("cgroup-parent") != parent:
+            before = path.read_text() if path.exists() else None
+            write_root_file(path, json.dumps({**settings, "cgroup-parent": parent}, indent=2) + "\n", 0o644)
+            m.say(f"Docker's containers start in {parent} from its next start ({path})")
+        elif docker_has_read(m, path):
             return True
-        before = path.read_text() if path.exists() else None
-        write_root_file(path, json.dumps({**settings, "cgroup-parent": parent}, indent=2) + "\n", 0o644)
-        m.say(f"Docker's containers now start in {parent} ({path})")
-        if restart_idle_docker(m) is not False:
-            return True
-        if before is None:
-            path.unlink(missing_ok=True)
         else:
-            write_root_file(path, before, 0o644)
-        answer(m, "systemctl", "restart", "docker.service", timeout=60)
-        m.say(f"warning: Docker did not restart with {DOCKER_SLICE}: its old settings are back")
+            before = json.dumps({k: v for k, v in settings.items() if k != "cgroup-parent"}, indent=2) + "\n"
+        restarted = restart_idle_docker(m)
+        if restarted:
+            return True
+        if restarted is False:
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_root_file(path, before, 0o644)
+            answer(m, "systemctl", "restart", "docker.service", timeout=60)
+            m.say(f"warning: Docker did not restart with {DOCKER_SLICE}: its old settings are back")
+        stop_empty_docker_slice(m)
     except OSError as exc:
         m.say(f"warning: could not set up {DOCKER_SLICE}: {exc.strerror or type(exc).__name__}")
     return False
