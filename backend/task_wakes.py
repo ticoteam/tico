@@ -11,7 +11,7 @@ was folded into it (`refs.parts`), so taking one of them back (`cancel`) takes o
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -540,20 +540,33 @@ def shown_cause(
 ) -> str | None:
     """`cannot_run` as this one task shows it. A usage limit is the login's that the agent's next turn would use, and
     the agent's turn on this task can be running already, or be queued on another plan or model (a check): the task then
-    shows what else stops the agent or that turn, or None. Only for what a reader is shown: whether to wake the agent
+    shows what else stops the agent or that turn, or None. So too the other way round: an agent with room can have a
+    turn queued on a plan that is held. Only for what a reader is shown: whether to wake the agent
     or give it work stays `cannot_run`'s."""
     cause = cannot_run(conn, actor, seen)
-    if cause != USAGE_LIMIT:
+    if cause not in (None, USAGE_LIMIT) or not _h().is_bot(actor):
         return cause
     from . import queue_refusals, task_reads
 
     bot = str(_h().actor_id(actor))
-    held: str | None = None
-    if not task_reads.live_runs(conn, {task_id: bot}):
-        held = cast("Any", queue_refusals).task_hold(conn, bot, task_id)
+    held: str | None = cast("Any", queue_refusals).task_hold(conn, bot, task_id, limited=cause is not None)
+    if held and task_reads.live_runs(conn, {task_id: bot}):
+        held = None
     if held == "cooling_off":
-        return cause
+        return USAGE_LIMIT
+    if cause is None:
+        return PAYER_CAUSES.get(held or "")
     return _cause(conn, bot, usage_limit=False) or PAYER_CAUSES.get(held or "")
+
+
+def prime_shown(conn: "sqlite3.Connection", tasks: "Mapping[str, Row]") -> None:
+    """Read what `shown_cause` asks of these tasks' owners' queued turns there, together: a list asks it of each task."""
+    from . import queue_refusals
+
+    H = _h()
+    owners = {str(H.actor_id(row["owner_id"])) for row in tasks.values() if H.is_bot(row.get("owner_id"))}
+    if owners:
+        cast("Any", queue_refusals).prime_task_holds(conn, sorted(owners), list(tasks))
 
 
 def _cause(conn: "sqlite3.Connection", bot: str, usage_limit: bool = True) -> str | None:

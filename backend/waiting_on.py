@@ -1054,6 +1054,8 @@ def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str], shown: 
     ids = list(task_ids)
     read = prime(conn, ids, slim=True)
     seen = _seen(conn)  # "can this bot run", once for the whole list
+    if shown and len(ids) > 1:
+        task_wakes.prime_shown(conn, {task_id: row for task_id, row in read.items() if row})
     out: dict[str, list[Wait]] = {}
     for task_id in ids:
         row = read[task_id] if task_id in read else E.task(conn, task_id)

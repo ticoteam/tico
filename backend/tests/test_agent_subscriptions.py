@@ -1150,6 +1150,62 @@ def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, 
         assert [w.state for w in waiting_on.waiting_on(c, check)] == [waiting_on.BOT], "what the engine reads"
 
 
+def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task_by_task(api):
+    """A list asks of each task whether its agent's turn there is held. Ten more tasks, on a check model and not, add
+    no statement, and each answer is the one its own page gives."""
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    assign(api, box, "cpo")
+    claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {"claude": {"kind": "plan", "subscription_id": claude}, "codex": {"kind": "key", "subscription_id": codex}}
+    for bot in ("ops", "cpo"):
+        put(api, f"bots/{bot}/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops", "cpo"], codex=True)
+    store = api.app.state.store
+    checks, others = [], []
+    for i in range(7):
+        review = {"owner": "ops", "title": f"Review part {i}", "body": "Review it.", "check_model": "codex"}
+        checks.append(post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"])
+        others.append(post(api, "tasks", {"owner": "cpo", "title": f"Read part {i}", "body": "Read."})["id"])
+    with store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(codex), "codex", H.now(), error="usage limit reached")
+
+    def together(ids):
+        with store.read_transaction() as c:
+            seen = []
+            c.set_trace_callback(seen.append)
+            waits = H.task_waits(c, ids)
+            c.set_trace_callback(None)
+        return {tid: waits[tid][0].state for tid in ids}, len(seen)
+
+    states, few = together([*checks[:2], *others[:2]])
+    assert states == {**dict.fromkeys(checks[:2], "paused"), **dict.fromkeys(others[:2], "bot")}
+    states, many = together([*checks, *others])
+    assert states == {**dict.fromkeys(checks, "paused"), **dict.fromkeys(others, "bot")}
+    assert many == few
+    for tid, state in states.items():
+        with store.read_transaction() as c:
+            assert H.task_waits(c, [tid])[tid][0].state == state
+
+
+def test_a_login_held_elsewhere_does_not_pause_an_agent_on_no_computer(api):
+    """An agent that runs on its own host has no Tico computer: a usage limit on some computer's login says nothing of
+    its queued turn."""
+    from backend import queue_refusals
+
+    setup(api)
+    box = machine(api)
+    task = post(api, "tasks", {"owner": "cpo", "title": "Read the notes", "body": "Read them."})["id"]
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, box["runner_id"], "", "claude", H.now(), error="usage limit reached")
+        assert not c.execute("SELECT 1 FROM assignments WHERE bot='cpo'").fetchone()
+        assert queue_refusals._task_jobs(c, "cpo").get(task), "its turn is queued"
+        assert queue_refusals.task_hold(c, "cpo", task, limited=False) is None
+
+
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
     from backend import execution, start_places
 

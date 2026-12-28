@@ -10,17 +10,31 @@ from . import shared_bots
 from .harnesses import runtime_of
 
 
+ONE_SQL = (
+    "SELECT harness,runtime,model,effort AS reasoning_effort,compact_at,set_by,set_at FROM task_run_models "
+    "WHERE task_id=?"
+)
+
+
+def prime(c, task_ids):
+    """Seed `of`'s read for these tasks, one query for all: few tasks have a choice of their own."""
+    from .read_cache import cache, prime as seed, projected
+
+    if cache(c) is None or not H._has_table(c, "task_run_models"):
+        return
+    cols = ("harness", "runtime", "model", "reasoning_effort", "compact_at", "set_by", "set_at")
+    for part in H.chunks(sorted({tid for tid in task_ids if tid})):
+        sql = ONE_SQL.replace("SELECT ", "SELECT task_id,").replace("=?", f" IN ({','.join('?' * len(part))})")
+        found = {row["task_id"]: projected(row, cols) for row in c.execute(sql, part)}
+        seed(c, ONE_SQL, {(tid,): found.get(tid) for tid in part})
+
+
 def of(c, task_id):
     """The task's own choice {harness, runtime, model, reasoning_effort, compact_at, set_by, set_at}, or None when its
     runs use the bot's task model. An empty `model` is a window alone (`compact_at`): its runs keep the bot's model."""
     if not task_id or not H._has_table(c, "task_run_models"):
         return None
-    row = H._one(
-        c,
-        "SELECT harness,runtime,model,effort AS reasoning_effort,compact_at,set_by,set_at FROM task_run_models "
-        "WHERE task_id=?",
-        (task_id,),
-    )
+    row = H._one(c, ONE_SQL, (task_id,))
     if not row:
         return row
     # A task saved on a retired id (`mercury-3`) runs on the id it is now (gateway_tiers.new_id), at its saved effort
