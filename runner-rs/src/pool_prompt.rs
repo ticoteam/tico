@@ -2747,11 +2747,11 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
                 *claims_h.lock().unwrap() += 1;
                 if let Some(tx) = entered_tx.lock().unwrap().take() {
                     let _ = tx.send(());
+                    let _ = release_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
                 }
-                let _ = release_rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
                 (200, json!({}))
             }
             _ => (404, json!({})),
@@ -2806,7 +2806,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
         let bin = dir.join("bin");
         write_fake_claude(
             &bin,
-            "#!/bin/sh\nprintf '{\"type\":\"result\",\"is_error\":false,\"result\":\"{\\\\\"ask\\\\\":\\\\\"Ok?\\\\\"}\"}\\n'\n",
+            "#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{\\\"ask\\\":\\\"Ok?\\\"}\"}'\n",
         );
         let paths_hit = Arc::new(Mutex::new(Vec::<String>::new()));
         let claims = Arc::new(Mutex::new(0usize));
@@ -2823,20 +2823,10 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
                         (
                             200,
                             json!({
-                                "job": {
-                                    "id": format!("legacy-job-{n}"),
-                                    "model": "claude-haiku-5-5",
-                                    "system": "Summarize.",
-                                    "source": "{}",
-                                    "subscription": {
-                                        "id": format!("sub-{n}"),
-                                        "runtime": "claude",
-                                        "kind": "claude_token",
-                                        "billing": "subscription",
-                                        "env": "CLAUDE_CODE_OAUTH_TOKEN",
-                                        "value": format!("synthetic-tok-{n}"),
-                                    },
-                                }
+                                "job": sample_job(
+                                    &format!("legacy-job-{n}"),
+                                    token_sub(&format!("sub-{n}"), &format!("synthetic-tok-{n}")),
+                                )
                             }),
                         )
                     } else {
@@ -2848,7 +2838,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
             }
         });
         let runner = make_runner(&dir, server.port);
-        let env = env_with_bin(&bin);
+        let env = env_with_path_and_ambient(&bin);
         drain_with(&runner, &env, EXEC_TIMEOUT, DRAIN_BUDGET, MAX_JOBS).await;
         assert_eq!(
             *paths_hit.lock().unwrap(),
