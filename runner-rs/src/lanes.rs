@@ -51,6 +51,7 @@ pub const CAPABILITIES: &[&str] = &[
     "model_subscriptions_v1",
     "inbox_rewrites_v1",
     "inbox_rewrites_v2",
+    "pool_prompt_v1",
     ATTEMPT_CREDENTIALS,
     "model_subscription_activation_v1",
     // Turns of a bot with a browser exit go through it (browser_exit.rs); the server hands them to no other runner.
@@ -120,6 +121,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    "pool_prompt_v1",
     crate::job_probes::PLAIN,
     crate::jobs::CAPABILITY,
     "inbox_rewrites_v2",
@@ -711,6 +713,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    "pool_prompt_v1",
                     crate::jobs::CAPABILITY,
                     "inbox_rewrites_v2",
                     "inbox_rewrites_v1",
@@ -759,7 +762,19 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some(crate::jobs::CAPABILITY)
+            Some("pool_prompt_v1")
+        );
+        let index_pp = CAPABILITIES
+            .iter()
+            .position(|c| *c == "pool_prompt_v1")
+            .unwrap();
+        assert_eq!(
+            refused_field(
+                &format!("body.capabilities.{index_pp}: Input should be 'task_lanes_v2'"),
+                &all
+            )
+            .as_deref(),
+            Some("pool_prompt_v1")
         );
         let index_v2 = CAPABILITIES
             .iter()
@@ -776,6 +791,14 @@ mod tests {
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
+            .filter(|c| *c != "pool_prompt_v1")
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some(crate::jobs::CAPABILITY)
+        );
+        let older: Vec<&str> = older
+            .into_iter()
             .filter(|c| *c != crate::jobs::CAPABILITY)
             .collect();
         assert_eq!(

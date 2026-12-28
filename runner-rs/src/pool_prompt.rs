@@ -1,10 +1,11 @@
-//! Opt-in Inbox rewrites run on an authorized computer through the official Claude Code CLI, Codex `app-server`, or
-//! Antigravity `agy acp`.
+//! Stateless one-shot prompts run on an authorized computer through the official Claude Code CLI, Codex `app-server`,
+//! or Antigravity `agy acp` using a person's personal subscription pool.
 //!
-//! When the server's first `runner-claude-logins` poll answer includes `"inbox_rewrites": true`, this runner spawns at
-//! most one background worker (never blocking the relay loop and skipped while stopping) that drains serial jobs
-//! (`runner-inbox-rewrites/claim` -> `runner-inbox-rewrites/complete`) until the queue is empty, an error occurs, the
-//! runner is stopping, `DRAIN_BUDGET` elapses between claims, or `MAX_JOBS` is reached. A wake arriving while the
+//! When the server's first `runner-claude-logins` poll answer includes `"pool_prompts": true` (or legacy
+//! `"inbox_rewrites": true`), this runner spawns at most one background worker (never blocking the relay loop and
+//! skipped while stopping) that drains serial jobs (`runner-pool-prompts/claim` -> `runner-pool-prompts/complete`,
+//! falling back to `runner-inbox-rewrites/{claim,complete}` on older hubs) until the queue is empty, an error occurs,
+//! the runner is stopping, `DRAIN_BUDGET` elapses between claims, or `MAX_JOBS` is reached. A wake arriving while the
 //! worker is busy queues one fresh serial drain without concurrency. Each job runs in a fresh ephemeral home, config
 //! directory, and empty working directory with strictly its delivered personal subscription (`claude_token`,
 //! `claude_login`, `codex_login` external ChatGPT tokens, or `antigravity_login`) bound and cleaned up through
@@ -192,7 +193,7 @@ fn worker() -> &'static Worker {
     WORKER.get_or_init(Worker::default)
 }
 
-/// Whether an inbox rewrite drain is running on this computer.
+/// Whether a pool prompt drain is running on this computer.
 pub fn busy() -> bool {
     worker().busy()
 }
@@ -224,6 +225,7 @@ async fn drain_with(
 ) {
     let state_dir = runner.config.state_dir();
     let started = Instant::now();
+    let mut legacy = false;
     for claimed in 0..max_jobs {
         if runner.closing_work() {
             break;
@@ -231,14 +233,34 @@ async fn drain_with(
         if claimed > 0 && started.elapsed() >= budget {
             break;
         }
-        let answer = match runner
-            .client
-            .post("runner-inbox-rewrites/claim", &json!({}), None)
-            .await
-        {
+        let claim_path = if legacy {
+            "runner-inbox-rewrites/claim"
+        } else {
+            "runner-pool-prompts/claim"
+        };
+        let answer = match runner.client.post(claim_path, &json!({}), None).await {
             Ok(a) => {
                 runner.events.note_hub_up();
                 a
+            }
+            Err(e) if !legacy && matches!(e.status, 404 | 405) => {
+                legacy = true;
+                match runner
+                    .client
+                    .post("runner-inbox-rewrites/claim", &json!({}), None)
+                    .await
+                {
+                    Ok(a) => {
+                        runner.events.note_hub_up();
+                        a
+                    }
+                    Err(e2) => {
+                        if crate::events::is_hub_down(&e2) {
+                            runner.events.note_hub_down();
+                        }
+                        break;
+                    }
+                }
             }
             Err(e) => {
                 if crate::events::is_hub_down(&e) {
@@ -263,11 +285,12 @@ async fn drain_with(
             execute_job(&state_dir, job, base_env, timeout).await
         };
         let body = json!({"id": id, "result": result});
-        match runner
-            .client
-            .post("runner-inbox-rewrites/complete", &body, None)
-            .await
-        {
+        let complete_path = if legacy {
+            "runner-inbox-rewrites/complete"
+        } else {
+            "runner-pool-prompts/complete"
+        };
+        match runner.client.post(complete_path, &body, None).await {
             Ok(_) => runner.events.note_hub_up(),
             Err(e) => {
                 if crate::events::is_hub_down(&e) {
@@ -483,7 +506,7 @@ impl EphemeralWorkspace {
     fn create(state_dir: &Path, runtime: &str) -> Option<Self> {
         let base = crate::isolation::bot_state(state_dir);
         crate::isolation::mkdir(&base, 0o700).ok()?;
-        let parent = base.join("inbox-rewrites");
+        let parent = base.join("pool-prompts");
         let root = parent.join(uuid::Uuid::new_v4().simple().to_string());
         let ws = Self {
             parent,
@@ -1763,7 +1786,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
 
@@ -1794,8 +1816,7 @@ mod tests {
     fn write_fake_bin(bin_dir: &Path, name: &str, script: &str) -> PathBuf {
         std::fs::create_dir_all(bin_dir).unwrap();
         let exe = bin_dir.join(name);
-        std::fs::write(&exe, script).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_script(&exe, script);
         exe
     }
 
@@ -2316,7 +2337,7 @@ print(json.dumps({{
         )
         .await
         .is_none());
-        assert!(!state.join("inbox-rewrites").exists());
+        assert!(!state.join("pool-prompts").exists());
 
         // CLI error / limit / oversized result checks.
         let ok_4096 = "x".repeat(MAX_RESULT_BYTES);
@@ -2382,7 +2403,7 @@ print(json.dumps({{
         )
         .await
         .is_none());
-        assert!(!state.join("inbox-rewrites").exists());
+        assert!(!state.join("pool-prompts").exists());
 
         // Hung CLI times out cleanly and cleans up workspace.
         write_fake_claude(&bin, "#!/bin/sh\nsleep 30\n");
@@ -2396,7 +2417,7 @@ print(json.dumps({{
         .await
         .is_none());
         assert!(t0.elapsed() < Duration::from_secs(3));
-        assert!(!state.join("inbox-rewrites").exists());
+        assert!(!state.join("pool-prompts").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2424,7 +2445,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
         let claimed_h = claimed.clone();
         let completed_h = completed.clone();
         let server = start_mock_server(move |path, body| match path {
-            "/api/v2/runner-inbox-rewrites/claim" => {
+            "/api/v2/runner-pool-prompts/claim" | "/api/v2/runner-inbox-rewrites/claim" => {
                 assert_eq!(body, json!({}));
                 let mut n = claimed_h.lock().unwrap();
                 *n += 1;
@@ -2453,7 +2474,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
                     (200, json!({}))
                 }
             }
-            "/api/v2/runner-inbox-rewrites/complete" => {
+            "/api/v2/runner-pool-prompts/complete" | "/api/v2/runner-inbox-rewrites/complete" => {
                 completed_h.lock().unwrap().push(body);
                 (200, json!({}))
             }
@@ -2507,7 +2528,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
         let bc_h = budget_claimed.clone();
         let bd_h = budget_completed.clone();
         let budget_server = start_mock_server(move |path, body| match path {
-            "/api/v2/runner-inbox-rewrites/claim" => {
+            "/api/v2/runner-pool-prompts/claim" | "/api/v2/runner-inbox-rewrites/claim" => {
                 let mut n = bc_h.lock().unwrap();
                 *n += 1;
                 let idx = *n;
@@ -2524,7 +2545,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
                     }),
                 )
             }
-            "/api/v2/runner-inbox-rewrites/complete" => {
+            "/api/v2/runner-pool-prompts/complete" | "/api/v2/runner-inbox-rewrites/complete" => {
                 bd_h.lock().unwrap().push(body);
                 (200, json!({}))
             }
@@ -2577,7 +2598,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
             let now = in_flight_h.fetch_add(1, Ordering::SeqCst) + 1;
             max_in_flight_h.fetch_max(now, Ordering::SeqCst);
             let reply = match path {
-                "/api/v2/runner-inbox-rewrites/claim" => {
+                "/api/v2/runner-pool-prompts/claim" | "/api/v2/runner-inbox-rewrites/claim" => {
                     let n = claims_h.fetch_add(1, Ordering::SeqCst) + 1;
                     match n {
                         1 => {
@@ -2628,7 +2649,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
                         _ => (200, json!({})),
                     }
                 }
-                "/api/v2/runner-inbox-rewrites/complete" => {
+                "/api/v2/runner-pool-prompts/complete"
+                | "/api/v2/runner-inbox-rewrites/complete" => {
                     if let Some(tx) = complete_entered_tx.lock().unwrap().take() {
                         let _ = tx.send(());
                     }
@@ -2721,7 +2743,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
         let claims_h = claims.clone();
         let server = start_mock_server(move |path, _| match path {
             "/api/v2/runner-claude-logins" => (200, mode_h.lock().unwrap().clone()),
-            "/api/v2/runner-inbox-rewrites/claim" => {
+            "/api/v2/runner-pool-prompts/claim" | "/api/v2/runner-inbox-rewrites/claim" => {
                 *claims_h.lock().unwrap() += 1;
                 if let Some(tx) = entered_tx.lock().unwrap().take() {
                     let _ = tx.send(());
@@ -2737,9 +2759,11 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
         let runner = make_runner(&dir, server.port);
         let mut logins = crate::claude_login::Logins::default();
 
-        // Absent, false, and non-boolean values are ignored.
+        // Absent, false, and non-boolean values are ignored for both `pool_prompts` and legacy `inbox_rewrites`.
         for reply in [
             json!({"tokens": []}),
+            json!({"tokens": [], "pool_prompts": false}),
+            json!({"tokens": [], "pool_prompts": "true"}),
             json!({"tokens": [], "inbox_rewrites": false}),
             json!({"tokens": [], "inbox_rewrites": "true"}),
         ] {
@@ -2749,8 +2773,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
             assert_eq!(*claims.lock().unwrap(), 0);
         }
 
-        // Boolean true triggers background drain without blocking Logins::poll.
-        *mode.lock().unwrap() = json!({"tokens": [], "inbox_rewrites": true});
+        // Boolean true on canonical `pool_prompts` triggers background drain without blocking Logins::poll.
+        *mode.lock().unwrap() = json!({"tokens": [], "pool_prompts": true});
         logins.poll(&runner, true).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), entered_rx)
             .await
@@ -2763,6 +2787,80 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
             .unwrap();
         assert_eq!(*claims.lock().unwrap(), 1);
 
+        // Legacy `inbox_rewrites: true` also triggers a drain.
+        *mode.lock().unwrap() = json!({"tokens": [], "inbox_rewrites": true});
+        logins.poll(&runner, true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), worker().wait_idle())
+            .await
+            .unwrap();
+        assert_eq!(*claims.lock().unwrap(), 2);
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn drain_falls_back_to_legacy_inbox_rewrites_on_404_across_multiple_jobs() {
+        let _guard = TEST_LOCK.lock().await;
+        let dir = temp_dir("legacy-fallback");
+        let bin = dir.join("bin");
+        write_fake_claude(
+            &bin,
+            "#!/bin/sh\nprintf '{\"type\":\"result\",\"is_error\":false,\"result\":\"{\\\\\"ask\\\\\":\\\\\"Ok?\\\\\"}\"}\\n'\n",
+        );
+        let paths_hit = Arc::new(Mutex::new(Vec::<String>::new()));
+        let claims = Arc::new(Mutex::new(0usize));
+        let paths_h = paths_hit.clone();
+        let claims_h = claims.clone();
+        let server = start_mock_server(move |path, _| {
+            paths_h.lock().unwrap().push(path.to_string());
+            match path {
+                "/api/v2/runner-pool-prompts/claim" => (404, json!({})),
+                "/api/v2/runner-inbox-rewrites/claim" => {
+                    let mut n = claims_h.lock().unwrap();
+                    *n += 1;
+                    if *n <= 2 {
+                        (
+                            200,
+                            json!({
+                                "job": {
+                                    "id": format!("legacy-job-{n}"),
+                                    "model": "claude-haiku-5-5",
+                                    "system": "Summarize.",
+                                    "source": "{}",
+                                    "subscription": {
+                                        "id": format!("sub-{n}"),
+                                        "runtime": "claude",
+                                        "kind": "claude_token",
+                                        "billing": "subscription",
+                                        "env": "CLAUDE_CODE_OAUTH_TOKEN",
+                                        "value": format!("synthetic-tok-{n}"),
+                                    },
+                                }
+                            }),
+                        )
+                    } else {
+                        (200, json!({}))
+                    }
+                }
+                "/api/v2/runner-inbox-rewrites/complete" => (200, json!({})),
+                _ => (404, json!({})),
+            }
+        });
+        let runner = make_runner(&dir, server.port);
+        let env = env_with_bin(&bin);
+        drain_with(&runner, &env, EXEC_TIMEOUT, DRAIN_BUDGET, MAX_JOBS).await;
+        assert_eq!(
+            *paths_hit.lock().unwrap(),
+            vec![
+                "/api/v2/runner-pool-prompts/claim",
+                "/api/v2/runner-inbox-rewrites/claim",
+                "/api/v2/runner-inbox-rewrites/complete",
+                "/api/v2/runner-inbox-rewrites/claim",
+                "/api/v2/runner-inbox-rewrites/complete",
+                "/api/v2/runner-inbox-rewrites/claim",
+            ]
+        );
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3103,7 +3201,7 @@ for raw in sys.stdin:
                 .is_none()
         );
         assert!(t0.elapsed() < Duration::from_secs(3));
-        assert!(!state.join("inbox-rewrites").exists());
+        assert!(!state.join("pool-prompts").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3551,7 +3649,7 @@ for raw in sys.stdin:
                 .is_none()
         );
         assert!(t0.elapsed() < Duration::from_secs(3));
-        assert!(!state.join("inbox-rewrites").exists());
+        assert!(!state.join("pool-prompts").exists());
         assert_eq!(
             std::fs::read_dir(state.join("subscriptions/s5/turns"))
                 .unwrap()

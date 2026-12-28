@@ -127,7 +127,7 @@ pub fn activity() -> Activity {
         && r.claude.try_lock().is_ok()
         && r.imports.try_lock().is_ok()
         && r.harness.try_lock().is_ok()
-        && !crate::inbox_rewrites::busy();
+        && !crate::pool_prompt::busy();
     if free {
         Activity::Idle
     } else {

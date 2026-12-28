@@ -1622,9 +1622,9 @@ impl Runner {
         !self.fetching.lock().unwrap().is_empty()
     }
 
-    /// Whether no bot turn, unanswered claim, or background inbox rewrite is active.
+    /// Whether no bot turn, unanswered claim, or background pool prompt is active.
     fn is_idle(&self, workers_empty: bool) -> bool {
-        workers_empty && !self.has_unanswered_claim() && !crate::inbox_rewrites::busy()
+        workers_empty && !self.has_unanswered_claim() && !crate::pool_prompt::busy()
     }
 
     /// What keeps a sandbox that sleeps when idle awake. `asked`: the hub answered this tick and the last claim found
@@ -2889,7 +2889,7 @@ pub(crate) mod tests {
         }
 
         let _path_guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let _rewrite_guard = crate::inbox_rewrites::TEST_LOCK.lock().await;
+        let _rewrite_guard = crate::pool_prompt::TEST_LOCK.lock().await;
 
         let root = std::env::temp_dir().join(format!(
             "tico-runner-rewrite-exit-{}",
@@ -2992,7 +2992,8 @@ print(json.dumps({{
                     let body: Value =
                         serde_json::from_slice(&buf[end..end + content_len]).unwrap_or(json!({}));
                     let reply_body = match path {
-                        "/api/v2/runner-inbox-rewrites/claim" => {
+                        "/api/v2/runner-pool-prompts/claim"
+                        | "/api/v2/runner-inbox-rewrites/claim" => {
                             let n = claims_h.fetch_add(1, Ordering::SeqCst) + 1;
                             if n <= 2 {
                                 json!({
@@ -3015,7 +3016,8 @@ print(json.dumps({{
                                 json!({})
                             }
                         }
-                        "/api/v2/runner-inbox-rewrites/complete" => {
+                        "/api/v2/runner-pool-prompts/complete"
+                        | "/api/v2/runner-inbox-rewrites/complete" => {
                             completed_h.lock().unwrap().push(body);
                             json!({})
                         }
@@ -3059,7 +3061,7 @@ print(json.dumps({{
             LoopExit::Continue
         );
 
-        assert!(crate::inbox_rewrites::trigger(&runner));
+        assert!(crate::pool_prompt::trigger(&runner));
         let (gate_sock, _) = tokio::time::timeout(Duration::from_secs(5), gate_listener.accept())
             .await
             .unwrap()
@@ -3075,7 +3077,7 @@ print(json.dumps({{
         let home_dir = std::path::PathBuf::from(dirs["home"].as_str().unwrap());
         let work_dir = std::path::PathBuf::from(dirs["cwd"].as_str().unwrap());
         assert!(cfg_dir.exists() && home_dir.exists() && work_dir.exists());
-        assert!(crate::inbox_rewrites::busy());
+        assert!(crate::pool_prompt::busy());
 
         // 1. Idle exit: running rewrite counts as Busy (resets idle clock) and blocks idle sleep.
         let t1 = t0 + Duration::from_secs(15);
@@ -3091,7 +3093,7 @@ print(json.dumps({{
             runner.loop_exit(t1, true, true, false, &mut disabled_idle),
             LoopExit::Continue
         );
-        assert!(!crate::inbox_rewrites::trigger(&runner));
+        assert!(!crate::pool_prompt::trigger(&runner));
         *runner.restart.lock().unwrap() = None;
 
         // 3. Graceful shutdown: waits while rewrite is running, refuses new triggers, and preserves STOP_DRAIN_S deadline.
@@ -3101,7 +3103,7 @@ print(json.dumps({{
             runner.loop_exit(shutdown_at, true, true, false, &mut disabled_idle),
             LoopExit::Continue
         );
-        assert!(!crate::inbox_rewrites::trigger(&runner));
+        assert!(!crate::pool_prompt::trigger(&runner));
         assert!(matches!(
             runner.loop_exit(
                 shutdown_at + Duration::from_secs(STOP_DRAIN_S),
@@ -3118,13 +3120,13 @@ print(json.dumps({{
             tokio::time::timeout(Duration::from_millis(50), runner.events.wake.notified()).await;
         let woke = runner.events.wake.notified();
         drop(reader);
-        tokio::time::timeout(Duration::from_secs(5), crate::inbox_rewrites::wait_idle())
+        tokio::time::timeout(Duration::from_secs(5), crate::pool_prompt::wait_idle())
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(1), woke)
             .await
             .expect("finishing rewrite must wake the runner loop");
-        assert!(!crate::inbox_rewrites::busy());
+        assert!(!crate::pool_prompt::busy());
         assert_eq!(
             claims.load(Ordering::SeqCst),
             1,
