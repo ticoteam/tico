@@ -417,10 +417,6 @@ def test_subscription_dispatch_end_to_end_runner_protocol_and_security(api, env,
         "Long procurement background notes — @ben @ana can you sign off on the 12-month exit clause by Friday?",
         actor=CARA,
     )
-    clear_tid = members_thread(api, members=(ANA, BEN), title="Quick yes/no")
-    say(api, clear_tid, "@ben approve $100 renewal?", actor=ANA)
-    env.clarity_map["Vendor SLA renewal"] = ("buried", 0.92)
-    env.clarity_map["Quick yes/no"] = ("clear", 0.96)
 
     # Guard: HTTP writers and Gateway metering must NEVER be called for `claude-plan`.
     monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: pytest.fail("HTTP writer called for claude-plan"))
@@ -450,7 +446,7 @@ def test_subscription_dispatch_end_to_end_runner_protocol_and_security(api, env,
     assert judge._RESERVED[0] == 0.0
     assert _anywhere(api, access(11)) == []
     assert _anywhere(api, refresh(11)) == []
-    assert _anywhere(api, RW.SYSTEM_PROMPT) == []
+    assert _anywhere(api, RW.SUMMARY_PROMPT) == []
 
     # Only Ben's eligible runner sees `inbox_rewrites=True` on poll; Ana's runner does not.
     assert _poll(api, ben_box).get("inbox_rewrites") is True
@@ -466,7 +462,7 @@ def test_subscription_dispatch_end_to_end_runner_protocol_and_security(api, env,
     job = claimed["job"]
     assert isinstance(job["id"], str) and job["id"]
     assert job["model"] == "claude-haiku-5-5"
-    assert job["system"] == RW.SYSTEM_PROMPT
+    assert job["system"] == RW.SUMMARY_PROMPT
     source_obj = json.loads(job["source"])
     assert source_obj["title"] == "Vendor SLA renewal"
     sub = job["subscription"]
@@ -497,7 +493,6 @@ def test_subscription_dispatch_end_to_end_runner_protocol_and_security(api, env,
         "ask": "Sign off on the 12-month exit clause by Friday?",
         "context": "Procurement finished review.",
     }
-    assert "rewrite" not in next(it for it in second["items"] if it["title"] == "Quick yes/no")
 
     # Cache isolation: Ana never sees Ben's rewrite.
     ana_card = next(it for it in get(api, "inbox", token="ana-test")["items"] if it["title"] == "Vendor SLA renewal")
@@ -640,6 +635,7 @@ def test_stale_version_opt_out_permission_and_eligibility_rechecks(api, env, mon
         C.CACHE.clear()
         env.clarity_map.clear()
         with api.app.state.store.transaction() as c:
+            c.execute("UPDATE conversations SET archived_at=? WHERE archived_at IS NULL", (H.now(),))
             c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
             c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
 
@@ -948,6 +944,7 @@ def test_complete_authorization_boundaries(api, env, monkeypatch):
         RW.CACHE.clear()
         C.CACHE.clear()
         env.clarity_map.clear()
+        _sql("UPDATE conversations SET archived_at=? WHERE archived_at IS NULL", (H.now(),))
         _sql("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
         _sql("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
         say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben approve {title}?", actor=ANA)
@@ -1324,6 +1321,7 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
         C.CACHE.clear()
         env.clarity_map.clear()
         with store.transaction() as c:
+            c.execute("UPDATE conversations SET archived_at=? WHERE archived_at IS NULL", (H.now(),))
             c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
             c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
         say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben approve {title}?", actor=ANA)
@@ -1533,6 +1531,7 @@ def test_multiruntime_codex_antigravity_and_v1_runner_dispatch_no_substitution(a
         C.CACHE.clear()
         env.clarity_map.clear()
         with store.transaction() as c:
+            c.execute("UPDATE conversations SET archived_at=? WHERE archived_at IS NULL", (H.now(),))
             c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
         say(api, members_thread(api, members=(ANA, BEN), title=title), "@ben can we ship this?", actor=ANA)
         env.clarity_map[title] = ("buried", 0.9)
@@ -1854,13 +1853,12 @@ def test_runner_plan_rewrites_survive_restart_and_handle_db_errors(api, env, mon
 
     # 4. DB write failure in runner complete cleans flight, releases live turn, persists nothing, and does not count.
     put(api, "inbox/rules", {"rewrite": cfg}, token="ben-test")
+    with store.transaction() as c:
+        c.execute("UPDATE conversations SET archived_at=? WHERE archived_at IS NULL", (H.now(),))
+        c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
     tid2 = members_thread(api, members=(ANA, BEN), title="Runner db err")
     say(api, tid2, "@ben confirm rollout?", actor=ANA)
-    env.clarity_map.clear()
-    env.clarity_map["Runner db err"] = ("buried", 0.9)
     C.CACHE.clear()
-    with store.transaction() as c:
-        c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
     get(api, "inbox", token="ben-test")
     assert C.idle(10) and RW.idle(10)
     job2 = _claim(api, ben_box)["job"]
@@ -1877,23 +1875,21 @@ def test_runner_plan_rewrites_survive_restart_and_handle_db_errors(api, env, mon
     assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
 
 
-def test_personal_plan_claim_uses_the_mode_prompt_and_drops_jobs_from_the_other_mode(api, env, monkeypatch):
+def test_personal_plan_claim_uses_summary_prompt_and_drops_jobs_when_disabled(api, env, monkeypatch):
     setup_vault(api)
     _connect_typesafe(api, monkeypatch)
     _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=11)
     box = _online_personal_runner(api, operator="ben", label="Ben Mac")
     monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: pytest.fail("HTTP writer called for a plan"))
-    unclear = {"enabled": True, "model": "claude-haiku-5-5", "pool": IP.PLAN_POOL}
-    every = {**unclear, "summarize_all": True}
+    on = {"enabled": True, "model": "claude-haiku-5-5", "pool": IP.PLAN_POOL}
+    off = {**on, "enabled": False}
 
     def read_inbox() -> dict[str, dict]:
         items = get(api, "inbox", token="ben-test")["items"]
         assert C.idle(10) and RW.idle(10)
         return {it["title"]: it for it in items}
 
-    # Summarize all hands a plain update to the plan with the summary prompt, whatever its clarity.
-    assert put(api, "inbox/rules", {"rewrite": every}, token="ben-test")["rewrite"] == every
-    env.clarity_map["Deploy"] = ("clear", 0.96)
+    assert put(api, "inbox/rules", {"rewrite": on}, token="ben-test")["rewrite"] == on
     deploy = members_thread(api, members=(ANA, BEN), title="Deploy")
     say(api, deploy, "@ben FYI the deploy finished and all checks passed.", actor=ANA)
     assert "rewrite" not in read_inbox()["Deploy"]
@@ -1902,7 +1898,6 @@ def test_personal_plan_claim_uses_the_mode_prompt_and_drops_jobs_from_the_other_
     assert json.loads(job["source"])["title"] == "Deploy"
     assert _complete(api, box, job["id"], '{"ask": "The deploy finished and all checks passed."}') == {}
 
-    env.clarity_map["Backup"] = ("buried", 0.92)
     backup = members_thread(api, members=(ANA, BEN), title="Backup")
     say(api, backup, "@ben FYI the backup finished.", actor=ANA)
     assert read_inbox()["Deploy"]["rewrite"] == {"ask": "The deploy finished and all checks passed."}
@@ -1912,12 +1907,6 @@ def test_personal_plan_claim_uses_the_mode_prompt_and_drops_jobs_from_the_other_
     with api.app.state.store.transaction() as c:
         c.execute(
             "UPDATE preferences SET value=? WHERE actor=? AND key=?",
-            (json.dumps({"text": "", "rewrite": unclear}), BEN, inbox.RULES_PREF),
+            (json.dumps({"text": "", "rewrite": off}), BEN, inbox.RULES_PREF),
         )
     assert _claim(api, box) == {}
-
-    # The new mode asks with its own prompt.
-    read_inbox()
-    job = _claim(api, box)["job"]
-    assert job["system"] == RW.SYSTEM_PROMPT
-    assert json.loads(job["source"])["title"] == "Backup"

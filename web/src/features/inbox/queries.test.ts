@@ -98,7 +98,7 @@ describe('Inbox reads and a rules save', () => {
       .mockResolvedValueOnce(json({ rules: 'New.', ...baseRules, rewrite, changed: true }));
     await saveRules('New.', { reread: false });
     expect(unset()).toBe(true);
-    const firstOff = { rewrite: { ...rewrite, summarize_all: false }, expected_rewrite: rewrite, expected_rewrite_unset: true as const };
+    const firstOff = { rewrite, expected_rewrite: rewrite, expected_rewrite_unset: true as const };
     await saveRules(undefined, firstOff);
     expect(JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body))).toEqual(firstOff);
     expect(unset()).toBeUndefined();
@@ -128,9 +128,9 @@ describe('Inbox reads and a rules save', () => {
     expect(sent[0]).toEqual({ rewrite: updated, expected_rewrite: prior });
 
     await expect(
-      saveRules('New.', { reread: false, rewrite: { ...updated, summarize_all: false }, expected_rewrite: { ...prior, summarize_all: true } }),
+      saveRules('New.', { reread: false, rewrite: updated, expected_rewrite: prior }),
     ).rejects.toMatchObject({ status: 409, code: 'revision' });
-    expect(sent[1]).toEqual({ rules: 'New.', rewrite: { ...updated, summarize_all: false }, expected_rewrite: { ...prior, summarize_all: true } });
+    expect(sent[1]).toEqual({ rules: 'New.', rewrite: updated, expected_rewrite: prior });
     expect(queryClient.getQueryState(inboxKeys.rules)?.isInvalidated).toBe(true);
   });
 });

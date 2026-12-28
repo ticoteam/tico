@@ -302,7 +302,7 @@ describe('RulesSheet, Summaries setting', () => {
   };
   const planModelButton = () => screen.getByRole('button', { name: 'Model' });
   const summaries = () => screen.getByRole('combobox', { name: /Summaries/ });
-  const setMode = (name: 'Summarize all' | 'Summarize unclear items' | 'Off') => pick('Summaries', name);
+  const setMode = (name: 'On' | 'Off') => pick('Summaries', name);
   const saveHeld = () => screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled');
 
   const reopen = (rerender: (ui: React.ReactElement) => void, more: Partial<Parameters<typeof RulesSheet>[0]>) => {
@@ -317,7 +317,7 @@ describe('RulesSheet, Summaries setting', () => {
     const onSaved = vi.fn();
     const { rerender } = render(<RulesSheet {...props({ onSaved, onResort: vi.fn() })} />);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(true);
     await pick('Pool', 'Your API keys');
     await pick('Model', 'Sonnet');
@@ -338,7 +338,7 @@ describe('RulesSheet, Summaries setting', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
-        rewrite: { ...savedOn, enabled: false, summarize_all: false },
+        rewrite: { ...savedOn, enabled: false },
         expected_rewrite: savedOn,
       }),
     );
@@ -370,7 +370,7 @@ describe('RulesSheet, Summaries setting', () => {
 
     // Gateway keeps existing Pool + Model selects; personal pool note is hidden.
     const combos = screen.getAllByRole('combobox');
-    expect(combos.map((el) => el.textContent)).toEqual(['Summarize unclear items', 'Tico AI Gateway', 'GPT-5 mini']);
+    expect(combos.map((el) => el.textContent)).toEqual(['On', 'Tico AI Gateway', 'GPT-5 mini']);
     expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
 
     // Selecting named personal pool picks first compatible Claude model (Haiku) and keeps picker collapsed until clicked.
@@ -454,7 +454,7 @@ describe('RulesSheet, Summaries setting', () => {
       <RulesSheet {...props({ rewrite: emptyOff, rewriteModels: sharedModels, rewritePools: planFirstPools })} />,
     );
     expect(summaries().textContent).toBe('Off');
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
     expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
     fireEvent.click(planModelButton());
@@ -487,7 +487,7 @@ describe('RulesSheet, Summaries setting', () => {
 
     // New opt-in with API keys first keeps provider ordering + Haiku 5.5, upgrades direct move to personal pool to Sonnet 5.6, and keeps explicit Codex choices.
     reopen(rerender, { readSeq: 3, rewriteReadSeq: 3, rewrite: emptyOff, rewriteModels: sharedModels, rewritePools: apiFirstPools });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your API keys');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
     await pick('Pool', "Ada's pool");
@@ -517,13 +517,13 @@ describe('RulesSheet, Summaries setting', () => {
       rewriteModels: sharedModels,
       rewritePools: POOLS,
     });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
 
     // Without Claude runtime, personal-pool default keeps existing Codex-before-Antigravity runtime order.
     const nonClaude = sharedModels.filter((m) => m.runtime === 'antigravity' || m.runtime === 'codex').reverse();
     reopen(rerender, { readSeq: 6, rewriteReadSeq: 6, rewrite: emptyOff, rewriteModels: nonClaude, rewritePools: planFirstPools });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(planModelButton().textContent).toBe('GPT 5.4');
   });
 
@@ -599,20 +599,20 @@ describe('RulesSheet, Summaries setting', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
-        rewrite: { ...savedPlan, enabled: false, summarize_all: false },
+        rewrite: { ...savedPlan, enabled: false },
         expected_rewrite: savedPlan,
       }),
     );
 
     // Re-enabling while still unavailable keeps personal pool (no paid fallback) and blocks Save.
     reopen(rerender, { readSeq: 4, rewrite: { ...savedPlan, enabled: false }, rewriteModels: claudeModels, rewritePools: withoutPlan, rewriteReadSeq: 4 });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.getByRole('alert').textContent).toMatch(/Personal pool.*available/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
 
     // Once personal pool returns, reopening and re-enabling restores pool + model with no alert.
     reopen(rerender, { readSeq: 5, rewrite: { ...savedPlan, enabled: false }, rewriteModels: claudeModels, rewritePools: POOLS, rewriteReadSeq: 5 });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
     expect(planModelButton().textContent).toBe('Haiku');
@@ -641,7 +641,7 @@ describe('RulesSheet, Summaries setting', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
-        rewrite: { ...savedCodex, enabled: false, summarize_all: false },
+        rewrite: { ...savedCodex, enabled: false },
         expected_rewrite: savedCodex,
       }),
     );
@@ -654,7 +654,7 @@ describe('RulesSheet, Summaries setting', () => {
       rewritePools: POOLS,
       rewriteReadSeq: 7,
     });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.getByRole('alert').textContent).toMatch(/gpt-5-4/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
     fireEvent.click(planModelButton());
@@ -689,7 +689,7 @@ describe('RulesSheet, Summaries setting', () => {
         })}
       />,
     );
-    await setMode('Summarize unclear items');
+    await setMode('On');
     const poolSelect = screen.getByRole('combobox', { name: /Pool/ });
     const modelSelect = screen.getByRole('combobox', { name: /Model/ });
     expect(poolSelect.textContent).toBe('No pools available');
@@ -707,7 +707,7 @@ describe('RulesSheet, Summaries setting', () => {
       rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" }],
       rewriteReadSeq: 2,
     });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
     expect(planModelButton().textContent).toBe('No compatible models');
     expect(planModelButton().hasAttribute('disabled')).toBe(true);
@@ -724,16 +724,16 @@ describe('RulesSheet, Summaries setting', () => {
     expect(summaries().hasAttribute('disabled')).toBe(true);
 
     rerender(<RulesSheet {...props({ readSeq: 2, rewriteReadSeq: 2 })} />);
-    await setMode('Summarize unclear items');
+    await setMode('On');
     await pick('Model', 'Sonnet');
     rerender(<RulesSheet {...props({ readSeq: 2, rewriteReadSeq: 2, rewriteModels: [...MODELS, { id: 'm3', name: 'M3' }] })} />);
-    expect(summaries().textContent).toBe('Summarize unclear items');
+    expect(summaries().textContent).toBe('On');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
 
     // Save at after_read=2 (order 2.5): stale rewriteReadSeq=2 on reopen is ignored; rewriteReadSeq=4 supersedes.
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
     reopen(rerender, { readSeq: 3, rewriteReadSeq: 2 });
-    expect(summaries().textContent).toBe('Summarize unclear items');
+    expect(summaries().textContent).toBe('On');
 
     reopen(rerender, { readSeq: 4, rewriteReadSeq: 4 });
     expect(summaries().textContent).toBe('Off');
@@ -788,7 +788,7 @@ describe('RulesSheet, Summaries setting', () => {
     expect(summaries().textContent).toBe('Off');
     const nextOn: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: CLAUDE_PLAN_POOL_ID };
     saveRules.mockResolvedValueOnce({ rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 3, rewrite: nextOn });
-    await setMode('Summarize unclear items');
+    await setMode('On');
     await pick('Pool', "Ada's pool");
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
@@ -800,60 +800,29 @@ describe('RulesSheet, Summaries setting', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 
-  it('saves each of the three modes, says so outright when leaving Summarize all, and shows the picker for both that are on', async () => {
+  it('toggles On and Off while preserving saved pool and model', async () => {
     saveRules.mockImplementation(async (rules: string | undefined, opts?: { rewrite?: InboxRewriteConfig }) => ({
       rules: rules ?? 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite,
     }));
     const save = async () => act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
-    const all: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1', summarize_all: true };
+    const onCfg: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
 
-    // Off to All keeps the saved pool and model.
-    const { rerender } = render(<RulesSheet {...props({ rewrite: { ...all, enabled: false, summarize_all: false } })} />);
+    const { rerender } = render(<RulesSheet {...props({ rewrite: { ...onCfg, enabled: false } })} />);
     expect(summaries().textContent).toBe('Off');
     expect(screen.queryByRole('combobox', { name: /Pool/ })).toBeNull();
-    await setMode('Summarize all');
+    await setMode('On');
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your API keys');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
     await save();
-    expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: all, expected_rewrite: { ...all, enabled: false, summarize_all: false } }]);
+    expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: onCfg, expected_rewrite: { ...onCfg, enabled: false } }]);
 
-    // All to unclear is a change by itself, and is sent as false, not left out.
-    reopen(rerender, { readSeq: 3, rewriteReadSeq: 3, rewrite: all });
-    expect(summaries().textContent).toBe('Summarize all');
+    reopen(rerender, { readSeq: 3, rewriteReadSeq: 3, rewrite: onCfg });
+    expect(summaries().textContent).toBe('On');
     expect(saveHeld()).toBe(true);
-    await setMode('Summarize unclear items');
-    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your API keys');
-    await save();
-    expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...all, summarize_all: false }, expected_rewrite: all }]);
-
-    // All to Off as well.
-    reopen(rerender, { readSeq: 4, rewriteReadSeq: 4, rewrite: all });
     await setMode('Off');
     expect(screen.queryByRole('combobox', { name: /Pool/ })).toBeNull();
     await save();
-    expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...all, enabled: false, summarize_all: false }, expected_rewrite: all }]);
-  });
-
-  it('reads a config from before Summarize all as unclear-only or Off, and never adds the field unless All is chosen', async () => {
-    const legacy: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
-    saveRules.mockResolvedValueOnce({ rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: { ...legacy, model: 'claude-sonnet-4-5' } });
-    const { rerender } = render(<RulesSheet {...props({ rewrite: legacy })} />);
-    expect(summaries().textContent).toBe('Summarize unclear items');
-    await setMode('Summarize all');
-    expect(saveHeld()).toBe(false);
-    await setMode('Summarize unclear items');
-    expect(saveHeld()).toBe(true);
-    await pick('Model', 'Sonnet');
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
-    expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...legacy, model: 'claude-sonnet-4-5' }, expected_rewrite: legacy }]);
-
-    // A saved Off is shown as Off, with nothing suggested over it, even one that remembers All.
-    for (const [i, rewrite] of [OFF, { ...OFF, summarize_all: true }].entries()) {
-      reopen(rerender, { readSeq: 3 + i, rewriteReadSeq: 3 + i, rewrite });
-      expect(summaries().textContent).toBe('Off');
-      expect(screen.queryByText(/not on yet/i)).toBeNull();
-      expect(saveHeld()).toBe(true);
-    }
+    expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...onCfg, enabled: false }, expected_rewrite: onCfg }]);
   });
 
   describe('never set up', () => {
@@ -867,8 +836,8 @@ describe('RulesSheet, Summaries setting', () => {
       ],
       rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" }],
     };
-    const ON: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-5-6', pool: CLAUDE_PLAN_POOL_ID, summarize_all: true };
-    const EXPLICIT_OFF: InboxRewriteConfig = { ...OFF, summarize_all: false };
+    const ON: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-5-6', pool: CLAUDE_PLAN_POOL_ID };
+    const EXPLICIT_OFF: InboxRewriteConfig = { ...OFF };
     const save = async () => act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
     const answerSaves = () =>
       saveRules.mockImplementation(async (rules: string | undefined, opts?: { rewrite?: InboxRewriteConfig }) => ({
@@ -876,10 +845,10 @@ describe('RulesSheet, Summaries setting', () => {
         rewrite: opts?.rewrite ?? OFF, ...(opts?.rewrite ? {} : { rewrite_unset: true }),
       }));
 
-    it('shows Summarize all on a provider that works, and one tap on Save turns it on', async () => {
+    it('shows On on a provider that works, and one tap on Save turns it on', async () => {
       answerSaves();
       const { rerender } = render(<RulesSheet {...props({ ...never, onResort: vi.fn() })} />);
-      expect(summaries().textContent).toBe('Summarize all');
+      expect(summaries().textContent).toBe('On');
       expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
       expect(screen.getByText(/not on yet/i)).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(false);
@@ -888,14 +857,14 @@ describe('RulesSheet, Summaries setting', () => {
 
       // Reopened over the read from before the save: saved, with nothing left to save.
       reopen(rerender, { ...never, readSeq: 1, rewriteReadSeq: 1 });
-      expect(summaries().textContent).toBe('Summarize all');
+      expect(summaries().textContent).toBe('On');
       expect(screen.queryByText(/not on yet/i)).toBeNull();
       expect(saveHeld()).toBe(true);
 
       // A later change is no longer a first setup.
-      await setMode('Summarize unclear items');
+      await setMode('Off');
       await save();
-      expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...ON, summarize_all: false }, expected_rewrite: ON }]);
+      expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...ON, enabled: false }, expected_rewrite: ON }]);
     });
 
     describe('with the Gateway connected as well', () => {
@@ -909,27 +878,20 @@ describe('RulesSheet, Summaries setting', () => {
       it('suggests the personal plan on Sonnet 5.6, not the placeholder Gateway', async () => {
         answerSaves();
         render(<RulesSheet {...props(both)} />);
-        expect(summaries().textContent).toBe('Summarize all');
+        expect(summaries().textContent).toBe('On');
         expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
         expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
         await save();
         expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: ON, ...expected }]);
       });
 
-      it('keeps to the personal plan when unclear-only is picked first, or after Off', async () => {
+      it('keeps to the personal plan after Off and back On', async () => {
         answerSaves();
-        const unclear: InboxRewriteConfig = { enabled: true, model: ON.model, pool: ON.pool };
-        const { unmount } = render(<RulesSheet {...props(both)} />);
-        await setMode('Summarize unclear items');
-        await save();
-        expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: unclear, ...expected }]);
-        unmount();
-
         render(<RulesSheet {...props(both)} />);
         await setMode('Off');
-        await setMode('Summarize unclear items');
+        await setMode('On');
         await save();
-        expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: unclear, ...expected }]);
+        expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: ON, ...expected }]);
       });
 
       it('keeps a Gateway the person picked through Off and back, and saves a first Off as it was', async () => {
@@ -937,9 +899,9 @@ describe('RulesSheet, Summaries setting', () => {
         const { unmount } = render(<RulesSheet {...props(both)} />);
         await pick('Pool', 'Tico AI Gateway');
         await setMode('Off');
-        await setMode('Summarize all');
+        await setMode('On');
         await save();
-        expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...OFF, enabled: true, summarize_all: true }, ...expected }]);
+        expect(saveRules.mock.lastCall).toStrictEqual([undefined, { rewrite: { ...OFF, enabled: true }, ...expected }]);
         unmount();
 
         render(<RulesSheet {...props(both)} />);
@@ -951,7 +913,7 @@ describe('RulesSheet, Summaries setting', () => {
       it('never moves a saved Gateway setting to the personal plan', async () => {
         render(<RulesSheet {...props({ ...both, rewriteUnset: false })} />);
         expect(summaries().textContent).toBe('Off');
-        await setMode('Summarize all');
+        await setMode('On');
         expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Tico AI Gateway');
         expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku (Gateway)');
       });
@@ -965,16 +927,17 @@ describe('RulesSheet, Summaries setting', () => {
       await save();
       expect(saveRules.mock.lastCall).toStrictEqual(['Hide:\nReceipts']);
       reopen(rerender, { ...never, readSeq: 1, rewriteReadSeq: 1 });
-      expect(summaries().textContent).toBe('Summarize all');
+      expect(summaries().textContent).toBe('On');
       expect(saveHeld()).toBe(false);
 
       // A setting the person did change goes with the rules edit.
       fireEvent.change(box('Hide'), { target: { value: 'Ads' } });
-      await setMode('Summarize unclear items');
+      await setMode('Off');
+      await setMode('On');
       await save();
       expect(saveRules.mock.lastCall).toStrictEqual([
         'Hide:\nAds',
-        { rewrite: { enabled: true, model: 'claude-sonnet-5-6', pool: CLAUDE_PLAN_POOL_ID }, expected_rewrite: OFF, expected_rewrite_unset: true },
+        { rewrite: ON, expected_rewrite: OFF, expected_rewrite_unset: true },
       ]);
     });
 

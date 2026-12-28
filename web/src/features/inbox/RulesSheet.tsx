@@ -43,19 +43,15 @@ interface RewriteState {
 /** What hiding does not reach: pull hiding changes this list alone. */
 export const PUSH_NOTE = 'Pull hiding does not silence mobile or Slack push notifications — use Mute or a Push rule for that.';
 
-type SummaryMode = 'all' | 'unclear' | 'off';
+type SummaryMode = 'on' | 'off';
 
 const SUMMARY_MODES: readonly SelectOption<SummaryMode>[] = [
-  { value: 'all', label: 'Summarize all' },
-  { value: 'unclear', label: 'Summarize unclear items' },
+  { value: 'on', label: 'On' },
   { value: 'off', label: 'Off' },
 ];
 
 /** Mail and structured cards (sends, holds, keys) are never summarized. */
-const SUMMARY_NOTES: Partial<Record<SummaryMode, string>> = {
-  all: 'Shorten messages, requests and updates. Originals stay available. Emails and sensitive actions stay as written.',
-  unclear: 'Shorten unclear requests. Originals stay available. Emails and sensitive actions stay as written.',
-};
+const SUMMARY_NOTE = 'Shorten messages, requests and updates. Originals stay available. Emails and sensitive actions stay as written.';
 
 /** Historical pool id for the viewer's personal subscription pool (Claude, Codex, Antigravity). */
 export const CLAUDE_PLAN_POOL_ID = 'claude-plan';
@@ -148,23 +144,18 @@ function poolLabel(poolId: string): string {
   return poolId === CLAUDE_PLAN_POOL_ID ? PERSONAL_POOL_FALLBACK : `Pool ${poolId}`;
 }
 
-const summarizesAll = (cfg: InboxRewriteConfig) => cfg.summarize_all === true;
-
 function modeOf(cfg: InboxRewriteConfig): SummaryMode {
-  if (!cfg.enabled) return 'off';
-  return summarizesAll(cfg) ? 'all' : 'unclear';
+  return cfg.enabled ? 'on' : 'off';
 }
 
 function rewriteEqual(a: InboxRewriteConfig, b: InboxRewriteConfig): boolean {
   if (a.enabled !== b.enabled) return false;
   if (!a.enabled) return true;
-  return summarizesAll(a) === summarizesAll(b) && a.model === b.model && a.pool === b.pool;
+  return a.model === b.model && a.pool === b.pool;
 }
 
 function rewriteIdentical(a: InboxRewriteConfig, b: InboxRewriteConfig): boolean {
-  return (
-    a.enabled === b.enabled && summarizesAll(a) === summarizesAll(b) && a.model === b.model && a.pool === b.pool
-  );
+  return a.enabled === b.enabled && a.model === b.model && a.pool === b.pool;
 }
 
 /** The draft to change the mode of. The pool and model of a setting never saved are nobody's choice until the person
@@ -174,23 +165,21 @@ function chosenIn({ filled, unset, draft }: RewriteState): InboxRewriteConfig {
 }
 
 /** `prev` in another mode. A saved pool and model are kept even while unavailable; in a setting never saved (`unset`)
-    ones that do not work are replaced by a pair that does. Off says `summarize_all: false` outright, as does unclear-only
-    where `saved` had the field. */
+    ones that do not work are replaced by a pair that does. */
 function withMode(
   prev: InboxRewriteConfig,
   mode: SummaryMode,
-  { filled: saved, unset }: Pick<RewriteState, 'filled' | 'unset'>,
+  { unset }: Pick<RewriteState, 'unset'>,
   models: readonly InboxRewriteModelChoice[],
   pools: readonly InboxRewriteChoice[],
 ): InboxRewriteConfig {
-  const flag = mode === 'unclear' && saved.summarize_all === undefined ? {} : { summarize_all: mode === 'all' };
-  if (mode === 'off') return { enabled: false, model: prev.model, pool: prev.pool, ...flag };
+  if (mode === 'off') return { enabled: false, model: prev.model, pool: prev.pool };
   const replace = unset && !prev.enabled && rewriteValidationError({ ...prev, enabled: true }, models, pools) !== null;
   const had = replace ? { model: '', pool: '' } : prev;
   const pool = had.pool || pickDefaultPool(pools, models, had.model);
   const known = pools.some((p) => p.id === pool);
   const model = had.model || (known ? defaultModelFor(pool, compatibleModelsFor(pool, models)) : '');
-  return { enabled: true, model, pool, ...flag };
+  return { enabled: true, model, pool };
 }
 
 function toSelectOptions(choices: readonly InboxRewriteChoice[]): SelectOption[] {
@@ -516,15 +505,15 @@ export function RulesSheet({
     : { ...rewriteState, newest: knownRewrite };
   if (fromRewriteRead || syncRewrite) setRewriteState(rewriteNow);
   const { filled: filledRewrite, draft: rewriteDraft } = rewriteNow;
-  /** A setting never saved is drawn as Summarize all on a pool and model that work, when there are any. */
+  /** A setting never saved is drawn as On on a pool and model that work, when there are any. */
   const suggestionFor = (state: RewriteState): InboxRewriteConfig | null => {
     if (!state.unset || rewriteTouched(state)) return null;
-    const next = withMode(chosenIn(state), 'all', state, availableModels, availablePools);
+    const next = withMode(chosenIn(state), 'on', state, availableModels, availablePools);
     return rewriteValidationError(next, availableModels, availablePools) === null ? next : null;
   };
   const suggestion = suggestionFor(rewriteNow);
   const shownRewrite = suggestion ?? rewriteDraft;
-  const summaryNote = SUMMARY_NOTES[modeOf(shownRewrite)];
+  const summaryNote = shownRewrite.enabled ? SUMMARY_NOTE : undefined;
 
   const [busy, setBusy] = useState(false);
 
