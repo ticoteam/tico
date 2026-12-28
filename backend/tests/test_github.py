@@ -977,9 +977,7 @@ def test_an_older_link_keeps_what_has_not_passed_until_a_read_settles_whose_it_i
     assert (link()['checks'], json.loads(link()['detail'])['checks'], said_passed()) == (waits, now, [])
     passes(kind, name)
     assert link()['checks'] == 'passing'
-    assert len(said_passed()) == (
-        waits in ('pending', 'approval')
-    )  # a check that ended red and then passes tells no one by itself
+    assert len(said_passed()) == (waits != 'failing')  # a failed check that then passes tells no one by itself
 
 
 def test_an_older_link_holds_no_red_merge_gate_and_names_a_held_failure_once(api):
@@ -1010,12 +1008,26 @@ def test_an_older_link_holds_no_red_merge_gate_and_names_a_held_failure_once(api
 
 
 @pytest.fixture
-def full_link(api):
-    """A link and what its tests do with it: `read` stores a full read, `seen` is what it then shows and the last it said."""
+def full_link(api, monkeypatch):
+    """A link and what its tests do with it: `read` stores a full read, `seen` is what it then shows and the last it said,
+    `finishes` every result it said, in order."""
     _app(api)
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Many checks', 'body': 'x', 'links': [PR]})
-    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}, base={'ref': 'main', 'sha': 'b' * 40}))
     link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+
+    finishes, queue = [], G.queue_checks_done
+
+    def queued(c, task, head, result, item, armed):
+        finishes.append(result)
+        queue(c, task, head, result, item, armed)
+
+    monkeypatch.setattr(G, 'queue_checks_done', queued)
+
+    def require(*names):
+        rules = {'state': 'open', 'head_sha': 'a' * 40, 'base_ref': 'main', 'required_checks': list(names)}
+        with api.app.state.store.transaction() as c:
+            GS.save_and_settle(c, 'ticoteam/tico', 412, rules, GS.version_now())
 
     def read(checks, suite_runs=None):
         with api.app.state.store.transaction() as c:
@@ -1031,7 +1043,7 @@ def full_link(api):
         said = [line.split(': ', 1)[1].split()[0].strip(',') for line in _burst(api, task['id'])]
         return get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks'], said
 
-    return SimpleNamespace(read=read, detail=detail, seen=seen)
+    return SimpleNamespace(read=read, detail=detail, seen=seen, require=require, finishes=finishes)
 
 
 MANY = {f'job {n}': 'passing' for n in range(G.CHECKS_KEPT)}
@@ -1046,6 +1058,41 @@ def test_a_cancelled_check_stays_on_a_link_that_stores_only_a_part_of_its_checks
     assert full_link.seen() == ('cancelled', ['cancelled'])
     _run(api, 'workflow:lint', 2, 'completed', 'success', suite_status='completed')
     assert full_link.seen()[0] == 'passing'
+
+
+def test_a_cancelled_check_s_own_pass_finishes_a_head_whose_required_check_did_not_fit(api, full_link):
+    """The required check passed and is the oldest of more checks than a link stores. The cancelled job's own pass, and
+    no other's, finishes the head without another read, and says so once: a second delivery and a read add nothing."""
+    full_link.require('docs')
+    full_link.read({'lint': 'cancelled', 'docs': 'passing', **MANY})
+    _workflow(api, 2, 'success', name='other')
+    _run(api, 'other', 2, 'completed', 'success', suite_status='completed')
+    assert (full_link.seen()[0], full_link.finishes) == ('cancelled', ['cancelled'])
+    for _ in range(2):
+        _run(api, 'lint', 2, 'completed', 'success', suite_status='completed')
+        assert (full_link.seen(), full_link.finishes) == (('passing', ['passed']), ['cancelled', 'pass'])
+    stored = full_link.detail()['checks']
+    assert (len(stored), stored['docs']) == (G.CHECKS_KEPT, 'passing')
+    for checks in (stored, {'lint': 'passing', 'docs': 'passing', **MANY}):
+        full_link.read(checks)
+        assert (full_link.seen()[0], full_link.finishes) == ('passing', ['cancelled', 'pass'])
+
+
+@pytest.mark.parametrize('docs', [{}, {'docs': 'skipped'}], ids=['absent', 'skipped'])
+def test_a_cancelled_check_s_own_pass_does_not_stand_in_for_a_required_one_that_never_ran(api, full_link, docs):
+    full_link.require('docs')
+    full_link.read({'lint': 'cancelled', **docs, **MANY})
+    _run(api, 'lint', 2, 'completed', 'success', suite_status='completed')
+    assert (full_link.seen()[0], full_link.finishes) == ('pending', ['cancelled'])
+
+
+def test_one_of_two_cancelled_checks_passing_finishes_nothing(api, full_link):
+    full_link.read({'lint': 'cancelled', 'test': 'cancelled', 'docs': 'passing'})
+    full_link.detail(wake_once=True)  # armed: a result it has already said would be said again
+    _run(api, 'lint', 2, 'completed', 'success', suite_status='completed')
+    assert (full_link.seen()[0], full_link.finishes) == ('cancelled', ['cancelled'])
+    _run(api, 'test', 2, 'completed', 'success', suite_status='completed')
+    assert (full_link.seen()[0], full_link.finishes) == ('passing', ['cancelled', 'pass'])
 
 
 def test_a_cancelled_check_that_does_not_fit_on_a_link_holds_it_until_a_read(api, full_link):

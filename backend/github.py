@@ -1477,25 +1477,27 @@ def recompute_stored_checks(c: Any) -> int | None:
 CHECKS_KEPT = 100
 
 
-def _kept(checks, suite_runs=None):
+def _kept(checks, suite_runs=None, required=()):
     """What a link stores of a head's checks: at most CHECKS_KEPT keys, a replacing run still going (`REPLACING`) and
-    every failing one first, then one waiting for approval, pending, cancelled, then the most recently added. A later
-    webhook reads the stored copy back, so keeping the checks that decide the state keeps `_overall` of the copy equal
-    to the head's own state, even when an early failure or a running check is among the older keys. That holds only
-    while at most CHECKS_KEPT of a head's checks have not passed: past that some are left out, and `_dropped` notes the
-    worst. A cancelled suite that a newer one superseded (`_counted`) goes first: the newer one can be left out too, and
-    the cancelled one would then count again."""
+    every failing one first, then one waiting for approval, pending, cancelled, then a passed one that the base branch
+    requires (`_required`), then the most recently added. A later webhook reads the stored copy back, so keeping the
+    checks that decide the state keeps `_overall` of the copy equal to the head's own state, even when an early failure
+    or a running check is among the older keys. That holds only while at most CHECKS_KEPT of a head's checks have not
+    passed: past that some are left out, and `_dropped` notes the worst. A cancelled suite that a newer one superseded
+    (`_counted`) goes first: the newer one can be left out too, and the cancelled one would then count again."""
     if len(checks) <= CHECKS_KEPT:
         return dict(checks)
     counted = _counted(checks, suite_runs)
     keys = [k for k, state in checks.items() if state != "cancelled" or k in counted]
     # What an older link held (`_own_keys`) stays whatever else arrives: a full read alone takes it out.
     chosen = {k for k in keys if k.startswith("old:")}
-    for want in (REPLACING, "failing", "approval", "pending", "cancelled", None):
+    # Left out, a required check would read as one that never ran (`_missing_required`).
+    needed = {key for name in required or () for key in (_job_key(name), _status_key(name))}
+    for want in (REPLACING, "failing", "approval", "pending", "cancelled", "required", None):
         for k in reversed(keys):
             if len(chosen) >= CHECKS_KEPT:
                 break
-            if want is None or checks[k] == want:
+            if want is None or checks[k] == want or want == "required" and k in needed and checks[k] == "passing":
                 chosen.add(k)
     return {k: checks[k] for k in keys if k in chosen}
 
@@ -1873,7 +1875,8 @@ def apply_checks(c, link_id, head, checks, since=None):
     else:
         suite_runs = detail.get(SUITE_RUNS) or {}
     jobs = getattr(checks, "jobs", detail.get(REPLACING_JOBS) or {})
-    state, kept = _overall(checks, suite_runs, _required(c, link)), _kept(checks, suite_runs)
+    required = _required(c, link)
+    state, kept = _overall(checks, suite_runs, required), _kept(checks, suite_runs, required)
     dropped, dropped_pending = _dropped(checks, kept, suite_runs), _dropped_pending(checks, kept, suite_runs)
     # The stored copy still held a running check (kept or left out): a read that finds none going finishes the head
     # even when its state stays the same.
@@ -2061,7 +2064,8 @@ def pr_signal(c, event, payload):
                 _add_suite_run(suite_runs, name, MERGE_OK)
             if event == "workflow_run":
                 _drop_replaced(detail, checks, suite_runs, signal)
-            kept = _kept(checks, suite_runs)
+            required = _required(c, link)
+            kept = _kept(checks, suite_runs, required)
             dropped = _worst(detail.get("checks_dropped"), _dropped(checks, kept, suite_runs))
             pending = bool(detail.get(DROPPED_PENDING)) or _dropped_pending(checks, kept, suite_runs)
             detail["checks"] = kept
@@ -2069,7 +2073,6 @@ def pr_signal(c, event, payload):
             _set_jobs(detail, jobs)
             _set_dropped(detail, dropped, pending)
             _set_suite_runs(detail, suite_runs)
-            required = _required(c, link)
             fields["checks"] = _with_dropped(_overall(checks, suite_runs, required), dropped)
             # One check finishing writes nothing (rule `pr_check`). A suite completes once all of its runs have; a
             # single run or commit status may be one of many. A run or status that finishes after a suite already has
@@ -2077,6 +2080,8 @@ def pr_signal(c, event, payload):
             # Tico's own gate and its App's suite are not CI (`_counted`): one queued that never runs holds nothing.
             counted = _counted(checks, suite_runs)
             suite_done = any(k.startswith("suite:") and v != "pending" for k, v in counted.items())
+            # A head that ended cancelled finishes again once the last cancelled check has passed.
+            recovered = link.get("checks") == "cancelled" and fields["checks"] == "passing"
             if (
                 (
                     event == "check_suite"
@@ -2085,7 +2090,7 @@ def pr_signal(c, event, payload):
                     or event == "workflow_run"
                     and state != "pending"
                     or event not in ("check_suite", "workflow_run")
-                    and left_pending
+                    and (left_pending or recovered)
                     and (suite_done or not any(k.startswith("suite:") for k in counted))
                 )
                 and "pending" not in counted.values()
