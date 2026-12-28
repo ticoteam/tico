@@ -12,7 +12,7 @@ from fastapi import Request
 import json
 from . import task_privacy as privacy
 from .store import refused
-from . import org_rule_check, task_rule_gate, task_text_keys
+from . import org_rule_check, task_engine, task_rule_gate, task_text_keys
 from .api_contract import api_v2
 from .api_answers.tasks import TaskBulkResult
 from . import api_routing
@@ -130,9 +130,10 @@ def _bulk_one(c, who, row, body, moves, target):
         after = H.task_move(c, who.actor, row["id"], body.to, body.why, None, mover=moves)
         return not after or after.get("version") != row.get("version")
     elif body.action == "owner":
-        if target == row["owner_id"]:
+        if target == row["owner_id"] and not task_engine.replaces_rejected_assignee(c, row, target):
             return False
-        H.task_reassign(c, who.actor, row["id"], target, body.why, None, mover=moves)
+        after = H.task_reassign(c, who.actor, row["id"], target, body.why, None, mover=moves)
+        return after["version"] != row["version"]
     else:
         labels = H.task_labels(row)
         add = [key for key in dict.fromkeys(str(t).strip().lower() for t in body.add) if key not in labels]

@@ -926,7 +926,7 @@ def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, verdict: Any
     if not row:
         raise Problem("not_found", "No such task", 404)
     target = auth.target(c, who, body.owner, need="write")  # pyright: ignore[reportUnknownMemberType] - untyped Auth.target
-    if target == row["owner_id"]:
+    if target == row["owner_id"] and not task_engine.replaces_rejected_assignee(c, row, target):
         return None
     reach.check(c, who, target, "task", task_id=task_id)
     task_caps.check(c, who.actor, target)

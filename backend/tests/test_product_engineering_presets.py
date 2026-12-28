@@ -26,6 +26,7 @@ from backend import task_wakes as TW
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.api import get, post
 from backend.tests.helpers.page_requirement import pinned_key
 from backend.tests.helpers.product_engineering_presets import (
     EPM,
@@ -1025,13 +1026,17 @@ def _on_deck_picks(c, bots, last=None):
         c.execute("INSERT OR REPLACE INTO stage_pick_turns VALUES ('engineering-on-deck', ?, ?)", (last, H.now()))
 
 
-@pytest.fixture
-def engineering_intake(c):
+def _configure_engineering_intake(c):
     _engineering_with_teams(c)
     _on_deck_picks(c, ["bot:builder"])
     c.execute("UPDATE stage_rules SET stages=? WHERE id=?", (json.dumps(["engineering-on-deck"]), SR.OWNER_ON_TEAM))
     review_pick = {"bots": ["bot:rev-a"], "how": "turns", "prefer": "anyone", "owns_task": False}
     c.execute("UPDATE stages SET owner='pick', pick=? WHERE id='engineering-review-1'", (json.dumps(review_pick),))
+
+
+@pytest.fixture
+def engineering_intake(c):
+    _configure_engineering_intake(c)
 
 
 def _assert_builder_after_review(c, task_id):
@@ -1107,6 +1112,48 @@ def test_a_builder_taking_an_existing_outsiders_build_keeps_it(c, engineering_in
     handed = TC.task_reassign(c, ANA, eng["id"], "bot:builder")
     assert handed["assignee_id"] == "bot:builder"
     _assert_builder_after_review(c, eng["id"])
+
+
+@pytest.mark.parametrize("route", ["tasks/{id}/owner", "tasks/owner", "task-bulk"])
+def test_reselecting_the_builder_through_the_api_repairs_an_older_build_assignment(api, route):
+    builder = "bot:builder"
+    with api.app.state.store.transaction() as c:
+        _configure_engineering_intake(c)
+        eng = H.task_create(
+            c, ANA, "Saved carts", "Keep a cart.", ANA, pipeline="engineering", stage="engineering-build", lint=False
+        )
+        task_id = eng["id"]
+        c.execute("UPDATE stage_rules SET retired_at='retired' WHERE id=?", (SR.OWNER_ON_TEAM,))
+        previous = TC.task_reassign(c, ANA, task_id, builder)
+        assert (previous["owner_id"], previous["assignee_id"]) == (builder, ANA)
+        c.execute("UPDATE stage_rules SET retired_at=NULL WHERE id=?", (SR.OWNER_ON_TEAM,))
+
+    body = {"owner": builder}
+    if route == "tasks/owner":
+        body["ids"] = [task_id]
+    elif route == "task-bulk":
+        body.update(action="owner", filter={"ids": [task_id]})
+    else:
+        body["version"] = previous["version"]
+    post(api, route.format(id=task_id), body)
+    repaired = get(api, f"tasks/{task_id}")["task"]
+    assert (repaired["owner_id"], repaired["assignee_id"]) == (builder, builder)
+    assert repaired["version"] == previous["version"] + 1
+    with api.app.state.store.transaction() as c:
+        assert [bot for bot, _ in _queued_wakes(c, task_id)] == ["builder"]
+
+    if "version" in body:
+        body["version"] = repaired["version"]
+    post(api, route.format(id=task_id), body)
+    assert get(api, f"tasks/{task_id}")["task"]["version"] == repaired["version"]
+
+    for stage, owner in (
+        ("engineering-review-1", "bot:rev-a"),
+        ("engineering-fixes-1", builder),
+        ("engineering-qa", builder),
+    ):
+        moved = post(api, f"tasks/{task_id}/move", {"to": stage, "why": "Continue with the reviewed change"})
+        assert (moved["owner_id"], moved["assignee_id"]) == (owner, builder)
 
 
 def test_engineering_intake_keeps_team_assignees_and_existing_filing_behavior(c, engineering_intake):

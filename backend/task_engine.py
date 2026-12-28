@@ -2704,6 +2704,19 @@ def _sets_assignee(conn: "sqlite3.Connection", row: Row) -> bool:
     return first is not None and first["id"] == here.get("id")
 
 
+def replaces_rejected_assignee(conn: "sqlite3.Connection", row: Row, owner: str | None) -> bool:
+    """An eligible bot can take the saved assignment in an assignee-held stage, even when it already holds the stage."""
+    assignee = row.get("assignee_id")
+    if row.get("status") != "open" or not assignee or owner == assignee or not is_bot(owner):
+        return False
+    here: Row = row.get("stage") or stage(conn, str(row["stage_id"])) or {}
+    return (
+        here.get("owner") == "assignee"
+        and bool(_intake_team_block(conn, row, assignee))
+        and not _intake_team_block(conn, row, owner)
+    )
+
+
 def reassign(
     conn: "sqlite3.Connection",
     task_id: str,
@@ -2732,15 +2745,8 @@ def reassign(
 
     held_by = paid_renders.holder(conn, task_id)  # who its paid shots wait on, compared once the change is marked
     owner = owner or None
-    assignee = row.get("assignee_id")
-    replaces_rejected_assignee = (
-        row["stage"].get("owner") == "assignee"
-        and is_bot(owner)
-        and owner != assignee
-        and bool(_intake_team_block(conn, row, assignee))
-        and not _intake_team_block(conn, row, owner)
-    )
-    if owner == row.get("owner_id") and not replaces_rejected_assignee:
+    repairs_assignee = replaces_rejected_assignee(conn, row, owner)
+    if owner == row.get("owner_id") and not repairs_assignee:
         return row
     _may_name(conn, by, owner, task_id)
     overturned = _owner_rule(conn, row, owner, by, set_anyway)
@@ -2748,7 +2754,7 @@ def reassign(
     fields: Row = {"owner_id": owner, "version": int(row.get("version") or 0) + 1, "updated_at": ts}
     pick = stage_pick.config(row["stage"])
     if (
-        replaces_rejected_assignee
+        repairs_assignee
         or (pick and pick.owns_task)
         or (row["stage"].get("owner") == "assignee" and _sets_assignee(conn, row))
     ):
