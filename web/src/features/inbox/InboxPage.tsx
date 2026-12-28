@@ -28,12 +28,11 @@ import { groupMatchingThreads } from './matchingThreads';
 import { MobileCloseTaskDialog, MobileDetailsDialog, mobileUsesReplyBar } from './MobileInboxItem';
 import { PassMenu } from './PassMenu';
 import { prefetchCard } from './prefetch';
-import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, inboxRulesQuery, inboxTidiedQuery, readRules, refreshInbox, rereadInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, inboxRulesQuery, readRules, refreshInbox, rereadInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
 import { Sources } from './Sources';
-import { TidiedDrawer } from './TidiedDrawer';
 import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, pin, readAfterReply, snooze, snoozeChoices, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
@@ -88,7 +87,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }
   const [rulesOpen, setRulesOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
-  const [tidiedOpen, setTidiedOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [detailsFor, setDetailsFor] = useState<string | null>(null);
@@ -112,7 +110,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // The quick read's page (queries.ts drawQuick) stands in while the list's first read is still out, never after.
   const { data: quickPage } = useQuery(inboxQuickQuery(lane, section));
   const { data: badge } = useQuery({ ...inboxCountQuery, enabled: false });
-  const { data: tidied } = useQuery({ ...inboxTidiedQuery, enabled: !everyThread });
   const rulesDetail = useQuery({ ...inboxRulesQuery, enabled: rulesOpen });
   const drawQuick = read.isPending && read.isFetching && !!quickPage;
   // A card says who it is from: it waits a moment for the names, so none is first drawn as an id.
@@ -745,11 +742,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         : lane !== 'all'
           ? LANE_VIEW[lane]
           : null;
-  const tidiedCount = tidied?.items.length ?? 0;
-  const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
   // short notes: beside the pager on a computer, a row over the card on a phone
   const waiting = !current && !everyThread && !cards && !pages && opening;
-  const notes = (view || first?.scoring || reprioritizing || showTidied) && (
+  const notes = (view || first?.scoring || reprioritizing) && (
     <div className={waiting ? 'ibx-notes is-waiting' : 'ibx-notes'}>
       {view && (
         <p className="ibx-view" role="status">
@@ -763,11 +758,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         <p className="ibx-status" role="status">
           Sorting by your rules
         </p>
-      )}
-      {showTidied && (
-        <Button variant="quiet" onClick={() => setTidiedOpen(true)}>
-          Tidied {tidiedCount} {tidiedCount === 1 ? 'item' : 'items'}
-        </Button>
       )}
     </div>
   );
@@ -1076,7 +1066,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         onSaved={everyThread ? undefined : onRulesSaved}
         onResort={everyThread ? undefined : () => reprioritize(false)}
       />
-      <TidiedDrawer open={tidiedOpen} onOpenChange={setTidiedOpen} />
       <HiddenDrawer
         open={hiddenOpen}
         onOpenChange={setHiddenOpen}

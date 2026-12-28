@@ -2094,10 +2094,10 @@ class PersonalTokenCreate(Contract):
 
 
 class MyAssistantSettingsUpdate(Contract):
-    """A person's own Assistant preferences (PUT /api/v2/me/assistant): each one given is set, the others stay."""
+    """A person's own Assistant preferences (PUT /api/v2/me/assistant)."""
 
     ask_first: StrictBool | None = None
-    inbox_tidy: StrictBool | None = None
+    inbox_tidy: StrictBool | None = None  # deprecated rolling-upgrade no-op (Daily Tidy removed)
 
 
 class SetupHandoff(Contract):

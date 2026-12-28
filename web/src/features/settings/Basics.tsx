@@ -789,7 +789,6 @@ function Tokens() {
 }
 
 const ASK_FIRST = { label: 'Ask before acting', detail: 'Your Assistant shows a Confirm card first.' };
-const INBOX_TIDY = { label: 'Tidy my Inbox daily', detail: 'Your Assistant clears what is past or done. Undo it from your Inbox.' };
 
 export function Account() {
   const me = useQuery(meQuery);
@@ -801,16 +800,6 @@ export function Account() {
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');
   const mine = humans.data?.find((p) => me.data && p.id === bare(me.data.id));
   const askFirst = typeof myAssistant.data?.ask_first === 'boolean' ? myAssistant.data.ask_first : undefined;
-  const inboxTidy = typeof myAssistant.data?.inbox_tidy === 'boolean' ? myAssistant.data.inbox_tidy : undefined;
-  const [savingTidy, setSavingTidy] = useState(false);
-  const toggleTidy = async (on: boolean) => {
-    setSavingTidy(true);
-    try {
-      await act('settings.assistantInboxTidy', { on });
-    } finally {
-      setSavingTidy(false);
-    }
-  };
   const toggleAskFirst = async (on: boolean) => {
     setSavingAskFirst(true);
     try {
@@ -839,7 +828,7 @@ export function Account() {
           {mine && <NoticeSwitch on={mine.notify_browser === true} />}
           {/* these lines arrive after the rest: their places are kept, so Sign out never moves under a press */}
           {humans.isLoading && ['Daily email summary', 'Notifications'].map((label) => <PendingSwitch key={label} label={label} />)}
-          {myAssistant.isLoading && [ASK_FIRST, INBOX_TIDY].map((line) => <PendingSwitch key={line.label} {...line} />)}
+          {myAssistant.isLoading && <PendingSwitch {...ASK_FIRST} />}
           {askFirst !== undefined && (
             <SwitchLine
               {...ASK_FIRST}
@@ -847,15 +836,6 @@ export function Account() {
               checked={askFirst}
               disabled={savingAskFirst}
               onChange={(on) => void toggleAskFirst(on)}
-            />
-          )}
-          {inboxTidy !== undefined && (
-            <SwitchLine
-              {...INBOX_TIDY}
-              target="setting:assistant_inbox_tidy"
-              checked={inboxTidy}
-              disabled={savingTidy}
-              onChange={(on) => void toggleTidy(on)}
             />
           )}
         </Facts>
