@@ -18,9 +18,12 @@ RED = ("failure", "failing", "cancelled")  # as metadata and as a link's stored 
 JUDGED = ("success", "failure", "timed_out")  # how a finished run ends when its jobs ran: only such a run replaces one
 LOST = ("failure", "timed_out", "cancelled")  # how a finished run ends when a job of it can be red
 PASSING = ("success", "skipped", "neutral")  # how a finished run ends when no job of it failed
+UNJUDGED = ("skipped", "cancelled")  # the state of a check that says nothing of what an earlier one found
 ENDS = {"failure": "failure", "timed_out": "failure", "startup_failure": "failure", "cancelled": "cancelled"}
 
-HELD = "held"  # marks a cancelled check kept as pending until a full read says whether a newer run replaced it
+HELD = "held"  # marks a check that had not passed, kept as pending until a full read says what answers it
+WAS = "was"  # the state of a `HELD` check before it was held
+KEPT = "kept"  # marks a check that had not passed, beside the later one of its name that does not answer it yet
 
 
 def red(checks: Iterable[Row]) -> bool:
@@ -73,10 +76,9 @@ def wants_read(checks: Iterable[Row], run: Row) -> bool:
     )
 
 
-def run_row(run: Row, floor: int | None = None, over: Iterable[int] = ()) -> Row:
+def run_row(run: Row, over: Iterable[int] = ()) -> Row:
     """The metadata row of a workflow run whose result is not verified: pending, or how it ended when that was not a
-    pass. `floor`: the newest check id its suite had before this attempt, None when not known. `over`: the suites whose
-    checks wait on this run, being older runs of its workflow."""
+    pass. `over`: the suites whose checks wait on this run, being older runs of its workflow."""
     conclusion = run.get("conclusion") if final(run) else None
     return {
         "name": f"{str(run.get('name') or 'Workflow')[:180]} (workflow run)",
@@ -89,14 +91,13 @@ def run_row(run: Row, floor: int | None = None, over: Iterable[int] = ()) -> Row
         "run": run.get("id"),
         "attempt": attempt(run),
         "conclusion": conclusion,
-        "floor": floor,
         "over": sorted(over),
     }
 
 
 def with_news(checks: Iterable[Row], run: Row) -> list[Row]:
     """Metadata `checks` with what a `workflow_run` webhook says of `run`: from its start the commit waits, also while
-    GitHub still lists the results of the attempt before, until a read verifies its result (`accounted`). News of an
+    GitHub still lists the results of the attempt before, until a read verifies its result (`proven`). News of an
     older attempt, or of a start that comes after the end, changes nothing. An end whose start was never told counts
     here only when a run started again failed; a read finds the others."""
     rows = list(checks)
@@ -107,14 +108,7 @@ def with_news(checks: Iterable[Row], run: Row) -> list[Row]:
             return rows
     elif (attempt(run), final(run)) < (old["attempt"], bool(old["conclusion"])):
         return rows
-    if old is not None and old["attempt"] == attempt(run):
-        floor = old["floor"]
-    elif not again(run):
-        floor = 0
-    else:
-        ids = [int(c.get("id") or 0) for c in own_checks(rows, run)]
-        floor = max(ids) if ids and not ended(run) else None
-    return [*(c for c in rows if c is not old), run_row(run, floor, old["over"] if old else ())]
+    return [*(c for c in rows if c is not old), run_row(run, old["over"] if old else ())]
 
 
 def latest(row: Row, run: Row | None) -> Row:
@@ -130,24 +124,9 @@ def latest(row: Row, run: Row | None) -> Row:
     }
 
 
-def accounted(row: Row, run: Row, jobs: list[Row] | None, checks: Iterable[Row]) -> bool:
-    """Whether metadata `checks` hold the verified result of the `run` a `RUN` row stands for: those of its attempt's
-    `jobs` (`proven`). When GitHub gives no jobs (None), its finish and a new check for every one its suite had before
-    this attempt (`floor`)."""
-    if not final(run):
-        return False
-    if jobs is not None:
-        return proven(run, jobs, checks)
-    own, floor = own_checks(checks, run), row["floor"]
-    if floor is None or attempt(run) != row["attempt"] or not own:
-        return False
-    return all(int(c.get("id") or 0) > floor for c in own) and (run.get("conclusion") in PASSING or red(own))
-
-
 def joined(row: Row, run: Row, going: Row | None) -> Row:
     """The `RUN` row kept for `run` (`latest`), from the saved `row` and the one this read made (`going`)."""
-    same = attempt(run) == row["attempt"]
-    now = run_row(run, row["floor"] if same else None, {*row["over"], *(going["over"] if going else ())})
+    now = run_row(run, {*row["over"], *(going["over"] if going else ())})
     return {**now, "name": row["name"], "url": row["url"]}
 
 
@@ -156,11 +135,29 @@ def own_checks(checks: Iterable[Row], run: Row) -> list[Row]:
     return [c for c in checks if c.get("app") == ACTIONS and c.get("suite") == run.get("check_suite_id")]
 
 
+def held(check: Row) -> Row:
+    """A check that had not passed, kept as pending beside a later one of its name until a full read."""
+    return {**check, "state": "pending", HELD: True, WAS: check.get(WAS) or check.get("state"), KEPT: True}
+
+
 def not_passed(checks: Iterable[Row]) -> list[Row]:
-    """The checks a later read must account for: each that did not pass (or was skipped), but no run's row or Tico's."""
+    """The checks a later read must account for, as they were seen: each that did not pass (or was skipped), but no
+    run's row or Tico's."""
     return [
-        c for c in checks if c.get("state") not in ("success", "skipped") and c.get("app") != RUN and not c.get("tico")
+        {**{k: v for k, v in c.items() if k not in (HELD, WAS, KEPT)}, "state": c.get(WAS) or c.get("state")}
+        for c in checks
+        if c.get("state") not in ("success", "skipped") and c.get("app") != RUN and not c.get("tico")
     ]
+
+
+def answered(check: Row, run: Row, results: Iterable[Row]) -> bool:
+    """Whether the verified attempt of `run`, with its jobs' `results`, answers a `check` that had not passed in an
+    earlier attempt or run of its workflow: the job of that name ran to a result, or the attempt judged the commit
+    without such a job. A job that was skipped or cancelled answers only a cancelled one, which found nothing."""
+    if check.get("state") == "cancelled":
+        return True
+    same = [r.get("state") for r in results if r.get("name") == check.get("name")]
+    return not any(state in UNJUDGED for state in same) if same else run.get("conclusion") in JUDGED
 
 
 def unfinished_as_pending(checks: Iterable[Row]) -> list[Row]:
@@ -185,16 +182,17 @@ def group_of(run: Row) -> str | None:
 
 
 def proven(run: Row, jobs: Iterable[Row], checks: Iterable[Row]) -> bool:
-    """Whether metadata `checks` hold the result GitHub gives for the finished `run`, whose attempt had `jobs`: for each
-    job, the check listed under its name in the run's suite is that attempt's own (a job's id is its check run's), and
-    one is red when the run failed. An attempt gives every job a new check run, so when the list of runs still
-    shows an attempt that was started again, its jobs are no longer the ones listed. False for a run with no job."""
-    own = own_checks(checks, run)
+    """Whether metadata `checks` hold the result GitHub gives for the finished `run`, whose attempt had `jobs`: for
+    each job, the check listed under its name in the run's suite is that attempt's own (a job's id is its check run's),
+    and one is red when the run failed. An attempt gives every job a new check run, so when the list of runs still
+    shows an attempt that was started again, its jobs are no longer the ones listed. A check `KEPT` from an attempt
+    before does not count here. False for a run with no job."""
+    jobs = list(jobs)
+    ids = {job.get("id") for job in jobs}
+    own = [c for c in own_checks(checks, run) if not (c.get(KEPT) and c.get("id") not in ids)]
     listed: dict[str, set[object]] = {}
     for check in own:
         listed.setdefault(str(check.get("name")), set()).add(check.get("id"))
-    jobs = list(jobs)
-    ids = {job.get("id") for job in jobs}
     names = {str(job.get("name") or "Checks")[:200] for job in jobs}
     if not all(listed.get(name) and listed[name] <= ids for name in names):
         return False
@@ -231,31 +229,32 @@ def moment(runs: Iterable[Row]) -> list[tuple[object, ...]]:
     )
 
 
-def replaced(runs: Iterable[Row], proof: Callable[[Row], bool]) -> tuple[dict[int, int], list[Row]]:
-    """From GitHub's list of the workflow runs on one commit: the check suites a newer run replaced (each with the
-    suite that did), and one pending row for each run still going that is to replace some (`over`) or was started
-    again. The newest run of a workflow is the one that started last (a re-run of an old one starts again). Runs of one
-    workflow for another event or branch are apart: a push run's failure is not answered by a pull request run. A newer
-    run that judged nothing (cancelled, every job skipped as on a draft, or never started) replaces no failure; one
-    whose jobs were all skipped still replaces a cancelled run, which judged nothing either. The pending row holds the
-    commit until the newer run ends: between two of its jobs, and when one has failed already
+def replaced(runs: Iterable[Row], proof: Callable[[Row], bool]) -> tuple[dict[int, list[Row]], list[Row]]:
+    """From GitHub's list of the workflow runs on one commit: the check suites a newer run replaced (each with the runs
+    that can answer it, newest first), and one pending row for each run still going that is to replace some (`over`) or
+    was started again. The newest run of a workflow is the one that started last (a re-run of an old one starts again).
+    Runs of one workflow for another event or branch are apart: a push run's failure is not answered by a pull request
+    run. A newer run that judged nothing (cancelled, every job skipped as on a draft, or never started) replaces no
+    failure; one whose jobs were all skipped still replaces a cancelled run, which judged nothing either. The pending
+    row holds the commit until the newer run ends: between two of its jobs, and when one has failed already
     (`unfinished_as_pending`).
 
     By `proof` (`proven`), a finished run replaces the older ones only when its own result is among the checks. GitHub
     can still call a run finished that was started again and whose old checks are gone, and without either result the
     older failure would be lost."""
-    gone: dict[int, int] = {}
+    gone: dict[int, list[Row]] = {}
     going: list[Row] = []
     for group in _groups(runs):
         judged = [i for i, r in enumerate(group) if r.get("status") != "completed" or r.get("conclusion") in JUDGED]
         skipped = max((i for i, r in enumerate(group) if r.get("conclusion") == "skipped"), default=0)
-        by = int(group[skipped]["check_suite_id"])
+        by = [group[skipped]]
         gone.update({int(r["check_suite_id"]): by for r in group[:skipped] if r.get("conclusion") == "cancelled"})
         if not judged:
             continue
         newest = group[judged[-1]]
         if not ended(newest) and (judged[-1] or again(newest)):
-            going.append(run_row(newest, over=[int(r["check_suite_id"]) for r in group[: judged[-1]]]))
+            going.append(run_row(newest, [int(r["check_suite_id"]) for r in group[: judged[-1]]]))
         elif judged[-1] and proof(newest):
-            gone.update({int(r["check_suite_id"]): int(newest["check_suite_id"]) for r in group[: judged[-1]]})
+            for at, run in enumerate(group[: judged[-1]]):
+                gone[int(run["check_suite_id"])] = [group[i] for i in reversed(judged) if i > at]
     return gone, going

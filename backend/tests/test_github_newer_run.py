@@ -82,7 +82,8 @@ class Actions:
             return Answer({"workflow_runs": self.runs}, self.status)
         if path.endswith("/jobs"):
             *_, run, _, attempt, _ = path.split("/")
-            return Answer({"jobs": self.attempts.get((int(run), int(attempt)), [])})
+            jobs = self.attempts.get((int(run), int(attempt)), [])
+            return Answer({"jobs": jobs}, self.status)
         if path.endswith("/check-runs"):
             return Answer({"check_runs": sorted(self.jobs, key=lambda j: -j["id"])})
         if path.endswith("/check-suites"):
@@ -733,6 +734,8 @@ def test_a_queued_retry_holds_the_commit_while_github_denies_its_runs(company, h
     gate.run_news({**finished, "status": "in_progress", "conclusion": None})  # delivered late
     reads(("pending", "Build"))  # the passed checks listed are still the first attempt's
     gh.workflow(2, "success", GREEN, attempt=2)
+    reads(("pending", "Build"))  # new checks do not say which attempt they are of
+    gh.refuse, gh.status = False, 200
     reads(("success", "Merge"))
 
 
@@ -818,6 +821,159 @@ def test_a_third_attempt_is_not_verified_by_the_checks_of_the_second(company):
     without_jobs(gh, "refused")
     gate.read()
     assert (gate.state(), gate.stage()) == ("pending", "Build")
+
+
+SKIPS = {  # a retry that skips the failed `lint`: how its run ended, and its jobs
+    "one job skipped": ("success", {"plan": "success", "lint": "skipped"}),
+    "every job skipped": ("skipped", {"plan": "skipped", "lint": "skipped"}),
+}
+
+
+def lint_failed(company):
+    """`lint` failed in run 1, and the required `docs` of another workflow passed."""
+    gh = Actions()
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+    gh.workflow(1, "failure", {"plan": "success", "lint": "failure"})
+    gate = Gate(company, gh)
+    gate.read()
+    assert (gate.state(), gate.stage()) == ("failure", "Build")
+    return gh, gate
+
+
+@pytest.mark.parametrize("how", SKIPS)
+@pytest.mark.parametrize("access", ["given", "403"])
+@pytest.mark.parametrize("second", [False, True], ids=["same run", "second run"])
+def test_a_retry_that_skips_the_failed_job_keeps_its_failure(company, how, access, second):
+    gh, gate = lint_failed(company)
+    gh.workflow(2 if second else 1, *SKIPS[how], attempt=1 if second else 2)
+    denied(gh, access)
+    for minutes in (6, 12):
+        gate.read(H.shift(H.now(), minutes=minutes))
+        assert (gate.state(), gate.stage()) == ("failure", "Build")
+    denied(gh, "given")
+    gh.workflow(3, "success", {"plan": "success", "lint": "success"})
+    gate.read(H.shift(H.now(), minutes=18))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["oldest first", "newest first"])
+def test_a_failure_a_newer_run_answered_stays_answered_when_a_third_run_skips_the_job(company, order):
+    gh, gate = lint_failed(company)
+    gh.workflow(2, "success", {"plan": "success", "lint": "success"})
+    gh.workflow(3, *SKIPS["one job skipped"])
+    gh.runs = gh.runs[::order]
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+def test_a_run_whose_jobs_github_does_not_give_answers_no_failure(company):
+    gh, gate = lint_failed(company)
+    gh.workflow(2, "success", {"plan": "success", "lint": "success"})
+    gh.workflow(3, *SKIPS["one job skipped"])
+    without_jobs(gh, "empty", {20})
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("failure", "Build")
+
+
+def test_a_failure_waits_while_newer_checks_say_its_run_was_started_again(company):
+    """GitHub's list of runs still says that the first attempt failed."""
+    gh, gate = lint_failed(company)
+    before, attempts = [dict(r) for r in gh.runs], dict(gh.attempts)
+    gh.workflow(1, None, {"plan": "success", "lint": "success"}, attempt=2)
+    gh.runs, gh.attempts = before, attempts
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+
+
+def test_a_failed_check_of_an_attempt_github_does_not_list_yet_stays(company):
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    gate = Gate(company, gh)
+    with company.transaction() as c:
+        save(c, gh)
+        job = {**gh.jobs[0], "id": 2900, "name": "shard 2", "conclusion": "failure", "head_sha": HEAD}
+        F.webhook(c, "check_run", {"check_run": job, "repository": {"full_name": REPO}}, "tico-app")
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("failure", "Build")
+
+
+def test_a_cancelled_check_held_by_a_webhook_is_answered_by_the_skipped_run(company):
+    """As on a draft: the skipped run cancelled it, and GitHub lists the cancelled check no more."""
+    gh = Actions()
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+    gh.workflow(1, "cancelled", CANCELLED)
+    gate = Gate(company, gh)
+    gate.read()
+    assert gate.state() == "cancelled"
+    gh.workflow(2, "skipped", {"checks": "skipped"})
+    with company.transaction() as c:
+        body = {"check_run": {**gh.jobs[-1], "head_sha": HEAD}, "repository": {"full_name": REPO}}
+        F.webhook(c, "check_run", body, "tico-app")
+    assert gate.state() == "pending"
+    without_jobs(listing(gh, (2, 9)), "empty", {10})
+    gate.read()
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+@pytest.mark.parametrize("by", ["webhook", "read"])
+def test_a_later_check_of_another_app_answers_its_failed_one(company, by):
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    circle = {"name": "e2e", "status": "completed", "app": {"slug": "circleci"}, "check_suite": {"id": 50}}
+    gh.jobs.append({**circle, "id": 5, "conclusion": "failure"})
+    gate = Gate(company, gh)
+    gate.read()
+    assert gate.state() == "failure"
+    gh.jobs[-1] = {**circle, "id": 6, "conclusion": "success"}
+    if by == "read":
+        gate.read(H.shift(H.now(), minutes=6))
+    else:
+        with company.transaction() as c:
+            body = {"check_run": {**gh.jobs[-1], "head_sha": HEAD}, "repository": {"full_name": REPO}}
+            F.webhook(c, "check_run", body, "tico-app")
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+@pytest.mark.parametrize("result", ["skipped", "success"])
+def test_a_retried_check_s_webhook_waits_for_the_read_that_verifies_it(company, result):
+    gh, gate = lint_failed(company)
+    gh.workflow(1, result, {"plan": result, "lint": result}, attempt=2)
+    for job in gh.jobs:
+        if job["check_suite"]["id"] == 1:
+            with company.transaction() as c:
+                body = {"check_run": {**job, "head_sha": HEAD}, "repository": {"full_name": REPO}}
+                F.webhook(c, "check_run", body, "tico-app")
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gate.read()  # at once: the webhook asked for it
+    assert (gate.state(), gate.stage()) == (("success", "Merge") if result == "success" else ("failure", "Build"))
+
+
+@pytest.mark.parametrize("how", ["not accepted", "403"])
+def test_the_first_checks_of_a_later_attempt_are_not_the_result_of_a_finished_retry(company, how):
+    """Attempt 2 finished, and attempt 3 has started with no webhook: only its first job is listed, and it passed."""
+    gh = Actions()
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+    gh.workflow(2, "success", {"lint": "success"})
+    gate = Gate(company, gh)
+    with company.transaction() as c:
+        save(c, gh)
+    gate.run_news(queued_again(gh))
+    denied(gh, how)
+    gate.run_news({**gh.runs[-1], "status": "completed", "conclusion": "success"})
+    gate.read()
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gh.workflow(2, None, {"lint": "success"}, attempt=3)
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+
+
+def test_a_failure_is_not_settled_by_a_later_check_of_its_name_while_github_denies_the_runs(company):
+    """Two jobs of one run can share a name, so the later check can be the other job's."""
+    gh, gate = lint_failed(company)
+    gh.workflow(1, "failure", {"plan": "success", "lint": "success"}, attempt=2)
+    denied(gh, "403")
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("failure", "Build")
 
 
 def test_the_queue_preflight_reads_no_workflow_run():

@@ -328,7 +328,12 @@ def test_check_run_webhooks_keep_two_suites_apart_and_a_late_older_run_changes_n
     assert hook(10, 1, "success") == "success"
     assert hook(11, 2, "failure") == "failure"  # another workflow's `checks`, red
     assert hook(12, 1, "success") == "failure"  # suite 1 re-run green: suite 2 is still red
-    assert hook(13, 2, "success") == "success"  # suite 2 re-run green
+    # Suite 2 re-run green: the read it asks for says whether this check answers the red one (test_github_newer_run.py).
+    assert hook(13, 2, "success") == "pending"
+    assert F.due_reads(c, H.now()) == [(REPO, 1)]
+    read = [x for x in F.pr(c, REPO, 1)["checks"] if x["state"] == "success"]
+    assert F.save_pr(c, REPO, 1, {"checks": read}, F.version_now())
+    assert F.pr(c, REPO, 1)["checks_state"] == "success"
     assert hook(11, 2, "failure") == "success"  # suite 2's old red run, delivered late, is older than its re-run
     assert len(F.pr(c, REPO, 1)["checks"]) == 2
 

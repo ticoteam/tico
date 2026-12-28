@@ -388,8 +388,11 @@ def check_key(check: Row) -> str:
     """Which check a check run or commit status is. A status is its context. A check run is its name inside its check
     suite (GitHub makes one suite per workflow run, or per App run, at a commit), or inside its App when the suite is
     not known. A re-run keeps its suite and name, so it is the same check; two suites with one name (two workflows, or
-    two Apps, both naming a run `checks`) are two checks, and each counts."""
+    two Apps, both naming a run `checks`) are two checks, and each counts. A check kept beside the later one of its name
+    (`github_runs.KEPT`) is one of its own."""
     name = str(check.get("name") or "Checks")
+    if check.get(RUNS.KEPT):
+        name += f"\0{check.get('id')}"
     if check.get("app") == "status":
         return "status\0" + name
     suite = check.get("suite")
@@ -404,12 +407,16 @@ def latest_checks(checks: list[Row], *, hold: bool = True) -> list[Row]:
     never hidden here behind another suite's newer run, which can be another workflow's. GitHub Actions gives two
     workflows one App, so there a name proves nothing: such a cancelled run is held as pending until a full
     read, which keeps it (`hold` False) and leaves out only what a newer run of its workflow replaced
-    (`github_runs.replaced`)."""
+    (`github_runs.replaced`). In the same way an Actions check that had not passed is held beside the later one of its
+    name: a later id does not say which attempt, or which of two jobs of one name, it is of."""
     out: dict[str, Row] = {}
     for check in checks:
         key = check_key(check)
         old = out.get(key)
         if old is None or int(check.get("id") or 0) >= int(old.get("id") or 0):
+            if hold and old and old.get("id") and old["id"] != check.get("id") and check.get("app") == RUNS.ACTIONS:
+                for kept in map(RUNS.held, RUNS.not_passed([old])):
+                    out[check_key(kept)] = kept
             out[key] = check
     newest: dict[tuple[str, str], int] = {}
     for check in out.values():
@@ -421,7 +428,7 @@ def latest_checks(checks: list[Row], *, hold: bool = True) -> list[Row]:
         if check.get("state") != "cancelled" or int(check.get("id") or 0) >= newest[(app, name)]:
             rows.append(check)
         elif app == RUNS.ACTIONS:
-            rows.append({**check, "state": "pending", RUNS.HELD: True} if hold else check)
+            rows.append({**check, "state": "pending", RUNS.HELD: True, RUNS.WAS: "cancelled"} if hold else check)
     return rows
 
 

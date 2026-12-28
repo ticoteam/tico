@@ -1511,15 +1511,17 @@ late. Nothing depends on the exact 10 seconds.
   when one of its jobs has failed already, and then its result counts. A run started again is running too, from
   GitHub's webhook on. Tico reads the workflow runs to know which workflow each is, so a red run is never hidden behind
   another workflow, nor behind a newer run that was cancelled, skipped or never started. One rule covers what GitHub's
-  lists leave out or refuse: a check or run seen not to have passed at this commit counts until a verified result
-  accounts for it. That is a newer result of the same check, or a finished run of its workflow whose own jobs are the
-  checks GitHub lists. When GitHub refuses the workflow runs, a run started again is settled by its finish webhook
-  together with new checks in its suite; until then it stays running, with no time limit, and so does a run that was
-  deleted. A new commit starts with nothing held. When a run changes during the read, the read starts over; if they
-  keep changing, the task keeps what it had. A cancelled run with a newer check of the same name waits as running until
-  that read. This is the task's Checks pass; a pull request link keeps its own state and can still show the older
-  failure, and the read just before a pull request is queued asks only for the checks and statuses. When every check is
-  skipped or neutral, the task's Checks pass requirement is met.
+  lists leave out, refuse or replace: a check or run seen not to have passed at this commit counts until a verified
+  result answers it. An attempt is verified when it has finished and its own jobs are the checks GitHub lists. It
+  answers a failed check when its job of that name ran to a result, or when it has no such job; a job that was skipped
+  or cancelled answers no failure. A later check of the same name alone proves nothing, so the failed one waits beside
+  it as running from the later one's webhook until the read that webhook asks for. When GitHub refuses the workflow
+  runs or an attempt's jobs, a failure stays failed and a run started again stays running, with no time limit; so does
+  a run that was deleted. A new commit starts with nothing held. When a run changes during the read, the read starts
+  over; if they keep changing, the task keeps what it had. A cancelled run with a newer check of the same name waits as
+  running until that read. This is the task's Checks pass; a pull request link keeps its own state and can still show
+  the older failure, and the read just before a pull request is queued asks only for the checks and statuses. When
+  every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge
