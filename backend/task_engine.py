@@ -2213,16 +2213,14 @@ def refile(
     assignee, handed = _for_whom(conn, incoming, target)
     wanted = owner_for(target, assignee, row.get("owner_id"))
     owner, unable, ruled = owner_ruled(conn, incoming, target, wanted)
-    if (
-        target["kind"] == "work"
-        and _assignee_owns(target)
-        and (refused := _intake_team_block(conn, incoming, assignee))
-    ):
-        # Clear the rejected assignee too, so Build can give the manager the turn to pick a builder.
-        assignee, owner = None, None
-        handed = ""
-        if not ruled:
-            ruled, unable = refused
+    if refused := _intake_team_block(conn, incoming, assignee):
+        # A reviewer or a finished visit has its own holder, but later work still uses the saved assignee.
+        assignee, handed = None, refused[1]
+        incoming["assignee_id"] = None
+        if target["kind"] == "work" and _assignee_owns(target):
+            owner, handed = None, ""
+            if not ruled:
+                ruled, unable = refused
     task_wakes.drop(conn, task_id)  # what was queued was about the visit that just closed
     extra: Row = {}
     if assignee != row.get("assignee_id"):
