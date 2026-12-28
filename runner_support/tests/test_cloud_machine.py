@@ -87,6 +87,7 @@ def machine(tmp_path):
             say=said.append,
             sleep=lambda s: None,
             etc=etc,
+            which=lambda name: None,  # no Docker, whatever the computer running the tests has
         )
         return m, fake
 
@@ -759,6 +760,177 @@ def test_a_failed_move_is_in_the_runner_log_even_when_the_runner_execs_at_once(t
             timeout=60,
         )
     assert "could not move the boot unit" in log.read_text()
+
+
+class Docker:
+    """systemd and Docker, as `ensure_docker_slice` asks them: `ps` is what `docker ps -q` answers (None: no answer)."""
+
+    def __init__(self, driver="systemd", ps="", restarts=(0,)):
+        self.calls, self.driver, self.ps, self.restarts, self.active = [], driver, ps, list(restarts), False
+
+    def __call__(self, command, **kw):
+        self.calls.append(command)
+        out, code = "", 0
+        if command[:2] == ["docker", "info"]:
+            out, code = (f"{self.driver}\n", 0) if self.driver else ("", 1)
+        elif command[:2] == ["docker", "ps"]:
+            out, code = (self.ps, 0) if self.ps is not None else ("", 1)
+        elif command == ["systemctl", "is-active", cm.DOCKER_SLICE]:
+            code = 0 if self.active else 3
+        elif command == ["systemctl", "start", cm.DOCKER_SLICE]:
+            self.active = True
+        elif command == RESTART:
+            code = self.restarts.pop(0)
+        return subprocess.CompletedProcess(command, code, out, "")
+
+
+RESTART = ["systemctl", "restart", "docker.service"]
+
+
+def docker_machine(machine, settings=None, **kw):
+    """(machine, its commands, its daemon.json) with Docker installed."""
+    m, _ = machine()
+    m.run, m.which = Docker(**kw), lambda name: f"/usr/bin/{name}"
+    daemon = machine.etc / "docker" / "daemon.json"
+    daemon.parent.mkdir()
+    if settings is not None:
+        daemon.write_text(settings)
+    return m, m.run, daemon
+
+
+def test_docker_gets_its_slice_and_keeps_its_other_settings(machine):
+    kept = {"log-driver": "local", "registry-mirrors": ["https://mirror.acme.example"]}
+    m, run, daemon = docker_machine(machine, json.dumps(kept))
+    assert cm.ensure_docker_slice(m)
+    unit = machine.etc / "systemd" / "system" / "tico-docker.slice"
+    assert {"MemoryMax=35%", "MemorySwapMax=0", "TasksMax=8192"} <= set(unit.read_text().splitlines())
+    assert json.loads(daemon.read_text()) == {**kept, "cgroup-parent": "tico-docker.slice"}
+    assert oct(daemon.stat().st_mode & 0o777) == "0o644"
+    # The slice is up before Docker comes back and puts containers in it.
+    start = ["systemctl", "start", "tico-docker.slice"]
+    assert run.calls.index(["systemctl", "daemon-reload"]) < run.calls.index(start) < run.calls.index(RESTART)
+    run.calls.clear()
+    assert cm.ensure_docker_slice(m)  # again: nothing to write, start or restart
+    assert run.calls == [
+        ["systemctl", "is-active", "tico-docker.slice"],
+        ["docker", "info", "--format", "{{.CgroupDriver}}"],
+    ]
+
+
+@pytest.mark.parametrize("ps", ["4f1c2d3e\n", None])
+def test_docker_is_never_restarted_unless_it_says_it_runs_no_container(machine, ps):
+    m, run, daemon = docker_machine(machine, ps=ps)
+    assert cm.ensure_docker_slice(m)
+    assert json.loads(daemon.read_text()) == {"cgroup-parent": "tico-docker.slice"}  # for its next start
+    assert RESTART not in run.calls
+    assert any("not restarted" in line for line in machine.said)
+
+
+@pytest.mark.parametrize("settings", ['{"log-driver": "local",', '["local"]'])
+def test_docker_settings_that_are_not_an_object_are_left_alone(machine, settings):
+    m, run, daemon = docker_machine(machine, settings)
+    assert not cm.ensure_docker_slice(m)
+    assert daemon.read_text() == settings and RESTART not in run.calls
+
+
+@pytest.mark.parametrize(
+    "driver, settings, parent",
+    [
+        ("systemd", None, "tico-docker.slice"),
+        ("cgroupfs", None, "/tico.slice/tico-docker.slice"),
+        (None, None, "tico-docker.slice"),
+        (None, '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}', "/tico.slice/tico-docker.slice"),
+    ],
+)
+def test_the_slice_is_named_the_way_dockers_cgroup_driver_takes_it(machine, driver, settings, parent):
+    m, _, daemon = docker_machine(machine, settings, driver=driver)
+    assert cm.ensure_docker_slice(m)
+    assert json.loads(daemon.read_text())["cgroup-parent"] == parent
+
+
+@pytest.mark.parametrize("settings", [None, '{"log-driver":"local"}'])
+def test_a_docker_that_does_not_come_back_gets_its_old_settings_again(machine, settings):
+    m, run, daemon = docker_machine(machine, settings, restarts=(1, 0))
+    assert not cm.ensure_docker_slice(m)
+    assert (daemon.read_text() if daemon.exists() else None) == settings
+    assert run.calls.count(RESTART) == 2
+
+
+def test_a_slice_that_does_not_start_leaves_docker_as_it_is(machine):
+    m, run, daemon = docker_machine(machine)
+    m.run = lambda command, **kw: subprocess.CompletedProcess(command, int(command[0] == "systemctl"), "", "")
+    assert not cm.ensure_docker_slice(m)
+    assert not daemon.exists()
+
+
+def test_a_boot_and_a_base_set_up_dockers_slice_and_a_failure_stops_neither(machine, tmp_path):
+    m, fake = machine()
+    m.which = lambda name: f"/usr/bin/{name}"
+    (machine.etc / "docker").mkdir()
+    daemon = machine.etc / "docker" / "daemon.json"
+    cm.base(
+        m,
+        release="0.5.7",
+        sudoers=tmp_path / "sudoers",
+        unit_dir=tmp_path / "units",
+        apt=tmp_path / "apt",
+        arch="x86_64",
+    )
+    assert json.loads(daemon.read_text())["cgroup-parent"] == "tico-docker.slice"
+    daemon.write_text("not json")
+    boat_bashrc(machine.home)
+    assert cm.boot(m, {}, unit_dir=tmp_path / "units") == 0
+    assert daemon.read_text() == "not json" and fake.named("enroll")
+
+
+def docker_etc(tmp_path):
+    """A cloud machine's etc and cgroups with Docker's limit fully in place."""
+    etc, cgroups = cloud_etc(tmp_path, "runner_support.cloud_machine", "runner_support\n"), tmp_path / "cgroup"
+    (etc / "docker").mkdir()
+    (etc / "docker" / "daemon.json").write_text('{"cgroup-parent": "tico-docker.slice"}')
+    (etc / "systemd" / "system" / "tico-docker.slice").write_text(cm.DOCKER_SLICE_TEXT)
+    limit = cgroups / "tico.slice" / "tico-docker.slice" / "memory.max"
+    limit.parent.mkdir(parents=True)
+    limit.write_text("5872025600\n")
+    return etc, cgroups, limit
+
+
+def slice_at_start(tmp_path, etc, cgroups, run, env=UNIT_ENV, which=lambda name: f"/usr/bin/{name}", say=print):
+    cm.ensure_docker_slice_if_needed(
+        env, etc=etc, cgroups=cgroups, run=run, which=which, python="/py", root=tmp_path, say=say
+    )
+
+
+def test_a_runner_start_asks_root_for_dockers_slice_only_where_it_is_missing(tmp_path):
+    etc, cgroups, limit = docker_etc(tmp_path)
+    run = Sudo()
+    slice_at_start(tmp_path, etc, cgroups, run)  # all in place
+    limit.unlink()
+    slice_at_start(tmp_path, etc, cgroups, run, env={})  # started by hand or by a test
+    slice_at_start(tmp_path, etc, cgroups, run, which=lambda name: None)  # no Docker
+    assert run.calls == []
+    slice_at_start(tmp_path, etc, cgroups, run)  # not started since the reboot
+    limit.write_text("max\n")
+    slice_at_start(tmp_path, etc, cgroups, run)  # a cgroup Docker made itself, with no limit
+    limit.write_text("5872025600\n")
+    (etc / "docker" / "daemon.json").write_text("{}")
+    slice_at_start(tmp_path, etc, cgroups, run)  # Docker does not use it
+    command = ["sudo", "-n", "/py", "-m", "runner_support.cloud_machine", "docker-slice"]
+    assert [call for call, _ in run.calls] == [command] * 3
+    cm.marker_path(etc).unlink()
+    slice_at_start(tmp_path, etc, cgroups, run)  # not a cloud machine
+    assert len(run.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "run", [Sudo(code=1), Sudo(raises=subprocess.TimeoutExpired("sudo", 60)), Sudo(raises=FileNotFoundError("sudo"))]
+)
+def test_a_runner_starts_when_dockers_slice_cannot_be_set_up(tmp_path, run):
+    etc, cgroups, limit = docker_etc(tmp_path)
+    limit.unlink()
+    said = []
+    slice_at_start(tmp_path, etc, cgroups, run, say=said.append)  # never raises
+    assert any("memory limit is not set up" in line for line in said)
 
 
 def marked(etc, release):

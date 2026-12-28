@@ -448,7 +448,7 @@ tico compute stop <job>
 - One computer runs at most four jobs, one of them with `--docker`. One agent or person runs at most three at once, one
   of them with `--docker`, and whoever has the fewest running goes first.
 - `--docker` sends the job to a computer that keeps Docker under a memory limit of its own, with its daemon's containers
-  in `tico-docker.slice`. A Tico machine whose image does not set that limit yet takes them too, one at a time, with
+  in `tico-docker.slice`. A Tico machine where that limit is not in place yet takes them too, one at a time, with
   nothing capping what its containers use. Where no computer of the Pool does either, the job waits and says so.
   Compose projects are named `tico-<job>`: Tico removes them, and anything labelled `tico.job=<job>`, when the job
   ends. Anything else the job leaves in Docker closes that computer to Docker jobs, with a **Docker jobs** warning in

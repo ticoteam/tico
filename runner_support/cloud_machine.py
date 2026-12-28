@@ -19,8 +19,9 @@ every machine made from the snapshot would be the same runner.
 (the runner starts them on :99 and up when the screen is on), fonts, Node.js 22 or newer with npm, and common CLI and
 build tools (`rg`, `fd`, `jq`, `gh`, `git-lfs`, `tmux`, `build-essential`, `sqlite3`, `ffmpeg`, `imagemagick`). It also
 writes `/etc/sysctl.d/90-tico-cloud.conf` to raise inotify/memory-map ceilings and unblock browser user-namespace
-sandboxes. Anything else a bot needs it installs itself with sudo, and that stays on the machine's disk across stops
-(on the shared machine, for every member bot).
+sandboxes, and gives Docker's containers a memory limit of their own (`ensure_docker_slice`, which each boot and each
+runner start repeat, so machines from older images get it too). Anything else a bot needs it installs itself with sudo,
+and that stays on the machine's disk across stops (on the shared machine, for every member bot).
 
 `boot` is that service, at every boot. Without the marker it does nothing, so it can never act on another computer.
 Not enrolled and both variables found: it moves the checkout to the server's release (`catch_up`: a saved image ships
@@ -54,6 +55,7 @@ import platform
 import pwd
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -79,6 +81,23 @@ ENTRY_FILE = Path("tico") / "boot-entry"
 SYSCTL_FILE = Path("sysctl.d") / "90-tico-cloud.conf"
 SYSCTL = Path("/etc") / SYSCTL_FILE
 APT = Path("/etc/apt")
+# Docker's containers share one memory limit, which the runner takes off what turns and jobs may use
+# (runner-rs/src/turn_limits.rs DOCKER_SLICE). systemd puts `tico-docker.slice` inside `tico.slice`.
+DOCKER_SLICE = "tico-docker.slice"
+DOCKER_SLICE_FILE = Path("systemd") / "system" / DOCKER_SLICE
+DOCKER_SLICE_CGROUP = Path("tico.slice") / DOCKER_SLICE
+DOCKER_SLICE_TEXT = """[Unit]
+Description=Tico Docker containers
+[Slice]
+MemoryAccounting=yes
+MemoryMax=35%
+MemorySwapMax=0
+TasksMax=8192
+"""
+DAEMON_FILE = Path("docker") / "daemon.json"
+# Docker's `cgroup-parent` for each cgroup driver: a slice's name for systemd, a path for cgroupfs. With the other
+# driver's form no container starts in the slice.
+CGROUP_PARENTS = {"systemd": DOCKER_SLICE, "cgroupfs": f"/{DOCKER_SLICE_CGROUP}"}
 # The computer screen's programs (runner-rs/src/screen.rs, docs/install.md): the same packages, so one set of tools.
 DISPLAY_PACKAGES = ("xvfb", "x11vnc", "matchbox-window-manager")
 FONT_PACKAGES = ("fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji", "fonts-dejavu-core")
@@ -230,9 +249,10 @@ class Machine:
         say=print,
         sleep=time.sleep,
         etc: Path = Path("/etc"),
+        which=shutil.which,
     ):
         self.user, self.home, self.uid, self.gid, self.root = user, home, uid, gid, root
-        self.run, self.say, self.sleep, self.etc = run, say, sleep, etc
+        self.run, self.say, self.sleep, self.etc, self.which = run, say, sleep, etc, which
 
     @classmethod
     def for_user(cls, user: str, root: Path, **kw) -> "Machine":
@@ -579,6 +599,150 @@ def move_at_start(
         say(f"Tico runner: could not move the boot unit to runner_support: {type(exc).__name__}")
 
 
+# -- Docker's memory limit ---------------------------------------------------------------------------------------------
+
+
+def docker_installed(etc: Path, which=shutil.which) -> bool:
+    """Whether this machine runs Docker itself. Without it the slice would only take memory from turns and jobs."""
+    units = (etc / "systemd" / "system", Path("/usr/lib/systemd/system"), Path("/lib/systemd/system"))
+    return bool(which("docker")) and (
+        (etc / "docker").is_dir() or any((folder / "docker.service").exists() for folder in units)
+    )
+
+
+def docker_settings(etc: Path) -> dict | None:
+    """What daemon.json says: {} when there is none, None when it cannot be read as Docker's settings."""
+    try:
+        text = (etc / DAEMON_FILE).read_text()
+        doc = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def answer(m: Machine, *args: str, timeout: int = 30) -> str | None:
+    """What a system command prints, or None when it failed or did not end in time."""
+    try:
+        done = m.system(*args, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else (done.stdout or "").strip()
+
+
+def cgroup_parent(m: Machine, settings: dict) -> str:
+    """The `cgroup-parent` for the cgroup driver Docker uses; when Docker does not answer, for the one it is set to."""
+    driver = answer(m, "docker", "info", "--format", "{{.CgroupDriver}}")
+    if driver not in CGROUP_PARENTS:
+        options = settings.get("exec-opts")
+        told = isinstance(options, list) and "native.cgroupdriver=cgroupfs" in options
+        driver = "cgroupfs" if told else "systemd"
+    return CGROUP_PARENTS[driver]
+
+
+def start_docker_slice(m: Machine) -> bool:
+    path = m.etc / DOCKER_SLICE_FILE
+    changed = read(path) != DOCKER_SLICE_TEXT
+    if changed:
+        write_root_file(path, DOCKER_SLICE_TEXT, 0o644)
+    if not changed and answer(m, "systemctl", "is-active", DOCKER_SLICE) is not None:
+        return True
+    if not reloaded(m) or answer(m, "systemctl", "start", DOCKER_SLICE) is None:
+        m.say(f"{DOCKER_SLICE} did not start: Docker's settings stay as they are")
+        return False
+    m.say(f"started {DOCKER_SLICE}: Docker's containers may use 35% of the memory together")
+    return True
+
+
+def restart_idle_docker(m: Machine) -> bool | None:
+    """Restart Docker so it reads its settings: whether it came back, or None when it was left alone. A restart stops
+    every container, so it happens only when Docker says it runs none; no answer is not that."""
+    running = answer(m, "docker", "ps", "-q")
+    if running is None or running:
+        why = "Docker does not answer" if running is None else "containers are running"
+        m.say(f"warning: {why}, so Docker is not restarted: its next start uses {DOCKER_SLICE}")
+        return None
+    return answer(m, "systemctl", "restart", "docker.service", timeout=60) is not None
+
+
+def ensure_docker_slice(m: Machine) -> bool:
+    """Give Docker's containers a memory limit of their own, as root: the slice first, then Docker's `cgroup-parent`,
+    then a restart of Docker if it runs no container. Safe to run again: with all of it in place it changes nothing.
+    A Docker that does not come back gets its old settings again. False when something is still missing; every caller
+    goes on without it, since a machine without the limit still works."""
+    if not docker_installed(m.etc, m.which):
+        return True
+    path = m.etc / DAEMON_FILE
+    try:
+        if not start_docker_slice(m):
+            return False
+        settings = docker_settings(m.etc)
+        if settings is None:
+            m.say(f"warning: {path} is not readable as a JSON object: left as it is, so containers have no limit")
+            return False
+        parent = cgroup_parent(m, settings)
+        if settings.get("cgroup-parent") == parent:
+            return True
+        before = path.read_text() if path.exists() else None
+        write_root_file(path, json.dumps({**settings, "cgroup-parent": parent}, indent=2) + "\n", 0o644)
+        m.say(f"Docker's containers now start in {parent} ({path})")
+        if restart_idle_docker(m) is not False:
+            return True
+        if before is None:
+            path.unlink(missing_ok=True)
+        else:
+            write_root_file(path, before, 0o644)
+        answer(m, "systemctl", "restart", "docker.service", timeout=60)
+        m.say(f"warning: Docker did not restart with {DOCKER_SLICE}: its old settings are back")
+    except OSError as exc:
+        m.say(f"warning: could not set up {DOCKER_SLICE}: {exc.strerror or type(exc).__name__}")
+    return False
+
+
+def docker_slice_ready(etc: Path, cgroups: Path) -> bool:
+    """Whether the limit is in place, from files the runner's user can read. A cgroup Docker made by itself, before
+    systemd started the slice, says `max`: no limit."""
+    settings = docker_settings(etc) or {}
+    return (
+        read(etc / DOCKER_SLICE_FILE) == DOCKER_SLICE_TEXT
+        and settings.get("cgroup-parent") in CGROUP_PARENTS.values()
+        and read(cgroups / DOCKER_SLICE_CGROUP / "memory.max").strip() not in ("", "max")
+    )
+
+
+def ensure_docker_slice_if_needed(
+    env=None,
+    *,
+    etc: Path = Path("/etc"),
+    cgroups: Path = Path("/sys/fs/cgroup"),
+    run=subprocess.run,
+    which=shutil.which,
+    python: str | None = None,
+    root: Path = ROOT,
+    say=warn,
+) -> None:
+    """At a runner's start, before the Rust runner sizes `tico-work.slice` by what Docker has: run `docker-slice` as
+    root on a cloud machine that lacks any of it. For the same runners as move_at_start. Never raises: the runner
+    starts either way."""
+    from runner_support import release_update
+
+    try:
+        if not release_update.systemd_unit(os.environ if env is None else env) or not marker_path(etc).exists():
+            return
+        if not docker_installed(etc, which) or docker_slice_ready(etc, cgroups):
+            return
+        command = ["sudo", "-n", python or sys.executable, "-m", "runner_support.cloud_machine", "docker-slice"]
+        done = run(command, cwd=str(root), capture_output=True, text=True, timeout=240)
+        for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
+            if line.strip():
+                say(f"Tico runner: {line}")
+        if done.returncode:
+            say(f"Tico runner: Docker's memory limit is not set up (exit {done.returncode})")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        say(f"Tico runner: Docker's memory limit is not set up: {type(exc).__name__}")
+
+
 def enroll_here(m: Machine, environ: dict[str, str], files: list[Path]) -> bool | None:
     """Enrolls with the code and hub found here: None when there is nothing usable to enroll with, False on a failure."""
     code, hub, where = inputs(environ, files)
@@ -618,6 +782,7 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
     except OSError as exc:
         m.say(f"could not record how this boot started: {exc.strerror or type(exc).__name__}")
     move_boot_unit(m, unit_dir)
+    ensure_docker_slice(m)
     files = env_files(m.home, environ, m.etc / "environment")
     if not m.config.exists():
         enrolled = enroll_here(m, environ, files)
@@ -965,6 +1130,7 @@ def base(
         detail = (done.stderr or done.stdout or "").strip()
         raise Refused(f"sysctl -e -p {sysctl_file} failed{f': {detail}' if detail else ''}")
     m.say(f"applied cloud machine sysctl limits ({sysctl_file})")
+    ensure_docker_slice(m)
     fd, tmp = tempfile.mkstemp(prefix="tico-sudoers.")
     with os.fdopen(fd, "w") as handle:
         handle.write(sudoers_text(m.user))
@@ -1001,6 +1167,7 @@ def main(argv=None) -> int:
     sub.add_parser("boot", help="the boot service: enroll once, then start the runner")
     sub.add_parser("sandbox", help="a sandbox without systemd: enroll once, then keep the runner running (not as root)")
     sub.add_parser("move-unit", help="point the boot unit at runner_support now (a runner's start runs it)")
+    sub.add_parser("docker-slice", help="give Docker's containers a memory limit now (a runner's start runs it)")
     args = parser.parse_args(argv)
     if args.cmd == "sandbox":
         if os.geteuid() == 0:
@@ -1018,6 +1185,9 @@ def main(argv=None) -> int:
         if args.cmd == "move-unit":
             m = load()
             return 0 if m is None else move_unit_now(m)
+        if args.cmd == "docker-slice":
+            m = load()
+            return 0 if m is None or ensure_docker_slice(m) else 1
         return boot(load(), dict(os.environ))
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
