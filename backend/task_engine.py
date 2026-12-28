@@ -417,6 +417,11 @@ def _feature_owner(row: Row) -> str | None:
     return str(assignee) if assignee else None
 
 
+def _assignee_owns(stage: Row) -> bool:
+    pick = stage_pick.config(stage)
+    return stage.get("owner") == "assignee" or bool(pick and pick.owns_task)
+
+
 def _for_whom(conn: "sqlite3.Connection", row: Row, target: Row) -> tuple[str | None, str]:
     """Who the task is for as it enters `target` (`_feature_owner`), and the note when that changes: a stage held by the
     assignee never starts with an archived or removed bot. Its work goes to the pipeline's next builder, else the person
@@ -426,8 +431,7 @@ def _for_whom(conn: "sqlite3.Connection", row: Row, target: Row) -> tuple[str | 
     assignee = _feature_owner(row)
     if target["kind"] != "work" or not task_handover.gone(conn, assignee):
         return assignee, ""
-    pick = stage_pick.config(target)
-    if target.get("owner") != "assignee" and not (pick and pick.owns_task):
+    if not _assignee_owns(target):
         return assignee, ""
     was = str(assignee)
     to, how = task_handover.heir(conn, row, target.get("pipeline_id"), was)
@@ -450,6 +454,22 @@ def owner_ruled(
     if not found:
         return owner, "", None
     return None, found[1], found[0]
+
+
+def _intake_team_block(conn: "sqlite3.Connection", row: Row, assignee: str | None) -> tuple[Row, str] | None:
+    """The first stage's team rule for the person or bot who would own the task across stages."""
+    from . import stage_rules as _stage_rules
+
+    stage_rules: Any = _stage_rules
+    if not assignee:
+        return None
+    first = next((s for s in stages(conn, str(row["pipeline_id"])) if is_main_work(s)), None)
+    if not first or not _assignee_owns(first):
+        return None
+    return cast(
+        "tuple[Row, str] | None",
+        stage_rules.owner_check(conn, row, first, assignee, "enters", condition="owner_not_on_team"),
+    )
 
 
 def _owner_rule(conn: "sqlite3.Connection", row: Row, owner: str | None, by: str, set_anyway: bool) -> Row | None:
@@ -2189,14 +2209,25 @@ def refile(
         stage_effects.undo(conn, row, by, f"{named or 'The task that filed it'} moved", sub_tasks=False)
     if row.get("snooze"):
         _end_snooze(conn, row["snooze"], by, ts)  # a snooze sets a task aside in one stage: it ends with the visit
-    assignee, handed = _for_whom(conn, {**row, "pipeline_id": pipe["id"]}, target)
+    incoming = {**row, "pipeline_id": pipe["id"]}
+    assignee, handed = _for_whom(conn, incoming, target)
     wanted = owner_for(target, assignee, row.get("owner_id"))
-    owner, unable, ruled = owner_ruled(conn, {**row, "pipeline_id": pipe["id"]}, target, wanted)
+    owner, unable, ruled = owner_ruled(conn, incoming, target, wanted)
+    if (
+        target["kind"] == "work"
+        and _assignee_owns(target)
+        and (refused := _intake_team_block(conn, incoming, assignee))
+    ):
+        # Clear the rejected assignee too, so Build can give the manager the turn to pick a builder.
+        assignee, owner = None, None
+        handed = ""
+        if not ruled:
+            ruled, unable = refused
     task_wakes.drop(conn, task_id)  # what was queued was about the visit that just closed
     extra: Row = {}
     if assignee != row.get("assignee_id"):
         extra["assignee_id"] = assignee
-    picked = _pick(conn, {**row, "pipeline_id": pipe["id"]}, target, owner, unable)
+    picked = _pick(conn, incoming, target, owner, unable)
     if picked and picked[0].bot:
         owner = picked[0].bot
         if picked[1].owns_task:
@@ -2689,10 +2720,10 @@ def reassign(
 ) -> Row:
     """Change who owns the task for this visit. Same writer, so it is logged and raises the version. It resets the
     tries, drops the old owner's queued wakes for the task (a bot that still has a turn, named on an OK, keeps its
-    own) and wakes the new owner when the turn is theirs. In a stage owned by "the task's assignee", the assignee
-    changes with it in the pipeline's first stage, or while the task has none; later, the new owner holds this visit
-    only and the assignee (Product's feature owner) holds the stages after it. `assignee_from`: an assignee that is this
-    one changes with the owner in any stage (an archived bot hands over all its work, backend/task_handover.py)."""
+    own) and wakes the new owner when the turn is theirs. In a stage owned by "the task's assignee", a reassignment
+    changes the assignee in the first work stage, fills a missing assignee, or replaces an assignee rejected at intake
+    with an eligible bot. Other handoffs there last for the visit. `assignee_from`: an assignee that is this one changes
+    with the owner in any stage (an archived bot hands over all its work, backend/task_handover.py)."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2703,14 +2734,26 @@ def reassign(
 
     held_by = paid_renders.holder(conn, task_id)  # who its paid shots wait on, compared once the change is marked
     owner = owner or None
-    if owner == row.get("owner_id"):
+    assignee = row.get("assignee_id")
+    replaces_rejected_assignee = (
+        row["stage"].get("owner") == "assignee"
+        and is_bot(owner)
+        and owner != assignee
+        and bool(_intake_team_block(conn, row, assignee))
+        and not _intake_team_block(conn, row, owner)
+    )
+    if owner == row.get("owner_id") and not replaces_rejected_assignee:
         return row
     _may_name(conn, by, owner, task_id)
     overturned = _owner_rule(conn, row, owner, by, set_anyway)
     ts = H.now()
     fields: Row = {"owner_id": owner, "version": int(row.get("version") or 0) + 1, "updated_at": ts}
     pick = stage_pick.config(row["stage"])
-    if (pick and pick.owns_task) or (row["stage"].get("owner") == "assignee" and _sets_assignee(conn, row)):
+    if (
+        replaces_rejected_assignee
+        or (pick and pick.owns_task)
+        or (row["stage"].get("owner") == "assignee" and _sets_assignee(conn, row))
+    ):
         fields["assignee_id"] = owner
     elif assignee_from and row.get("assignee_id") == assignee_from:
         fields["assignee_id"] = owner

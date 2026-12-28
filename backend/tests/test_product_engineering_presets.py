@@ -1025,6 +1025,67 @@ def _on_deck_picks(c, bots, last=None):
         c.execute("INSERT OR REPLACE INTO stage_pick_turns VALUES ('engineering-on-deck', ?, ?)", (last, H.now()))
 
 
+@pytest.fixture
+def engineering_intake(c):
+    _engineering_with_teams(c)
+    _on_deck_picks(c, ["bot:builder"])
+    c.execute("UPDATE stage_rules SET stages=? WHERE id=?", (json.dumps(["engineering-on-deck"]), SR.OWNER_ON_TEAM))
+    c.execute("UPDATE stages SET owner='bot:rev-a' WHERE id='engineering-review-1'")
+
+
+def _assert_builder_after_review(c, task_id):
+    review = TC.task_move(c, ANA, task_id, "engineering-review-1", "Ready for review")
+    assert (review["owner_id"], review["assignee_id"]) == ("bot:rev-a", "bot:builder")
+    for stage in ("engineering-fixes-1", "engineering-qa"):
+        moved = TC.task_move(c, ANA, task_id, stage, "Continue with the reviewed change")
+        assert (moved["owner_id"], moved["assignee_id"]) == ("bot:builder", "bot:builder")
+
+
+@pytest.mark.parametrize("destination", [None, "engineering-build"])
+def test_refiling_a_persons_task_into_engineering_wakes_the_manager_then_keeps_the_builder(
+    c, engineering_intake, destination
+):
+    source = H.task_create(c, ANA, "Saved carts", "Keep a cart.", ANA, pipeline="product", lint=False)
+    moved = TC.task_move_to(c, ANA, source["id"], "engineering", destination)
+    assert (moved["owner_id"], moved["assignee_id"]) == (None, None)
+    assert moved["requester_id"] == ANA
+    built = moved if destination else E.advance(c, moved["id"])
+    assert built["stage_id"] == "engineering-build"
+    assert [bot for bot, _ in _queued_wakes(c, built["id"])] == [EPM]
+    handed = TC.task_reassign(c, ANA, built["id"], "bot:builder")
+    assert handed["assignee_id"] == "bot:builder"
+    assert [bot for bot, _ in _queued_wakes(c, handed["id"])] == ["builder"]
+    _assert_builder_after_review(c, built["id"])
+
+
+@pytest.mark.parametrize("already_handed_over", [False, True])
+def test_a_builder_taking_an_existing_outsiders_build_keeps_it(c, engineering_intake, already_handed_over):
+    eng = H.task_create(
+        c, ANA, "Saved carts", "Keep a cart.", ANA, pipeline="engineering", stage="engineering-build", lint=False
+    )
+    assert (eng["owner_id"], eng["assignee_id"]) == (ANA, ANA)
+    if already_handed_over:
+        # A Build handoff saved before the fix changed only the current owner.
+        c.execute("UPDATE stage_rules SET retired_at='retired' WHERE id=?", (SR.OWNER_ON_TEAM,))
+        previous = TC.task_reassign(c, ANA, eng["id"], "bot:builder")
+        assert (previous["owner_id"], previous["assignee_id"]) == ("bot:builder", ANA)
+        c.execute("UPDATE stage_rules SET retired_at=NULL WHERE id=?", (SR.OWNER_ON_TEAM,))
+    handed = TC.task_reassign(c, ANA, eng["id"], "bot:builder")
+    assert handed["assignee_id"] == "bot:builder"
+    _assert_builder_after_review(c, eng["id"])
+
+
+def test_engineering_intake_keeps_team_assignees_and_existing_filing_behavior(c, engineering_intake):
+    source = H.task_create(c, ANA, "Saved carts", "Keep a cart.", "bot:builder", pipeline="product", lint=False)
+    moved = TC.task_move_to(c, ANA, source["id"], "engineering")
+    assert (moved["owner_id"], moved["assignee_id"]) == ("bot:builder", "bot:builder")
+    created = H.task_create(c, ANA, "Gift cards", "Sell cards.", ANA, pipeline="engineering", lint=False)
+    assert (created["stage_id"], created["owner_id"], created["assignee_id"]) == ("engineering-on-deck", None, None)
+    built = E.advance(c, created["id"])
+    assert built["stage_id"] == "engineering-build"
+    assert [bot for bot, _ in _queued_wakes(c, built["id"])] == [EPM]
+
+
 def _picks(c, task_id):
     rows = c.execute(
         "SELECT note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='pick'", (task_id,)
