@@ -12,8 +12,10 @@
 //! - The limits stop work that uses more than was expected. They do not hold a command that sets out to leave them: it
 //!   runs as the user whose systemd manager keeps them.
 //! - What a Docker job leaves in Docker is removed by its Compose project and its `tico.job` label. Any other container,
-//!   network or volume that appeared while it ran and is still there closes this computer to Docker jobs. That is worked
-//!   out again from what Docker lists at each heartbeat, so it opens again once they are gone.
+//!   network or volume that appeared while it ran and is still there closes this computer to Docker jobs, unless it can
+//!   be removed as well (`clear`): an unnamed volume no container uses, which many images make unlabelled, and on a Tico
+//!   machine all of them. That is worked out again from what Docker lists at each heartbeat, so it opens again once they
+//!   are gone.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -98,7 +100,10 @@ pub async fn report(state: &Path, closing: bool, docker_job: bool) -> Value {
     let told = TOLD.lock().unwrap().clone();
     let left = match docker_job {
         true => Some(0),
-        false => after(&Computer::this(), state).await,
+        false => {
+            let tico = crate::cloud_machine::detected();
+            after(&Computer::this(), state, tico).await
+        }
     };
     said(told, left, closing)
 }
@@ -442,10 +447,54 @@ async fn remove(computer: &Computer, id: &str) {
     }
 }
 
+/// Remove what may go of `left`, the unmarked things that appeared while a job ran, and nothing else. On a machine of
+/// `tico` that is all of them, containers first. Elsewhere someone else may have made them, so only the unnamed volumes
+/// no container uses go. Without `-f`, Docker itself keeps a volume that came into use since.
+async fn clear(computer: &Computer, tico: bool, left: &BTreeSet<String>) {
+    let of = |kind: &str| -> Vec<&str> {
+        left.iter()
+            .filter_map(|o| o.split_once(' '))
+            .filter_map(|(k, id)| (k == kind).then_some(id))
+            .collect()
+    };
+    let mut volumes = of("volume");
+    if tico {
+        for (ids, remove) in [
+            (of("ps"), ["rm", "-fv"]),
+            (of("network"), ["network", "rm"]),
+        ] {
+            if !ids.is_empty() {
+                computer
+                    .docker(&[remove.as_slice(), ids.as_slice()].concat())
+                    .await;
+            }
+        }
+    } else if !volumes.is_empty() {
+        let unused = [
+            "volume",
+            "ls",
+            "-q",
+            "--filter",
+            "dangling=true",
+            "--filter",
+            "label=com.docker.volume.anonymous",
+        ];
+        let found = computer.docker(&unused).await.unwrap_or_default();
+        let found: BTreeSet<&str> = found.split_whitespace().collect();
+        volumes.retain(|v| found.contains(v));
+    }
+    if !volumes.is_empty() {
+        let remove = ["volume", "rm"];
+        computer
+            .docker(&[remove.as_slice(), volumes.as_slice()].concat())
+            .await;
+    }
+}
+
 /// Remember what Docker holds before job `id` starts in it. An error: Docker does not answer, or an earlier job left
-/// something in it.
-pub async fn before(computer: &Computer, state: &Path, id: &str) -> Result<(), String> {
-    match after(computer, state).await {
+/// something in it. `tico`: this is a Tico machine.
+pub async fn before(computer: &Computer, state: &Path, tico: bool, id: &str) -> Result<(), String> {
+    match after(computer, state, tico).await {
         Some(0) => {}
         Some(n) => return Err(format!("an earlier job left {n} things in Docker")),
         None => return Err("Docker does not answer".into()),
@@ -460,9 +509,9 @@ pub async fn before(computer: &Computer, state: &Path, id: &str) -> Result<(), S
     noted.save(state).map_err(|e| e.to_string())
 }
 
-/// Remove what the last Docker job marked as its own, once it has ended, and count what else it left; None when Docker
-/// does not answer.
-pub async fn after(computer: &Computer, state: &Path) -> Option<usize> {
+/// Remove what the last Docker job marked as its own, once it has ended, and what else it left that may go (`clear`);
+/// count what is still there. None when Docker does not answer. `tico`: this is a Tico machine.
+pub async fn after(computer: &Computer, state: &Path, tico: bool) -> Option<usize> {
     let _one = LEFTOVERS.lock().await;
     let mut known = Leftovers::read(state);
     if known.job.is_none() && known.left.is_empty() {
@@ -471,11 +520,19 @@ pub async fn after(computer: &Computer, state: &Path) -> Option<usize> {
     if let Some(id) = &known.job {
         remove(computer, id).await;
     }
-    let now = objects(computer).await?;
+    let mut now = objects(computer).await?;
     if known.job.take().is_some() {
         known.left.extend(now.difference(&known.before).cloned());
         known.before.clear();
     }
+    known.left.retain(|o| now.contains(o));
+    // Kept before `clear`: what others make in Docker from here on is never taken for the job's.
+    known.save(state).ok()?;
+    if known.left.is_empty() {
+        return Some(0);
+    }
+    clear(computer, tico, &known.left).await;
+    now = objects(computer).await?;
     known.left.retain(|o| now.contains(o));
     known.save(state).ok()?;
     Some(known.left.len())
@@ -486,6 +543,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// A computer whose `docker` and `sudo` are scripts. Docker's objects are files under `held`, named `kind.id,label`.
+    /// A container labelled `uses=<id>` holds the network and the volume of that id.
     pub(crate) struct Fake {
         pub dir: PathBuf,
         pub computer: Computer,
@@ -496,18 +554,22 @@ cd "$(dirname "$0")/../held" || exit 9
 [ -e ../stopped ] && exit 1
 list() { for f in "$1".*; do [ -e "$f" ] || continue; f=${f#"$1".}
   case "$f" in *",$2"*) echo "${f%%,*}";; esac; done; }
-gone() { kind=$1; shift; for id in "$@"; do rm -f "$kind.$id",*; done; }
-case "$1 $2" in
+used() { for f in ps.*,uses="$1"; do [ -e "$f" ] && return 0; done; return 1; }
+gone() { kind=$1; shift; for id in "$@"; do
+  [ "$kind" != ps ] && used "$id" || rm -f "$kind.$id",*; done; }
+case "$*" in
   "version "*) echo 27.0;;
   "images "*) [ -e ../bare ] || echo "sha256:1 busybox:latest";;
   "run "*) cat ../place;;
-  "ps -a") list ps "";;
-  "ps -aq") list ps "${4#label=}";;
-  "network ls") [ "$3" = -q ] && list network "${5#label=}" || list network "";;
-  "volume ls") [ "$3" = -q ] && list volume "${5#label=}" || list volume "";;
-  "rm -fv") shift 2; gone ps "$@";;
-  "network rm") shift 2; gone network "$@";;
-  "volume rm") shift 3; gone volume "$@";;
+  "ps -a "*) list ps "";;
+  "ps -aq"*) list ps "${4#label=}";;
+  "network ls"*) [ "$3" = -q ] && list network "${5#label=}" || list network "";;
+  "volume ls -q --filter dangling=true"*) for id in $(list volume "${7#label=}"); do
+    used "$id" || echo "$id"; done;;
+  "volume ls"*) [ "$3" = -q ] && list volume "${5#label=}" || list volume "";;
+  "rm -fv"*) shift 2; gone ps "$@";;
+  "network rm"*) shift 2; gone network "$@";;
+  "volume rm"*) shift 2; [ "$1" = -f ] && shift; gone volume "$@";;
   *) exit 8;;
 esac
 "#;
@@ -583,11 +645,16 @@ esac
         }
 
         pub(crate) async fn before(&self, id: &str) -> Result<(), String> {
-            before(&self.computer, &self.state(), id).await
+            before(&self.computer, &self.state(), false, id).await
         }
 
         pub(crate) async fn after(&self) -> Option<usize> {
-            after(&self.computer, &self.state()).await
+            self.after_on(false).await
+        }
+
+        /// The same on a Tico machine, or not.
+        async fn after_on(&self, tico: bool) -> Option<usize> {
+            after(&self.computer, &self.state(), tico).await
         }
 
         /// The `docker` this computer's heartbeat says, for what it has left, where Docker has no limit to report.
@@ -621,5 +688,100 @@ esac
     /// Say that Docker jobs are taken here, with no limit of Docker's own.
     pub(crate) fn tell_docker() {
         *TOLD.lock().unwrap() = Some(seen(Err("a job reaches Docker".into()), Ok(None)));
+    }
+
+    /// What Docker labels a volume that an image asked for and nobody named.
+    const UNNAMED: &str = "com.docker.volume.anonymous=";
+
+    #[tokio::test]
+    async fn an_unnamed_volume_of_a_docker_job_goes_once_no_container_uses_it() {
+        for tico in [false, true] {
+            let pc = Fake::new();
+            pc.docker();
+            pc.make("volume.earlier", UNNAMED);
+            pc.before("a").await.unwrap();
+            pc.make("ps.db", "tico.job=a");
+            pc.make("volume.made", UNNAMED);
+            assert_eq!(pc.after_on(tico).await, Some(0), "tico: {tico}");
+            assert_eq!(pc.holds(), [format!("volume.earlier,{UNNAMED}")]);
+            assert!(!Leftovers::file(&pc.state()).exists());
+        }
+
+        // Someone else's container holds it: it stays and counts until that container is gone.
+        let pc = Fake::new();
+        pc.docker();
+        pc.before("a").await.unwrap();
+        pc.make("volume.made", UNNAMED);
+        pc.make("ps.theirs", "uses=made");
+        assert_eq!(pc.after().await, Some(2));
+        assert_eq!(pc.holds().len(), 2);
+        std::fs::remove_file(pc.dir.join("held/ps.theirs,uses=made")).unwrap();
+        assert_eq!(pc.after().await, Some(0));
+        assert!(pc.holds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_computer_closed_by_an_unnamed_volume_opens_by_itself() {
+        for tico in [false, true] {
+            let pc = Fake::new();
+            pc.docker();
+            pc.make("volume.stuck", UNNAMED);
+            pc.make("volume.other", UNNAMED);
+            let noted = r#"{"job":null,"before":[],"left":["volume stuck"]}"#;
+            std::fs::write(Leftovers::file(&pc.state()), noted).unwrap();
+            assert_eq!(pc.after_on(tico).await, Some(0), "tico: {tico}");
+            // Not noted as a job's, so not touched, though nothing uses it either.
+            assert_eq!(pc.holds(), [format!("volume.other,{UNNAMED}")]);
+            assert!(!Leftovers::file(&pc.state()).exists());
+            assert!(pc.admits().await);
+        }
+    }
+
+    #[tokio::test]
+    async fn unmarked_things_of_a_docker_job_go_only_on_a_tico_machine() {
+        let earlier = ["network.old,", "ps.old,uses=old", "volume.old,"];
+        for object in ["ps.stray", "network.stray", "volume.stray"] {
+            for tico in [false, true] {
+                let pc = Fake::new();
+                pc.docker();
+                for held in earlier {
+                    let (id, label) = held.split_once(',').unwrap();
+                    pc.make(id, label);
+                }
+                pc.before("a").await.unwrap();
+                pc.make(object, "");
+                let left = usize::from(!tico);
+                assert_eq!(
+                    pc.after_on(tico).await,
+                    Some(left),
+                    "{object}, tico: {tico}"
+                );
+                assert_eq!(pc.holds().len(), earlier.len() + left);
+                assert!(earlier.iter().all(|o| pc.holds().contains(&o.to_string())));
+            }
+        }
+
+        // The container holds the other two, so it has to go first.
+        let pc = Fake::new();
+        pc.docker();
+        pc.before("a").await.unwrap();
+        pc.make("ps.stray", "uses=both");
+        pc.make("network.both", "");
+        pc.make("volume.both", "");
+        assert_eq!(pc.after_on(true).await, Some(0));
+        assert!(pc.holds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_docker_will_not_remove_keeps_a_tico_machine_closed() {
+        let pc = Fake::new();
+        pc.docker();
+        pc.make("ps.old", "uses=cache");
+        pc.make("volume.cache", "");
+        let noted = r#"{"job":null,"before":[],"left":["volume cache"]}"#;
+        std::fs::write(Leftovers::file(&pc.state()), noted).unwrap();
+        assert_eq!(pc.after_on(true).await, Some(1));
+        assert_eq!(pc.holds(), ["ps.old,uses=cache", "volume.cache,"]);
+        assert_eq!(Leftovers::read(&pc.state()).left.len(), 1);
     }
 }
