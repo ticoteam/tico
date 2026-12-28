@@ -62,12 +62,8 @@ SCHEMAS.update(
                     "type": "boolean",
                     "description": "When true, this person's own Assistant shows a Confirm card before acting",
                 },
-                "inbox_tidy": {
-                    "type": "boolean",
-                    "description": "When true (the default), this person's Assistant tidies their Inbox once a day",
-                },
             },
-            required=["ask_first", "inbox_tidy"],
+            required=["ask_first"],
         ),
     }
 )

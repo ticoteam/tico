@@ -492,7 +492,7 @@ describe('Settings › Account › API tokens', () => {
     const late = (body: unknown) => new Promise<Reply>((resolve) => done.push(() => resolve(ok(body))));
     serve((url) => {
       if (url === '/api/humans') return late({ people: [{ id: 'me', name: 'Ana Sample', email_digest: true, notify_browser: false }] });
-      if (url === '/api/v2/me/assistant') return late({ ask_first: false, inbox_tidy: true });
+      if (url === '/api/v2/me/assistant') return late({ ask_first: false });
       return url.endsWith('/api/v2/me/tokens') ? ok(LIST) : undefined;
     });
     queryClient.setQueryData(['me'], { id: 'human:me', email: 'ana@example.test', role: 'person', slug: null });
@@ -502,7 +502,7 @@ describe('Settings › Account › API tokens', () => {
     const before = lines();
     await waitFor(() => expect(done).toHaveLength(2));
     await act(async () => done.forEach((d) => d()));
-    expect(await within(you).findByText('Tidy my Inbox daily')).toBeTruthy();
+    expect(await within(you).findByText('Ask before acting')).toBeTruthy();
     expect(within(you).getByText('Daily email summary')).toBeTruthy();
     expect(lines()).toBe(before);
   });

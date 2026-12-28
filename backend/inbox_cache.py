@@ -375,28 +375,27 @@ def verdict_of(reply: Any) -> Verdict | None:
 # ---------------------------------------------------------------- the workers
 _POOL = threading.Condition()
 _QUEUE: deque[Callable[[], None]] = deque()
-_LOW: deque[Callable[[], None]] = deque()  # run only when no job waits in _QUEUE (the Inbox's duplicate asks)
 _RUNNING = [0]
 
 
 def _work() -> None:
     while True:
         with _POOL:
-            if not _QUEUE and not _LOW:
+            if not _QUEUE:
                 _RUNNING[0] -= 1
                 _POOL.notify_all()
                 return
-            job = (_QUEUE or _LOW).popleft()
+            job = _QUEUE.popleft()
         try:
             job()
         except Exception as exc:  # noqa: BLE001 - a failed job is its items' failure, never a dead worker
             LOG.warning("Inbox scoring failed: %s", type(exc).__name__)
 
 
-def _submit(job: Callable[[], None], *, low: bool = False) -> None:
-    """Run `job` on one of at most WORKERS threads, each ending when no job waits; a `low` job after every other."""
+def _submit(job: Callable[[], None]) -> None:
+    """Run `job` on one of at most WORKERS threads, each ending when no job waits."""
     with _POOL:
-        (_LOW if low else _QUEUE).append(job)
+        _QUEUE.append(job)
         if _RUNNING[0] >= WORKERS:
             return
         _RUNNING[0] += 1
@@ -406,7 +405,7 @@ def _submit(job: Callable[[], None], *, low: bool = False) -> None:
 def idle(timeout: float = 10.0) -> bool:
     """Wait until no job runs or waits (tests, shutdown). Returns whether that happened within `timeout`."""
     with _POOL:
-        return _POOL.wait_for(lambda: not _QUEUE and not _LOW and not _RUNNING[0], timeout)
+        return _POOL.wait_for(lambda: not _QUEUE and not _RUNNING[0], timeout)
 
 
 def _tell(store: Any, person: str) -> None:
