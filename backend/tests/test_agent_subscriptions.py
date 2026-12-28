@@ -956,22 +956,23 @@ def test_two_turns_waiting_on_two_logins_each_name_their_own_reset(api):
     assert len(resets) == 2, resets
 
 
-def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api):
+@pytest.mark.parametrize("signs_in", ["plan", "computer"])
+def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api, signs_in):
     """The agent's Claude plan is at its usage limit and its Codex plan has room. A queued check on Codex and the task
     its running turn is on are not Paused; a task whose turn waits on the Claude plan is. Whether Tico wakes the agent
-    or picks it for a stage still follows the agent's own limit."""
+    or picks it for a stage still follows the agent's own limit. The same with the computer's own logins, which judge
+    each turn by itself once the agent has a Paid by for any tool."""
     from backend import task_wakes, waiting_on
     from backend.tests.helpers.check_models import parent_turn
 
     setup(api)
     box, _, running = parent_turn(api)
     company(api)
-    plan = add(api)["id"]
-    key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
-    picks = {
-        "claude": {"kind": "plan", "subscription_id": plan},
-        "codex": {"kind": "key", "subscription_id": key},
-    }
+    picks, paid = {"antigravity": {"kind": "pool", "person": "ana"}}, {}
+    if signs_in == "plan":
+        paid = {"claude": add(api)["id"], "codex": add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]}
+        picks = {runtime: {"kind": "plan", "subscription_id": sub} for runtime, sub in paid.items()}
+        picks["codex"]["kind"] = "key"
     put(api, "bots/ops/subscriptions", {"subscriptions": picks})
     report(api, box, ["ops"], codex=True)
     going = post(api, "tasks", {"owner": "ops", "title": "Write the summary", "body": "Write it."})["id"]
@@ -981,7 +982,11 @@ def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api):
     held = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})["id"]
     store = api.app.state.store
     with store.transaction() as c:
-        BS.write(c, "ops", {**BS.read(c, "ops"), "turns_at_once": 1})
+        BS.write(c, "ops", {**BS.read(c, "ops"), "turns_at_once": 1, "fallback": {"off": True}})
+
+    def limit(c, runtime):
+        login = ("", login_holds.subscription_login(paid[runtime])) if paid else (box["runner_id"], "")
+        login_holds.record(c, *login, runtime, H.now(), error="usage limit reached")
 
     def shown():
         """{task: its status line, and whose turn it says}, the same on its board card and in its own Details."""
@@ -998,7 +1003,7 @@ def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api):
     before = shown()
     assert before == {check: ("up_next", "bot"), held: ("up_next", "bot"), going: ("starting", "bot")}
     with store.transaction() as c:
-        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", H.now(), error="usage limit reached")
+        limit(c, "claude")
     assert shown() == {**before, held: ("paused", "paused")}
     with store.read() as c:
         assert task_wakes.cannot_run(c, "bot:ops") == task_wakes.USAGE_LIMIT
@@ -1015,7 +1020,7 @@ def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api):
 
     # The check's own plan reaches its limit too: now it is held.
     with store.transaction() as c:
-        login_holds.record(c, "", login_holds.subscription_login(key), "codex", H.now(), error="usage limit reached")
+        limit(c, "codex")
     assert shown()[check] == ("paused", "paused")
 
 
