@@ -116,7 +116,7 @@ def _app(api):
         )
 
 
-def _suite(api, slug, status, conclusion=None, sha='a' * 40, id=None):
+def _suite(api, slug, status, conclusion=None, sha='a' * 40, id=None, updated_at=None):
     hook(
         api,
         'check_suite',
@@ -128,6 +128,7 @@ def _suite(api, slug, status, conclusion=None, sha='a' * 40, id=None):
                 'status': status,
                 'conclusion': conclusion,
                 'head_sha': sha,
+                'updated_at': updated_at,
                 'app': {'slug': slug},
                 'pull_requests': [{'number': 412}],
             },

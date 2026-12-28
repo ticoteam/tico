@@ -353,7 +353,7 @@ def test_the_periodic_read_takes_a_link_left_at_approval_and_finishes_its_head(c
             return {"org": "acme"}
 
     G._pending_reads.clear()
-    monkeypatch.setattr(G, "_fresh_checks", lambda service, repo, head: {"build": "passing"})
+    monkeypatch.setattr(G, "_fresh_checks", lambda *_: {"build": "passing"})
     G.refresh_pending_checks(Service())
     with company.transaction() as c:
         assert c.execute("SELECT checks FROM task_links WHERE task_id=?", (task_id,)).fetchone()[0] == "passing"
