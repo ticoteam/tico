@@ -754,6 +754,37 @@ describe('the root', () => {
     }
   });
 
+  it('lists your reports in Team in their saved order across teams, and marks a paused agent until it is resumed', async () => {
+    localStorage.clear();
+    const mates = (lifecycle: string) => [
+      MAYA,
+      { id: 'bot:amber', kind: 'agent', name: 'Amber', slug: 'amber', teamId: 'eng', reportsTo: 'human:maya', reportPosition: 1 },
+      { id: 'bot:video', kind: 'agent', name: 'Video Producer', slug: 'video', teamId: 'media', reportsTo: 'human:maya', reportPosition: 0, lifecycle },
+    ];
+    const put = (lifecycle: string) => {
+      const actors = mates(lifecycle);
+      queryClient.setQueryData(['directory'], {
+        actors,
+        byId: Object.fromEntries(actors.map((a) => [a.id, a])),
+        teams: [
+          { id: 'eng', name: 'Engineering', parent: '', order: 0, lead: '' },
+          { id: 'media', name: 'Media', parent: '', order: 1, lead: '' },
+        ],
+      });
+    };
+    put('paused');
+    show('/team');
+    const team = within(await screen.findByRole('complementary', { name: 'Team' }));
+    const video = await team.findByRole('link', { name: 'Video Producer, paused' });
+    expect(within(video).getByText('Paused')).toBeTruthy();
+    expect(team.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/team/video', '/team/amber']);
+    expect(team.getAllByText('Paused')).toHaveLength(1);
+    act(() => put('active'));
+    expect(await team.findByRole('link', { name: 'Video Producer' })).toBeTruthy();
+    expect(team.queryByText('Paused')).toBeNull();
+    localStorage.clear();
+  });
+
   it('an address that names nothing says so in the page’s place, the menu still there: a page, and a board', async () => {
     for (const at of ['/nosuch', '/tasks/gone']) {
       show(at);

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type * as Actions from '@/actions';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
@@ -55,7 +55,7 @@ function serve() {
   });
 }
 
-function show() {
+function show(at = '/fleet?by=goals&view=table') {
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({
     getParentRoute: () => root,
@@ -63,7 +63,7 @@ function show() {
     validateSearch: validateFleetSearch,
     component: () => <FleetPage search={validateFleetSearch(page.useSearch())} />,
   });
-  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: ['/fleet?by=goals&view=table'] }) });
+  const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -133,4 +133,36 @@ describe("Home's goals", () => {
     expect(await within(box).findByText(/Tasks didn't load/)).toBeTruthy();
     expect(within(box).getByRole('link', { name: 'Ops' })).toBeTruthy();
   });
+});
+
+describe("Home's org", () => {
+  const TEAM: Actor[] = [
+    { id: 'human:ana', kind: 'person', name: 'Ana' },
+    { id: 'bot:amber', kind: 'agent', name: 'Amber', slug: 'amber', team: 'Sales', reportsTo: 'human:ana' },
+    { id: 'human:bo', kind: 'person', name: 'Bo', team: 'Product', reportsTo: 'human:ana' },
+    { id: 'bot:ops', kind: 'agent', name: 'Ops', slug: 'ops', team: 'Engineering', reportsTo: 'human:ana' },
+  ];
+  const hold = (actors: Actor[]) => act(() => void queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) }));
+  const names = (within: string) => [...document.querySelectorAll(`${within} .mc-copy > b`)].map((el) => el.textContent);
+
+  for (const [view, reports] of [
+    ['graph', '.mc-branches'],
+    ['table', '.mc-table'],
+  ] as const) {
+    it(`lists reports in their saved order, else people then agents by name, and labels a paused agent (${view})`, async () => {
+      const top = view === 'table' ? ['Ana'] : [];
+      hold(TEAM);
+      show(view === 'table' ? '/fleet?view=table' : '/fleet');
+      await screen.findByText('Ops');
+      expect(names(reports)).toEqual([...top, 'Bo', 'Amber', 'Ops']);
+      expect(screen.queryByText('Paused')).toBeNull();
+      const places: Record<string, number> = { 'bot:ops': 0, 'human:bo': 1, 'bot:amber': 2 };
+      const ordered = TEAM.map((a) => (a.id in places ? { ...a, reportPosition: places[a.id] } : a));
+      hold(ordered.map((a) => (a.id === 'bot:amber' ? { ...a, lifecycle: 'paused' } : a)));
+      await waitFor(() => expect(names(reports)).toEqual([...top, 'Ops', 'Bo', 'Amber']));
+      expect(screen.getByText('Paused').closest('.mc-person')?.querySelector('b')?.textContent).toBe('Amber');
+      hold(ordered.map((a) => (a.id === 'bot:amber' ? { ...a, lifecycle: 'active' } : a)));
+      await waitFor(() => expect(screen.queryByText('Paused')).toBeNull());
+    });
+  }
 });

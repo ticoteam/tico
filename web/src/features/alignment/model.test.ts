@@ -58,6 +58,14 @@ describe('the chart', () => {
     expect([...myTeam(rows, 'human:bo')]).toEqual(['human:bo', 'human:dev', 'bot:ops', 'bot:kit']);
   });
 
+  it('lists a manager’s reports in their saved order, agents and people alike, before any with no place', () => {
+    const at = (a: Actor, reportPosition: number): Actor => ({ ...a, reportPosition });
+    const names = (actors: Actor[]) => orgRows(actors).map((r) => `${'  '.repeat(r.depth)}${r.actor.name}`);
+    expect(names([ANA, at(CY, 0), at(BO, 1), at(OPS, 0), at(DEV, 1)])).toEqual(['Ana', '  Cy', '  Bo', '    Ops', '    Dev']);
+    // Ops hangs from Ana here, not from the manager it was placed under: that place says nothing about Ana's reports
+    expect(names([ANA, BO, CY, at({ ...OPS, orgParent: 'human:ana' }, 0)])).toEqual(['Ana', '  Bo', '  Cy', '  Ops']);
+  });
+
   it('draws a reports_to loop once, at the top', () => {
     const rows = orgRows([person('x', 'X', 'y'), person('y', 'Y', 'x')]);
     expect(rows.map((r) => [r.actor.name, r.depth])).toEqual([
