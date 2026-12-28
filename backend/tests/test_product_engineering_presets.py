@@ -1076,8 +1076,11 @@ def test_a_builder_taking_an_existing_outsiders_build_keeps_it(c, engineering_in
 
 
 def test_engineering_intake_keeps_team_assignees_and_existing_filing_behavior(c, engineering_intake):
-    source = H.task_create(c, ANA, "Saved carts", "Keep a cart.", "bot:builder", pipeline="product", lint=False)
-    moved = TC.task_move_to(c, ANA, source["id"], "engineering")
+    builder = "bot:builder"
+    source = H.task_create(c, builder, "Saved carts", "Keep a cart.", builder, pipeline="product", lint=False)
+    moved = TC.task_move_to(
+        c, builder, source["id"], "engineering", why="Ready for Build", seen_version=source["version"]
+    )
     assert (moved["owner_id"], moved["assignee_id"]) == ("bot:builder", "bot:builder")
     created = H.task_create(c, ANA, "Gift cards", "Sell cards.", ANA, pipeline="engineering", lint=False)
     assert (created["stage_id"], created["owner_id"], created["assignee_id"]) == ("engineering-on-deck", None, None)
