@@ -710,6 +710,8 @@ def apply_pool_machine_settings(
     CM = _CM()
     for key in keys:
         before: dict[str, Any] | None = CM.row(c, key)
+        if before is None:
+            continue
         fields = {"changed_by": actor}
         on = CM.cluster.placed(c, key, before)[0]
         # Bases made before the provider changed keep their own provider's size when it has none of this name.
@@ -767,6 +769,11 @@ def change_shared(
         CM.set_bases_policy(c, mode, floor)
     if mode == "auto" and (was if bases is None else bases) < floor:
         bases = floor
+    if bases:
+        # A default Pool that was Off keeps the Bases it was still emptying, rather than getting others beside them.
+        c.execute(
+            "UPDATE compute_pools SET tico_machines_mode=? WHERE id='default' AND tico_machines_mode='off'", (mode,)
+        )
     if bases is not None:
         CM.set_bases(c, bases)
     if CM.bases(c) != was:
@@ -776,8 +783,9 @@ def change_shared(
         told["bases"] = CM.bases(c)
     if CM.bases_policy(c) != policy:
         told.update(bases_mode=CM.bases_policy(c)["mode"], bases_min=CM.bases_policy(c)["min"])
-    # Base 1's row holds the company's settings even while it runs no Base.
-    keys = list(dict.fromkeys([CM.SHARED, *CM.due_bases(c)]))
+    # Base 1's row holds the company's settings even while it runs no Base. A Base still due has a row only once a count
+    # was chosen (`set_bases`): until then the number may still name a removed one.
+    keys = list(dict.fromkeys([CM.SHARED, *(CM.base_slots(c) if bases is None else CM.due_bases(c))]))
     CM.apply_pool_machine_settings(c, who.actor, keys, size, always_on, pause_minutes, grow_storage, told)
     return CM.shared_view(c)
 

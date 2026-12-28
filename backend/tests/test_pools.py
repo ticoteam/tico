@@ -114,7 +114,7 @@ def test_pool_placement_drain_and_standalone(cloud):
         {
             "version": "test",
             "platform": "test",
-            "readiness": {"schema_version": 1, "bots": {}, "runtimes": {"fake": tool}, "harnesses": {"fake": tool}},
+            "readiness": {"schema_version": 1, "bots": {}, "runtimes": {"fake": tool}, "harnesses": {"hermes": tool}},
         },
         token=r["token"],
     )
@@ -147,7 +147,12 @@ def test_enrollment_preserves_an_explicit_machine_pool(cloud):
         c.execute("INSERT OR REPLACE INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (CM.SHARED, dev["id"]))
     post(api, "cloud-machines/shared", {"bases": 1})
     work(cloud, "ops")
-    rid = enroll_made(cloud, CM.SHARED)["runner_id"]
+    cloud.tick()
+    # Dev has the company's first number, so the Base the default Pool counts takes the next one.
+    codes = {call[1]: call[3] for call in cloud.hq.calls if call[0] == "create"}
+    assert sorted(codes) == [CM.SHARED, "_shared:2"]
+    enrolling = {"code": codes[CM.SHARED], "label": "boat-vm", "platform": "linux"}
+    rid = post(api, "runners/enroll", enrolling)["runner_id"]
     assert get(api, "pools/dev")["members"][0]["runner_id"] == rid
     assert not get(api, "pools/default")["members"]
     change(api, "DELETE", f"pools/dev/members/{rid}")

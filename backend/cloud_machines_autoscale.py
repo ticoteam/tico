@@ -446,7 +446,7 @@ def _asleep_for_good(c, m, bots, siblings, at):
         c.execute("SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running')", (rid,)).fetchone()
         or compute_jobs.busy(c, rid)
         or compute_jobs.woken_for(c, m["key"])
-        or any(scheduler.queued_jobs(c, bot) for bot in bots)
+        or any(scheduler.claimable_work(c, bot) for bot in bots)
     ):
         return False
     if not bots:
@@ -459,7 +459,9 @@ def _asleep_for_good(c, m, bots, siblings, at):
     if left * 100 < CM.ROOMY_PCT * total:
         return False
     ready = {row["bot"] for row in scheduler.movable(c, m, "drain", at)}
-    return all((bot in ready or not scheduler.assigned(c, bot)) and scheduler.ranked(c, bot, roomy, at) for bot in bots)
+    return all(
+        (bot in ready or not scheduler.assigned(c, bot)) and scheduler.homes_for(c, bot, roomy, at) for bot in bots
+    )
 
 
 def _least_missed(c, pid, members, homes, paid, floor, disks, at):
@@ -485,7 +487,7 @@ def _least_missed(c, pid, members, homes, paid, floor, disks, at):
         moving = bases.moving_bytes(members[key]["doc"], bots[key])
         if not bots[key] or (
             fits_on(c, at, [*rest, key], disks, [members[k]["id"] for k in [*rest, key]], pid, moving)
-            and all(scheduler.ranked(c, bot, [members[k] for k in rest], at) for bot in bots[key])
+            and all(scheduler.homes_for(c, bot, [members[k] for k in rest], at) for bot in bots[key])
         ):
             return key, "quiet"
     return None

@@ -657,14 +657,16 @@ def base_keys(count):
 
 
 def base_slots(c, pid="default"):
-    """The shared Bases Pool `pid` runs: its slots, without those being emptied. Their numbers may skip some, since any
-    Base can be the one removed. A company without a default Pool runs its first `bases`."""
+    """The shared Bases Pool `pid` runs: its slots, without those being emptied (all of them, in a Pool that is Off).
+    Their numbers may skip some, since any Base can be the one removed. A company without a default Pool runs its first
+    `bases`."""
     if pid == "default" and not c.execute("SELECT 1 FROM compute_pools WHERE id='default'").fetchone():
         return base_keys(bases(c))
     return [
         r[0]
         for r in c.execute(
             f"""SELECT m.bot FROM cloud_machine_pools s JOIN cloud_machines m ON m.bot=s.bot
+            JOIN compute_pools p ON p.id=s.pool_id AND p.tico_machines_mode<>'off'
             LEFT JOIN compute_pool_members x ON x.runner_id=m.runner_id
             WHERE s.pool_id=? AND {BASE_ROW} AND coalesce(x.draining,0)=0 ORDER BY length(m.bot),m.bot""",
             (pid,),
@@ -673,14 +675,17 @@ def base_slots(c, pid="default"):
 
 
 def due_bases(c):
-    """`base_slots` of the default Pool and, only while it has fewer than the company counts, the first numbers of that
-    count no Pool has. The number of a removed Base stays free while the others make up the count."""
+    """`base_slots` of the default Pool and, only while it has fewer than the company counts, the lowest numbers no
+    Pool has. The number of a removed Base stays free while the others make up the count. A Pool that is Off is due
+    none, whatever the company counts."""
+    if c.execute("SELECT 1 FROM compute_pools WHERE id='default' AND tico_machines_mode='off'").fetchone():
+        return []
     keys = base_slots(c)
     short = bases(c) - len(keys)
     if short <= 0:
         return keys
     taken = {r[0] for r in c.execute("SELECT bot FROM cloud_machine_pools")}
-    return keys + [k for k in base_keys(bases(c)) if k not in taken][:short]
+    return keys + [k for k in base_keys(BASES_MOST) if k not in taken][:short]
 
 
 def base_label(key):
