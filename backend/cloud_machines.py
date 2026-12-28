@@ -273,7 +273,7 @@ UPDATE_AGAIN = ":again"  # ends the want of a stopped machine's one more start t
 UPDATE_SPREAD_S = 600  # update wakes spread over this long after a release (`update_due`): no start storm
 GROW_FREE_PCT = 15  # a disk under this much free (percent), or under GROW_FREE_GB, grows (`low_disk`)
 GROW_FREE_GB = 10
-# The hard floor for new turns (`out_of_disk`, `disk_holds_claims`): a cloud or pool computer under this much free
+# The hard floor for new turns (`out_of_disk`, `claim_status`): a cloud or pool computer under this much free
 # (percent), or under HOLD_FREE_GB, takes no new turn. Well under the grow line on purpose: a Large machine at 12% free
 # cannot grow, and the turns that would free its space must still run.
 HOLD_FREE_PCT = 5
@@ -2873,22 +2873,44 @@ CLAIM_DELETION_SQL = (
 )
 
 
-def computer_disk(c, runner_id, machine):
-    """The disk reading that places and holds work on cloud or pool computer `runner_id` (`machine`: its cloud machine
-    row, or None), or None: any other computer, or no reading with a free size. A newer sample since boot wins over
-    readiness."""
-    if not machine and not c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (runner_id,)).fetchone():
-        return None
+def computer_disks(c, machines):
+    """{runner_id: disk reading} for the cloud and pool computers of `machines` ({runner_id: its cloud machine row, or
+    None}) that have a reading with a free size: the one that places and holds work there. A newer sample since boot
+    wins over readiness. The same few reads however many computers."""
     from . import performance
     from .store import readiness_document
 
-    disk = performance.latest_disks(c, [runner_id], now()).get(runner_id)
-    if machine:
-        disk = fresh_disk(dict(machine), disk)
-    if disk is None:
-        row = c.execute("SELECT readiness FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone()
-        disk = readiness_document(row[0]).get("disk") if row else None
-    return disk if isinstance(disk, dict) and isinstance(disk.get("free_bytes"), int) else None
+    others = [rid for rid, machine in machines.items() if not machine]
+    pooled = (
+        {
+            r[0]
+            for r in c.execute(
+                "SELECT runner_id FROM compute_pool_members WHERE runner_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(others),),
+            )
+        }
+        if others
+        else set()
+    )
+    ids = [rid for rid, machine in machines.items() if machine or rid in pooled]
+    if not ids:
+        return {}
+    disks = performance.latest_disks(c, ids, now())
+    for rid in ids:
+        if machines[rid]:
+            disks[rid] = fresh_disk(dict(machines[rid]), disks.get(rid))
+    if stale := [rid for rid in ids if disks.get(rid) is None]:
+        for row in c.execute(
+            "SELECT runner_id,readiness FROM runner_states WHERE runner_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(stale),),
+        ):
+            disks[row["runner_id"]] = readiness_document(row["readiness"]).get("disk")
+    return {rid: d for rid, d in disks.items() if isinstance(d, dict) and isinstance(d.get("free_bytes"), int)}
+
+
+def computer_disk(c, runner_id, machine):
+    """`computer_disks` for one computer (`machine`: its cloud machine row, or None), or None."""
+    return computer_disks(c, {runner_id: machine}).get(runner_id)
 
 
 def disk_holds_work(c, runner_id, machine):
@@ -2896,45 +2918,90 @@ def disk_holds_work(c, runner_id, machine):
     return low_disk(computer_disk(c, runner_id, machine))
 
 
-def disk_holds_claims(c, runner_id, machine):
-    """The reading that holds new turns on this cloud or pool computer, even for bots already assigned here, or None:
-    only under the hard floor (`out_of_disk`), never at the grow line, so work that frees space still runs."""
-    disk = computer_disk(c, runner_id, machine)
-    return disk if out_of_disk(disk) else None
+CLAIM_MACHINE_COLUMNS = (
+    "m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,m.woke_at,"
+    "coalesce(l.managed,0) AS burst_managed,m.drain_started_at"
+)
 
 
 def claim_status(c, runner_id):
     """Why the claim gives computer `runner_id` no new turn, or "": it is a cloud machine reserved for a stop
     (`reserve`, until its reservation lapses), awaiting reconciliation of an unanswered manual deletion, one HQ
     says is stopping or stopped, or one draining to restart at another size (`resizing`): its turns out finish, and the
-    work queued meanwhile runs after the restart. Cloud and pool computers under the disk floor (`disk_holds_claims`:
-    HOLD_FREE_PCT or HOLD_FREE_GB, not the grow line) also hold new claims."""
+    work queued meanwhile runs after the restart. Cloud and pool computers under the disk floor (`out_of_disk`:
+    HOLD_FREE_PCT or HOLD_FREE_GB, not the grow line, so work that frees space still runs) also hold new claims, even
+    for bots already assigned there."""
     intent = c.execute(CLAIM_DELETION_SQL, (runner_id, runner_id)).fetchone()
     found = c.execute(
-        "SELECT m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,m.woke_at,"
-        f"coalesce(l.managed,0) AS burst_managed,m.drain_started_at {MACHINE_FROM} WHERE m.runner_id=? LIMIT 1",
-        (runner_id,),
+        f"SELECT {CLAIM_MACHINE_COLUMNS} {MACHINE_FROM} WHERE m.runner_id=? LIMIT 1", (runner_id,)
     ).fetchone()
-    key = found["bot"] if found else ""
-    if (
-        burst_key(key)
-        and found["burst_managed"]
-        and (found["drain_started_at"] is not None or not burst_lease_supported(c, runner_id))
+    why = _claim_hold(
+        c,
+        found,
+        intent,
+        leases=lambda: burst_lease_supported(c, runner_id),
+        disk=lambda: computer_disk(c, runner_id, found),
+    )
+    return why, found["bot"] if found else ""
+
+
+def disk_held(c, runner_ids):
+    """{runner_id: disk reading} for the computers among `runner_ids` whose `claim_status` is DISK_HELD, in the same few
+    reads however many there are and however many are full."""
+    ids = json.dumps(sorted(runner_ids))
+    machines = dict.fromkeys(runner_ids)
+    for row in c.execute(
+        f"SELECT m.runner_id,{CLAIM_MACHINE_COLUMNS} {MACHINE_FROM} "
+        "WHERE m.runner_id IN (SELECT value FROM json_each(?)) ORDER BY m.rowid DESC",
+        (ids,),
     ):
-        return "This Burst machine is draining or has yet to confirm lease support.", key
+        machines[row["runner_id"]] = row  # the first row of a computer last, as claim_status takes it
+    disks = {rid: disk for rid, disk in computer_disks(c, machines).items() if out_of_disk(disk)}
+    if not disks:
+        return {}
+    ids = json.dumps(sorted(disks))
+    deleting = {
+        r[0]
+        for r in c.execute(
+            "SELECT runner_id FROM cloud_machine_deletions WHERE runner_id IN (SELECT value FROM json_each(?1)) "
+            "UNION ALL SELECT m.runner_id FROM cloud_machines m JOIN cloud_machine_deletions d "
+            "ON d.machine_id=m.machine_id WHERE m.runner_id IN (SELECT value FROM json_each(?1))",
+            (ids,),
+        )
+    }
+    leasing = {
+        r[0]
+        for r in c.execute(
+            "SELECT r.runner_id FROM runner_states r,json_each(r.capabilities) k "
+            "WHERE r.runner_id IN (SELECT value FROM json_each(?)) AND k.value=?",
+            (ids, compute_pool.LEASE),
+        )
+    }
+
+    def why(rid):
+        return _claim_hold(c, machines[rid], rid in deleting, leases=lambda: rid in leasing, disk=lambda: disks[rid])
+
+    return {rid: disk for rid, disk in disks.items() if why(rid) == DISK_HELD}
+
+
+def _claim_hold(c, found, intent, *, leases, disk):
+    """The one rule of `claim_status` and `disk_held`, from what each has read: the computer's machine row or None,
+    whether a deletion waits on it, and, asked only when it comes to that, whether its runner supports Burst leases and
+    its disk reading."""
+    burst = bool(found) and burst_key(found["bot"])
+    if burst and found["burst_managed"] and (found["drain_started_at"] is not None or not leases()):
+        return "This Burst machine is draining or has yet to confirm lease support."
     if (
-        burst_key(key)
+        burst
         and compute_pool.enabled(c)
         and (found["state"] != "running" or found["next_try_at"] is not None or lease_low(found, now()))
     ):
-        return "This Burst machine has no confirmed renewal for new turns.", key
-    if not intent and (not found or not (found["state"] in GOING or (found["stop_until"] or 0) > now())):
-        if found and resizing(found):
-            return RESIZE_HELD, key
-        if disk_holds_claims(c, runner_id, found):
-            return DISK_HELD, key
-        return "", key
-    return "This cloud machine is stopping. Its bots' work waits for it to start again.", key
+        return "This Burst machine has no confirmed renewal for new turns."
+    if intent or (found and (found["state"] in GOING or (found["stop_until"] or 0) > now())):
+        return "This cloud machine is stopping. Its bots' work waits for it to start again."
+    if found and resizing(found):
+        return RESIZE_HELD
+    return DISK_HELD if out_of_disk(disk()) else ""
 
 
 def stopped_unknown(refused):

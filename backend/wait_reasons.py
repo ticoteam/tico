@@ -242,6 +242,14 @@ def say(code: str, computer: str = "", home: str = "") -> tuple[str, Fix]:
     return reason.words.format_map(_Blank(_given(computer=computer, home=home))), reason.fix
 
 
+def low_disk(computer: str, free_bytes: int, total_bytes: int) -> str:
+    """`disk_full` in Health's words: how much is free and what to do about it."""
+    return (
+        f"{computer or 'Its computer'} is low on disk space ({free_bytes / 1024**3:.1f} GB, "
+        f"{free_bytes * 100 / total_bytes:.0f}% free). Free space or add a computer"
+    )
+
+
 def turns(code: str, home: str = "") -> str:
     """The Turns line's short form for `code` ("checkout is on Test Mac"); "(code: <code>)" when unmapped."""
     reason = REASONS.get(code)

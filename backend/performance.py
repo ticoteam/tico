@@ -309,31 +309,29 @@ def load_statuses(c, runner_ids, now=None, *, include_memory=True):
 
 
 DISK_FRESH_S = 10 * 60
+LATEST_DISKS_SQL = (
+    "SELECT p.runner_id,p.disk_free,p.disk_total,p.created_at FROM json_each(?1) k CROSS JOIN perf_points p "
+    "ON p.runner_id=k.value AND p.span=?2 AND p.created_at=(SELECT n.created_at FROM perf_points n "
+    "WHERE n.runner_id=k.value AND n.span=?2 AND n.created_at>=?3 AND n.disk_total>0 "
+    "ORDER BY n.created_at DESC LIMIT 1)"
+)
 
 
 def latest_disks(c, runner_ids, now=None, within=DISK_FRESH_S):
     """{runner_id: {free_bytes, total_bytes, at}}: each computer's fullest volume in its newest one-minute point of the
     last `within` seconds, for those that have one. The readiness report's disk is sent again only when something
-    else in it changes (runner.rs VOLATILE), so it can be hours old; these points come every minute. One seek per
-    computer on (runner_id, span, created_at)."""
+    else in it changes (runner.rs VOLATILE), so it can be hours old; these points come every minute. One statement
+    however many computers, with one seek for each on (runner_id, span, created_at)."""
     now = int(time.time() if now is None else now)
-    ids, out = sorted(set(runner_ids)), {}
-    for start in range(0, len(ids), 200):
-        part = ids[start : start + 200]
-        sql = " UNION ALL ".join(
-            "SELECT * FROM (SELECT runner_id,disk_free,disk_total,created_at FROM perf_points "
-            "WHERE runner_id=? AND span=? AND created_at>=? AND disk_total>0 "
-            "ORDER BY created_at DESC LIMIT 1)"
-            for _ in part
-        )
-        for row in c.execute(sql, [v for rid in part for v in (rid, MINUTE, now - within)]):
-            if row["disk_free"] is not None:
-                out[row["runner_id"]] = {
-                    "free_bytes": row["disk_free"],
-                    "total_bytes": row["disk_total"],
-                    "at": row["created_at"],
-                }
-    return out
+    return {
+        row["runner_id"]: {
+            "free_bytes": row["disk_free"],
+            "total_bytes": row["disk_total"],
+            "at": row["created_at"],
+        }
+        for row in c.execute(LATEST_DISKS_SQL, (json.dumps(sorted(set(runner_ids))), MINUTE, now - within))
+        if row["disk_free"] is not None
+    }
 
 
 def _newest_samples(c, runner_ids, since):
