@@ -402,7 +402,8 @@ def relink(c, execution, m, targets, at, release=False):
     """Settle the bots a paid machine still counts as its own though none of their work is there: one placed elsewhere
     belongs to that computer, and one with no computer goes to another. `release` lets go of one nothing can take, for
     a machine that will never be made. An archived bot is let go wherever it was: it has no more work for a computer. A
-    bot in no Pool (`homes_for`) is bound to its rented machine once that is up. Whether anything changed."""
+    bot in no Pool (`homes_for`) is bound to its rented machine once that is up. Whether anything changed: a bot
+    every home refuses stays as it was, and holds up nothing else its Pool has to do."""
     changed = False
     for bot in CM.members(c, m["key"]):
         at_home = c.execute(
@@ -426,7 +427,6 @@ def relink(c, execution, m, targets, at, release=False):
         homes = homes_for(c, bot, targets, at)
         if not homes and not release:
             continue
-        changed = True
         if homes:
             placed = False
             for home in homes:
@@ -454,6 +454,7 @@ def relink(c, execution, m, targets, at, release=False):
             CM.save(c, bot, mode="computer", base=None)
         else:
             let_go(c, bot)
+        changed = True
     return changed
 
 

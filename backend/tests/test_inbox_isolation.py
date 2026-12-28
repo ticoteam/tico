@@ -16,6 +16,7 @@ from backend.tests.helpers.onboarding import (
     signed_in,
 )
 from backend import bot_settings as BS
+from backend import inbox_isolation
 
 
 def setup(api):
@@ -87,6 +88,18 @@ def test_an_older_install_keeps_its_inbox_only_computer(environment):
         c.execute("INSERT INTO assignments VALUES('mail',?,1,'2026-01-01T00:00:00Z','human:morgan')", (runner,))
     refused = place(api, "helper", runner)
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "inbox_isolation"
+
+
+def test_an_older_install_keeps_only_computers_held_before_the_placement_that_stores_them(environment):
+    api = environment()
+    runner = setup(api)
+    other = machine(api, "Mail Mac")["runner_id"]
+    with api.app.state.store.transaction() as c:  # placed before the setting existed
+        c.execute("INSERT INTO assignments VALUES('mail',?,1,'2026-01-01T00:00:00Z','human:morgan')", (runner,))
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,))
+    assert place(api, "mail2", other).status_code == 200
+    assert place(api, "helper", runner).json()["error"]["code"] == "inbox_isolation"
+    assert place(api, "helper", other).status_code == 200
 
 
 def test_turning_on_a_helper_skips_the_computer_an_inbox_bot_keeps(environment):

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend import bot_settings as BS
 from backend import cloud_machines as CM
 from backend import cloud_machines_autoscale as scale
 from backend import cloud_machines_bases as bases
@@ -14,10 +15,12 @@ from backend import (
     compute_pool,
     computers,
     health,
+    inbox_isolation,
     migrations,
     placement,
     providers,
     start_places,
+    views,
     views_machines,
 )
 from backend import hubdb_pools as pools
@@ -1753,6 +1756,69 @@ def test_a_drained_base_lets_go_of_bots_that_run_elsewhere(cloud):
         assert CM.members(c, CM.SHARED) == []
         assert not c.execute("SELECT 1 FROM cloud_machine_pools").fetchone()
     assert where(api) == where(api, "finance") == byo["runner_id"]
+
+
+def stuck_slot(cloud, name, slots):
+    """A Pool of `slots` rented machines and one computer of its own, whose first slot HQ will not make while finance
+    still waits for it: (Pool, the computer)."""
+    roomy_company(cloud)
+    pid = pool(cloud.api, name, tico_machines_mode="fixed", tico_machines_count=slots)
+    own = add(cloud.api, pid)
+    host(cloud.api, pid, own, "ops")
+    with cloud.store.transaction() as c:
+        pools.set_bot(c, "finance", pid, "human:ana")
+        scheduler.reserve(c, "finance", CM.SHARED, "human:ana")
+        CM.ensure_shared(c)
+        c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (CM.SHARED, pid))
+        CM.save(c, CM.SHARED, problem="hq:size_unavailable")
+    return pid, own
+
+
+@both_pools
+def test_an_agent_every_home_refuses_holds_up_nothing_else_in_its_pool(cloud, name):
+    pid, own = stuck_slot(cloud, name, 2)
+
+    def kept(on):
+        with cloud.store.transaction() as c:
+            inbox_isolation.set_inbox_only(c, own["runner_id"], on, views.roster(c))
+
+    def waiting():
+        with cloud.store.read() as c:
+            return CM.members(c, CM.SHARED)
+
+    kept(True)  # the only home, and it refuses finance
+    looked(cloud)
+    assert len(state(cloud, pid)[2]) == 2, "the Pool's other machine is still made"
+    assert waiting() == ["finance"]
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_mode": "off"})
+    for _ in range(3):
+        looked(cloud)
+    assert list(state(cloud, pid)[2]) == [CM.SHARED] and waiting() == ["finance"]
+    assert not looked(cloud), "a slot that cannot empty yet is no change, so the Pool's gentle moves go on"
+    assert not writes(cloud, ())
+    kept(False)
+    assert looked(cloud) and waiting() == []
+    assert where(cloud.api, "finance") == own["runner_id"]
+
+
+def test_a_refused_placement_takes_no_writer_where_inbox_computers_were_never_stored(cloud):
+    _, own = stuck_slot(cloud, "Default", 1)
+
+    def stored():
+        with cloud.store.read() as c:
+            return c.execute("SELECT value FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,)).fetchone()
+
+    with cloud.store.transaction() as c:
+        finance = BS.read(c, "finance")
+        BS.write(c, "finance", {**finance, "folder": H.bot_folder("ops", BS.read(c, "ops"))})  # taken there by ops
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,))
+    assert not writes(cloud, ())
+    assert not looked(cloud) and stored() is None
+    with cloud.store.transaction() as c:
+        BS.write(c, "finance", finance)
+    assert looked(cloud) and stored() is not None
+    assert where(cloud.api, "finance") == own["runner_id"]
 
 
 @both_pools
