@@ -1477,19 +1477,21 @@ def recompute_stored_checks(c: Any) -> int | None:
 CHECKS_KEPT = 100
 
 
-def _kept(checks):
+def _kept(checks, suite_runs=None):
     """What a link stores of a head's checks: at most CHECKS_KEPT keys, a replacing run still going (`REPLACING`) and
-    every failing one first, then pending, then the most recently added. A later webhook reads the stored copy back, so keeping the checks that decide the state
-    keeps `_overall` of the copy equal to the head's own state, even when an early failure or a running check is
-    among the older keys. That holds only while at most CHECKS_KEPT of a head's checks are not passing: past that
-    some are dropped, and a webhook that turns the kept ones green can read the head passing while a dropped one
-    still fails."""
+    every failing one first, then one waiting for approval, pending, cancelled, then the most recently added. A later
+    webhook reads the stored copy back, so keeping the checks that decide the state keeps `_overall` of the copy equal
+    to the head's own state, even when an early failure or a running check is among the older keys. That holds only
+    while at most CHECKS_KEPT of a head's checks have not passed: past that some are left out, and `_dropped` notes the
+    worst. A cancelled suite that a newer one superseded (`_counted`) goes first: the newer one can be left out too, and
+    the cancelled one would then count again."""
     if len(checks) <= CHECKS_KEPT:
         return dict(checks)
-    keys = list(checks)
+    counted = _counted(checks, suite_runs)
+    keys = [k for k, state in checks.items() if state != "cancelled" or k in counted]
     # What an older link held (`_own_keys`) stays whatever else arrives: a full read alone takes it out.
     chosen = {k for k in keys if k.startswith("old:")}
-    for want in (REPLACING, "failing", "approval", "pending", None):
+    for want in (REPLACING, "failing", "approval", "pending", "cancelled", None):
         for k in reversed(keys):
             if len(chosen) >= CHECKS_KEPT:
                 break
@@ -1498,14 +1500,16 @@ def _kept(checks):
     return {k: checks[k] for k in keys if k in chosen}
 
 
-def _dropped(checks, kept):
-    """The worst state of a non-passing check that the stored copy `kept` leaves out, or None. The copy cannot show it,
-    so the link keeps this marker (`checks_dropped`) until a fresh read from GitHub (`apply_checks`) stores the head's
-    whole list again: the head reads no better than this while the copy's own checks turn green."""
-    gone = [
-        state for key, state in checks.items() if key not in kept and state not in ("passing", "skipped", "cancelled")
-    ]
-    return _worst(*gone) if gone else None
+def _left_out(checks, kept, suite_runs=None):
+    """The states of the checks that count for the head and that the stored copy `kept` leaves out."""
+    return {state for key, state in _counted(checks, suite_runs).items() if key not in kept}
+
+
+def _dropped(checks, kept, suite_runs=None):
+    """The worst state of a check that has not passed and that the stored copy `kept` leaves out, or None. The copy
+    cannot show it, so the link keeps this marker (`checks_dropped`) until a fresh read from GitHub (`apply_checks`)
+    stores the head's whole list again: the head reads no better than this while the copy's own checks turn green."""
+    return _worst(*_left_out(checks, kept, suite_runs))
 
 
 def _with_dropped(state, dropped):
@@ -1524,9 +1528,9 @@ def _set_suite_runs(detail, suite_runs):
 
 
 def _worst(*states):
-    """The worst unfinished-or-failed state among `states`: failing, then approval (it never finishes by itself),
-    then pending; None when none of them is one."""
-    return next((s for s in ("failing", "approval", "pending") if s in states), None)
+    """The worst state among `states` that is not a pass: failing, then approval (it never finishes by itself), then
+    pending, then cancelled, as `_overall` ranks them; None when none of them is one."""
+    return next((s for s in ("failing", "approval", "pending", "cancelled") if s in states), None)
 
 
 # Whether a check the stored copy leaves out was still going: `checks_dropped` keeps only the worst state, so a running
@@ -1534,8 +1538,8 @@ def _worst(*states):
 DROPPED_PENDING = "checks_dropped_pending"
 
 
-def _dropped_pending(checks, kept):
-    return any(state == "pending" for key, state in checks.items() if key not in kept)
+def _dropped_pending(checks, kept, suite_runs=None):
+    return "pending" in _left_out(checks, kept, suite_runs)
 
 
 def _set_dropped(detail, dropped, pending=False):
@@ -1869,12 +1873,18 @@ def apply_checks(c, link_id, head, checks, since=None):
     else:
         suite_runs = detail.get(SUITE_RUNS) or {}
     jobs = getattr(checks, "jobs", detail.get(REPLACING_JOBS) or {})
-    state, kept = _overall(checks, suite_runs, _required(c, link)), _kept(checks)
-    dropped, dropped_pending = _dropped(checks, kept), _dropped_pending(checks, kept)
+    state, kept = _overall(checks, suite_runs, _required(c, link)), _kept(checks, suite_runs)
+    dropped, dropped_pending = _dropped(checks, kept, suite_runs), _dropped_pending(checks, kept, suite_runs)
     # The stored copy still held a running check (kept or left out): a read that finds none going finishes the head
     # even when its state stays the same.
     counted = _counted(checks, suite_runs)
     held = _still_going(detail) and "pending" not in counted.values()
+    # A cancelled check left out keeps the webhooks from finishing the head (`pr_signal`): this read says so, once.
+    held = held or (
+        state == "cancelled"
+        and detail.get("checks_dropped") == "cancelled"
+        and f"{head}:cancelled" not in detail.get("checks_done", [])
+    )
     if (
         detail.get("checks") == kept
         and link.get("checks") == state
@@ -2051,9 +2061,9 @@ def pr_signal(c, event, payload):
                 _add_suite_run(suite_runs, name, MERGE_OK)
             if event == "workflow_run":
                 _drop_replaced(detail, checks, suite_runs, signal)
-            kept = _kept(checks)
-            dropped = _worst(detail.get("checks_dropped"), _dropped(checks, kept))
-            pending = bool(detail.get(DROPPED_PENDING)) or _dropped_pending(checks, kept)
+            kept = _kept(checks, suite_runs)
+            dropped = _worst(detail.get("checks_dropped"), _dropped(checks, kept, suite_runs))
+            pending = bool(detail.get(DROPPED_PENDING)) or _dropped_pending(checks, kept, suite_runs)
             detail["checks"] = kept
             detail["merge_gate"] = _merge_gate(checks)
             _set_jobs(detail, jobs)

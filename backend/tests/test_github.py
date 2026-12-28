@@ -1009,8 +1009,83 @@ def test_an_older_link_holds_no_red_merge_gate_and_names_a_held_failure_once(api
     assert f"Checks finished on tico#412: failed (lint) {PR}/checks at {'a' * 12}" in _burst(api, task['id'])
 
 
+@pytest.fixture
+def full_link(api):
+    """A link and what its tests do with it: `read` stores a full read, `seen` is what it then shows and the last it said."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Many checks', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+
+    def read(checks, suite_runs=None):
+        with api.app.state.store.transaction() as c:
+            G.apply_checks(c, link_id, 'a' * 40, G.ReadChecks(checks, suite_runs or {}, {}))
+
+    def detail(**changed):
+        with api.app.state.store.transaction() as c:
+            stored = json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link_id,)).fetchone()[0])
+            c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps({**stored, **changed}), link_id))
+        return stored
+
+    def seen():
+        said = [line.split(': ', 1)[1].split()[0].strip(',') for line in _burst(api, task['id'])]
+        return get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks'], said
+
+    return SimpleNamespace(read=read, detail=detail, seen=seen)
+
+
+MANY = {f'job {n}': 'passing' for n in range(G.CHECKS_KEPT)}
+
+
+def test_a_cancelled_check_stays_on_a_link_that_stores_only_a_part_of_its_checks(api, full_link):
+    """A read finds a job cancelled among more checks than a link stores. Another workflow's pass does not make the
+    head read passed; the job's own pass does."""
+    full_link.read({'job:workflow:lint': 'cancelled', **MANY})
+    assert full_link.seen() == ('cancelled', ['cancelled'])
+    _workflow(api, 2, 'success', name='docs')
+    assert full_link.seen() == ('cancelled', ['cancelled'])
+    _run(api, 'workflow:lint', 2, 'completed', 'success', suite_status='completed')
+    assert full_link.seen()[0] == 'passing'
+
+
+def test_a_cancelled_check_that_does_not_fit_on_a_link_holds_it_until_a_read(api, full_link):
+    """With as many checks still going as a link stores, a cancelled one is left out and noted. Once those pass, the
+    head reads cancelled, a read says so, and the read that finds it passed lets the head pass."""
+    full_link.read({'job:workflow:lint': 'cancelled', **dict.fromkeys(MANY, 'pending')})
+    assert full_link.seen() == ('pending', [])
+    stored = full_link.detail(checks={**MANY, 'job 0': 'pending'})
+    assert ('job:workflow:lint' in stored['checks'], stored['checks_dropped']) == (False, 'cancelled')
+    _run(api, 'job 0', 2, 'completed', 'success', suite_status='completed')
+    _workflow(api, 2, 'success', name='docs')
+    assert full_link.seen() == ('cancelled', [])
+    for _ in range(2):
+        full_link.read({'job:workflow:lint': 'cancelled', **MANY})
+        assert full_link.seen() == ('cancelled', ['cancelled'])
+    full_link.read({'job:workflow:lint': 'passing', **MANY})
+    assert full_link.seen() == ('passing', ['passed'])
+    assert 'checks_dropped' not in full_link.detail()
+
+
+def test_a_cancelled_check_left_out_beside_failures_still_counts_once_they_pass(api, full_link):
+    full_link.read({'job:workflow:lint': 'cancelled', **dict.fromkeys(MANY, 'failing')})
+    full_link.detail(checks={**MANY, 'job 0': 'failing'})
+    _run(api, 'job 0', 2, 'completed', 'success', suite_status='completed')
+    _workflow(api, 2, 'success', name='docs')
+    assert full_link.seen() == ('cancelled', ['failed'])
+
+
+def test_a_superseded_cancelled_suite_does_not_hold_a_link_that_stores_a_part_of_its_checks(api, full_link):
+    """The newer suite that answers for a cancelled one can be among the checks left out: the cancelled one goes too."""
+    suites = {'suite:circleci#1': 'cancelled', 'suite:circleci#2': 'passing'}
+    full_link.read({**suites, **MANY}, {key: ['test'] for key in suites})
+    assert full_link.seen() == ('passing', ['passed'])
+    _workflow(api, 3, 'success', name='docs')
+    assert full_link.seen() == ('passing', ['passed'])
+    assert 'checks_dropped' not in full_link.detail()
+
+
 def test_an_older_link_s_cancelled_check_outlasts_more_news_than_a_link_stores():
-    """A link keeps `CHECKS_KEPT` checks, and a cancelled one dropped leaves no mark: what an older link held stays."""
+    """What an older link held is never among the checks a link leaves out."""
     checks = {'old:lint': 'cancelled', **{f'job {n}': 'passing' for n in range(G.CHECKS_KEPT + 20)}}
     kept = G._kept(checks)
     assert (len(kept), G._overall(kept)) == (G.CHECKS_KEPT, 'cancelled')
