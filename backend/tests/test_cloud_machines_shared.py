@@ -10,7 +10,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import cloud_access, cloud_machines as CM, maintenance_health, performance, placement, readiness
+from backend import (
+    cloud_access,
+    cloud_machines as CM,
+    hubdb_pools,
+    maintenance_health,
+    performance,
+    placement,
+    readiness,
+)
 from backend import start_places, thread_bot_status, views_machines
 from backend.models import PerformanceSample
 from backend.store import H, Problem
@@ -2095,3 +2103,76 @@ def test_work_a_full_disk_holds_is_said_so_everywhere_and_is_no_tico_bug(cloud):
     assert words in queue and words in label and words in wait["detail"] and wait["code"] == "disk_full"
     assert [(w["reason"], w["code"], w["count"]) for w in turns] == [("disk space", "disk_full", 1)]
     assert "queue_idle" not in bugs
+
+
+def test_the_full_computers_read_together_are_those_the_claim_holds_for_their_disk(cloud):
+    """Health reads the full computers in one batch (CM.disk_held): each is one the claim itself holds for its disk,
+    never one held for a stop, a deletion, a restart at another size or a missing lease, nor one it does not hold."""
+    at, rid = CM.now(), {}
+
+    def add(name, free=4, bot=None, pooled=False, lease=False, sampled=None, **machine):
+        rid[name] = runner(cloud.api, label=name)["runner_id"]
+        with cloud.store.transaction() as c:
+            c.execute(
+                "UPDATE runner_states SET readiness=?,capabilities=? WHERE runner_id=?",
+                (
+                    json.dumps(
+                        {"schema_version": 1, "bots": {}, "disk": {"free_bytes": free * GB, "total_bytes": 100 * GB}}
+                    ),
+                    json.dumps(["burst_lease_v1"] if lease else []),
+                    rid[name],
+                ),
+            )
+            if pooled:
+                pid = c.execute("SELECT id FROM compute_pools LIMIT 1").fetchone()[0]
+                c.execute(
+                    "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,0,'now')",
+                    (rid[name], pid),
+                )
+            if bot:
+                row = {"bot": bot, "runner_id": rid[name], "machine_id": "m-" + name, "state": "running", **machine}
+                c.execute(
+                    f"INSERT INTO cloud_machines({','.join(row)}) VALUES({','.join('?' * len(row))})",
+                    tuple(row.values()),
+                )
+            if sampled:
+                when, left = sampled
+                c.execute(
+                    "INSERT INTO perf_points(runner_id,span,created_at,n,cpu,cpu_max,disk_free,disk_total) VALUES(?,60,?,1,0,0,?,?)",
+                    (rid[name], int(when), left * GB, 100 * GB),
+                )
+
+    with cloud.store.transaction() as c:
+        hubdb_pools.create(c, "Production", None)
+    add("pool full", pooled=True)
+    add("pool roomy", free=50, pooled=True)
+    add("pool full by its newest sample", free=50, pooled=True, sampled=(at - 30, 4))
+    add("pool with room since its report", pooled=True, sampled=(at - 30, 50))
+    add("neither cloud nor pool")
+    add("cloud full", bot="_shared:7")
+    add("cloud full before its restart", free=50, bot="_shared:8", woke_at=at - 10, sampled=(at - 30, 4))
+    add("stopping", bot="_shared:9", stop_until=at + 600)
+    add("deleting by computer", bot="_shared:10")
+    add("deleting by machine", bot="_shared:11")
+    add("resizing", bot="_shared:12", size="large", machine_size="small")
+    add("burst without a lease", bot="_burst:1")
+    add("burst full", bot="_burst:2", lease=True)
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO burst_launches(bot,managed) VALUES('_burst:1',1),('_burst:2',1)")
+        c.execute(
+            "INSERT INTO cloud_machine_deletions(machine_id,bot,runner_id) VALUES('m-old','_shared:10',?)",
+            (rid["deleting by computer"],),
+        )
+        c.execute("INSERT INTO cloud_machine_deletions(machine_id,bot) VALUES('m-deleting by machine','_shared:11')")
+    with cloud.store.read() as c:
+        together = CM.disk_held(c, list(rid.values()))
+        assert {name for name in rid if rid[name] in together} == {
+            "pool full",
+            "pool full by its newest sample",
+            "cloud full",
+            "burst full",
+        }
+        assert {name for name in rid if CM.held(c, rid[name]) == CM.DISK_HELD} == {
+            name for name in rid if rid[name] in together
+        }
+        assert CM.disk_held(c, []) == set()

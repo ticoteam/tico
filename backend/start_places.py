@@ -1,6 +1,5 @@
 """Short computer reservations, separate from a worker's renewable delivery lease."""
 
-import json
 from types import MappingProxyType
 from typing import Any
 
@@ -127,34 +126,11 @@ def disk_busy(row):
 
 
 def full_disks(c, runner_ids):
-    """The computers among these that take no new turn because their disk is almost full (cloud_machines.
-    disk_holds_claims). The claim says so to the computer, not of a bot's job: whatever tells a person why work waits
-    asks here. The same few reads however many computers: only one whose own reading is under the floor is asked for
-    its whole claim state."""
-    from . import performance
-    from .cloud_machines import DISK_HELD, claim_status, out_of_disk
+    """The computers among these that take no new turn because their disk is almost full (cloud_machines.disk_held).
+    The claim says so to the computer, not of a bot's job: whatever tells a person why work waits asks here."""
+    from .cloud_machines import disk_held
 
-    reports = {
-        row['id']: readiness_document(row['readiness']).get('disk')
-        for row in c.execute(
-            "SELECT k.value AS id,s.readiness FROM json_each(?) k LEFT JOIN runner_states s ON s.runner_id=k.value "
-            "WHERE k.value IN (SELECT runner_id FROM compute_pool_members) "
-            "OR k.value IN (SELECT runner_id FROM cloud_machines)",
-            (json.dumps(sorted(runner_ids)),),
-        )
-    }
-    if not reports:
-        return set()
-    samples = performance.latest_disks(c, reports)
-
-    def low(disk):
-        return isinstance(disk, dict) and isinstance(disk.get('free_bytes'), int) and out_of_disk(disk)
-
-    return {
-        rid
-        for rid, reported in reports.items()
-        if (low(samples.get(rid)) or low(reported)) and claim_status(c, rid)[0] == DISK_HELD
-    }
+    return disk_held(c, runner_ids)
 
 
 def disk_full(c, runner_id):
