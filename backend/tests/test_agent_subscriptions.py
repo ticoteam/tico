@@ -1098,6 +1098,58 @@ def test_a_turn_its_own_plan_cannot_take_says_that_and_not_the_agents_usage_limi
     assert "usage limit" not in line
 
 
+@pytest.mark.parametrize(
+    "signs_in,held",
+    [("computer", "usage_limit"), ("plan", "usage_limit"), ("plan", "sign_in"), ("plan", "refreshing")],
+)
+def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, monkeypatch, signs_in, held):
+    """The agent's Claude plan has room. Its check queued on Codex is Paused, for Codex's own reason, when Codex is at
+    its usage limit or needs a reconnect, and its other queued task stays Up next. A sign-in being refreshed takes
+    seconds: no pause. Whether Tico wakes the agent still follows the agent's own plan."""
+    from backend import claude_login, task_wakes, waiting_on
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    codex = None
+    if signs_in == "plan":
+        claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+        picks = {
+            "claude": {"kind": "plan", "subscription_id": claude},
+            "codex": {"kind": "key", "subscription_id": codex},
+        }
+    else:
+        picks = {}
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"]
+    other = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})["id"]
+    assert says(api, check)[:2] == says(api, other)[:2] == ("up_next", "bot")
+
+    with api.app.state.store.transaction() as c:
+        if held == "usage_limit":
+            login = ("", login_holds.subscription_login(codex)) if codex else (box["runner_id"], "")
+            login_holds.record(c, *login, "codex", H.now(), error="usage limit reached")
+        elif held == "sign_in":
+            c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (codex,))
+    if held == "refreshing":
+        parked = lambda c, *_: {(r[0], codex) for r in c.execute("SELECT id FROM jobs WHERE state='queued'")}
+        monkeypatch.setattr(claude_login, "paid_parks", parked)
+
+    status, state, line = says(api, check)
+    if held == "refreshing":
+        assert (status, state) == ("up_next", "bot")
+    else:
+        assert (status, state) == ("paused", "paused")
+        assert {"usage_limit": task_wakes.USAGE_LIMIT, "sign_in": task_wakes.PAYER_WAIT}[held] in line
+    assert says(api, other)[:2] == ("up_next", "bot"), "its own plan has room"
+    with api.app.state.store.read() as c:
+        assert task_wakes.cannot_run(c, "bot:ops") is None
+        assert [w.state for w in waiting_on.waiting_on(c, check)] == [waiting_on.BOT], "what the engine reads"
+
+
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
     from backend import execution, start_places
 
