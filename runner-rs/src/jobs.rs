@@ -572,8 +572,7 @@ async fn cut_off(
     let restartable = job.restartable == Some(true);
     let mut gone = !still_running(&job.id);
     if job.docker == Some(true) {
-        let tico = crate::cloud_machine::detected();
-        let left = crate::job_probes::after(&here.computer, &here.state, tico).await;
+        let left = crate::job_probes::after(&here.computer, &here.state).await;
         gone &= left.is_some();
     }
     if restartable && !gone {
@@ -642,11 +641,10 @@ async fn start(
     Ok(Some(receipt))
 }
 
-/// Remove what a Docker job left in Docker, and count what may not be removed.
+/// Remove what a Docker job marked as its own in Docker, and count what else it left there.
 async fn clean_docker(here: &Here, job: &ComputeJob) {
     if job.docker == Some(true) && job.assigned_at.is_some() {
-        let tico = crate::cloud_machine::detected();
-        crate::job_probes::after(&here.computer, &here.state, tico).await;
+        crate::job_probes::after(&here.computer, &here.state).await;
     }
 }
 
@@ -666,8 +664,7 @@ async fn ready(here: &Here, job: &ComputeJob) -> bool {
     if !crate::job_probes::takes_docker() || !here.jobs.takes_docker(&job.id) {
         return false;
     }
-    let tico = crate::cloud_machine::detected();
-    let before = crate::job_probes::before(&here.computer, &here.state, tico, &job.id).await;
+    let before = crate::job_probes::before(&here.computer, &here.state, &job.id).await;
     here.jobs.note(&job.id, |h| h.docker = before.is_ok());
     if let Err(why) = &before {
         log(&format!("job[{}]: not started: {why}", job.id));

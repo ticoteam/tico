@@ -452,10 +452,10 @@ tico compute stop <job>
   in `tico-docker.slice`. A Tico machine where that limit is not in place yet takes them too, one at a time, with
   nothing capping what its containers use. Where no computer of the Pool does either, the job waits and says so.
   Compose projects are named `tico-<job>`: Tico removes them, and anything labelled `tico.job=<job>`, when the job
-  ends, with the unnamed volumes that appeared meanwhile and that no container uses. On a Tico machine it removes every
-  other container, network and volume that appeared while the job ran too, also one an agent's turn started. On any
-  other computer those stay and close it to Docker jobs, with a **Docker jobs** warning in Health, until they are
-  removed. Use `--user "$(id -u):$(id -g)"`: files root leaves in the job's folder cannot be deleted.
+  ends, with the unnamed volumes that appeared meanwhile and that no container uses. Anything else that appeared in
+  Docker while the job ran stays, since an agent's turn or a person may have made it, and closes that computer to
+  Docker jobs, with a **Docker jobs** warning in Health, until it is removed. Use `--user "$(id -u):$(id -g)"`: files
+  root leaves in the job's folder cannot be deleted.
 - On a computer with systemd, agents' turns and jobs share one memory limit (`tico-work.slice`, 90% of its memory less
   what Docker has), and swap is off for them. A job without `--docker` also has to be unable to reach Docker, with
   `sudo` included; once one computer of the Pool passes both checks, such jobs go only to computers that do.
