@@ -5,7 +5,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import bot_settings as BS
 from backend import model_subscriptions as MS
-from backend import claude_login, execution, login_holds, providers, views, wait_reasons
+from backend import claude_login, execution, login_holds, providers, start_places, views, wait_reasons
 from backend import subscription_refresh as refresh
 from backend.auth import Identity
 from backend.models import Claim
@@ -835,6 +835,13 @@ def test_each_queued_turn_shows_its_own_wait_beside_an_older_turn_its_plan_holds
         assert shown["queued"] == sum(r["queued"] for r in shown["queue_reasons"])
         counts = {r["reason"]: r["queued"] for r in shown["queue_reasons"]}
         assert counts["payer_wait"] == 1 and counts["bot_limit"] >= 1, counts
+
+    # Health's Turns line, which asks the claim only about late agents, splits the same queue the same way.
+    with store.read() as c:
+        turns = start_places.summary(c, box["runner_id"], store.settings, classify=False)
+    waits = {w.get("code"): w["count"] for w in turns["waits"]}
+    assert (waits["payer_wait"], waits["bot_limit"]) == (counts["payer_wait"], counts["bot_limit"]), turns
+    assert turns["waiting"] + turns["queued"] == shown["queued"], turns
 
 
 def test_a_queued_turn_its_plan_holds_says_so_behind_an_older_turn_that_is_not_refused(api):
