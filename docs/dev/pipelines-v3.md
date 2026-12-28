@@ -1506,7 +1506,8 @@ late. Nothing depends on the exact 10 seconds.
   passes; one that goes red fails). A second GitHub Actions run of the same workflow at the same commit (same event and
   branch) replaces the first, whatever the first said: while it runs the checks are running, and its result is the
   result. Tico reads GitHub's workflow runs to know which workflow each is, so a red run is never hidden behind another
-  workflow, nor behind a newer run that was cancelled, skipped or never started. When every check is skipped or neutral, the task's Checks pass requirement is met.
+  workflow, nor behind a newer run that was cancelled, skipped or never started. A cancelled run with a newer check of
+  the same name waits as running until that read; only when the App may not read workflow runs does the name decide. When every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge

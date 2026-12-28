@@ -684,6 +684,14 @@ def _run(api, name, suite, status, conclusion=None, sha='a' * 40, suite_status='
     )
 
 
+def _workflow(api, suite, conclusion, workflow=7, sha='a' * 40):
+    run = {'name': 'CI', 'workflow_id': workflow, 'check_suite_id': suite, 'event': 'pull_request', 'head_sha': sha}
+    run |= {'status': 'completed', 'conclusion': conclusion, 'pull_requests': [{'number': 412}]}
+    hook(
+        api, 'workflow_run', {'action': 'completed', 'repository': {'full_name': 'ticoteam/tico'}, 'workflow_run': run}
+    )
+
+
 def test_a_run_cancelled_by_its_concurrency_group_is_not_a_failed_check(api):
     """Nov 12 stress run, I38: GitHub cancelled a duplicate workflow run (its concurrency group) and the owner was told
     the checks failed, so it pushed an empty commit. A cancelled suite superseded by a newer run of the same workflow
@@ -697,8 +705,10 @@ def test_a_run_cancelled_by_its_concurrency_group_is_not_a_failed_check(api):
     ]
     two = {'suite:github-actions#1': 'cancelled', 'suite:github-actions#2': 'passing'}
     same = {'suite:github-actions#1': ['test'], 'suite:github-actions#2': ['test']}
-    assert G._overall(two, same) == 'passing'
+    assert G._overall(two, same) == 'pending'  # two workflows can share a job name: not known yet
     assert G._overall({**two, 'suite:github-actions#2': 'pending'}, same) == 'pending'
+    other = {key.replace('github-actions', 'circleci'): value for key, value in two.items()}
+    assert G._overall(other, {key: ['test'] for key in other}) == 'passing'
     # Another workflow of the same App, or a suite whose runs were never seen, supersedes nothing.
     assert G._overall(two, {'suite:github-actions#1': ['test'], 'suite:github-actions#2': ['lint']}) == 'cancelled'
     assert G._overall(two) == 'cancelled'
@@ -713,6 +723,9 @@ def test_a_run_cancelled_by_its_concurrency_group_is_not_a_failed_check(api):
     _run(api, 'test', 2, 'completed', 'success')
     assert _burst(api, task['id']) == []
     _suite(api, 'github-actions', 'completed', 'success', id=2)
+    _workflow(api, 1, 'cancelled')
+    assert _burst(api, task['id']) == []  # which workflow suite 2 is of is not known yet
+    _workflow(api, 2, 'success')
     assert _burst(api, task['id']) == [f"Checks finished on tico#412: passed {PR}/checks at {'a' * 12}"]
     # A new commit: workflow CI is cancelled and never re-run, workflow Lint (a newer suite of the same App) passes.
     hook(api, 'pull_request', pr_event('synchronize', head={'sha': 'b' * 40}))
@@ -732,10 +745,10 @@ def test_a_run_cancelled_by_its_concurrency_group_is_not_a_failed_check(api):
 
 
 def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
-    """The background re-read (`read_checks`, `apply_checks`) decides as the webhooks do: a cancelled suite is left
-    out only when a newer suite has a run of the same name."""
+    """The background re-read (`read_checks`, `apply_checks`) leaves a cancelled suite out only when a newer suite is a
+    run of the same workflow, whatever its jobs are called."""
 
-    def read(lint_name):
+    def read(workflow):
         answers = {
             '/check-suites': {
                 'check_suites': [
@@ -753,7 +766,7 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
                         'app': {'slug': 'github-actions'},
                     },
                     {
-                        'name': lint_name,
+                        'name': 'test',
                         'status': 'completed',
                         'conclusion': 'success',
                         'check_suite': {'id': 2},
@@ -762,7 +775,18 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
                 ]
             },
             '/status': {'statuses': []},
-            '/actions/runs': {'workflow_runs': []},  # GitHub names no workflow: the runs' names decide
+            '/actions/runs': {
+                'workflow_runs': [
+                    {'id': 1, 'workflow_id': 1, 'check_suite_id': 1, 'status': 'completed', 'conclusion': 'cancelled'},
+                    {
+                        'id': 2,
+                        'workflow_id': workflow,
+                        'check_suite_id': 2,
+                        'status': 'completed',
+                        'conclusion': 'success',
+                    },
+                ]
+            },
         }
 
         def call(method, path, headers=None, params=None):
@@ -776,8 +800,8 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
     hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
     link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
     with api.app.state.store.transaction() as c:
-        assert G.apply_checks(c, link_id, 'a' * 40, read('lint')) == 'cancelled'  # another workflow: CI never ran
-        assert G.apply_checks(c, link_id, 'a' * 40, read('test')) == 'passing'  # CI re-run in a newer suite
+        assert G.apply_checks(c, link_id, 'a' * 40, read(2)) == 'cancelled'  # another workflow: CI never ran
+        assert G.apply_checks(c, link_id, 'a' * 40, read(1)) == 'passing'  # CI re-run in a newer suite
 
 
 def _merge_ok(api, conclusion, suite=9, sha='a' * 40):

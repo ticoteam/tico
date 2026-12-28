@@ -299,9 +299,12 @@ def test_a_cancelled_run_wakes_its_owner_to_re_run_it_and_a_newer_run_supersedes
     assert told == [
         "The checks on acme/app#1 were cancelled at h1, not failed: checks. Re-run them; there is no code to fix."
     ]
-    assert hook(11, 2, "success") == "success"  # the newer run of `checks`, in its own suite
-    assert hook(10, 1, "cancelled") == "success"  # the cancelled one, delivered again late, stays superseded
-    assert [x["state"] for x in F.pr(c, REPO, 1)["checks"]] == ["success"]
+    # The newer run of `checks`, in its own suite, can be another workflow's: neither passed nor cancelled until read.
+    assert hook(11, 2, "success") == "pending"
+    assert F.due_reads(c, H.now()) == [(REPO, 1)]
+    F.save_pr(c, REPO, 1, {"checks": F.latest_checks(F.pr(c, REPO, 1)["checks"][1:])}, F.version_now())
+    assert F.pr(c, REPO, 1)["checks_state"] == "success"  # the read found one workflow (test_github_newer_run.py)
+    assert hook(10, 1, "cancelled") == "pending"  # the cancelled one, delivered again late, is read again
 
 
 def test_check_run_webhooks_keep_two_suites_apart_and_a_late_older_run_changes_nothing(c):

@@ -29,7 +29,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from .. import item_metadata as IM
 from .. import merge_order as MO
@@ -389,13 +389,15 @@ def check_key(check: Row) -> str:
     return ("suite\0" + str(suite) if suite else "app\0" + str(check.get("app") or "")) + "\0" + name
 
 
-def latest_checks(checks: list[Row]) -> list[Row]:
+def latest_checks(checks: list[Row], actions: Literal["hold", "keep", "drop"] = "hold") -> list[Row]:
     """One row per check (`check_key`), the newest run of each by its GitHub id (ids only grow); a row with an equal or
     unknown id replaces the one before it. First-seen order is kept. A cancelled run is left out when a newer run of
     the same name and App exists in another suite: a concurrency group cancels the older duplicate of a workflow run,
     and the newer one is the check (Nov 12 stress run, I38). Only a cancel is superseded so: a red run in one suite is
-    never hidden here behind another suite's newer run, which can be another workflow's. A full read knows the workflows
-    and leaves out a run that a newer one replaced (`github_runs.replaced`)."""
+    never hidden here behind another suite's newer run, which can be another workflow's. GitHub Actions gives two
+    workflows one App, so there a name proves nothing: such a cancelled run is held as pending (`actions` "hold") until
+    a full read, which knows the workflows, leaves out what a newer run replaced (`github_runs.replaced`) and keeps the
+    rest ("keep"), or goes by the name when the App may not read them ("drop")."""
     out: dict[str, Row] = {}
     for check in checks:
         key = check_key(check)
@@ -406,12 +408,14 @@ def latest_checks(checks: list[Row]) -> list[Row]:
     for check in out.values():
         named = (str(check.get("app") or ""), str(check.get("name") or "Checks"))
         newest[named] = max(newest.get(named, 0), int(check.get("id") or 0))
-    return [
-        check
-        for check in out.values()
-        if check.get("state") != "cancelled"
-        or int(check.get("id") or 0) >= newest[(str(check.get("app") or ""), str(check.get("name") or "Checks"))]
-    ]
+    rows: list[Row] = []
+    for check in out.values():
+        app, name = str(check.get("app") or ""), str(check.get("name") or "Checks")
+        if check.get("state") != "cancelled" or int(check.get("id") or 0) >= newest[(app, name)]:
+            rows.append(check)
+        elif app == RUNS.ACTIONS and actions != "drop":
+            rows.append(check if actions == "keep" else {**check, "state": "pending", RUNS.HELD: True})
+    return rows
 
 
 def run_check(run: Row, app_slug: str | None) -> Row:
@@ -1023,10 +1027,8 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
             if event == "check_run" and RUNS.run_again(checks):
                 IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event == "workflow_run":
-        # A finished run changes no check here: it asks for the full read that says which runs it replaced.
-        for number in _open_at_head(conn, repo, str(_obj(payload.get("workflow_run")).get("head_sha") or "")):
-            if RUNS.wants_read((pr(conn, repo, number) or {}).get("checks") or []):
-                IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
+        for number in run_news(conn, payload):
+            IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event == "release":
         release: Row = payload.get("release") or {}
         if payload.get("action") in ("published", "released", "prereleased") and not release.get("draft"):
@@ -1043,6 +1045,17 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
                     version,
                 )
     return out
+
+
+def run_news(conn: "sqlite3.Connection", payload: Row) -> list[int]:
+    """The open PRs a `workflow_run` webhook (queued, started or finished) asks a full read of. A run changes no saved
+    check itself; the read says which runs it replaced, also before its first job exists."""
+    repo, run = str(_obj(payload.get("repository")).get("full_name") or ""), _obj(payload.get("workflow_run"))
+    return [
+        number
+        for number in _open_at_head(conn, repo, str(run.get("head_sha") or ""))
+        if RUNS.wants_read((pr(conn, repo, number) or {}).get("checks") or [], run.get("check_suite_id"))
+    ]
 
 
 def _open_at_head(conn: "sqlite3.Connection", repo: str, sha: str) -> list[int]:
