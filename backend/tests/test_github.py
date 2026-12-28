@@ -874,13 +874,91 @@ def test_a_commit_status_named_like_another_status_s_key_leaves_that_status_alon
     state, stored = status('lint', 'success')
     assert (state, stored['lint'], stored['status:lint']) == ('failing', 'failing', 'passing')
     link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
-    with (
-        api.app.state.store.transaction() as c
-    ):  # a link stored before, whose job `test` is not among its suite's names
+    # A link stored before, whose job `test` is not among its suite's names.
+    with api.app.state.store.transaction() as c:
         old = json.dumps({'head_sha': 'a' * 40, 'checks': {'test': 'failing', 'suite:github-actions#2': 'passing'}})
         c.execute('UPDATE task_links SET detail=? WHERE id=?', (old, link_id))
     state, stored = status('test', 'success')
     assert (state, stored['test'], stored['status:test']) == ('failing', 'failing', 'passing')
+
+
+SUITE_2 = 'suite:github-actions#2'
+OLD_LINKS = {  # what failed, as a link stored it before a status had its own key, and the news of another check
+    'a status called status:lint, then the status lint passes': ('status:lint', {}, 'status', 'lint'),
+    'the same, beside a job of that name': ('status:lint', {SUITE_2: ['status:lint']}, 'status', 'lint'),
+    'the same, then the job of that name passes': ('status:lint', {SUITE_2: ['status:lint']}, 'job', 'status:lint'),
+    'the status lint, then a job called lint passes': ('lint', {}, 'job', 'lint'),
+    'the status lint, then the status status:lint passes': ('lint', {}, 'status', 'status:lint'),
+}
+
+
+@pytest.mark.parametrize('case', OLD_LINKS)
+def test_a_link_stored_before_keeps_its_failed_status_until_a_read_settles_it(api, monkeypatch, case):
+    """An older link's key does not say which kind of check it is, so no other check's news clears a failure there: not
+    before a read, and not while GitHub gives none. The read tells the two apart, and then the failed one's own pass
+    clears it."""
+    failed, names, kind, passes = OLD_LINKS[case]
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'An older link', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    store = api.app.state.store
+
+    def link():
+        return get(api, 'tasks/' + task['id'] + '/links')['links'][0]
+
+    def status(context, state):
+        body = {'context': context, 'state': state, 'sha': 'a' * 40}
+        hook(api, 'status', {**body, 'repository': {'full_name': 'ticoteam/tico'}})
+
+    def refresh():
+        with store.transaction() as c:
+            c.execute(
+                'INSERT OR IGNORE INTO repositories(id,full_name,enabled,reachable) VALUES(?,?,1,1)',
+                ('r', 'ticoteam/tico'),
+            )
+            c.execute('UPDATE task_links SET updated_at=? WHERE id=?', (H.shift(H.now(), hours=-1), link()['id']))
+        G._pending_reads.clear()
+        G.refresh_pending_checks(SimpleNamespace(store=store, row=lambda c: {'org': 'ticoteam'}))
+
+    old = {'head_sha': 'a' * 40, 'checks': {failed: 'failing', SUITE_2: 'passing', 'docs': 'passing'}}
+    old |= {'suite_runs': names}
+    with store.transaction() as c:
+        c.execute("UPDATE task_links SET checks='failing',detail=? WHERE id=?", (json.dumps(old), link()['id']))
+    if kind == 'job':
+        _run(api, passes, 2, 'completed', 'success', suite_status='completed')
+    else:
+        status(passes, 'success')
+    assert link()['checks'] == 'failing'
+
+    def unavailable(*_):
+        raise G.GitHubRefused('GitHub answered HTTP 502')
+
+    monkeypatch.setattr(G, '_fresh_checks', unavailable)
+    refresh()
+    assert link()['checks'] == 'failing'
+    passed = G._job_key(passes) if kind == 'job' else G._status_key(passes)
+    now = {G._status_key(failed): 'failing', passed: 'passing', SUITE_2: 'passing', 'docs': 'passing'}
+    monkeypatch.setattr(G, '_fresh_checks', lambda *_: G.ReadChecks(now, {}, {}))
+    refresh()
+    assert (link()['checks'], json.loads(link()['detail'])['checks']) == ('failing', now)
+    status(failed, 'success')
+    assert link()['checks'] == 'passing'
+
+
+def test_a_read_that_finds_an_older_link_unchanged_still_settles_whose_failure_it_holds(api):
+    """The key `status:lint` is the same before and after the read; from then on it is the status `lint`'s alone."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Read once', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+    checks = {'status:lint': 'failing'}
+    with api.app.state.store.transaction() as c:
+        old = json.dumps({'head_sha': 'a' * 40, 'checks': checks, 'merge_gate': G._merge_gate(checks)})
+        c.execute("UPDATE task_links SET checks='failing',detail=? WHERE id=?", (old, link_id))
+        assert G.apply_checks(c, link_id, 'a' * 40, G.ReadChecks(checks, {}, {})) == 'failing'
+    body = {'context': 'lint', 'state': 'success', 'sha': 'a' * 40}
+    hook(api, 'status', {**body, 'repository': {'full_name': 'ticoteam/tico'}})
+    assert get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks'] == 'passing'
 
 
 def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):

@@ -1215,6 +1215,33 @@ def _job_key(name):
     return "job:" + name if name.startswith(KEY_KINDS) else name
 
 
+# A link's `detail` key: its checks are keyed as `_status_key` and `_job_key` say. A link stored before has job and
+# status under their plain names, where one key can be either's.
+OWN_KEYS = "own_keys"
+
+
+def _own_keys(detail, checks):
+    """Key a link stored before `OWN_KEYS` anew, before the first news is written on it. What failed there can be a job's
+    or a commit status's, so it is kept as both: no other check's news clears it, and a full read (`apply_checks`)
+    settles which it was. What reads as another kind of key moves to a job's; the rest stays until its own news."""
+    from .item_sources.github import MERGE_OK
+
+    if detail.get(OWN_KEYS):
+        return
+    detail[OWN_KEYS] = True
+    old = dict(checks)
+    checks.clear()
+    for key, state in old.items():
+        if key == MERGE_OK or key.startswith(("suite:", "workflow:")):
+            checks[key] = state
+            continue
+        checks[_job_key(key)] = state
+        if state == "failing":
+            checks[_status_key(key)] = state
+    if detail.get(SUITE_RUNS):
+        detail[SUITE_RUNS] = {suite: [_job_key(name) for name in names] for suite, names in detail[SUITE_RUNS].items()}
+
+
 def _add_suite_run(suite_runs, suite_key, name, state=""):
     """Note that `suite_key` has a check run `name`. A red one is kept past SUITE_RUN_NAMES:
     `_drop_replaced` has to know whose it is."""
@@ -1856,10 +1883,12 @@ def apply_checks(c, link_id, head, checks, since=None):
         and (detail.get(SUITE_RUNS) or {}) == suite_runs
         and (detail.get(REPLACING_JOBS) or {}) == jobs
         and detail.get("merge_gate") == _merge_gate(checks)
+        and detail.get(OWN_KEYS)
         and not held
     ):
         return state
     detail["checks"] = kept
+    detail[OWN_KEYS] = True
     detail["merge_gate"] = _merge_gate(checks)
     _set_suite_runs(detail, suite_runs)
     _set_jobs(detail, jobs)
@@ -1978,6 +2007,7 @@ def pr_signal(c, event, payload):
                 signal.get("description") if event == "status" else "",
             )
             checks = detail.get("checks", {})
+            _own_keys(detail, checks)
             name = (
                 _suite_key(signal, signal)
                 if event == "check_suite"
