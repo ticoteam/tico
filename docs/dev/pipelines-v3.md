@@ -1510,7 +1510,7 @@ late. Nothing depends on the exact 10 seconds.
   already, and its result is the result. Tico reads GitHub's workflow runs to know which workflow each is, so a red run is never hidden behind another
   workflow, nor behind a newer run that was cancelled, skipped or never started. Those runs are read again after the checks, and
   when one changed meanwhile, a re-run under the same id included, the read starts over; if they keep changing, the task keeps what
-  it had. A cancelled run with a newer check of
+  it had. A finished newer run counts only when its own jobs are the checks GitHub lists; until then the older failure stays. A cancelled run with a newer check of
   the same name waits as running until that read. When the App may not read workflow runs, every run counts. When every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.

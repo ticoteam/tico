@@ -851,6 +851,36 @@ def test_a_job_named_like_a_commit_status_key_never_answers_for_that_status(api)
     assert G._job_key('job:status:lint') != G._job_key('status:lint')  # nor does a job for another job
 
 
+def test_a_commit_status_named_like_another_status_s_key_leaves_that_status_alone(api):
+    """The commit status `lint` failed, then one whose context is `status:lint` passed: both stay, and the link stays
+    failed. Moving a status stored under its plain name takes no job's red result with it either."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'A status called status:lint', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+
+    def status(context, state):
+        body = {'context': context, 'state': state, 'sha': 'a' * 40}
+        hook(api, 'status', {**body, 'repository': {'full_name': 'ticoteam/tico'}})
+        link = get(api, 'tasks/' + task['id'] + '/links')['links'][0]
+        return link['checks'], json.loads(link['detail'])['checks']
+
+    status('lint', 'pending')
+    assert status('status:lint', 'success')[0] == 'pending'  # nor does it end the wait for a status still running
+    status('lint', 'failure')
+    state, stored = status('status:lint', 'success')
+    assert state == 'failing'
+    assert stored == {'status:lint': 'failing', 'status:status:lint': 'passing'}
+    _run(api, 'lint', 2, 'completed', 'failure', suite_status='completed')
+    state, stored = status('lint', 'success')
+    assert (state, stored['lint'], stored['status:lint']) == ('failing', 'failing', 'passing')
+    link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+    with api.app.state.store.transaction() as c:  # a link stored before, whose job `test` is not among its suite's names
+        old = json.dumps({'head_sha': 'a' * 40, 'checks': {'test': 'failing', 'suite:github-actions#2': 'passing'}})
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (old, link_id))
+    state, stored = status('test', 'success')
+    assert (state, stored['test'], stored['status:test']) == ('failing', 'failing', 'passing')
+
+
 def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
     """The background re-read (`read_checks`, `apply_checks`) leaves a cancelled suite out only when a newer suite is a
     run of the same workflow, whatever its jobs are called."""
@@ -866,6 +896,7 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
             '/check-runs': {
                 'check_runs': [
                     {
+                        'id': 11,
                         'name': 'test',
                         'status': 'completed',
                         'conclusion': 'cancelled',
@@ -873,6 +904,7 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
                         'app': {'slug': 'github-actions'},
                     },
                     {
+                        'id': 12,
                         'name': 'test',
                         'status': 'completed',
                         'conclusion': 'success',
@@ -882,6 +914,7 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
                 ]
             },
             '/status': {'statuses': []},
+            '/actions/runs/2/attempts/1/jobs': {'jobs': [{'id': 12, 'name': 'test'}]},
             '/actions/runs': {
                 'workflow_runs': [
                     {'id': 1, 'workflow_id': 1, 'check_suite_id': 1, 'status': 'completed', 'conclusion': 'cancelled'},

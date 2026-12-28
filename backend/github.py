@@ -1593,10 +1593,10 @@ class ReadChecks(dict):
 STUCK_SUITE_MINUTES = 10
 
 
-def _workflow_runs(service, repo, head):
-    """The GitHub Actions workflow runs on `head`, or None when the App may not read them (an installation that has not
-    accepted Actions: read, or GitHub's 403): the checks are then judged without them. Any other failure, a rate limit
-    too, raises, so the caller keeps what it had."""
+def _actions(service, repo, path, field, per_page, **params):
+    """Every row of one of GitHub's Actions lists, or None when the App may not read it (an installation that has not
+    accepted Actions: read, or GitHub's 403). Any other failure, a rate limit too, raises, so the caller keeps what it
+    had."""
     from .github_app import rate_limited
 
     try:
@@ -1606,36 +1606,53 @@ def _workflow_runs(service, repo, head):
             raise
         return None
     found = []
-    for page in range(1, 11):
+    for page in range(1, 1000 // per_page + 1):
         response = service._call(
             "GET",
-            f"/repos/{quote(repo, safe='/')}/actions/runs",
+            f"/repos/{quote(repo, safe='/')}/actions/runs{path}",
             headers={"Authorization": "Bearer " + token},
-            params={"head_sha": head, "per_page": 100, "page": page},
+            params={**params, "per_page": per_page, "page": page},
         )
         if response.status_code == 403 and not rate_limited(response):
             return None
         if response.status_code != 200:
             raise GitHubRefused(f"GitHub answered HTTP {response.status_code}")
-        got = response.json().get("workflow_runs") or []
+        got = response.json().get(field) or []
         found.extend(got)
-        if len(got) < 100:
+        if len(got) < per_page:
             break
     return found
 
 
-def _settled(service, repo, sha, listed, shown):
+def _workflow_runs(service, repo, head):
+    """The GitHub Actions workflow runs on `head`, or None when the App may not read them: the checks are then judged
+    without them."""
+    return _actions(service, repo, "", "workflow_runs", 100, head_sha=head)
+
+
+def _attempt_jobs(service, repo, run):
+    """The jobs of the attempt a workflow run is on, as its row says. Forty a page: GitHub answers 502 to a hundred of a
+    run started again."""
+    path = f"/{int(run['id'])}/attempts/{int(run.get('run_attempt') or 1)}/jobs"
+    return _actions(service, repo, path, "jobs", 40) or []
+
+
+def _settled(service, repo, sha, listed, rows=lambda found: found):
     """A commit's checks (`listed()`), with the check suites a newer workflow run replaced and those runs still going
-    (`github_runs.replaced`), all three of one moment. `shown` gives the Actions suites in such checks, and which are
-    red. When a run was replaced, the checks are listed again after the workflow runs, and the runs again after those,
+    (`github_runs.replaced`), all three of one moment. `rows` gives such checks as metadata rows
+    (`item_sources.github.run_check`). When a run was replaced, the checks are listed again after the workflow runs, and the runs again after those,
     until the runs say the same on both sides: a newer run that ended, or a finished one started again under the same
-    id, changes what the checks hold. None when `listed` gave none."""
+    id, changes what the checks hold. A finished run replaces another only when its own jobs are the checks listed
+    (`github_runs.proven`). None when `listed` gave none."""
 
     def listed_runs():
         return _workflow_runs(service, repo, sha) or []  # refused: every run counts
 
+    def proof(run):
+        return RUNS.proven(run, _attempt_jobs(service, repo, run), rows(checks))
+
     checks = listed()
-    if checks is None or not any(shown(checks).values()):
+    if checks is None or not RUNS.red(rows(checks)):
         return checks and (checks, set(), [])
     runs = listed_runs()
     for _ in range(4):
@@ -1646,7 +1663,7 @@ def _settled(service, repo, sha, listed, shown):
             return None
         before, runs = runs, listed_runs()
         if RUNS.moment(runs) == RUNS.moment(before):
-            return checks, *RUNS.replaced(runs, shown(checks))
+            return checks, *RUNS.replaced(runs, proof)
     raise GitHubRefused(f"GitHub's workflow runs on {repo} kept changing")  # the caller keeps what it had
 
 
@@ -1657,6 +1674,8 @@ def read_checks(service, headers, repo, head):
     (a fresh read never turns a head with no checks green). A workflow run that a newer run of the same workflow replaced
     is left out, with its suite (`github_runs.replaced`), and the newer one reads `REPLACING` until it ends. When the App
     may not read the workflow runs, every run counts."""
+    from .item_sources import github as GS
+
     base = f"/repos/{quote(repo, safe='/')}/commits/{quote(head, safe='')}"
 
     def pages(path, field):
@@ -1686,10 +1705,14 @@ def read_checks(service, headers, repo, head):
             if (s.get("app") or {}).get("slug") == RUNS.ACTIONS
         }
 
-    def shown(found):
-        return {suite: state in RUNS.RED for suite, state in actions(found[0]).items()}
+    def rows(found):
+        suites = [
+            {"name": "", "app": RUNS.ACTIONS, "suite": suite, "id": None, "state": state}
+            for suite, state in actions(found[0]).items()  # red with no red job too, as for a workflow that never began
+        ]
+        return suites + [GS.run_check(run, "") for run in found[1]]
 
-    settled = _settled(service, repo, head, listed, shown)
+    settled = _settled(service, repo, head, listed, rows)
     if settled is None:
         return None
     (suites, runs, statuses), gone, going = settled
@@ -1965,9 +1988,14 @@ def pr_signal(c, event, payload):
                 else _job_key(signal.get("name"))
             )
             if event == "status" and name.startswith("status:"):
-                # A link stored before statuses had their own keys has it under its plain name: no suite's job.
+                # A link stored before statuses had their own keys has it under its plain name. What can be another
+                # check's stays: a key of another kind, a suite's job, and a red one, which the next read settles.
                 plain = name.removeprefix("status:")
-                if plain in checks and not any(plain in seen for seen in (detail.get(SUITE_RUNS) or {}).values()):
+                if (
+                    not plain.startswith(KEY_KINDS)
+                    and checks.get(plain) in ("pending", "approval", "passing", "skipped")
+                    and not any(plain in seen for seen in (detail.get(SUITE_RUNS) or {}).values())
+                ):
                     checks[name] = checks.pop(plain)
             # Approval is unfinished too: approved and then green is a finish like pending then green.
             left_pending = checks.get(name) in ("pending", "approval") and state not in ("pending", "approval")
@@ -3360,7 +3388,7 @@ class AppGitHub:
                 checks.append(GS.status_check(status))
             return GS.latest_checks(checks, hold=False)
 
-        checks, gone, going = _settled(self.service, repo, sha, listed, RUNS.shown) or ([], set(), [])
+        checks, gone, going = _settled(self.service, repo, sha, listed) or ([], set(), [])
         return [c for c in checks if c["app"] != RUNS.ACTIONS or c["suite"] not in gone] + going
 
     def read_releases(self, repo):

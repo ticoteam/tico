@@ -7,7 +7,7 @@ name. The list of workflow runs says which. It is read only when it can change t
 does not prove leaves every check counting. Job names never decide it for a full read; until one, a cancelled check with
 a newer namesake waits (`HELD`)."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, cast
 
 Row = dict[str, Any]
@@ -59,14 +59,21 @@ def group_of(run: Row) -> str | None:
     return "\n".join(str(run.get(name) or "") for name in ("workflow_id", "event", "head_branch"))
 
 
-def shown(checks: Iterable[Row]) -> dict[int, bool]:
-    """Each Actions check suite in metadata `checks`, and whether one of its checks is red."""
-    suites: dict[int, bool] = {}
-    for check in checks:
-        if check.get("app") == ACTIONS and check.get("suite"):
-            suite = int(check["suite"])
-            suites[suite] = suites.get(suite, False) or red([check])
-    return suites
+def proven(run: Row, jobs: Iterable[Row], checks: Iterable[Row]) -> bool:
+    """Whether metadata `checks` hold the result GitHub gives for the finished `run`, whose attempt had `jobs`: for each
+    job, the check listed under its name in the run's suite is that attempt's own (a job's id is its check run's), and
+    one is red when the run did not pass. An attempt gives every job a new check run, so when the list of runs still
+    shows an attempt that was started again, its jobs are no longer the ones listed. False for a run with no job."""
+    own = [c for c in checks if c.get("app") == ACTIONS and c.get("suite") == run.get("check_suite_id")]
+    listed: dict[str, set[object]] = {}
+    for check in own:
+        listed.setdefault(str(check.get("name")), set()).add(check.get("id"))
+    jobs = list(jobs)
+    ids = {job.get("id") for job in jobs}
+    names = {str(job.get("name") or "Checks")[:200] for job in jobs}
+    if not all(listed.get(name) and listed[name] <= ids for name in names):
+        return False
+    return bool(names) and (run.get("conclusion") == "success" or red(own))
 
 
 def _in_order(run: Row) -> tuple[str, int]:
@@ -93,7 +100,7 @@ def moment(runs: Iterable[Row]) -> list[tuple[object, ...]]:
     )
 
 
-def replaced(runs: Iterable[Row], seen: dict[int, bool] | None = None) -> tuple[set[int], list[Row]]:
+def replaced(runs: Iterable[Row], proof: Callable[[Row], bool] | None = None) -> tuple[set[int], list[Row]]:
     """From GitHub's list of the workflow runs on one commit: the check suite ids a newer run replaced, and one pending
     row for each replacing run still going. The newest run of a workflow is the one that started last (a re-run of an
     old one starts again). Runs of one workflow for another event or branch are apart: a push run's failure is not
@@ -102,9 +109,9 @@ def replaced(runs: Iterable[Row], seen: dict[int, bool] | None = None) -> tuple[
     nothing either. The pending row holds the commit until the newer run ends: between two of its jobs, and when one has
     failed already (`unfinished_as_pending`).
 
-    With `seen` (`shown`: the suites the checks were listed with), a finished run replaces the older ones only when its
-    own result is there: its suite, red when the run failed. GitHub can still call a run finished that was started
-    again and whose old checks are gone, and without either result the failure would be lost."""
+    With `proof` (`proven`), a finished run replaces the older ones only when its own result is among the checks. GitHub
+    can still call a run finished that was started again and whose old checks are gone, and without either result the
+    older failure would be lost."""
     gone: set[int] = set()
     going: list[Row] = []
     for group in _groups(runs):
@@ -114,10 +121,8 @@ def replaced(runs: Iterable[Row], seen: dict[int, bool] | None = None) -> tuple[
         if not judged or not judged[-1]:
             continue
         newest = group[judged[-1]]
-        if seen is not None and newest.get("status") == "completed":
-            result = seen.get(int(newest["check_suite_id"]))
-            if result is None or (newest.get("conclusion") != "success" and not result):
-                continue
+        if proof is not None and newest.get("status") == "completed" and not proof(newest):
+            continue
         gone.update(int(r["check_suite_id"]) for r in group[: judged[-1]])
         if newest.get("status") != "completed":
             going.append(

@@ -29,6 +29,7 @@ class Actions:
         self.store, self.runs, self.jobs, self.asked = store, [], [], []
         self.refuse, self.status = False, 200
         self.statuses = []
+        self.attempts = {}  # (run id, attempt): the jobs of that attempt
         self.before_runs = lambda: None  # what happens on GitHub just before it lists the workflow runs
 
     def workflow(self, suite, conclusion, jobs, workflow=1, event="pull_request", started=None, attempt=1):
@@ -51,8 +52,9 @@ class Actions:
                 "run_started_at": started or f"2026-12-28T13:{suite:02d}:00Z",
             }
         )
+        self.attempts[suite * 10, attempt] = mine = []
         for at, (name, result) in enumerate(jobs.items()):
-            self.jobs.append(
+            mine.append(
                 {
                     "id": suite * 1000 + attempt * 100 + at,
                     "name": name,
@@ -62,6 +64,7 @@ class Actions:
                     "check_suite": {"id": suite},
                 }
             )
+        self.jobs.extend(mine)
 
     def row(self, c=None):
         return {"slug": "tico-app", "org": "acme"}
@@ -77,6 +80,9 @@ class Actions:
             assert params["head_sha"] == HEAD
             self.before_runs()
             return Answer({"workflow_runs": self.runs}, self.status)
+        if path.endswith("/jobs"):
+            *_, run, _, attempt, _ = path.split("/")
+            return Answer({"jobs": self.attempts.get((int(run), int(attempt)), [])})
         if path.endswith("/check-runs"):
             return Answer({"check_runs": sorted(self.jobs, key=lambda j: -j["id"])})
         if path.endswith("/check-suites"):
@@ -379,6 +385,7 @@ def started_again(moves, before, late=0, first="failure"):
             gh.workflow(11, first, {"plan": "success", "lint": first})
         else:
             gh.workflow(11, *AGAIN[state], started="2026-12-28T13:30:00Z", attempt=2)
+            gh.attempts = {**worlds[0].attempts, **gh.attempts}
         worlds.append(gh)
     client, asked = Actions(), itertools.count()
 
@@ -448,11 +455,28 @@ def test_a_newer_run_that_passes_on_attempt_two_after_the_checks_were_listed_is_
     assert link(started_again(("passed",), (7,))) == "passing"
 
 
+@pytest.mark.parametrize("late", [1, 2])
+@pytest.mark.parametrize("read", [gate, link])
+def test_a_newer_pass_started_again_clears_nothing_while_the_list_of_runs_still_shows_the_first_attempt(read, late):
+    """Run 10 failed and run 11 passed; attempt 2 of 11 is what the checks show (the docs workflow passed too), and both
+    lists of workflow runs still say attempt 1 passed. The failure of run 10 stays until a pass is there to see."""
+    for state in ("queued", "between two jobs", *ENDED):
+        for before in range(3):
+            said = read(started_again((state,), (before,), late, first="success"))
+            assert said in ("failure", "failing", "cancelled", "pending"), (state, before)
+    assert read(started_again((), (), late, first="success")) in ("success", "passing")  # a pass there to see clears it
+
+
 def test_a_newer_run_said_to_have_failed_replaces_nothing_until_its_failure_is_listed():
-    runs = started_again((), ())._call("GET", "/actions/runs", params={"head_sha": HEAD}).json()["workflow_runs"]
-    assert RUNS.replaced(runs, {10: True, 11: True})[0] == {10}
-    assert RUNS.replaced(runs, {10: True, 11: False})[0] == set()
-    assert RUNS.replaced(runs, {10: True})[0] == set()
+    gh = started_again((), ())
+    checks = [c for c in G.AppGitHub(gh).read_checks(REPO, HEAD) if c["suite"] == 11]
+    run = gh._call("GET", "/actions/runs", params={"head_sha": HEAD}).json()["workflow_runs"][-1]
+    jobs = gh._call("GET", "/actions/runs/110/attempts/1/jobs").json()["jobs"]
+    assert RUNS.proven(run, jobs, checks)
+    assert not RUNS.proven(run, jobs, [c for c in checks if c["state"] == "success"])
+    assert not RUNS.proven(run, jobs, [{**c, "state": "success"} for c in checks])
+    assert not RUNS.proven(run, jobs, [])
+    assert not RUNS.proven(run, [], checks)
 
 
 def test_a_newer_run_that_ends_right_after_the_runs_are_listed_gives_the_link_its_result():
