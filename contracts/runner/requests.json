@@ -1219,7 +1219,8 @@
        "antigravity_plan_v1",
        "antigravity_acp_v1",
        "inbox_rewrites_v1",
-       "inbox_rewrites_v2"
+       "inbox_rewrites_v2",
+       "pool_prompt_v1"
       ],
       "type": "string"
      },

@@ -1301,11 +1301,12 @@ class InboxRewriteComplete(M.Contract):
     result: str | None = Field(default=None, max_length=4096)
 
 
-def _with_inbox_rewrites(store: Any, runner_id: str, result: Row) -> Row:
-    from . import inbox_rewrite_jobs
+def _with_pool_prompts(store: Any, runner_id: str, result: Row) -> Row:
+    from . import pool_prompt
 
-    if inbox_rewrite_jobs.has_pending_for(store, runner_id):
-        result["inbox_rewrites"] = True
+    if pool_prompt.has_pending_for(store, runner_id):
+        result["pool_prompts"] = True
+        result["inbox_rewrites"] = True  # rolling-upgrade alias for older runners
     return result
 
 
@@ -1346,34 +1347,36 @@ def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
         if not key:
             break  # a write is due anyway: under the lock, with the key now in memory
     if ready is not None:
-        return _with_inbox_rewrites(store, who.runner_id, ready)
+        return _with_pool_prompts(store, who.runner_id, ready)
     with store.transaction() as c:
         _runner_only(c, who)
         ready = poll(c, vault, who.runner_id, body)
-    return _with_inbox_rewrites(store, who.runner_id, ready)
+    return _with_pool_prompts(store, who.runner_id, ready)
 
 
+@router.post("/api/v2/runner-pool-prompts/claim")
 @router.post("/api/v2/runner-inbox-rewrites/claim")
-def runner_inbox_rewrite_claim(request: Request, body: InboxRewriteClaim, deps: Injected) -> Row:
-    from . import inbox_rewrite_jobs
+def runner_pool_prompt_claim(request: Request, body: InboxRewriteClaim, deps: Injected) -> Row:
+    from . import pool_prompt
 
     del body
     store = deps.store
     who = request.state.identity
     with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         _runner_only(c, who)
-    return inbox_rewrite_jobs.claim(store, _vault(request), who.runner_id)
+    return pool_prompt.claim(store, _vault(request), who.runner_id)
 
 
+@router.post("/api/v2/runner-pool-prompts/complete")
 @router.post("/api/v2/runner-inbox-rewrites/complete")
-def runner_inbox_rewrite_complete(request: Request, body: InboxRewriteComplete, deps: Injected) -> Row:
-    from . import inbox_rewrite_jobs
+def runner_pool_prompt_complete(request: Request, body: InboxRewriteComplete, deps: Injected) -> Row:
+    from . import pool_prompt
 
     store = deps.store
     who = request.state.identity
     with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         _runner_only(c, who)
-    return inbox_rewrite_jobs.complete(store, who.runner_id, body.id, body.result)
+    return pool_prompt.complete(store, who.runner_id, body.id, body.result)
 
 
 @router.post("/api/v2/runner-claude-logins/{sid}/refreshed")

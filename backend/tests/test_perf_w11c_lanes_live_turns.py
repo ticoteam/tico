@@ -8,7 +8,7 @@ import anyio.to_thread
 import pytest
 
 from backend import agent_subscriptions as paid_by
-from backend import github_app, inbox_plans, repositories
+from backend import github_app, pool_prompt, repositories
 from backend.auth import Identity
 from backend.modules.support import support
 from backend.store import H
@@ -195,8 +195,8 @@ def test_a_reader_with_no_use_for_the_turns_does_not_count_them(api, plan):
     ana = Identity("human:ana", "owner", email="ana@acme.example")
     with api.app.state.store.read() as c:
         counts = _counter(c)
-        assert counts(lambda: inbox_plans.connected_runtimes(c, ana)) == (frozenset({"claude"}), 0)
-        assert counts(lambda: inbox_plans.has_plan(c, ana, runtime="claude")) == (True, 0)
+        assert counts(lambda: pool_prompt.connected_runtimes(c, ana)) == (frozenset({"claude"}), 0)
+        assert counts(lambda: pool_prompt.has_plan(c, ana, runtime="claude")) == (True, 0)
         row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (box["runner_id"],)).fetchone()
         config = {"runtime": "claude", "model": MODEL}
         for pay in (

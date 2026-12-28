@@ -1526,7 +1526,7 @@ def test_inbox_rewrite_choice_openapi_declares_optional_runtime():
 def test_durable_direct_rewrites_survive_restart_and_enforce_isolation_expiry_and_db_errors(api, env, monkeypatch):
     import sqlite3
 
-    from backend import inbox_rewrite_jobs as JOBS
+    from backend import pool_prompt as JOBS
 
     _connect_gateway(api, monkeypatch)
     store = api.app.state.store
