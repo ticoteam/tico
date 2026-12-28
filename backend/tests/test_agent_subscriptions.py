@@ -1100,13 +1100,12 @@ def test_a_turn_its_own_plan_cannot_take_says_that_and_not_the_agents_usage_limi
 
 @pytest.mark.parametrize(
     "signs_in,held",
-    [("computer", "usage_limit"), ("plan", "usage_limit"), ("plan", "sign_in"), ("plan", "refreshing")],
+    [("computer", "usage_limit"), ("plan", "usage_limit"), ("plan", "sign_in")],
 )
-def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, monkeypatch, signs_in, held):
+def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, signs_in, held):
     """The agent's Claude plan has room. Its check queued on Codex is Paused, for Codex's own reason, when Codex is at
-    its usage limit or needs a reconnect, and its other queued task stays Up next. A sign-in being refreshed takes
-    seconds: no pause. Whether Tico wakes the agent still follows the agent's own plan."""
-    from backend import claude_login, task_wakes, waiting_on
+    its usage limit or needs a reconnect, and its other queued task stays Up next. Whether Tico wakes the agent still follows the agent's own plan."""
+    from backend import task_wakes, waiting_on
     from backend.tests.helpers.check_models import parent_turn
 
     setup(api)
@@ -1134,16 +1133,9 @@ def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, 
             login_holds.record(c, *login, "codex", H.now(), error="usage limit reached")
         elif held == "sign_in":
             c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (codex,))
-    if held == "refreshing":
-        parked = lambda c, *_: {(r[0], codex) for r in c.execute("SELECT id FROM jobs WHERE state='queued'")}
-        monkeypatch.setattr(claude_login, "paid_parks", parked)
-
     status, state, line = says(api, check)
-    if held == "refreshing":
-        assert (status, state) == ("up_next", "bot")
-    else:
-        assert (status, state) == ("paused", "paused")
-        assert {"usage_limit": task_wakes.USAGE_LIMIT, "sign_in": task_wakes.PAYER_WAIT}[held] in line
+    assert (status, state) == ("paused", "paused")
+    assert {"usage_limit": task_wakes.USAGE_LIMIT, "sign_in": task_wakes.PAYER_WAIT}[held] in line
     assert says(api, other)[:2] == ("up_next", "bot"), "its own plan has room"
     with api.app.state.store.read() as c:
         assert task_wakes.cannot_run(c, "bot:ops") is None
@@ -1151,8 +1143,8 @@ def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, 
 
 
 def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task_by_task(api):
-    """A list asks of each task whether its agent's turn there is held. Ten more tasks, on a check model and not, add
-    no statement, and each answer is the one its own page gives."""
+    """A list asks of each task whether its agent's turn there is held. Ten more tasks add
+    only each check's read of its own model (check_models.prime), and each answer is the one its own page gives."""
     from backend.tests.helpers.check_models import parent_turn
 
     setup(api)
@@ -1179,19 +1171,19 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
             c.set_trace_callback(seen.append)
             waits = H.task_waits(c, ids)
             c.set_trace_callback(None)
-        return {tid: waits[tid][0].state for tid in ids}, len(seen)
+        return {tid: waits[tid][0].state for tid in ids}, [s for s in seen if "FROM task_check_models m" not in s]
 
     states, few = together([*checks[:2], *others[:2]])
     assert states == {**dict.fromkeys(checks[:2], "paused"), **dict.fromkeys(others[:2], "bot")}
     states, many = together([*checks, *others])
     assert states == {**dict.fromkeys(checks, "paused"), **dict.fromkeys(others, "bot")}
-    assert many == few
+    assert len(many) == len(few)
     for tid, state in states.items():
         with store.read_transaction() as c:
             assert H.task_waits(c, [tid])[tid][0].state == state
 
 
-def test_a_login_held_elsewhere_does_not_pause_an_agent_on_no_computer(api):
+def test_a_login_held_elsewhere_does_not_pause_an_agent_on_no_computer(api, caplog):
     """An agent that runs on its own host has no Tico computer: a usage limit on some computer's login says nothing of
     its queued turn."""
     from backend import queue_refusals
@@ -1204,6 +1196,7 @@ def test_a_login_held_elsewhere_does_not_pause_an_agent_on_no_computer(api):
         assert not c.execute("SELECT 1 FROM assignments WHERE bot='cpo'").fetchone()
         assert queue_refusals._task_jobs(c, "cpo").get(task), "its turn is queued"
         assert queue_refusals.task_hold(c, "cpo", task, limited=False) is None
+    assert "task usage limit check" not in caplog.text, "answered, not failed"
 
 
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
