@@ -329,6 +329,24 @@ describe('the first connection', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('reads the chart once more: a change after its read and before the stream starts is told to nobody', async () => {
+    const key = ['directory'];
+    const read = vi.fn(async () => ({ actors: [], byId: {} }));
+    queryClient.setQueryData(key, { actors: [], byId: {} });
+    offs.push(new QueryObserver(queryClient, { queryKey: key, queryFn: read, staleTime: Infinity }).subscribe(() => {}));
+    startLive();
+    expect(read).not.toHaveBeenCalled();
+    FakeEventSource.last.feed(opening(905));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    // a reconnect replays what it missed, so it reads nothing
+    FakeEventSource.last.fail();
+    await vi.advanceTimersByTimeAsync(1_750);
+    FakeEventSource.last.feed(opening(910, 905));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('follows that change while it opens reconnect once it says where it starts, from that number', () => {
     startLive();
     const release = follow({ thread: 'th1' });

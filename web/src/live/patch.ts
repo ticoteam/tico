@@ -994,10 +994,14 @@ export function installPatchers(): void {
     for (const e of batch) if (e.gone && e.thread_id) threadGone(e.thread_id);
   });
   onRefetch<ThreadEvent>('threads', threadReads, true);
-  // An agent added, archived or brought back.
-  onRefetch<{ area?: string }>('setup', (e) =>
-    // the page owners too: an archived owner gives its pages to the next in line (backend/page_owners.py)
-    e.area === 'org' ? [keys.directory(), keys.groups(), keys.team.groups(), keys.team.agents(), ['settings', 'page-owners']] : [],
+  // An agent added, archived, brought back, paused or resumed, or a manager's reports put in order: after any read in
+  // flight, which may predate the change and would leave the chart as it was.
+  onRefetch<{ area?: string }>(
+    'setup',
+    (e) =>
+      // the page owners too: an archived owner gives its pages to the next in line (backend/page_owners.py)
+      e.area === 'org' ? [keys.directory(), keys.groups(), keys.team.groups(), keys.team.agents(), ['settings', 'page-owners']] : [],
+    true,
   );
   onRefetch<{ meeting_id?: string }>('meeting_items', (e) => [e.meeting_id ? ['meetings', e.meeting_id] : ['meetings']]);
   onRefetch<{ place?: string }>('presence', (e) => [e.place ? ['presence', e.place] : ['presence']]);
