@@ -238,3 +238,20 @@ def spread(c, at, made, disks, candidates, load, pid, always=False):
     if narrowing:
         found.append((min(narrowing)[1], source, target, "load_spread"))
     return found
+
+
+def forget(c: Any, key: Any):
+    """Its Pool gave up Base `key`, and HQ has no machine of it. A later Base may take its number, so nothing of this
+    one stays for it. Base 1's row stays for the settings it holds, but not for the refusal of a slot nobody wants."""
+    from .cloud_machines_autoscale import SLOT_JOB_KEY
+
+    CM = _CM()
+    c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (key,))
+    marks = (SLOT_JOB_KEY, MOVED_KEY, GENTLE_KEY, CM.REPLACES_KEY, CM.HELD_KEY)
+    c.executemany("DELETE FROM registry_metadata WHERE key=?", [(mark + key,) for mark in marks])
+    if key == CM.SHARED:
+        CM.save(c, key, problem="", problem_at=None, next_try_at=None, failures=0)
+        return
+    for table in ("cloud_machine_codes", "cloud_machine_enrollment_failures", "cloud_machines"):
+        c.execute(f"DELETE FROM {table} WHERE bot=?", (key,))
+    CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.base_removed", key, {})

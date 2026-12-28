@@ -414,7 +414,8 @@ def relink(c, execution, m, targets, at, release=False):
             FROM assignments a WHERE a.bot=?""",
             (bot,),
         ).fetchone()
-        if at_home:
+        # Still on the computer of a machine deleted since, it is placed nowhere: it waits for this one or moves on.
+        if at_home and not hubdb_pools.gone(c, at_home["runner_id"]):
             back = c.execute("SELECT 1 FROM burst_guests WHERE bot=? AND base_runner IS ?", (bot, m["id"])).fetchone()
             if at_home["runner_id"] == m["id"] or back or CM.burst_key(at_home["key"] or ""):
                 continue
@@ -438,7 +439,9 @@ def relink(c, execution, m, targets, at, release=False):
             placed = False
             for home in homes:
                 if home["id"] and pooled:
-                    asked = SimpleNamespace(runner_id=home["id"], expected_generation=0)
+                    asked = SimpleNamespace(
+                        runner_id=home["id"], expected_generation=at_home["generation"] if at_home else 0
+                    )
                     c.execute("SAVEPOINT pool_relink")
                     try:
                         execution.assign(c, execution.auth.owner_identity(c), bot, asked, automatic=True)
@@ -537,13 +540,7 @@ def drain(c, execution, m, targets, at, cloud, release=False):
             if machine["machine_id"] and machine["state"] != "deleted":
                 CM.intend_delete(c, machine, "base_removed")
                 return True
-            c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (m["key"],))
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (scale.SLOT_JOB_KEY + m["key"],))
-            if m["key"] == CM.SHARED:
-                # Its row stays for the settings it holds, but not for the refusal of a slot nobody wants any more.
-                CM.save(c, CM.SHARED, problem="", problem_at=None, next_try_at=None, failures=0)
-            else:
-                c.execute("DELETE FROM cloud_machines WHERE bot=?", (m["key"],))
+            bases.forget(c, m["key"])
     if execution:
         c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND pool_id=?", (rid, m["pool_id"]))
     return True

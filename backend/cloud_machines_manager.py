@@ -1110,6 +1110,8 @@ class Manager:
 
     def deletion_done(self, c: Any, intent: Any):
         """HQ confirms this exact id is gone; never revoke a newer machine's runner or codes."""
+        from . import cloud_machines_bases
+
         CM = _CM()
         if intent["reason"] == "never_enrolled":
             CM.count_enrollment_failure(c, intent["bot"], intent["machine_id"])
@@ -1124,7 +1126,7 @@ class Manager:
             else:
                 CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
         if intent["reason"] == "base_removed" and current and current["machine_id"] == intent["machine_id"]:
-            c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (intent["bot"],))
+            cloud_machines_bases.forget(c, intent["bot"])
         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
 
     def reconcile_delete(self, hq: Any, machine_id: Any):

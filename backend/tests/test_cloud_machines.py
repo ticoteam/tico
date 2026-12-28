@@ -1082,8 +1082,10 @@ def test_an_offline_own_machine_is_restarted_and_recorded_without_a_person_card(
 
 
 def with_agent_ops(cloud):
+    """Agent Ops, set to run on the company's own computer: its cards ask for no shared Base."""
     with cloud.store.transaction() as c:
         c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES('botops','botops','Agent Ops','active')")
+        c.execute("INSERT INTO cloud_machines(bot,mode) VALUES('botops','computer')")
 
 
 def machine_cards(cloud):
