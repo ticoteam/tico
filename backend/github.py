@@ -1222,19 +1222,20 @@ OWN_KEYS = "own_keys"
 
 def _own_keys(detail, checks):
     """Key a link stored before `OWN_KEYS` anew, before the first news is written on it. Its keys do not say which kind of
-    check failed, so each failure is also kept under an `old:` key: no news is written there, and only a full read
-    (`apply_checks`) takes it out, by storing the head's whole list again."""
+    check each is, so every one that has not passed (failed, cancelled, pending or waiting for approval) is also kept
+    under an `old:` key: no news is written there, and only a full read (`apply_checks`) takes it out, by storing the
+    head's whole list again."""
     from .item_sources.github import MERGE_OK
 
     if detail.get(OWN_KEYS):
         return
     detail[OWN_KEYS] = True
     old = dict(checks)
-    failed = [key for key, state in _counted(old, detail.get(SUITE_RUNS)).items() if state == "failing"]
+    counted = _counted(old, detail.get(SUITE_RUNS))
     checks.clear()
     for key, state in old.items():
         checks[key if key == MERGE_OK or key.startswith(("suite:", "workflow:")) else _job_key(key)] = state
-    checks.update({"old:" + key: "failing" for key in failed})
+    checks.update({"old:" + key: state for key, state in counted.items() if state not in ("passing", "skipped")})
     if detail.get(SUITE_RUNS):
         detail[SUITE_RUNS] = {suite: [_job_key(name) for name in names] for suite, names in detail[SUITE_RUNS].items()}
 
@@ -1486,7 +1487,8 @@ def _kept(checks):
     if len(checks) <= CHECKS_KEPT:
         return dict(checks)
     keys = list(checks)
-    chosen = set()
+    # What an older link held (`_own_keys`) stays whatever else arrives: a full read alone takes it out.
+    chosen = {k for k in keys if k.startswith("old:")}
     for want in (REPLACING, "failing", "approval", "pending", None):
         for k in reversed(keys):
             if len(chosen) >= CHECKS_KEPT:
@@ -2016,16 +2018,6 @@ def pr_signal(c, event, payload):
                 if event == "status"
                 else _job_key(signal.get("name"))
             )
-            if event == "status" and name.startswith("status:"):
-                # A link stored before statuses had their own keys has it under its plain name. What can be another
-                # check's stays: a key of another kind, a suite's job, and a red one, which the next read settles.
-                plain = name.removeprefix("status:")
-                if (
-                    not plain.startswith(KEY_KINDS)
-                    and checks.get(plain) in ("pending", "approval", "passing", "skipped")
-                    and not any(plain in seen for seen in (detail.get(SUITE_RUNS) or {}).values())
-                ):
-                    checks[name] = checks.pop(plain)
             # Approval is unfinished too: approved and then green is a finish like pending then green.
             left_pending = checks.get(name) in ("pending", "approval") and state not in ("pending", "approval")
             own = (signal.get("check_suite") or {}) if event == "check_run" else {}
