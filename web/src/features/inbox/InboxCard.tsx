@@ -18,7 +18,7 @@ import { Segmented } from '@/kit/Segmented';
 import { idWords, isTico, TICO_NAME } from '@/lib/actors';
 import { Dot } from '@/tico/dot';
 import { receivedLetters, splitQuotedMail } from './mailFormat';
-import { isRewriteEligible, normalizeRewrite, splitAskLead, useRevealableRewrite, type SplitAsk } from './mobileRewrite';
+import { isRewriteEligible, normalizeRewrite, splitAskLead, useRevealableRewrite, type SplitAsk } from './rewrite';
 import type { InboxItem } from './queries';
 import { answeredHere, inlineOf, nativeHref, pin, type Triage } from './triage';
 
