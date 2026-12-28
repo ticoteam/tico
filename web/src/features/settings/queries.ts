@@ -320,7 +320,7 @@ export const myAssistantQuery = queryOptions({
   queryFn: ({ signal }) => operation('GET /api/v2/me/assistant', {}, { signal }),
 });
 
-export const saveMyAssistant = (change: { ask_first: boolean } | { inbox_tidy: boolean }) =>
+export const saveMyAssistant = (change: { ask_first: boolean }) =>
   write({
     key: myAssistantQuery.queryKey,
     wait: true,

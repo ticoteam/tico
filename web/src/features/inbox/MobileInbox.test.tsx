@@ -21,7 +21,6 @@ import type { Triage } from './triage';
 vi.mock('@/conversation', async (actual) => ({ ...(await actual<Record<string, unknown>>()), Conversation: () => <div data-testid="chat" /> }));
 vi.mock('./RulesSheet', () => ({ RulesSheet: () => null }));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
-vi.mock('./TidiedDrawer', () => ({ TidiedDrawer: () => null }));
 vi.mock('@/features/threads/exports', () => ({ MenuThreads: () => null }));
 
 const sent: { url: string; body: unknown }[] = [];
@@ -177,7 +176,7 @@ describe('mobile Inbox high-risk contracts', () => {
   it('saves keys via direct masked input to credential-requests with no chat box, grants read-only access, and preserves desktop Push back', async () => {
     const keyReq = { id: 'req-key', kind: 'key', line: 'Stripe key', from_id: 'bot:ops', key: { id: 'k-stripe', title: 'Replace Stripe key', env: 'STRIPE_KEY', label: 'Stripe' } } as NeedsYouItem;
     const keyItem = ask('req-key', '', { item_ref: 'key:req-key', kind: 'key', needs_id: 'req-key', task_id: undefined, requirement_id: undefined, title: 'Replace Stripe key' });
-    getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox([keyItem]) : {});
+    getResponder = (url) => (url.includes('/api/v2/inbox') ? makeInbox([keyItem]) : {});
 
     renderInbox(<InboxPage />, { requests: [keyReq] });
     const keyInput = (await screen.findByLabelText(/^Key$/i, { selector: 'input' })) as HTMLInputElement;
@@ -204,7 +203,7 @@ describe('mobile Inbox high-risk contracts', () => {
     cleanup();
 
     const deskAsk = ask('r-desk', 't-desk', { title: 'Budget', line: 'Approve budget?' });
-    getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox([deskAsk]) : url.includes('/api/v2/tasks/t-desk') ? { task: { id: 't-desk', version: 1, status: 'open', title: 'Budget', to_leave: [{ requirement_id: 'r-desk', met: false, may: ['ok', 'no'], line: 'Approve budget?' }] } } : {});
+    getResponder = (url) => (url.includes('/api/v2/inbox') ? makeInbox([deskAsk]) : url.includes('/api/v2/tasks/t-desk') ? { task: { id: 't-desk', version: 1, status: 'open', title: 'Budget', to_leave: [{ requirement_id: 'r-desk', met: false, may: ['ok', 'no'], line: 'Approve budget?' }] } } : {});
     renderInbox(<InboxPage />, { cards: false });
     expect(await screen.findByRole('button', { name: 'Push back' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Inbox filters' })).toBeTruthy();
@@ -341,7 +340,6 @@ describe('mobile Inbox high-risk contracts', () => {
     for (const c of cases) {
       sent.length = 0;
       getResponder = (url) => {
-        if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
         if (url.includes('/api/v2/inbox')) return makeInbox([c.item]);
         if (url.includes('/api/v2/tasks/t-side')) return { task: { id: 't-side', version: 1, status: 'open', title: 'Approve spend', to_leave: [{ requirement_id: 'r-side', met: false, may: ['ok', 'no'], line: 'Approve $500?', asked_by: 'bot:ops' }] } };
         if (url.includes('/api/v2/oks/r-side')) return jsonResp({}, 404);
@@ -448,7 +446,6 @@ describe('mobile Inbox high-risk contracts', () => {
 
     for (const c of cases) {
       getResponder = (url) => {
-        if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
         if (url.includes('/api/v2/inbox')) return makeInbox([c.item]);
         if (url.includes(`/api/v2/tasks/${c.item.task_id}`)) return { task: c.task, can_close: true, mover: true };
         if (url.includes('/api/v2/oks/')) return c.okResp();
@@ -579,7 +576,6 @@ describe('mobile Inbox high-risk contracts', () => {
   it('computes mobile More > Snooze deadline at selection time after long idle', async () => {
     const snoozable = ask('rs1', 't-snz', { snoozable: true, line: 'Approve plan?' });
     getResponder = (url) => {
-      if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
       if (url.includes('/api/v2/inbox')) return makeInbox([snoozable]);
       if (url.includes('/api/v2/tasks/t-snz')) {
         return { task: { id: 't-snz', version: 1, status: 'open', title: 'Plan', to_leave: [{ requirement_id: 'rs1', met: false, may: ['ok', 'no'], line: 'Approve plan?', asked_by: 'bot:ops' }] } };
@@ -854,7 +850,6 @@ describe('mobile Inbox high-risk contracts', () => {
 
     let currentItems: InboxItem[] = [thread1, thread2, mailItem];
     getResponder = (url) => {
-      if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
       if (url.includes('/api/v2/inbox')) return makeInbox(currentItems);
       if (url.includes('/api/v2/mail/')) return { messages: [] };
       return {};
@@ -938,7 +933,7 @@ describe('mobile Inbox high-risk contracts', () => {
 
   it('an empty Snoozed has no reply bar, so nothing covers the way to message; one with a card keeps it', async () => {
     let items: InboxItem[] = [];
-    getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox(items) : {});
+    getResponder = (url) => (url.includes('/api/v2/inbox') ? makeInbox(items) : {});
     const { container } = renderInbox(<InboxPage section="snoozed" />);
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Snoozed'));
     await waitFor(() => expect(container.querySelector('.ibx-foot')).toBeNull());
