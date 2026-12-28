@@ -1,6 +1,7 @@
 """A newer run of the same GitHub Actions workflow at the same commit is the one that counts (task 8942, PR 7478): both
 in the metadata Checks pass reads and in the state a task's pull request link shows."""
 
+import itertools
 import json
 
 import pytest
@@ -9,6 +10,7 @@ from backend import github as G
 from backend import task_engine as E
 from backend import task_requirements as R
 from backend.item_sources import github as F
+from backend.item_sources import github_runs as RUNS
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.github_facts_merge_queue import REPO, B, engineering, new
@@ -29,8 +31,9 @@ class Actions:
         self.statuses = []
         self.before_runs = lambda: None  # what happens on GitHub just before it lists the workflow runs
 
-    def workflow(self, suite, conclusion, jobs, workflow=1, event="pull_request", started=None):
-        """One workflow run (`conclusion` None: still going) and its jobs {name: conclusion}."""
+    def workflow(self, suite, conclusion, jobs, workflow=1, event="pull_request", started=None, attempt=1):
+        """One workflow run (`conclusion` None: still going) and its jobs {name: conclusion}. A run
+        started again (`attempt`) keeps its id and its suite, and its new jobs take the place of the old ones."""
         self.runs = [r for r in self.runs if r["check_suite_id"] != suite]
         self.jobs = [j for j in self.jobs if j["check_suite"]["id"] != suite]
         status = "completed" if conclusion else "in_progress"
@@ -44,13 +47,14 @@ class Actions:
                 "head_branch": "fix",
                 "status": status,
                 "conclusion": conclusion,
+                "run_attempt": attempt,
                 "run_started_at": started or f"2026-12-28T13:{suite:02d}:00Z",
             }
         )
         for at, (name, result) in enumerate(jobs.items()):
             self.jobs.append(
                 {
-                    "id": suite * 100 + at,
+                    "id": suite * 1000 + attempt * 100 + at,
                     "name": name,
                     "status": "completed" if result else "in_progress",
                     "conclusion": result,
@@ -350,6 +354,107 @@ def test_a_newer_run_that_is_cancelled_while_the_checks_are_read_clears_no_failu
     assert G._overall(read, read.suite_runs) == "failing"
 
 
+AGAIN = {  # how attempt 2 of a run can stand: its conclusion and its jobs
+    "queued": (None, {}),
+    "between two jobs": (None, {"plan": "success"}),
+    "one job failed": (None, {"plan": "success", "lint": "failure"}),
+    "cancelled": ("cancelled", {"plan": "success", "lint": "cancelled"}),
+    "cancelled before a job": ("cancelled", {}),
+    "skipped": ("skipped", {"plan": "skipped", "lint": "skipped"}),
+    "passed": ("success", {"plan": "success", "lint": "success"}),
+}
+ENDED = ("cancelled", "cancelled before a job", "skipped")
+
+
+def started_again(moves, before, late=0, first="failure"):
+    """Run 10 failed, then run 11 failed too (or ended as `first`), and 11 is started again while Tico reads: `moves` are the states its
+    attempt 2 goes through, each just before GitHub's answer number `before[i]` (from 0). The list of workflow runs is
+    `late` states behind the checks."""
+    worlds = []
+    for state in (None, *moves):
+        gh = Actions()
+        gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+        gh.workflow(10, "failure", {"plan": "success", "lint": "failure"})
+        if state is None:
+            gh.workflow(11, first, {"plan": "success", "lint": first})
+        else:
+            gh.workflow(11, *AGAIN[state], started="2026-12-28T13:30:00Z", attempt=2)
+        worlds.append(gh)
+    client, asked = Actions(), itertools.count()
+
+    def call(method, path, **kw):
+        n = next(asked)
+        at = sum(b <= n for b in before)
+        return worlds[max(0, at - late) if path.endswith("/actions/runs") else at]._call(method, path, **kw)
+
+    client._call = call
+    return client
+
+
+def gate(gh):
+    return F._checks_state(G.AppGitHub(gh).read_checks(REPO, HEAD))
+
+
+def link(gh):
+    read = G.read_checks(gh, {}, REPO, HEAD)
+    return G._overall(read, read.suite_runs)
+
+
+@pytest.mark.parametrize("late", [0, 1, 2])
+@pytest.mark.parametrize("read", [gate, link])
+def test_a_finished_newer_run_started_again_during_a_read_never_lets_the_failure_pass(read, late):
+    """Every order of a re-run's start and end against GitHub's answers in one read. No moment here has passed."""
+    going = [state for state, (conclusion, _) in AGAIN.items() if conclusion is None]
+    moves = [(state,) for state in going] + list(itertools.product(going, ENDED))
+    passed = []
+    for states in moves:
+        for before in itertools.combinations_with_replacement(range(10), len(states)):
+            try:
+                said = read(started_again(states, before, late))
+            except G.GitHubRefused:
+                continue  # it kept changing: the caller keeps what it had
+            if said not in ("failure", "failing", "cancelled", "pending"):
+                passed.append((states, before, said))
+    assert not passed
+
+
+@pytest.mark.parametrize(
+    ("moves", "line", "state"),
+    [
+        (("queued",), RUNNING, "pending"),
+        (("queued", "cancelled"), (R.NOT_MET, B, "Checks failed on acme/app#1: lint"), "failing"),
+        (("queued", "skipped"), (R.NOT_MET, B, "Checks failed on acme/app#1: lint"), "failing"),
+        (("queued", "passed"), PASSED, "passing"),
+    ],
+)
+def test_checks_pass_and_the_link_follow_a_newer_run_started_again_during_the_read(c, moves, line, state):
+    engineering(c)
+    task_id = new(c, 1)
+    # The gate asks for check runs, statuses, workflow runs; the link asks for the suites first.
+    save(c, started_again(moves, (3,) * len(moves)))
+    assert checks_line(c, task_id) == line
+    assert link(started_again(moves, (4,) * len(moves))) == state
+
+
+def test_a_newer_run_that_passed_and_was_started_again_during_the_read_is_running():
+    """Its first job of attempt 2 has passed, and the result of attempt 1 no longer stands."""
+    assert gate(started_again(("between two jobs",), (3,), first="success")) == "pending"
+    assert link(started_again(("between two jobs",), (4,), first="success")) == "pending"
+
+
+def test_a_newer_run_that_passes_on_attempt_two_after_the_checks_were_listed_is_read_again():
+    """The checks still hold attempt 1's failure when the workflow runs, listed after them, say attempt 2 passed."""
+    assert gate(started_again(("passed",), (5,))) == "success"
+    assert link(started_again(("passed",), (7,))) == "passing"
+
+
+def test_a_newer_run_said_to_have_failed_replaces_nothing_until_its_failure_is_listed():
+    runs = started_again((), ())._call("GET", "/actions/runs", params={"head_sha": HEAD}).json()["workflow_runs"]
+    assert RUNS.replaced(runs, {10: True, 11: True})[0] == {10}
+    assert RUNS.replaced(runs, {10: True, 11: False})[0] == set()
+    assert RUNS.replaced(runs, {10: True})[0] == set()
+
+
 def test_a_newer_run_that_ends_right_after_the_runs_are_listed_gives_the_link_its_result():
     gh = stalled_then(conclusion=None, jobs={"plan": "success"})
     listed = gh._call
@@ -371,6 +476,15 @@ def test_a_failed_status_with_the_name_of_a_job_in_an_unfinished_newer_run_still
     gh.statuses = [{"context": "lint", "state": "failure", "id": 5}]
     assert F._checks_state(G.AppGitHub(gh).read_checks(REPO, HEAD)) == "failure"
     read = G.read_checks(gh, {}, REPO, HEAD)
+    assert G._overall(read, read.suite_runs) == "failing"
+
+
+def test_a_fresh_read_keeps_a_job_named_like_a_status_key_apart_from_that_status():
+    gh = Actions()
+    gh.workflow(1, "success", {"status:lint": "success"})
+    gh.statuses = [{"context": "lint", "state": "failure"}]
+    read = G.read_checks(gh, {}, REPO, HEAD)
+    assert (read["status:lint"], read["job:status:lint"]) == ("failing", "passing")
     assert G._overall(read, read.suite_runs) == "failing"
 
 

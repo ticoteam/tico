@@ -834,6 +834,23 @@ def test_a_job_and_a_commit_status_of_one_name_never_answer_for_each_other(api):
     assert status('success')['checks'] == 'passing'
 
 
+def test_a_job_named_like_a_commit_status_key_never_answers_for_that_status(api):
+    """A passing job called `status:lint` arrives after the commit status `lint` failed: the link stays failed."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'A job called status:lint', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    body = {'context': 'lint', 'state': 'failure', 'sha': 'a' * 40}
+    hook(api, 'status', {**body, 'repository': {'full_name': 'ticoteam/tico'}})
+    _run(api, 'status:lint', 2, 'completed', 'success', suite_status='completed')
+    _suite(api, 'github-actions', 'completed', 'success', id=2)
+    link = get(api, 'tasks/' + task['id'] + '/links')['links'][0]
+    assert link['checks'] == 'failing'
+    stored = json.loads(link['detail'])['checks']
+    assert (stored['status:lint'], stored['job:status:lint']) == ('failing', 'passing')
+    assert G._overall({'job:status:lint': 'passing'}, required=['status:lint']) == 'passing'
+    assert G._job_key('job:status:lint') != G._job_key('status:lint')  # nor does a job for another job
+
+
 def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
     """The background re-read (`read_checks`, `apply_checks`) leaves a cancelled suite out only when a newer suite is a
     run of the same workflow, whatever its jobs are called."""

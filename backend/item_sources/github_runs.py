@@ -59,29 +59,65 @@ def group_of(run: Row) -> str | None:
     return "\n".join(str(run.get(name) or "") for name in ("workflow_id", "event", "head_branch"))
 
 
-def replaced(runs: Iterable[Row]) -> tuple[set[int], list[Row]]:
+def shown(checks: Iterable[Row]) -> dict[int, bool]:
+    """Each Actions check suite in metadata `checks`, and whether one of its checks is red."""
+    suites: dict[int, bool] = {}
+    for check in checks:
+        if check.get("app") == ACTIONS and check.get("suite"):
+            suite = int(check["suite"])
+            suites[suite] = suites.get(suite, False) or red([check])
+    return suites
+
+
+def _in_order(run: Row) -> tuple[str, int]:
+    return str(run.get("run_started_at") or run.get("created_at") or ""), int(run.get("id") or 0)
+
+
+def _groups(runs: Iterable[Row]) -> list[list[Row]]:
+    """The runs of each workflow, event and branch (`group_of`), oldest first."""
+    groups: dict[str, list[Row]] = {}
+    for run in runs:
+        key = group_of(run)
+        if key:
+            groups.setdefault(key, []).append(run)
+    return [sorted(group, key=_in_order) for group in groups.values()]
+
+
+def moment(runs: Iterable[Row]) -> list[tuple[object, ...]]:
+    """What `replaced` judges by: every run of a workflow that ran more than once, as it is now. A finished run started
+    again keeps its id and its suite, so its attempt, start, status and conclusion are part of it."""
+    fields = ("id", "check_suite_id", "run_attempt", "run_started_at", "status", "conclusion")
+    return sorted(
+        (tuple(run.get(name) for name in fields) for group in _groups(runs) if len(group) > 1 for run in group),
+        key=repr,
+    )
+
+
+def replaced(runs: Iterable[Row], seen: dict[int, bool] | None = None) -> tuple[set[int], list[Row]]:
     """From GitHub's list of the workflow runs on one commit: the check suite ids a newer run replaced, and one pending
     row for each replacing run still going. The newest run of a workflow is the one that started last (a re-run of an
     old one starts again). Runs of one workflow for another event or branch are apart: a push run's failure is not
     answered by a pull request run. A newer run that judged nothing (cancelled, every job skipped as on a draft, or
     never started) replaces no failure; one whose jobs were all skipped still replaces a cancelled run, which judged
     nothing either. The pending row holds the commit until the newer run ends: between two of its jobs, and when one has
-    failed already (`unfinished_as_pending`)."""
-    groups: dict[str, list[Row]] = {}
-    for run in runs:
-        key = group_of(run)
-        if key:
-            groups.setdefault(key, []).append(run)
+    failed already (`unfinished_as_pending`).
+
+    With `seen` (`shown`: the suites the checks were listed with), a finished run replaces the older ones only when its
+    own result is there: its suite, red when the run failed. GitHub can still call a run finished that was started
+    again and whose old checks are gone, and without either result the failure would be lost."""
     gone: set[int] = set()
     going: list[Row] = []
-    for group in groups.values():
-        group.sort(key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), int(r.get("id") or 0)))
+    for group in _groups(runs):
         judged = [i for i, r in enumerate(group) if r.get("status") != "completed" or r.get("conclusion") in JUDGED]
         skipped = max((i for i, r in enumerate(group) if r.get("conclusion") == "skipped"), default=0)
         gone.update(int(r["check_suite_id"]) for r in group[:skipped] if r.get("conclusion") == "cancelled")
         if not judged or not judged[-1]:
             continue
         newest = group[judged[-1]]
+        if seen is not None and newest.get("status") == "completed":
+            result = seen.get(int(newest["check_suite_id"]))
+            if result is None or (newest.get("conclusion") != "success" and not result):
+                continue
         gone.update(int(r["check_suite_id"]) for r in group[: judged[-1]])
         if newest.get("status") != "completed":
             going.append(

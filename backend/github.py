@@ -1204,6 +1204,17 @@ def _status_key(context):
     return context if context == MERGE_OK else "status:" + context[:200]
 
 
+# What a key among a head's checks starts with when it is not a check run's name.
+KEY_KINDS = ("status:", "suite:", "workflow:", "job:")
+
+
+def _job_key(name):
+    """A check run's key among a head's checks: its name, marked `job:` when the name itself reads as another kind of
+    key, so a job called `status:lint` never answers for the commit status `lint`."""
+    name = str(name or "Checks")[:200]
+    return "job:" + name if name.startswith(KEY_KINDS) else name
+
+
 def _add_suite_run(suite_runs, suite_key, name, state=""):
     """Note that `suite_key` has a check run `name`. A red one is kept past SUITE_RUN_NAMES:
     `_drop_replaced` has to know whose it is."""
@@ -1299,7 +1310,8 @@ def _missing_required(checks, required):
     return [
         name
         for name in required or ()
-        if name != MERGE_OK and all(checks.get(key, "skipped") == "skipped" for key in (name[:200], _status_key(name)))
+        if name != MERGE_OK
+        and all(checks.get(key, "skipped") == "skipped" for key in (_job_key(name), _status_key(name)))
     ]
 
 
@@ -1533,7 +1545,9 @@ def _finish(c, task, link, detail, full, checks):
     def named(state):
         return list(
             dict.fromkeys(
-                k[6:].split("#")[0] if k.startswith("suite:") else k.removeprefix("status:")
+                k[6:].split("#")[0]
+                if k.startswith("suite:")
+                else k.removeprefix("job:" if k.startswith("job:") else "status:")
                 for k, v in counted.items()
                 if v == state
             )
@@ -1610,28 +1624,29 @@ def _workflow_runs(service, repo, head):
     return found
 
 
-def _settled(service, repo, sha, listed, red):
+def _settled(service, repo, sha, listed, shown):
     """A commit's checks (`listed()`), with the check suites a newer workflow run replaced and those runs still going
-    (`github_runs.replaced`), all three of one moment. When a run was replaced the checks are listed again after the
-    runs, so a newer run that ended has its result there; while one is still going the runs are then listed again too,
-    until they say the same: one cancelled meanwhile clears nothing. None when `listed` gave none."""
+    (`github_runs.replaced`), all three of one moment. `shown` gives the Actions suites in such checks, and which are
+    red. When a run was replaced, the checks are listed again after the workflow runs, and the runs again after those,
+    until the runs say the same on both sides: a newer run that ended, or a finished one started again under the same
+    id, changes what the checks hold. None when `listed` gave none."""
 
-    def replaced():
-        return RUNS.replaced(_workflow_runs(service, repo, sha) or [])  # refused: every run counts
+    def listed_runs():
+        return _workflow_runs(service, repo, sha) or []  # refused: every run counts
 
     checks = listed()
-    if checks is None or not red(checks):
+    if checks is None or not any(shown(checks).values()):
         return checks and (checks, set(), [])
-    gone, going = replaced()
+    runs = listed_runs()
     for _ in range(4):
-        if gone:
-            checks = listed()
-        if checks is None or not going:
-            return checks and (checks, gone, going)
-        again = replaced()
-        if again == (gone, going):
-            return checks, gone, going
-        gone, going = again
+        if not RUNS.replaced(runs)[0]:
+            return checks, set(), []
+        checks = listed()
+        if checks is None:
+            return None
+        before, runs = runs, listed_runs()
+        if RUNS.moment(runs) == RUNS.moment(before):
+            return checks, *RUNS.replaced(runs, shown(checks))
     raise GitHubRefused(f"GitHub's workflow runs on {repo} kept changing")  # the caller keeps what it had
 
 
@@ -1664,21 +1679,23 @@ def read_checks(service, headers, repo, head):
         )
         return None if None in found else found
 
-    def red_suites(suites):
+    def actions(suites):
         return {
-            s.get("id"): state
+            s.get("id"): _check_state(s.get("conclusion") or s.get("status") or "pending")
             for s in suites
             if (s.get("app") or {}).get("slug") == RUNS.ACTIONS
-            and (state := _check_state(s.get("conclusion") or s.get("status") or "pending")) in RUNS.RED
         }
 
-    settled = _settled(service, repo, head, listed, lambda found: red_suites(found[0]))
+    def shown(found):
+        return {suite: state in RUNS.RED for suite, state in actions(found[0]).items()}
+
+    settled = _settled(service, repo, head, listed, shown)
     if settled is None:
         return None
     (suites, runs, statuses), gone, going = settled
     suites = [s for s in suites if s.get("id") not in gone]
     runs = [r for r in runs if (r.get("check_suite") or {}).get("id") not in gone]
-    red = red_suites(suites)
+    states = actions(suites)
     stuck_before = H.parse_ts(H.shift(H.now(), minutes=-STUCK_SUITE_MINUTES))
     checks = {}
     for suite in suites:
@@ -1695,14 +1712,14 @@ def read_checks(service, headers, repo, head):
         checks[f"suite:{RUNS.ACTIONS}#{run['suite']}"] = REPLACING
     suite_runs, jobs = {}, {}
     for run in sorted(runs, key=lambda r: int(r.get("id") or 0)):  # listed newest first; the newest of a name stays
-        name = str(run.get("name") or "Checks")[:200]
+        name = _job_key(run.get("name"))
         state = _check_state(run.get("conclusion") or run.get("status") or "pending")
         suite_id = (run.get("check_suite") or {}).get("id")
         if suite_id and checks.get(key := _suite_key(run["check_suite"], run)) == REPLACING and state != "approval":
             _hold_job(jobs, key, name, state)
         else:
             checks[name] = state
-        if suite_id and red.get(suite_id) != "cancelled":  # a name would leave it in doubt (`_counted`)
+        if suite_id and states.get(suite_id) != "cancelled":  # a name would leave it in doubt (`_counted`)
             _add_suite_run(suite_runs, _suite_key(run["check_suite"], run), name, state)
     for status in statuses:
         checks[_status_key(status.get("context"))] = _check_state(
@@ -1945,7 +1962,7 @@ def pr_signal(c, event, payload):
                 if event == "workflow_run"
                 else _status_key(signal.get("context"))
                 if event == "status"
-                else str(signal.get("name") or "Checks")[:200]
+                else _job_key(signal.get("name"))
             )
             if event == "status" and name.startswith("status:"):
                 # A link stored before statuses had their own keys has it under its plain name: no suite's job.
@@ -3343,7 +3360,7 @@ class AppGitHub:
                 checks.append(GS.status_check(status))
             return GS.latest_checks(checks, hold=False)
 
-        checks, gone, going = _settled(self.service, repo, sha, listed, RUNS.red) or ([], set(), [])
+        checks, gone, going = _settled(self.service, repo, sha, listed, RUNS.shown) or ([], set(), [])
         return [c for c in checks if c["app"] != RUNS.ACTIONS or c["suite"] not in gone] + going
 
     def read_releases(self, repo):
