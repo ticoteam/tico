@@ -1169,7 +1169,7 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
     def together(ids):
         with store.read_transaction() as c:
             seen = []
-            c.set_trace_callback(recorder(seen.append))
+            c.set_trace_callback(recorder(seen))
             waits = H.task_waits(c, ids)
             c.set_trace_callback(None)
         return {tid: waits[tid][0].state for tid in ids}, [s for s in seen if "FROM task_check_models m" not in s]
@@ -1178,7 +1178,7 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
     assert states == {**dict.fromkeys(checks[:2], "paused"), **dict.fromkeys(others[:2], "bot")}
     states, many = together([*checks, *others])
     assert states == {**dict.fromkeys(checks, "paused"), **dict.fromkeys(others, "bot")}
-    assert len(many) == len(few)
+    assert few and len(many) == len(few)
     for tid, state in states.items():
         with store.read_transaction() as c:
             assert H.task_waits(c, [tid])[tid][0].state == state
