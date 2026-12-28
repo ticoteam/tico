@@ -221,13 +221,14 @@ function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProp
       to={to(mate.to)}
       className={`desk-mate${hl ? ' is-hl' : ''}`}
       style={style}
-      aria-label={working ? `${mate.name}, working` : mate.name}
+      aria-label={[mate.name, working && 'working', mate.paused && 'paused'].filter(Boolean).join(', ')}
       title={mate.name}
     >
       <span className="desk-face">
         <Avatar decorative kind={mate.kind} name={mate.name} initials={mate.short} hue={mate.hue} size={22} live={working} />
       </span>
       <span className="desk-name">{mate.name}</span>
+      {mate.paused && <span className="pill pill-flag">Paused</span>}
     </Link>
   );
 }

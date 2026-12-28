@@ -73,9 +73,10 @@ def violations(c, people):
     return found
 
 
-def check(c, bot, runner_id, people):
-    """Refuse putting a bot that is not an inbox bot on a computer kept for inbox bots."""
-    if runner_id not in inbox_only(c, people, save=True) or P.inbox_person(bot, people):
+def check(c, bot, runner_id, people, save=True):
+    """Refuse putting a bot that is not an inbox bot on a computer kept for inbox bots. With `save` off the caller
+    stores the seed (`inbox_only`) itself, once nothing else can refuse the bot."""
+    if runner_id not in inbox_only(c, people, save=save) or P.inbox_person(bot, people):
         return
     raise Problem(
         "inbox_isolation",

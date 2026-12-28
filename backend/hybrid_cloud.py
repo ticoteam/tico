@@ -41,6 +41,8 @@ def self_hosted(c: Any, settings: Any = None) -> bool:
     access word for one, whatever HQ answers its Gateway key."""
     from . import company_server
 
+    if settings is None:
+        settings = getattr(c, "settings", None)
     if cloud_access.strict_cell() or getattr(settings, "hosted", ""):
         return False
     return company_server.linked(c, settings)
@@ -53,6 +55,8 @@ def linked(c: Any, settings: Any = None) -> bool:
 
 def hosted(c: Any, settings: Any = None) -> bool:
     """Whether Tico runs this server or its company is on Tico Cloud."""
+    if settings is None:
+        settings = getattr(c, "settings", None)
     return cloud_access.state(c) is not None or cloud_access.strict_cell() or bool(getattr(settings, "hosted", ""))
 
 
@@ -105,7 +109,7 @@ def paused(c: Any) -> bool:
 def stranded(c: Any) -> bool:
     """Whether a self-hosted server's cloud machine that is offline is not coming back by itself: the link ended, or
     HQ starts nothing for now. Its bots then belong on the Pool's own computers."""
-    if cloud_access.strict_cell() or cloud_access.state(c) is not None:
+    if hosted(c):
         return False
     return not enabled(c) or paused(c)
 

@@ -3,7 +3,7 @@
 
 Runs asynchronously after Stage-2/Stage-3 ranking (never delaying GET /api/v2/inbox) using Tico's one-shot HTTP
 inference writers (`clients.judge.gateway_writer` / `clients.judge.llm_writer`) or the viewer's personal subscription
-pool (`backend/inbox_plans.py` + `backend/inbox_rewrite_jobs.py`), with zero assistant tools and zero silent model or
+pool (`backend/pool_prompt.py`), with zero assistant tools and zero silent model or
 pool substitutions.
 
 Safety and cost boundaries:
@@ -40,7 +40,7 @@ from clients import judge as J
 from clients import openrouter
 
 from . import decide_groups as DG
-from . import gateway_connection, gateway_tiers, inbox_plans, judge, limits, providers, redaction, secret_drop
+from . import gateway_connection, gateway_tiers, judge, limits, pool_prompt, providers, redaction, secret_drop
 from .store import H, Problem
 
 LOG = logging.getLogger("tico.inbox_rewrite")
@@ -48,7 +48,7 @@ LOG = logging.getLogger("tico.inbox_rewrite")
 DEFAULT_MODEL = "tico-low-1.0"
 DEFAULT_POOL = "default"
 ENV_POOL = "server-env"
-PLAN_POOL = inbox_plans.PLAN_POOL
+PLAN_POOL = pool_prompt.PLAN_POOL
 COMPANY_POOL = "company"
 HAIKU_MODEL = "claude-haiku-5-5"
 PROMPT_VERSION = "v3"
@@ -397,7 +397,7 @@ def _has_plan(c: Any, auth: Any, who: Any, *, runtime: str | None = None) -> boo
     live = _fresh_viewer(c, auth, who)
     if live is None:
         return False
-    return bool(inbox_plans.has_plan(c, live, runtime=runtime))
+    return bool(pool_prompt.has_plan(c, live, runtime=runtime))
 
 
 def _allowed_pool_owner(c: Any, auth: Any, who: Any, owner: str) -> bool:
@@ -419,7 +419,7 @@ def _pool_allowed(c: Any, auth: Any, who: Any, pool: str, *, model: str | None =
         return True
     if pool == PLAN_POOL:
         if model is not None:
-            rt = inbox_plans.model_runtime(c, model)
+            rt = pool_prompt.model_runtime(c, model)
             return rt is not None and _has_plan(c, auth, who, runtime=rt)
         return _has_plan(c, auth, who)
     if pool == COMPANY_POOL:
@@ -464,8 +464,8 @@ def pools_for(
     me = str(who.actor)
     out: list[dict[str, str]] = []
     live = _fresh_viewer(c, auth, who)
-    if live is not None and inbox_plans.has_plan(c, live):
-        out.append({"id": PLAN_POOL, "name": inbox_plans.pool_name(c, live)})
+    if live is not None and pool_prompt.has_plan(c, live):
+        out.append({"id": PLAN_POOL, "name": pool_prompt.pool_name(c, live)})
     if settings is None or gateway_connection.connected(c, settings):
         out.append({"id": DEFAULT_POOL, "name": "Tico AI Gateway"})
     owners_seen: set[str] = set()
@@ -548,8 +548,8 @@ def models_for_pool(
         live = _fresh_viewer(c, auth, who)
         if live is None:
             return []
-        runtimes = inbox_plans.connected_runtimes(c, live)
-        return list(inbox_plans.model_choices(c, runtimes=runtimes)) if runtimes else []
+        runtimes = pool_prompt.connected_runtimes(c, live)
+        return list(pool_prompt.model_choices(c, runtimes=runtimes)) if runtimes else []
     if pool == DEFAULT_POOL:
         return _gateway_model_choices() if gateway_connection.connected(c, settings) else []
     if pool == ENV_POOL:
@@ -1238,6 +1238,78 @@ _PENDING_BY_PERSON: dict[str, list[RewriteKey]] = {}
 _RUNNING = [0]
 
 
+def classify_result_text(result: str | None) -> tuple[RewriteOutcome, Rewrite | None]:
+    """Classify and parse raw model-generated JSON text (<=4096 UTF-8 bytes) from a pool prompt completion."""
+    if result is None:
+        return "no_result", None
+    if not isinstance(result, str) or len(result.encode("utf-8")) > pool_prompt.MAX_RESULT_BYTES:
+        return "rejected", None
+    if contains_secret(result):
+        return "rejected", None
+    status, obj = pool_prompt.parse_json_result(result)
+    if status != "ok":
+        return status, None
+    return classify_rewrite(obj)
+
+
+def parse_result_text(result: str | None) -> Rewrite | None:
+    """Parse raw model-generated JSON text (<=4096 UTF-8 bytes) from a pool prompt completion."""
+    _, parsed = classify_result_text(result)
+    return parsed
+
+
+def _status_scope_of(key: RewriteKey) -> tuple[str, str, str, str]:
+    return (key[0], key[1], key[6], key[7])
+
+
+def _plan_hooks(
+    auth: Any, who: Any, person: str, cfg: dict[str, Any], cand: Candidate, key: RewriteKey
+) -> pool_prompt.PromptHooks:
+    cfg_copy = dict(cfg)
+
+    def prepare(c: Any, scan_secrets: bool) -> tuple[pool_prompt.PrepareStatus, str, str]:
+        live_who = _live_authorized(c, auth, who, person, cfg_copy)
+        if live_who is None:
+            return "stale", "", ""
+        extracted = read_source(c, auth, live_who, cand)
+        if extracted is None or extracted[1] != key[4]:
+            return "stale", "", ""
+        if scan_secrets and contains_secret(_source_text_blob(extracted[0])):
+            return "secret", "", ""
+        return "ok", system_prompt(cfg_copy), json.dumps(extracted[0], ensure_ascii=False, sort_keys=True)
+
+    def complete(
+        c: Any, store: Any, parsed_result: tuple[RewriteOutcome, Rewrite | None], binding_ok: bool
+    ) -> tuple[str | None, Callable[[], None] | None]:
+        if cfg_copy.get("pool") != PLAN_POOL or not binding_ok:
+            return None, (lambda: CACHE.cancel(key))
+        outcome, parsed = parsed_result
+        live_who = _live_authorized(c, auth, who, person, cfg_copy)
+        if live_who is None:
+            return None, (lambda: CACHE.cancel(key))
+        after = read_source(c, auth, live_who, cand)
+        if after is None or after[1] != key[4]:
+            return None, (lambda: CACHE.cancel(key))
+        if parsed is None:
+            return (outcome if CACHE.land_negative(key) else None), None
+        kept = _keep_rewrite(c, store, key, parsed)
+
+        def after_commit() -> None:
+            CACHE.finish_flight(key)
+            if kept:
+                _tell(store, person)
+
+        return ("kept" if kept else None), after_commit
+
+    def cancel(k: Any, negative: bool) -> None:
+        if negative:
+            CACHE.mark_failed(k)
+        else:
+            CACHE.cancel(k)
+
+    return pool_prompt.PromptHooks(prepare=prepare, parse=classify_result_text, complete=complete, cancel=cancel)
+
+
 def _pending_for(person: str, store: Any = None) -> int:
     """Rewrites `person` has in the pool or, with `store`, its runner queue. A plan rewrite is in both from its handoff
     until its worker returns, and counts once: counted twice, it would refuse the last item the cap allows. The pool is
@@ -1246,22 +1318,18 @@ def _pending_for(person: str, store: Any = None) -> int:
         pooled = list(_PENDING_BY_PERSON.get(person, ()))
     if store is None:
         return len(pooled)
-    from . import inbox_rewrite_jobs
-
-    return len(pooled) + inbox_rewrite_jobs.pending_for(store, person, besides=pooled)
+    return len(pooled) + pool_prompt.pending_for(store, person, besides=pooled)
 
 
 def forget_viewer(store: Any, person: str, *, c: Any = None) -> None:
     """Drop persisted rewrites, wanted markers, and any pending/claimed subscription rewrite jobs for `person`."""
-    from . import inbox_rewrite_jobs
-
     if c is not None:
         _forget_viewer_rows(c, person)
     else:
         with store.transaction() as conn:
             _forget_viewer_rows(conn, person)
     CACHE.forget_viewer(_workspace_id(store, c), person)
-    inbox_rewrite_jobs.forget_viewer(store, person, c=c)
+    pool_prompt.forget_person(store, person, c=c)
 
 
 def recent_plan_status(store: Any, c: Any, person: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
@@ -1271,9 +1339,8 @@ def recent_plan_status(store: Any, c: Any, person: str, cfg: dict[str, Any]) -> 
         return None
     if store.settings.demo or store.settings.rehearsal:
         return None
-    from . import inbox_rewrite_jobs
-
-    return inbox_rewrite_jobs.recent_status(store, _workspace_id(store, c), person, norm)
+    scope = (_workspace_id(store, c), person, norm["model"], config_digest(norm))
+    return pool_prompt.recent_status(store, person, scope)
 
 
 def _work() -> None:
@@ -1403,11 +1470,11 @@ def _job(
                     settled = True
                     return
                 if is_plan:
-                    if not inbox_plans.valid_model(c, cfg["model"]):
+                    if not pool_prompt.valid_model(c, cfg["model"]):
                         CACHE.cancel(key)
                         settled = True
                         return
-                    runner_ids = [str(r) for r in inbox_plans.eligible_runner_ids(c, person, cfg["model"]) if r]
+                    runner_ids = [str(r) for r in pool_prompt.eligible_runner_ids(c, person, cfg["model"]) if r]
                     if not runner_ids:
                         CACHE.cancel(key)
                         settled = True
@@ -1425,11 +1492,19 @@ def _job(
                 settled = True
                 return
             if is_plan:
-                # Non-blocking handoff to the per-store runner queue: never charge Gateway, never invoke HTTP writers,
-                # and never hold a worker thread waiting on a runner.
-                from . import inbox_rewrite_jobs
-
-                enqueued = inbox_rewrite_jobs.enqueue(store, auth, who, person, cfg, cand, key, runner_ids, taken)
+                # Non-blocking handoff to the per-store pool prompt queue: never charge Gateway, never invoke HTTP
+                # writers, and never hold a worker thread waiting on a runner.
+                enqueued = pool_prompt.enqueue(
+                    store,
+                    person=person,
+                    model=cfg["model"],
+                    key=key,
+                    runner_ids=runner_ids,
+                    taken=taken,
+                    hooks=_plan_hooks(auth, who, person, cfg, cand, key),
+                    status_scope=_status_scope_of(key),
+                    max_per_person=MAX_ITEMS_PER_READ,
+                )
                 if not enqueued:
                     judge.release_call(store, taken)
                     CACHE.cancel(key)

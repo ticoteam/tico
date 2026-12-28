@@ -269,7 +269,11 @@ def report(api, computer, bots, *, modern=True, codex=False, signed_in=True):
                 "schema_version": 1,
                 "runtimes": {
                     "claude": {"installed": True, "authenticated": "ready" if signed_in else "missing"},
-                    **({"codex": {"installed": True, "authenticated": "ready"}} if codex else {}),
+                    **(
+                        {"codex": {"installed": True, "authenticated": "ready" if codex is True else codex}}
+                        if codex
+                        else {}
+                    ),
                 },
                 "bots": {bot: {"runtime": "claude", "ready": True, "sign_in": "ready"} for bot in bots},
             },
@@ -1096,6 +1100,123 @@ def test_a_turn_its_own_plan_cannot_take_says_that_and_not_the_agents_usage_limi
     status, state, line = says(api, check)
     assert (status, state) == ("paused", "paused") and cause in line, line
     assert "usage limit" not in line
+
+
+@pytest.mark.parametrize(
+    "signs_in,held",
+    [("computer", "usage_limit"), ("plan", "usage_limit"), ("plan", "sign_in")],
+)
+def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, signs_in, held):
+    """The agent's Claude plan has room. Its check queued on Codex is Paused, for Codex's own reason, when Codex is at
+    its usage limit or needs a reconnect, and its other queued task stays Up next. Whether Tico wakes the agent still follows the agent's own plan."""
+    from backend import task_wakes, waiting_on
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    codex = None
+    if signs_in == "plan":
+        claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+        picks = {
+            "claude": {"kind": "plan", "subscription_id": claude},
+            "codex": {"kind": "key", "subscription_id": codex},
+        }
+    else:
+        picks = {}
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"]
+    other = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})["id"]
+    assert says(api, check)[:2] == says(api, other)[:2] == ("up_next", "bot")
+    if signs_in == "plan":
+        report(api, box, ["ops"], codex="missing")
+        assert says(api, check)[:2] == ("up_next", "bot"), "its key pays, so the computer's own sign-in is not needed"
+
+    with api.app.state.store.transaction() as c:
+        if held == "usage_limit":
+            login = ("", login_holds.subscription_login(codex)) if codex else (box["runner_id"], "")
+            login_holds.record(c, *login, "codex", H.now(), error="usage limit reached")
+        elif held == "sign_in":
+            c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (codex,))
+    status, state, line = says(api, check)
+    assert (status, state) == ("paused", "paused")
+    assert {"usage_limit": task_wakes.USAGE_LIMIT, "sign_in": task_wakes.PAYER_WAIT}[held] in line
+    assert says(api, other)[:2] == ("up_next", "bot"), "its own plan has room"
+    with api.app.state.store.read() as c:
+        assert task_wakes.cannot_run(c, "bot:ops") is None
+        assert [w.state for w in waiting_on.waiting_on(c, check)] == [waiting_on.BOT], "what the engine reads"
+
+
+@pytest.mark.parametrize("signs_in", ["plan", "computer"])
+def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task_by_task(api, signs_in):
+    """A list asks of each task whether its agent's turn there is held. Ten more tasks, half of them with a model of
+    their own, add only each check's read of its own model (check_models.prime), and each answer is the one its own
+    page gives."""
+    from backend.tests.helpers.check_models import parent_turn
+    from backend.tests.helpers.statement_scope import measuring, recorder
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    assign(api, box, "cpo")
+    picks = {}
+    if signs_in == "plan":  # a company key would pay for the checks of a signed-out computer too
+        claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+        picks = {
+            "claude": {"kind": "plan", "subscription_id": claude},
+            "codex": {"kind": "key", "subscription_id": codex},
+        }
+    for bot in ("ops", "cpo"):
+        put(api, f"bots/{bot}/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops", "cpo"], codex=True)
+    store = api.app.state.store
+    checks, others = [], []
+    for i in range(7):
+        review = {"owner": "ops", "title": f"Review part {i}", "body": "Review it.", "check_model": "codex"}
+        checks.append(post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"])
+        others.append(post(api, "tasks", {"owner": "cpo", "title": f"Read part {i}", "body": "Read."})["id"])
+        post(api, f"tasks/{others[-1]}/model", {"model": "claude-haiku-5-5", "effort": "low", "harness": "claude"})
+    if signs_in == "computer":
+        report(api, box, ["ops", "cpo"], codex="missing")  # nothing is at a limit: only the sign-in holds the checks
+    else:
+        with store.transaction() as c:
+            login_holds.record(c, "", login_holds.subscription_login(codex), "codex", H.now(), error="limit reached")
+
+    def together(ids):
+        with store.read_transaction() as c:
+            seen = []
+            c.set_trace_callback(recorder(seen))
+            with measuring(seen):
+                waits = H.task_waits(c, ids)
+            c.set_trace_callback(None)
+        return {tid: waits[tid][0].state for tid in ids}, [s for s in seen if "FROM task_check_models m" not in s]
+
+    states, few = together([*checks[:2], *others[:2]])
+    assert states == {**dict.fromkeys(checks[:2], "paused"), **dict.fromkeys(others[:2], "bot")}
+    states, many = together([*checks, *others])
+    assert states == {**dict.fromkeys(checks, "paused"), **dict.fromkeys(others, "bot")}
+    assert few and len(many) == len(few)
+    for tid, state in states.items():
+        with store.read_transaction() as c:
+            assert H.task_waits(c, [tid])[tid][0].state == state
+
+
+def test_a_login_held_elsewhere_does_not_pause_an_agent_on_no_computer(api, caplog):
+    """An agent that runs on its own host has no Tico computer: a usage limit on some computer's login says nothing of
+    its queued turn."""
+    from backend import queue_refusals
+
+    setup(api)
+    box = machine(api)
+    task = post(api, "tasks", {"owner": "cpo", "title": "Read the notes", "body": "Read them."})["id"]
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, box["runner_id"], "", "claude", H.now(), error="usage limit reached")
+        assert not c.execute("SELECT 1 FROM assignments WHERE bot='cpo'").fetchone()
+        assert queue_refusals._task_jobs(c, "cpo").get(task), "its turn is queued"
+        assert queue_refusals.task_hold(c, "cpo", task, limited=False) is None
+    assert "task usage limit check" not in caplog.text, "answered, not failed"
 
 
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):

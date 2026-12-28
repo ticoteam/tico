@@ -639,5 +639,5 @@ def test_an_answer_for_an_item_that_moved_on_is_not_kept(api, decide):
     assert C.idle(10)
     with api.app.state.store.read() as c:
         digests = {r[0] for r in c.execute("SELECT input_digest FROM inbox_answers")}
-    wanted = {k[4] for k in C.CACHE._wanted.values()}
+    wanted = {k[4] for k, _ in C.CACHE._wanted.values()}
     assert digests and digests <= wanted, "only the answer for the item as it is now is written"

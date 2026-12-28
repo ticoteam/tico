@@ -994,3 +994,61 @@ def test_mutate_defers_hashing_for_runner_polls_and_reuses_replay_auth(api, monk
     assert len(auth_inits) == 1, "Auth should be created once on first replay and reused on later replays"
     # Keep a regular route call working after cached Auth reuse.
     assert post(api, "tasks", {"title": "Replay smoke", "body": "ok", "owner": "bot:ops"})["id"]
+
+
+def test_a_pass_takes_the_writer_only_when_it_writes_and_runs_whole_on_live_rows(tmp_path):
+    s = store(tmp_path)
+    opened, real = [], s.transaction
+    s.transaction = lambda *a, **k: opened.append(1) or real(*a, **k)
+    ran = []
+
+    def look(c, upto):
+        ran.append(upto)
+        found = c.execute("SELECT x FROM t").fetchone()[0]
+        c.execute("SAVEPOINT try")
+        if found < upto:
+            c.execute("UPDATE t SET x=?", (upto,))
+        c.execute("RELEASE try")
+        return found
+
+    assert s.write_if_due(lambda c: look(c, 1)) == 1 and opened == [] and ran == [1]
+    assert s.write_if_due(lambda c: look(c, 2)) == 1 and opened == [1] and ran == [1, 2, 2]
+    assert s.write_if_due(lambda c: look(c, 2)) == 2 and opened == [1]
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):  # only the refused write is tried again
+        s.write_if_due(lambda c: c.execute("SELECT 1 FROM missing"))
+    with pytest.raises(ValueError, match="broken"):
+        s.write_if_due(lambda c: (_ for _ in ()).throw(ValueError("broken")))
+    assert opened == [1]
+    with s.transaction() as c:  # the connection it borrowed writes again
+        c.execute("UPDATE t SET x=3")
+    with s.read() as c:
+        assert c.execute("SELECT x FROM t").fetchone()[0] == 3 and not c.write_transaction
+
+
+def test_a_pass_whose_connection_cannot_be_reset_never_lends_it_out_read_only(tmp_path):
+    s = store(tmp_path)
+    borrowed = []
+
+    def stuck(c):
+        borrowed.append(c)
+        real = c.execute
+
+        def execute(statement, *args):
+            if statement == "PRAGMA query_only=0":
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(statement, *args)
+
+        c.execute = execute
+
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        s.write_if_due(stuck)
+    assert borrowed[0].tainted and borrowed[0] not in s.pool
+    with s.read() as c:
+        c.execute("UPDATE t SET x=2")
+        c.commit()
+
+    def raised(c):  # an error with no SQLite code is the pass's own, never read as a refused write
+        raise sqlite3.OperationalError("made up")
+
+    with pytest.raises(sqlite3.OperationalError, match="made up"):
+        s.write_if_due(raised)

@@ -132,7 +132,7 @@
     min-width: 20px;
   }
 
-  & .sw-mark i {
+  & .sw-mark > i {
     width: 20px;
     height: 20px;
     border-radius: var(--r-chip);
@@ -142,11 +142,8 @@
 
   & .sw-use {
     min-width: 0;
-    overflow: hidden;
     color: var(--muted);
     font-size: var(--t-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   & .sw code,

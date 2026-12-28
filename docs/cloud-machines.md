@@ -114,9 +114,13 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
-- **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
-  on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. In a Pool, a machine the
-  Pool counts is made whether or not a bot could move to it yet, and queued work moves there once it is up. A new Base starts
+- **Several Bases.** A company's first shared Base comes with its default Pool, unless it has a Pool already, and that
+  Pool moves agents between Bases, adds them and removes them. An agent Tico places on a Base there joins the Pool; in a
+  Pool a person made, people choose its agents. A self-hosted server with no shared Base has no Pool until someone makes
+  one. The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
+  on, each its own HQ machine named "Shared cloud machine 2" and so on. Base 1's machine is made with the first work that
+  needs it. Any other machine a Pool counts is made whether or not a bot could move to it yet, and queued work moves
+  there once it is up. A new Base starts
   with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base. In a named Pool,
   changing them (`PATCH /api/v2/pools/{pool}`) changes every machine that Pool rents, and no other. A removed Base's
   number stays free while the others make up the count, so the numbers may skip one.
@@ -148,18 +152,18 @@ this.
     what its bots bring (their sessions, not its images and caches), and their turn places, without the one each keeps
     for people, would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no bot
     lives there. A Pool gives up an empty Base first, then a sleeping one, then the one with the fewest bots, then the
-    highest; Base 1 only goes last, since sign-ins run there. Without Pools the highest Base goes. It is emptied as
-    below. A Base still being emptied when an add is due is kept, with its remaining bots.
-  - **Auto consolidates a sleeping Base** (`consolidated`) in a Pool, on the same 24 hours and one at a time, but without
+    highest; Base 1 only goes last, since sign-ins run there. It is emptied as below, and is not kept when another add
+    comes due meanwhile.
+  - **Auto consolidates a sleeping Base** (`consolidated`), on the same 24 hours and one at a time, but without
     waiting for quiet days: a stopped Base above the floor with no turn, queued work or compute job, that is empty or
     under 15% or 10 GB free, when at least the floor's number of Bases is running and those with room can take every
     bot on it. The fullest goes first. One with a pinned bot or a checkout that was never published stays.
     Work queued for a paused bot does not hold it, and an archived bot still set to run there is let go, not moved.
     Before it is deleted it wakes to save the task checkouts left on its disk, an archived bot's too.
-  - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
+  - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when a Base has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
-    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. In a Pool that is the exact machine
-    that failed, and one its minimum or fixed count asks for stays and is tried again. A create whose answer was lost
+    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. Only the machine
+    that failed goes, and one its minimum or fixed count asks for stays and is tried again. A create whose answer was lost
     keeps its place until HQ's list says whether the machine exists.
   - **CPU ceilings.** Every create and start, of a Base, a bot's own machine or an overflow machine, first adds up the
     CPUs in use: machines that run, start, stop without HQ having said they stopped, are asked for, or are replaced but not yet gone,
@@ -184,7 +188,7 @@ this.
     waits for a person when its run had already done some work.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
-    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
+    turns waited in the last day (with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days (one moved off a silent or full computer goes home as soon as that computer is well); nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
     Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
@@ -464,6 +468,17 @@ that only when it starts, so it is restarted, but never while a container runs: 
 Docker's next start, turns and jobs keep the memory, and each runner start tries again. A `daemon.json` that is not a
 JSON object is left alone, with a warning in the runner's log. A machine without the slice still takes `--docker` jobs,
 one at a time: the job's command is in `tico-work.slice`, but its containers have no memory limit.
+
+A cloud machine also has a user `tico-job`, for compute jobs that do not ask for Docker. It is in no other user's group,
+so it cannot open Docker's socket, it has no `sudo` rule, and the runner's home is `0700`, so it cannot read the runner's
+token or a bot's files. Its jobs' folders go in `/var/lib/tico-jobs` (`0750`, `tico-job` and the runner's group, so the
+runner can list them). `/etc/sudoers.d/tico-runner-job` lets the runner run commands as `tico-job` through `setpriv`,
+without a terminal or a PAM session, so a job's data is not changed and it stays in `tico-work.slice`. The base step,
+each boot and each runner start set it up (`cloud_machine job-user`); a runner start calls root only when something is
+missing. The runner does not start jobs as this user yet: they still run as `user`. Because the home is `0700`, a
+service a bot runs as another user (`postgres`, `www-data`) cannot read files under `/home/user`: put them elsewhere,
+such as `/srv`. A home opened again is closed at the next boot or runner start.
+
 `TICO_TURN_MEMORY_MAX` (`12G`, `70%`) and `TICO_TURN_CPU_QUOTA` (`400%`, `0` for none) in the runner's environment
 change the ceiling, and `TICO_TURN_LIMITS=0` turns it off. When the scope cannot be made, the runner logs
 `turn_limits_unavailable` once and turns run without limits, as they do on every other computer
@@ -548,8 +563,8 @@ at most 54 characters. The script:
 
 `base` refuses a computer that is already enrolled (every machine made from it would be that one runner) and a
 checkout that is not on a release tag. It builds the venv and the release's Rust runner as `user` (the same steps as
-`scripts/setup-runner.sh`), writes the sudoers file, turns on lingering so the user's systemd starts at boot, writes
-the marker and enables the boot service.
+`scripts/setup-runner.sh`), makes the user `tico-job`, writes the sudoers files, turns on lingering so the user's systemd
+starts at boot, writes the marker and enables the boot service.
 
 ### Point HQ at the new snapshot (a person's step)
 
@@ -662,7 +677,8 @@ Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`
 - **Cooldown.** A computer with no bots and no turns for 60 minutes is deleted, once HQ confirms the deletion, so no
   stopped disk waits to expire or resume on an old release. One drained sooner (overflow turned off, out of credit,
   unhealthy, its lease running low) is stopped instead: its runner pushes a finished turn's checkout after reporting
-  the turn, so its disk is kept and it is started again for the next bot that needs room.
+  the turn, so its disk is kept and it is started again for the next bot that needs room. So is one that still holds a
+  task checkout not saved to GitHub.
 - **Deleting a stopped one.** With overflow off, for the company, for the Pool that borrowed it or for every Pool, a
   stopped computer is deleted once all of these hold: no bot is out on it or placed on it, no run on it waits for
   recovery, no launch is under way, HQ's latest list has it stopped with nothing pending, and its work is on GitHub. That last one is certain when every turn there was a bot's

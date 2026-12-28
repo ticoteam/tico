@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { refusalFor } from '@/actions';
-import { answerAsk, askKey, askOf, holdQuery, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
+import { answerAsk, askKey, askOf, emailOf, holdQuery, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
@@ -14,7 +14,6 @@ import { toast } from '@/kit/Toast';
 import { CardActionInfo } from './ActionInfo';
 import { cardActionGuide, swipeSpec, type CardSwipeSide } from './actions';
 import { InboxCard, isDocumentApproval } from './InboxCard';
-import { MobileInboxItem } from './MobileInboxItem';
 import { PassMenu } from './PassMenu';
 import { rereadInbox, type InboxItem } from './queries';
 import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeChoices, snoozeTimes, unsnooze, type Triage } from './triage';
@@ -40,16 +39,12 @@ export interface DeckProps {
   onTeachHide?: (item: InboxItem) => void;
   /** Under the row of actions, on a computer: the box that replies on the card (ReplyBar). */
   reply?: ReactNode;
-  /** Mobile-only simplified Main Inbox card view (desktop, snoozed, passed keep full card + TriageBar). */
-  mobileSimple?: boolean;
-  /** Pinned bottom dock host element for mobile simplified approvals/requests. */
-  mobileDock?: HTMLElement | null;
   /** Called right before a committed swipe triggers triage, so the page skips adding a second fade. */
   onSwipeCommit?: () => void;
 }
 
 /** Snooze's choices, 5 min first; rendered as a clean icon in the action bar. */
-export function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
+function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
     <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
       {snoozeChoices().map((s, i) => (
@@ -118,7 +113,8 @@ export function TriageBar({
   const pipelines = pipelinesResult.data;
   const ask = asked && detail ? askOf(detail, asked) : null;
   const docReview = !!(ask && isDocumentApproval(ask));
-  const canMove = inline === 'ask' && !!detail && detail.status === 'open' && !!(detail.can_close || detail.mover);
+  const isEmailAsk = !!(ask && emailOf(ask));
+  const canMove = inline === 'ask' && !!detail && detail.status === 'open' && !isEmailAsk && !!(detail.can_close || detail.mover);
   const stages = pipelineId ? pipelines?.find((p) => p.id === pipelineId)?.stages : undefined;
   // Wait for pipelinesQuery to settle on non-general pipelines so the primary label never flips mid-tap,
   // while still falling back to detail.next if the pipeline is retired or omitted from the active list.
@@ -412,8 +408,6 @@ export function InboxDeck({
   onUseInEmail,
   onTeachHide,
   reply,
-  mobileSimple = false,
-  mobileDock,
   onSwipeCommit,
 }: DeckProps) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -591,42 +585,29 @@ export function InboxDeck({
           </div>
         )}
         <div key={current.item_ref} ref={cardEl} className="ibx-swipe-card">
-          {mobileSimple ? (
-            <MobileInboxItem
-              item={current}
-              triage={triage}
-              dock={mobileDock}
-              segment={segment}
-              onSegmentChange={onSegmentChange}
-              onUseInEmail={onUseInEmail}
-            />
-          ) : (
-            <InboxCard
-              item={current}
-              triage={triage}
-              slot={slot}
-              segment={segment}
-              onSegmentChange={onSegmentChange}
-              onUseInEmail={onUseInEmail}
-            />
-          )}
-        </div>
-      </div>
-      {!mobileSimple && (
-        <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
-          <TriageBar
+          <InboxCard
             item={current}
             triage={triage}
-            section={section}
-            slot={slotRef}
-            passOpen={passOpen}
-            onPassOpenChange={onPassOpenChange}
-            onPassed={() => onSegmentChange?.('team')}
-            onTeachHide={onTeachHide}
+            slot={slot}
+            segment={segment}
+            onSegmentChange={onSegmentChange}
+            onUseInEmail={onUseInEmail}
           />
-          {reply}
-        </footer>
-      )}
+        </div>
+      </div>
+      <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
+        <TriageBar
+          item={current}
+          triage={triage}
+          section={section}
+          slot={slotRef}
+          passOpen={passOpen}
+          onPassOpenChange={onPassOpenChange}
+          onPassed={() => onSegmentChange?.('team')}
+          onTeachHide={onTeachHide}
+        />
+        {reply}
+      </footer>
     </div>
   );
 }

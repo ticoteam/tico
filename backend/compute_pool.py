@@ -81,7 +81,7 @@ BURST_BOT_IDLE_S = 20 * 60  # a sticky guest idle this long, its checkout publis
 _BASE_WAITS: dict[str, tuple[float, float]] = {}
 _BASE_WAITS_LOCK = threading.Lock()
 BASE_WAIT_FORGET = 5 * 60  # longer than a pool computer's claim poll, so its looks add up to one wait
-BASE_WAIT_SEEN = 60  # a wait last looked at this recently is still under way (`base_saturated`)
+BASE_WAIT_SEEN = 60  # a wait last looked at this recently is still under way (`saturated_jobs`)
 
 
 def enabled(c: Connection) -> bool:
@@ -256,10 +256,6 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
         since = _BASE_WAITS.get(key, (at, at))[0]
         _BASE_WAITS[key] = (since, at)
     return at >= since + machines.BURST_WAIT
-
-
-def base_saturated(at: float) -> bool:
-    return bool(saturated_jobs(at))
 
 
 def saturated_jobs(at: float) -> set[str]:

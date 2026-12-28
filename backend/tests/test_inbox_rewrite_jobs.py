@@ -29,9 +29,9 @@ from backend import decide_groups as DG
 from backend import hubdb as H
 from backend import inbox, judge, limits, plan_exits, runner_online
 from backend import inbox_cache as C
-from backend import inbox_plans as IP
 from backend import inbox_rewrite as RW
-from backend import inbox_rewrite_jobs as JOBS
+from backend import pool_prompt as IP
+from backend import pool_prompt as JOBS
 from backend.tests.helpers.api import get, post, put, runner
 from backend.tests.helpers.claude_login import access, full, refresh
 from backend.tests.helpers.credentials import setup as setup_vault
@@ -173,12 +173,28 @@ def _persisted_rewrites(api, person: str | None = None) -> list[tuple]:
         ]
 
 
-def _claim(api, m, expected: int = 200):
-    return post(api, "runner-inbox-rewrites/claim", {}, m["token"], expected=expected)
+def _claim(api, m, expected: int = 200, *, legacy: bool = False):
+    path = "runner-inbox-rewrites/claim" if legacy else "runner-pool-prompts/claim"
+    return post(api, path, {}, m["token"], expected=expected)
 
 
-def _complete(api, m, job_id: str, result: str | None, expected: int = 200):
-    return post(api, "runner-inbox-rewrites/complete", {"id": job_id, "result": result}, m["token"], expected=expected)
+def _complete(api, m, job_id: str, result: str | None, expected: int = 200, *, legacy: bool = False):
+    path = "runner-inbox-rewrites/complete" if legacy else "runner-pool-prompts/complete"
+    return post(api, path, {"id": job_id, "result": result}, m["token"], expected=expected)
+
+
+def _enqueue_rewrite(store, auth, who, person, cfg, cand, key, runner_ids, taken):
+    return JOBS.enqueue(
+        store,
+        person=person,
+        model=cfg["model"],
+        key=key,
+        runner_ids=runner_ids,
+        taken=taken,
+        hooks=RW._plan_hooks(auth, who, person, cfg, cand, key),
+        status_scope=RW._status_scope_of(key),
+        max_per_person=RW.MAX_ITEMS_PER_READ,
+    )
 
 
 def _wake_count(api, runner_id: str) -> int:
@@ -448,12 +464,17 @@ def test_subscription_dispatch_end_to_end_runner_protocol_and_security(api, env,
     assert _anywhere(api, refresh(11)) == []
     assert _anywhere(api, RW.SUMMARY_PROMPT) == []
 
-    # Only Ben's eligible runner sees `inbox_rewrites=True` on poll; Ana's runner does not.
-    assert _poll(api, ben_box).get("inbox_rewrites") is True
-    assert "inbox_rewrites" not in _poll(api, ana_box)
+    # Only Ben's eligible runner sees `pool_prompts=True` (and legacy `inbox_rewrites=True`) on poll; Ana's runner does not.
+    ben_poll = _poll(api, ben_box)
+    assert ben_poll.get("pool_prompts") is True and ben_poll.get("inbox_rewrites") is True
+    ana_poll = _poll(api, ana_box)
+    assert "pool_prompts" not in ana_poll and "inbox_rewrites" not in ana_poll
     assert _claim(api, ana_box) == {}
+    assert _claim(api, ana_box, legacy=True) == {}
 
-    # Non-runner human tokens are refused on runner-inbox-rewrites endpoints.
+    # Non-runner human tokens are refused on both canonical and legacy pool-prompt endpoints.
+    post(api, "runner-pool-prompts/claim", {}, token="ben-test", expected=403)
+    post(api, "runner-pool-prompts/complete", {"id": "fake", "result": None}, token="ben-test", expected=403)
     post(api, "runner-inbox-rewrites/claim", {}, token="ben-test", expected=403)
     post(api, "runner-inbox-rewrites/complete", {"id": "fake", "result": None}, token="ben-test", expected=403)
 
@@ -498,10 +519,11 @@ def test_subscription_dispatch_end_to_end_runner_protocol_and_security(api, env,
     ana_card = next(it for it in get(api, "inbox", token="ana-test")["items"] if it["title"] == "Vendor SLA renewal")
     assert "rewrite" not in ana_card
 
-    # No request receipts (`idempotency`) stored for runner claim/complete.
+    # No request receipts (`idempotency`) stored for canonical or legacy runner claim/complete.
     with api.app.state.store.read() as c:
         receipts = c.execute(
-            "SELECT count(*) FROM idempotency WHERE operation LIKE '%runner-inbox-rewrites%'"
+            "SELECT count(*) FROM idempotency "
+            "WHERE operation LIKE '%runner-pool-prompts%' OR operation LIKE '%runner-inbox-rewrites%'"
         ).fetchone()[0]
     assert receipts == 0
 
@@ -827,11 +849,11 @@ def test_failures_abstain_secrets_oversized_rate_limits_bounds_and_timeouts(api,
     cand = RW.Candidate(item_ref="thread:dummy", lane="threads", item_version="1", title="Dummy")
     for i in range(2):
         key = RW.key_of("ws", BEN, f"thread:cap-{i}", "1", f"dig-{i}", "claude-haiku-5-5", "cfg")
-        assert JOBS.enqueue(
+        assert _enqueue_rewrite(
             api.app.state.store, api.app.state.auth, ben_who, BEN, cfg, cand, key, [ben_box["runner_id"]], None
         )
     overflow_key = RW.key_of("ws", BEN, "thread:cap-overflow", "1", "dig-over", "claude-haiku-5-5", "cfg")
-    assert not JOBS.enqueue(
+    assert not _enqueue_rewrite(
         api.app.state.store, api.app.state.auth, ben_who, BEN, cfg, cand, overflow_key, [ben_box["runner_id"]], None
     )
     assert JOBS.pending_for(api.app.state.store, BEN) == 2
@@ -1083,7 +1105,7 @@ def test_retarget_and_wake_dedup_rearm_failure_safety(api, env, monkeypatch):
 
     def _enq(tag: str, runners: list[str]) -> bool:
         key = RW.key_of("ws", BEN, f"thread:{tag}", "1", f"dig-{tag}", "claude-haiku-5-5", "cfg")
-        return JOBS.enqueue(api.app.state.store, api.app.state.auth, ben_who, BEN, cfg, cand, key, runners, None)
+        return _enqueue_rewrite(api.app.state.store, api.app.state.auth, ben_who, BEN, cfg, cand, key, runners, None)
 
     JOBS.clear(api.app.state.store)
     assert _enq("seed", [priv["runner_id"]])
@@ -1141,14 +1163,14 @@ def test_rewrite_mid_handoff_counts_once_so_the_last_item_under_the_cap_is_kept(
     cand = RW.Candidate(item_ref="thread:seed", lane="threads", item_version="1", title="Seed")
     for i in range(RW.MAX_ITEMS_PER_READ - 2):
         key = RW.key_of("ws", BEN, f"thread:seed-{i}", "1", f"dig-{i}", "claude-haiku-5-5", "cfg")
-        assert JOBS.enqueue(store, auth, ben_who, BEN, cfg, cand, key, [box["runner_id"]], None)
+        assert _enqueue_rewrite(store, auth, ben_who, BEN, cfg, cand, key, [box["runner_id"]], None)
 
     # Hold the next rewrite between its handoff to the runner queue and its worker's return: it is in both.
     handed, release = threading.Event(), threading.Event()
     real_enqueue = JOBS.enqueue
 
-    def held_enqueue(*args):
-        queued = real_enqueue(*args)
+    def held_enqueue(*args, **kwargs):
+        queued = real_enqueue(*args, **kwargs)
         if not handed.is_set():
             handed.set()
             assert release.wait(10)
@@ -1440,8 +1462,12 @@ def test_cleanup_release_failure_does_not_strand_flights_and_parse_recursion_err
             raise RuntimeError("transient db error")
 
     monkeypatch.setattr(judge, "release_call", flaky_release)
-    with caplog.at_level("WARNING", logger="tico.inbox_rewrite_jobs"):
-        JOBS._cleanup(store, [JOBS._ExpiredCleanup(k1, "tok-1"), JOBS._ExpiredCleanup(k2, "tok-2")])
+    with caplog.at_level("WARNING", logger="tico.pool_prompt"):
+        cancel_fn = lambda k, neg: RW.CACHE.cancel(k)  # noqa: E731
+        JOBS._cleanup(
+            store,
+            [JOBS._ExpiredCleanup(k1, "tok-1", cancel_fn), JOBS._ExpiredCleanup(k2, "tok-2", cancel_fn)],
+        )
 
     assert attempted == ["tok-1", "tok-2"]
     assert RW.CACHE.start_flight(k1, ask=True) is True
@@ -1453,7 +1479,7 @@ def test_cleanup_release_failure_does_not_strand_flights_and_parse_recursion_err
     # Deeply nested JSON within MAX_RESULT_BYTES must return None rather than raising RecursionError.
     nested = "[" * 2000 + "]" * 2000
     assert len(nested.encode("utf-8")) <= JOBS.MAX_RESULT_BYTES
-    assert JOBS.parse_result_text(nested) is None
+    assert RW.parse_result_text(nested) is None
 
 
 def test_multiruntime_codex_antigravity_and_v1_runner_dispatch_no_substitution(api, env, monkeypatch):
@@ -1622,9 +1648,9 @@ def test_personal_plan_rewrite_status_outcomes_scope_invalidation_and_window(api
     assert 140 < len(two_option_ask) <= RW.ASK_MAX_CHARS
 
     # Unit checks for runner completion result classification.
-    assert JOBS.classify_result_text(None) == ("no_result", None)
-    assert JOBS.classify_result_text('{"abstain": true}') == ("abstain", None)
-    assert JOBS.classify_result_text('```json\n{"abstain": true}\n```') == ("abstain", None)
+    assert RW.classify_result_text(None) == ("no_result", None)
+    assert RW.classify_result_text('{"abstain": true}') == ("abstain", None)
+    assert RW.classify_result_text('```json\n{"abstain": true}\n```') == ("abstain", None)
     for bad in (
         "",
         "not json",
@@ -1632,9 +1658,9 @@ def test_personal_plan_rewrite_status_outcomes_scope_invalidation_and_window(api
         json.dumps({"ask": ("word " * 56) + "too long?"}),
         json.dumps({"ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}?"}),
     ):
-        assert JOBS.classify_result_text(bad) == ("rejected", None), bad
-    assert JOBS.classify_result_text(json.dumps({"ask": two_option_ask})) == ("kept", RW.Rewrite(ask=two_option_ask))
-    assert JOBS.classify_result_text(json.dumps({"ask": two_option_ask, "context": "Background notes..."})) == (
+        assert RW.classify_result_text(bad) == ("rejected", None), bad
+    assert RW.classify_result_text(json.dumps({"ask": two_option_ask})) == ("kept", RW.Rewrite(ask=two_option_ask))
+    assert RW.classify_result_text(json.dumps({"ask": two_option_ask, "context": "Background notes..."})) == (
         "kept",
         RW.Rewrite(ask=two_option_ask),
     )
@@ -1710,17 +1736,35 @@ def test_personal_plan_rewrite_status_outcomes_scope_invalidation_and_window(api
     ws = RW._workspace_id(store)
     assert (
         JOBS.recent_status(
-            store, "other-workspace", BEN, {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}
+            store,
+            BEN,
+            (
+                "other-workspace",
+                BEN,
+                "claude-haiku-5-5",
+                RW.config_digest({"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}),
+            ),
         )
         is None
     )
     assert (
-        JOBS.recent_status(store, ws, BEN, {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-sonnet-5-5"})
+        JOBS.recent_status(
+            store,
+            BEN,
+            (
+                ws,
+                BEN,
+                "claude-sonnet-5-5",
+                RW.config_digest({"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-sonnet-5-5"}),
+            ),
+        )
         is None
     )
-    assert (
-        JOBS.recent_status(store, ws, BEN, {"enabled": True, "pool": RW.DEFAULT_POOL, "model": "tico-low-1.0"}) is None
-    )
+    with store.read() as c:
+        assert (
+            RW.recent_plan_status(store, c, BEN, {"enabled": True, "pool": RW.DEFAULT_POOL, "model": "tico-low-1.0"})
+            is None
+        )
 
     def _enqueue_only(title: str) -> str:
         C.CACHE.clear()

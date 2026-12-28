@@ -96,6 +96,17 @@ describe('directory', () => {
     expect(d.byId['bot:qa']?.orgParent).toBe(''); // a manager not in the directory: the top
   });
 
+  it('keeps each one’s saved place among their manager’s reports, the first (0) too, and none where nobody ordered them', () => {
+    const ordered = {
+      ...org,
+      people: [{ id: 'p1', name: 'Dana Whit', org_parent: '', report_position: null }],
+      bots: [{ id: 'builder', display_name: 'Builder', status: 'paused', reports_to: 'human:p1', report_position: 0, org_parent: 'p:p1', access }],
+    } as unknown as GetOrgResponse;
+    const d = buildDirectory(ordered, []);
+    expect(d.byId['bot:builder']).toMatchObject({ reportsTo: 'human:p1', reportPosition: 0, lifecycle: 'paused' });
+    expect(d.byId['human:p1']?.reportPosition).toBeUndefined();
+  });
+
   it('changes only the one agent whose status moved and preserves teams', () => {
     const d = dir();
     expect(d.teams).toEqual([{ id: 'g1', name: 'Engineering', parent: '', order: 0, lead: '' }]);

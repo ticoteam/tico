@@ -27,7 +27,7 @@ answers land (at most once per PRUNE_SECONDS). An item that is gone is never rea
 week.
 
 What each item's input holds: a task's or a thread's lane, kind, sender, title, labels and at most TEXT_CHARS of its
-line (plus short clipped later replies on threads); a mail's stored metadata (sender name and address, subject, Gmail's
+line; a mail's stored metadata (sender name and address, subject, Gmail's
 system labels, list id, whether the sender is a teammate), never a snippet or any of the body, and never a Gmail read
 of its own. Mail is outside text: each mail is asked in a call of its own, so one hostile message never sways another's
 answer. Tasks and threads share a call, up to decide_groups.MOST. The calls are queued in Stage-3 order of their first
@@ -86,7 +86,7 @@ class Verdict:
 class Wanted:
     """One item a read wants an answer for: its ref, whether it is outside mail, and its input. `cache_version`
     (defaults to `item_version`) tracks rank-input freshness when a thread's mark version stays at its @mention while
-    later task replies change its ranking input."""
+    activity moves on."""
 
     item_ref: str
     mail: bool
@@ -117,8 +117,7 @@ class Cache(Generic[V]):
         self._found: OrderedDict[Key, tuple[float, V]] = OrderedDict()
         self._failed: OrderedDict[Key, float] = OrderedDict()
         self._flights: dict[Key, threading.Event] = {}
-        self._wanted: OrderedDict[tuple[str, str], Key] = OrderedDict()
-        self._wanted_versions: OrderedDict[tuple[str, str], tuple[Key, str]] = OrderedDict()
+        self._wanted: OrderedDict[tuple[str, str], tuple[Key, str]] = OrderedDict()
         self.version = 0
 
     @staticmethod
@@ -175,14 +174,13 @@ class Cache(Generic[V]):
             return None, flight, True
 
     def _want(self, key: Key, item_version: str) -> None:
-        self._keep(self._wanted, (key[0], key[3]), key, self.size)
-        self._keep(self._wanted_versions, (key[0], key[3]), (key, item_version), self.size)
+        self._keep(self._wanted, (key[0], key[3]), (key, item_version), self.size)
 
     def want(self, key: Key, item_version: str) -> None:
         """Mark `key` the newest its item wants, at `item_version`, asking nothing (a count matching answers by input),
         unless a read already wants it at that version, so a count does not undo a read's ask of the same version."""
         with self._lock:
-            entry = self._wanted_versions.get((key[0], key[3]))
+            entry = self._wanted.get((key[0], key[3]))
             if entry is None or entry[1] != item_version:
                 self._want(key, item_version)
 
@@ -199,7 +197,7 @@ class Cache(Generic[V]):
         out: set[str] = set()
         with self._lock:
             for ref, current in versions.items():
-                entry = self._wanted_versions.get((person, ref))
+                entry = self._wanted.get((person, ref))
                 if entry is None or not entry[1] or not current or entry[1] == current:
                     continue
                 key = entry[0]
@@ -229,10 +227,8 @@ class Cache(Generic[V]):
     def wanted_version(self, key: Key) -> str | None:
         """The item version `key` was wanted at, or None when its item no longer wants it."""
         with self._lock:
-            if self._wanted.get((key[0], key[3])) != key:
-                return None
-            entry = self._wanted_versions.get((key[0], key[3]))
-            return entry[1] if entry is not None and entry[0] == key else ""
+            entry = self._wanted.get((key[0], key[3]))
+            return entry[1] if entry is not None and entry[0] == key else None
 
     def cached_verdicts(
         self,
@@ -247,13 +243,11 @@ class Cache(Generic[V]):
         out: dict[str, V] = {}
         with self._lock:
             for ref, current_version in versions.items():
-                entry = self._wanted_versions.get((person, ref))
+                entry = self._wanted.get((person, ref))
                 if entry is None:
-                    key = self._wanted.get((person, ref))
-                    scored_version = ""
-                else:
-                    key, scored_version = entry
-                if key is None or key[1] != rules_digest or key[2] != label:
+                    continue
+                key, scored_version = entry
+                if key[1] != rules_digest or key[2] != label:
                     continue
                 if scored_version and current_version and scored_version != current_version:
                     continue
@@ -269,10 +263,12 @@ class Cache(Generic[V]):
             kept = False
             if verdict is None:
                 self._keep(self._failed, key, self.clock() + self.negative, self.size)
-            elif self._wanted.get((key[0], key[3])) == key:
-                self._keep(self._found, key, (self.clock() + self.ttl, verdict), self.size)
-                self.version += 1
-                kept = True
+            else:
+                entry = self._wanted.get((key[0], key[3]))
+                if entry is not None and entry[0] == key:
+                    self._keep(self._found, key, (self.clock() + self.ttl, verdict), self.size)
+                    self.version += 1
+                    kept = True
             flight = self._flights.pop(key, None)
         if flight is not None:
             flight.set()
@@ -290,14 +286,12 @@ class Cache(Generic[V]):
         with self._lock:
             for ref in refs:
                 self._wanted.pop((person, ref), None)
-                self._wanted_versions.pop((person, ref), None)
 
     def clear(self) -> None:
         with self._lock:
             self._found.clear()
             self._failed.clear()
             self._wanted.clear()
-            self._wanted_versions.clear()
             self.version += 1
             flights, self._flights = list(self._flights.values()), {}
         for flight in flights:

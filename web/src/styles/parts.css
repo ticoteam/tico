@@ -110,7 +110,7 @@ button.pill{border:0;background:none}
 .nav-item.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
 .nav-item.is-active>.ico{color:var(--ink)}
 .nav-next{font-size:var(--t-xs);color:var(--muted)}
-.nav-pill{padding:0 6px;border-radius:var(--r-chip);background:var(--goal-yellow);color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);line-height:18px;font-variant-numeric:tabular-nums}
+.nav-pill{padding:0 6px;border-radius:var(--r-chip);background:var(--well-2);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong);line-height:18px;font-variant-numeric:tabular-nums}
 .nav-chev{color:var(--faint)}
 .nav-chev .ico,.tree-chev .ico{width:14px;height:14px;transition:transform var(--dur) var(--spring)}
 .nav-chev.is-open .ico,.tree-team.is-open .tree-chev .ico{transform:rotate(90deg)}

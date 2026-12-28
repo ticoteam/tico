@@ -13,7 +13,16 @@ from backend.store import H
 from backend.tests.helpers import cloud_machines as TCM
 from backend.tests.helpers.api import headers, post, ready  # noqa: F401
 from backend.tests.helpers.health import health_of
-from backend.tests.helpers.cloud_machines import claim_on, cloud, enrolled, events, facts, machine_row, work  # noqa: F401
+from backend.tests.helpers.cloud_machines import (  # noqa: F401
+    claim_on,
+    cloud,
+    enrolled,
+    events,
+    facts,
+    machine_row,
+    work,
+    write_transactions,
+)
 
 GB = 1024**3
 OFFERED = [
@@ -204,6 +213,27 @@ def test_at_large_a_full_disk_is_not_grown_to_xlarge_and_says_what_to_do(grow):
     assert row["size"] == "large" and row["problem"] == "disk_full"
     assert row["grow_note"] == "Disk 95% full at Large. Free space on it"
     assert "stop" not in grow.hq.actions()
+
+
+def test_a_full_disk_already_said_takes_the_writer_only_when_that_changes(grow, monkeypatch):
+    computer = enrolled(grow)
+    ready(grow.api, computer, ["ops"])
+    with grow.store.transaction() as c:
+        CM.save(c, "ops", size="large", machine_size="large")
+    grow.hq.machines["m1"]["size"] = "large"
+    opened = write_transactions(grow.store, monkeypatch)
+
+    def look(free_gb):
+        grow.at[0] += 60
+        grow.full(free_gb, 111)
+        opened.clear()
+        row = grow.manager.grow("ops", grow.row(), math.ceil(grow.at[0]))
+        return len(opened), row["problem"], row["grow_note"]
+
+    assert look(5) == (1, "disk_full", "Disk 95% full at Large. Free space on it")
+    assert look(5) == look(5) == (0, "disk_full", "Disk 95% full at Large. Free space on it")
+    assert look(2) == (1, "disk_full", "Disk 98% full at Large. Free space on it")
+    assert look(90) == (1, "", "")
 
 
 def test_at_the_largest_size_it_is_a_problem_on_health_not_a_resize(grow):

@@ -321,6 +321,19 @@ def handed_out(c, attempt_id):
     return found.pop("task_id"), found
 
 
+def signed_out(readiness, check):
+    """Whether the computer reports the check's own runtime signed out, which `runs_here` refuses it for."""
+    return not runs_here(readiness, check) and not providers.gateway_model(check["model"])
+
+
+def prime_records(c, task_ids):
+    """Seed what `of` and `held` read of these checks (the model each moved to, its limit), one query for all."""
+    from .read_cache import prime_metadata
+
+    for part in H.chunks(sorted(set(task_ids))):
+        prime_metadata(c, [key + tid for tid in part for key in ("check-moved:", "check-limited:")])
+
+
 def hold(c, task_id, runtime, until):
     """A usage limit on the check's model holds that check alone until `until`; the bot's own work goes on."""
     from .repositories import save_metadata

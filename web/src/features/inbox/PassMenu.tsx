@@ -10,7 +10,7 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { Popover } from '@/kit/Popover';
+import { Popover, useCards } from '@/kit/Popover';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib/ids';
@@ -37,14 +37,13 @@ export interface PassMenuProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   icon?: boolean;
-  /** Render as a modal Dialog without a trigger button (used by mobile More > Delegate). */
-  asDialog?: boolean;
   onPassed?: (threadId: string) => void;
 }
 
 /** Anchored popover (desktop) / bottom sheet (phone) to pass an Inbox item to 1+ people or bots via a linked Team
     side chat, with an optional Assign task action for longer tracked work. */
-export function PassMenu({ item, triage, open, onOpenChange, icon = false, asDialog = false, onPassed }: PassMenuProps) {
+export function PassMenu({ item, triage, open, onOpenChange, icon = false, onPassed }: PassMenuProps) {
+  const cards = useCards();
   const me = useQuery(meQuery).data?.id;
   const actors = useIdentities()?.actors ?? [];
   const [pickedIds, setPickedIds] = useState<string[]>([]);
@@ -134,7 +133,7 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, asDia
 
   const body = (
     <>
-      {!asDialog && <p className="ibx-info-title">Pass to team or agent</p>}
+      {!cards && <p className="ibx-info-title">Pass to team or agent</p>}
       {recentActors.length > 0 && (
         <div className="ibx-pass-recents" aria-label="Recent teammates">
           {recentActors.map((a) => (
@@ -205,9 +204,15 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, asDia
     </>
   );
 
-  if (asDialog) {
+  const trigger = icon ? (
+    <IconButton icon="person" label="Pass" className="ibx-icon" />
+  ) : (
+    <Button icon="person">Pass</Button>
+  );
+
+  if (cards) {
     return (
-      <Dialog open={open} onOpenChange={handleOpenChange} title="Pass to team or agent" className="ibx-pass-dialog">
+      <Dialog open={open} onOpenChange={handleOpenChange} title="Pass to team or agent" className="ibx-pass-dialog" trigger={trigger}>
         <div className="ibx-pass-dialog-body">{body}</div>
       </Dialog>
     );
@@ -221,13 +226,7 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, asDia
       align="end"
       className="ibx-pass-pop"
       label="Pass to teammates or agents"
-      trigger={
-        icon ? (
-          <IconButton icon="person" label="Pass" className="ibx-icon" />
-        ) : (
-          <Button icon="person">Pass</Button>
-        )
-      }
+      trigger={trigger}
     >
       {body}
     </Popover>

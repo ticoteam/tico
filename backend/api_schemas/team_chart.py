@@ -1,13 +1,30 @@
 # pyright: strict
 """The answers of the Team chart routes (backend/openapi_v2.py gathers them)."""
 
+from typing import Any
+
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj, scalar
+
+REPORT_POSITION: dict[str, Any] = {
+    "type": ["integer", "null"],
+    "description": "Its place among its manager's reports, lowest first; null when nobody ordered them or the caller "
+    "may not see that manager",
+}
 
 SCHEMAS.update(
     {
         "Person": obj(
-            {"id": "s", "name": "s", "email": "s", "title": "s", "team": "s", "reports_to": "n", "org_parent": "s"},
+            {
+                "id": "s",
+                "name": "s",
+                "email": "s",
+                "title": "s",
+                "team": "s",
+                "reports_to": "n",
+                "report_position": REPORT_POSITION,
+                "org_parent": "s",
+            },
             required=["id", "name", "org_parent"],
         ),
         # A person as backend/people.py `profile` gives them: what an edit of their profile answers.
@@ -50,6 +67,7 @@ SCHEMAS.update(
                     "description": "Its manager's display name, as GET /api/v2/bots/{bot} gives it; null when the "
                     "caller may not see that manager",
                 },
+                "report_position": REPORT_POSITION,
                 "org_parent": "s",
                 "owners": items({"type": "string"}),
                 "status": "s",

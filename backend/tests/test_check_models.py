@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from backend import check_models
+from backend import check_models, task_wakes
 from backend.plain_time import day_time
 from backend.store import H, encode
 from backend.tests.helpers.api import assign, claim, get, post, runner  # noqa: F401  (api is a fixture)
@@ -191,10 +191,23 @@ def test_a_person_cannot_file_one_and_a_signed_out_runtime_is_refused_and_not_ha
         turn["token"],
     )
     finish(api, machine, turn)
+    assert shown(api, sub["id"])[:2] == ("up_next", "bot")
     heartbeat(api, machine, antigravity="missing")
     assert claim(api, machine) is None, "a computer signed out of Antigravity is not handed the check"
+    status, state, line = shown(api, sub["id"])
+    assert (status, state) == ("paused", "paused") and task_wakes.LOGIN in line, line
     heartbeat(api, machine)
+    assert shown(api, sub["id"])[:2] == ("up_next", "bot")
     assert claim(api, machine)["task"]["id"] == sub["id"]
+
+
+def shown(api, tid):
+    """(status line, whose turn, its sentence) as the task's page says it, checked to be what a list says."""
+    task = get(api, f"tasks/{tid}")
+    task = task.get("task", task)
+    listed = {t["id"]: t for t in get(api, "tasks?brief=true")["tasks"]}
+    assert (listed[tid]["status_line"], listed[tid]["turn"]["state"]) == (task["status_line"], task["turn"]["state"])
+    return task["status_line"], task["turn"]["state"], task["turn"]["line"]
 
 
 def check_filed(api, title="Review PR 701 on Antigravity"):
@@ -262,12 +275,15 @@ def test_a_limit_on_the_check_model_holds_the_check_alone_and_the_bot_keeps_work
     assert other["task"]["id"] == person["id"] and other["config"]["runtime"] == "claude"
     finish(api, machine, other)
     assert claim(api, machine) is None, "the check waits for Antigravity's reset"
+    status, state, line = shown(api, sub["id"])
+    assert (status, state) == ("paused", "paused") and task_wakes.USAGE_LIMIT in line, line
     monkeypatch.setattr(H, "now", lambda: H.shift(reset, seconds=2))
     with api.app.state.store.transaction() as c:
         c.execute(
             "UPDATE runner_states SET last_seen_at=NULL,awake_since=NULL"
         )  # the computer stayed in touch meanwhile
     heartbeat(api, machine)
+    assert shown(api, sub["id"])[:2] == ("up_next", "bot"), "the reset has passed"
     again = claim(api, machine)
     assert again["task"]["id"] == sub["id"] and again["config"]["runtime"] == "antigravity"
 

@@ -8,6 +8,7 @@ export type Person = {
   slug?: string;
   update?: string;
   working?: boolean;
+  paused?: boolean;
   /** The teammate's own colour, as everywhere else in the app. */
   hue?: number;
 };

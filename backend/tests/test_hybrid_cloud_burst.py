@@ -571,6 +571,15 @@ def test_the_end_of_a_hosted_servers_link_leaves_its_pools_alone(server, monkeyp
     assert company_settings(server) == (True, True) and server.pool("early")["burst_enabled"]
 
 
+def test_a_hosted_server_is_known_from_the_connection_alone_and_is_never_stranded(server, monkeypatch):
+    with server.store.read() as c:
+        assert hybrid_cloud.linked(c) and not hybrid_cloud.hosted(c)
+    monkeypatch.setattr(server.store.settings, "hosted", "own")
+    with server.store.read() as c:
+        assert hybrid_cloud.hosted(c) and not hybrid_cloud.linked(c)
+        assert not hybrid_cloud.stranded(c)  # else its offline rented machines' bots would be moved off them
+
+
 def test_a_pool_left_on_while_the_company_settings_are_off_is_finished_by_its_own_switch(server):
     server.tick()
     for name in ("Late", "Later"):

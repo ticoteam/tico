@@ -2,7 +2,7 @@
 // Your direct reports are its first rows; each row's reports hang under it, and so on down. A team is part of the
 // same tree: it shows on the rows that head it (a quiet second label), and only a team whose own teammates have no
 // manager gets a row of its own, where the team sits. Pure: the root route builds it from the directory.
-import type { Actor, Directory, Team } from '@/data';
+import { bySavedPlace, type Actor, type Directory, type Team } from '@/data';
 
 export interface OrgTeamRef {
   id: string;
@@ -44,7 +44,8 @@ export const teamKey = (id: string) => `team:${id}`;
  * - with no manager, under their team's lead, else under their team's row (which sits where its parent team sits),
  *   else, with no team either, at the top beside your direct reports;
  * - a line that runs in a circle is cut at the top.
- * Rows sort by team (the org's own order, a team inside another right after it), then people before agents, then name.
+ * A manager's reports are listed in the order someone saved for them, whatever their teams; the rest of the rows, and
+ * the reports of a manager nobody ordered, sort by team (the org's own order, a team inside another right after it), then people before agents, then name.
  */
 export function orgTree(dir: Pick<Directory, 'actors' | 'teams'>, me: string | undefined): OrgNode[] {
   const teams = new Map((dir.teams ?? []).map((t) => [t.id, t]));
@@ -123,14 +124,16 @@ export function orgTree(dir: Pick<Directory, 'actors' | 'teams'>, me: string | u
     const t = a.teamId ? teams.get(a.teamId) : undefined;
     return { path: pathOf(a.teamId), first: t && leadOf(t) === a.id ? 0 : 1, kind: a.kind === 'person' ? 0 : 1, name: a.name };
   };
-  const order = (keys: string[]) =>
-    keys
+  const order = (keys: string[], manager: string | undefined) => {
+    const placed = bySavedPlace(manager);
+    return keys
       .map((key) => ({ key, r: rank(key) }))
-      .sort((x, y) => byPath(x.r.path, y.r.path) || x.r.first - y.r.first || x.r.kind - y.r.kind || x.r.name.localeCompare(y.r.name))
+      .sort((x, y) => placed(byId.get(x.key), byId.get(y.key)) || byPath(x.r.path, y.r.path) || x.r.first - y.r.first || x.r.kind - y.r.kind || x.r.name.localeCompare(y.r.name))
       .map((x) => x.key);
+  };
 
   const node = (key: string): OrgNode => {
-    const under = order(kids.get(key) ?? []).map(node);
+    const under = order(kids.get(key) ?? [], key).map(node);
     const size = under.reduce((n, k) => n + (k.kind === 'mate' ? 1 : 0) + k.size, 0);
     if (key.startsWith('team:')) {
       const t = teams.get(key.slice(5))!;
@@ -151,7 +154,7 @@ export function orgTree(dir: Pick<Directory, 'actors' | 'teams'>, me: string | u
       size,
     };
   };
-  return order(kids.get(ROOT) ?? []).map(node);
+  return order(kids.get(ROOT) ?? [], me).map(node);
 }
 
 /** The shape the menu's rows share with these: a key, the team a row stands for, the rows under it. */

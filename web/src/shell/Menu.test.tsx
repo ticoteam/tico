@@ -399,6 +399,21 @@ describe('Menu', () => {
     localStorage.clear();
   });
 
+  it('on a phone, a paused agent is labelled Paused in Team, by Org and by Recent', async () => {
+    localStorage.clear();
+    const org: MenuNode[] = [row('em', 'Engineering Manager', [], { team: ENG, label: 'Engineering' }), row('ops', 'Ops', [], { mate: { ...mate('ops', 'Ops'), paused: true } })];
+    const root = createRootRoute({ component: () => <PhoneCards page={<h1>Tasks</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} org={org} />} /> });
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    const nav = within(screen.getByRole('dialog', { name: 'Menu' })).getByRole('navigation', { name: 'Main' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Team' }));
+    for (const order of ['Org', 'Recent']) {
+      fireEvent.click(within(nav).getByRole('button', { name: order }));
+      expect(within(nav).getAllByText('Paused').map((el) => el.closest('a')?.title)).toEqual(['Ops']);
+    }
+    localStorage.clear();
+  });
+
   it('on a phone, a team the address names raises ≡ with Team open down to it', async () => {
     localStorage.clear();
     const deep: MenuNode[] = [row('gm', 'Growth Manager', [row('sm', 'Sales Manager', [row('rep', 'Sales Rep')], { team: { id: 'sales', name: 'Sales' } })]), ...ORG];

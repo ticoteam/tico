@@ -19,7 +19,7 @@ import json
 from clients import sessions
 
 from . import hubdb as H
-from . import providers
+from . import providers, read_cache
 from . import task_run_models
 from .harnesses import runtime_of
 from .readiness import can_run
@@ -382,6 +382,9 @@ def _effort_on(model, effort, models):
     return applied, ("" if applied else effort or "")
 
 
+ROUTINE_SQL = "SELECT routine FROM tasks WHERE id=?"
+
+
 def pick(
     c,
     settings,
@@ -411,7 +414,7 @@ def pick(
         return followed, None
     # An explicit routine step can fall back to the bot's own model when unavailable.
     # The bot's default task model is for tasks without a routine's explicit model.
-    routine_model = mine and c.execute("SELECT routine FROM tasks WHERE id=?", (task_id,)).fetchone()
+    routine_model = mine and read_cache.one(c, ROUTINE_SQL, (task_id,))
     choice = None if routine_model and routine_model["routine"] else of(followed)
     compact_at = own_window or (tasks["compact_at"] if tasks else None)
     task_effort = tasks["reasoning_effort"] if tasks else ""

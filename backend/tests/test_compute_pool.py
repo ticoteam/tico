@@ -13,6 +13,7 @@ from backend import (
     execution,
     gateway_connection,
     hubdb_pools as pools,
+    hybrid_cloud,
     models,
     models_preset,
     plan_exits,
@@ -23,7 +24,7 @@ from backend import (
 from backend.scheduler import Scheduler
 from backend.store import H, digest, encode
 from backend.tests.helpers.api import assign, claim, expire, get, headers, post, put, runner, settled
-from backend.tests.helpers.cloud_machines import SIZES, FakeHQ
+from backend.tests.helpers.cloud_machines import SIZES, FakeHQ, write_transactions
 from backend.tests.helpers.login_holds import events
 from backend.tests.helpers.model_subscriptions import add, on, pick
 
@@ -605,6 +606,96 @@ def test_an_unhealthy_pool_computer_recalls_every_guest_while_another_waits_to_g
         )
     api.app.state.cloud_machines.burst_guests(cloud_machines.now())
     assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+
+def test_a_look_over_guests_takes_the_writer_only_to_recall_or_return_one(api, fleet, monkeypatch):
+    store, _, burst = fleet
+    _, attempt = make_sticky(api, store, burst)
+    queue(api, "Take one more turn")
+    turn = claim(api, burst, "ops")
+    assert turn
+    manager = api.app.state.cloud_machines
+    opened = write_transactions(store, monkeypatch)
+
+    def look():
+        opened.clear()
+        manager.burst_guests(cloud_machines.now())
+        with store.read() as c:
+            guest = c.execute("SELECT return_pending FROM burst_guests WHERE bot='ops'").fetchone()
+        return list(opened), guest and guest[0]
+
+    assert look() == ([], "sticky")
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
+        )
+    assert look() == ([{"notify": True}], "drain")  # gone offline: due back once its turn there ends
+    assert look() == ([], "drain")
+    assert placement(store) == (burst["runner_id"], attempt["generation"])
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed',finished_at=? WHERE id=?", (H.now(), turn["id"]))
+    assert look() == ([{"notify": True}], None)
+    assert placement(store)[1] == attempt["generation"] + 1
+    assert look() == ([], None)
+
+
+def test_a_launch_that_cannot_start_yet_never_takes_the_writer(api, fleet, scaler, monkeypatch):
+    store, base, _ = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    with store.transaction() as c:
+        c.execute("DELETE FROM cloud_machines WHERE bot='_burst:1'")
+    saturate_base(api, store, base)
+    queue(api)
+    manager.scale_burst(hq, clock[0])
+    clock[0] += cloud_machines.BURST_WAIT
+    manager.sync(hq, clock[0])
+    opened = write_transactions(store, monkeypatch)
+
+    def look():
+        opened.clear()
+        manager.scale_burst(hq, clock[0])
+        return len(opened), hq.actions()
+
+    with store.transaction() as c:
+        hybrid_cloud.refused(c, "frozen", 402, None, clock[0])
+    assert look() == look() == (0, [])  # HQ is not asked again yet
+    with store.transaction() as c:
+        hybrid_cloud.clear(c, "frozen")
+        cloud_machines.burst_backoff(c, clock[0] + 10)
+    assert look() == look() == (0, [])  # the last launch failed a moment ago
+    clock[0] += 10
+    writes, actions = look()
+    assert writes and actions == ["create"]
+
+
+def test_a_drained_pool_computer_is_deleted_only_once_its_task_checkouts_are_saved(api, fleet, scaler):
+    store, _, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    (worker,) = hq.machines
+    with store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
+        c.execute("UPDATE jobs SET state='canceled'")
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,detail) "
+            "VALUES('left',?,'worktree','',?,'present','bot:ops',?,'acme/ops','{}')",
+            (task["id"], H.now(), burst["runner_id"]),
+        )
+
+    def look():
+        hq._machine(worker, state="running", pending=None)
+        with store.transaction() as c:
+            cloud_machines.save(
+                c, "_burst:1", state="running", drain_started_at=clock[0], stop_until=None, next_try_at=None
+            )
+        return manager.step(hq, "_burst:1", clock[0])
+
+    assert look() == "stop" and hq.actions() == ["stop"]  # its disk, the checkout's only copy, is kept
+    with store.transaction() as c:
+        c.execute("UPDATE task_links SET state='removed' WHERE id='left'")
+    assert look() == "delete"
 
 
 def test_a_drained_pool_computer_holding_a_settled_guest_is_stopped_not_deleted(api, fleet, scaler):

@@ -12,6 +12,7 @@ import {
   useMyId,
   modulesOff,
   noteView,
+  isPaused,
   pageKey,
   pageShown,
   recordVisit,
@@ -606,6 +607,7 @@ const mate = (a: Actor): MenuMate => ({
   kind: a.kind,
   to: whoHref(a),
   live: a.working,
+  paused: isPaused(a),
 });
 
 /* The Team tree (shell/orgTree.ts), its rows as the menu draws them: each person's or agent's view. Built from the

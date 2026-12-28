@@ -848,10 +848,27 @@ SETUP_TRIGGERS: list[Trigger] = [
         "changes_setup_bots_update",
         "UPDATE",
         "bots",
-        "(OLD.state IN ('archived','planned')) IS NOT (NEW.state IN ('archived','planned'))",
+        # The chart marks a paused bot, and a viewer who may see it but not read it gets no `bots` line about it.
+        "(OLD.state IN ('archived','planned')) IS NOT (NEW.state IN ('archived','planned')) "
+        "OR (OLD.state='paused') IS NOT (NEW.state='paused')",
         _setup("org"),
     ),
     ("changes_setup_bots_delete", "DELETE", "bots", None, _setup("org")),
+    # The order of a manager's reports (backend/report_order.py) is one document.
+    (
+        "changes_setup_report_order_insert",
+        "INSERT",
+        "registry_metadata",
+        "NEW.key='report_order'",
+        _setup("org"),
+    ),
+    (
+        "changes_setup_report_order_update",
+        "UPDATE",
+        "registry_metadata",
+        "NEW.key='report_order' AND OLD.value IS NOT NEW.value",
+        _setup("org"),
+    ),
     (
         "changes_setup_tools_insert",
         "INSERT",

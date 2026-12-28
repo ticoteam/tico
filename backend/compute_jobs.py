@@ -681,11 +681,8 @@ def place(c, pid, execution=None):
             turns.count(job, -1)
         if turns.full(job):
             # Its own jobs hold it up, so it keeps no machine awake and is no reason to add one.
-            c.execute(
-                """UPDATE compute_jobs SET reason=?,woke=NULL,short_at=NULL
-                WHERE id=? AND (reason<>? OR woke IS NOT NULL OR short_at IS NOT NULL)""",
-                (OWN_TURN, job["id"], OWN_TURN),
-            )
+            if (job["reason"], job["woke"], job["short_at"]) != (OWN_TURN, None, None):
+                c.execute("UPDATE compute_jobs SET reason=?,woke=NULL,short_at=NULL WHERE id=?", (OWN_TURN, job["id"]))
             continue
         computers = [m for m in everywhere if runs(m, job, plain)]
         # The computer whose disk just filled still shows the room it had, until its readings from before are too old.
@@ -770,19 +767,20 @@ class Upkeep:
             self.since = at
             heard.clear()
         self.last = at
-        with self.store.read() as c:
-            if not c.execute(
-                "SELECT 1 FROM compute_jobs WHERE ended_at IS NULL OR ended_at<? LIMIT 1", (kept_from(),)
-            ).fetchone():
-                return
-        with self.store.transaction() as c:
-            # A computer counts as gone only once this server has been there to hear it for as long.
-            if at - self.since >= GONE_SECONDS:
-                give_back(c)
-            unreported(c, at)
-            for row in c.execute("SELECT DISTINCT pool_id FROM compute_jobs WHERE state='queued'").fetchall():
-                place(c, row["pool_id"], self.execution)
-            forget(c)
+        self.store.write_if_due(lambda c: self.look(c, at))
+
+    def look(self, c, at):
+        if not c.execute(
+            "SELECT 1 FROM compute_jobs WHERE ended_at IS NULL OR ended_at<? LIMIT 1", (kept_from(),)
+        ).fetchone():
+            return
+        # A computer counts as gone only once this server has been there to hear it for as long.
+        if at - self.since >= GONE_SECONDS:
+            give_back(c)
+        unreported(c, at)
+        for row in c.execute("SELECT DISTINCT pool_id FROM compute_jobs WHERE state='queued'").fetchall():
+            place(c, row["pool_id"], self.execution)
+        forget(c)
 
 
 def for_runner(c, runner_id, says=None, running=None):
@@ -833,6 +831,8 @@ def forget(c):
         "SELECT id,input_blob,output_blob FROM compute_jobs WHERE ended_at<? LIMIT 50",
         (kept_from(),),
     ).fetchall()
+    if not old:
+        return
     file_library.release_blobs(c, {b for r in old for b in (r["input_blob"], r["output_blob"]) if b}, H.now())
     c.executemany("DELETE FROM compute_jobs WHERE id=?", [(r["id"],) for r in old])
 

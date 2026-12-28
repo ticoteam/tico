@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend import bot_settings as BS
 from backend import cloud_machines as CM
 from backend import cloud_machines_autoscale as scale
 from backend import cloud_machines_bases as bases
@@ -14,10 +15,12 @@ from backend import (
     compute_pool,
     computers,
     health,
+    inbox_isolation,
     migrations,
     placement,
     providers,
     start_places,
+    views,
     views_machines,
 )
 from backend import hubdb_pools as pools
@@ -28,6 +31,7 @@ from backend.store import H, Problem, encode
 from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner
 from backend.tests.helpers.cloud_machines import SIZES, adopt, cloud, enroll_made, own_computer, work
 from backend.tests.helpers.cloud_machines_shared import balance, base_computer, on_base
+from backend.tests.helpers.cloud_machines_shared import wanted as writes
 from backend.tests.helpers.compute_pool import PREP, SWITCH, heartbeat, machine, prepare, saturate_base
 from backend.tests.helpers.model_subscriptions import on
 from backend.tests.helpers.pools import GB, add, away, host, pool, report, sample, where
@@ -262,7 +266,7 @@ def test_drain_preserves_runner_and_standalone_bots(cloud):
     with cloud.store.transaction() as c:
         assert pools.remove(c, pid, src["runner_id"])["draining"]
         assert not placement.candidates(c, "cpo")
-        bases.drain(c, cloud.execution, cloud.at[0])
+        scheduler.balance(c, cloud.execution, cloud.at[0], (), True, drain_only=True)
     balance(cloud)
     assert where(api) == dst["runner_id"] and where(api, "finance") == src["runner_id"]
     with cloud.store.read() as c:
@@ -717,8 +721,7 @@ def test_hundred_bot_wave_avoids_a_low_disk_then_paces_emergency_moves(cloud):
     cloud.at[0] += 3600
     balance(cloud)
     assert where(api, "cpo") == source["runner_id"]
-    with cloud.store.read() as c:
-        assert not bases.wanted(c, cloud.at[0], looks=())
+    assert not writes(cloud, ())
 
 
 def test_a_low_disk_yields_to_running_or_sleeping_cloud_capacity(cloud):
@@ -1370,9 +1373,9 @@ def just_changed(cloud, pid, was, to, reason="load"):
         CM._put(c, pressure.scoped(CM.BASES_CHANGE_KEY, pid), detail)
 
 
-def looked(cloud, looks=(), execution=True):
+def looked(cloud, looks=()):
     with cloud.store.transaction() as c:
-        return scheduler.balance(c, cloud.execution if execution else None, cloud.at[0], set(looks), True)
+        return scheduler.balance(c, cloud.execution, cloud.at[0], set(looks), True)
 
 
 @both_pools
@@ -1533,7 +1536,7 @@ def test_an_agent_in_no_pool_runs_after_the_base_made_for_it_was_refused(cloud, 
     refusing(cloud, pid, "size_unavailable", 409)
     looked(cloud)
     assert state(cloud, pid) == (0, "create_failed", {}), "it holds up no slot"
-    assert not looked(cloud, execution=False), "and has no look write again"
+    assert not writes(cloud, ()), "and has no look write again"
     if own_machine:
         row = cloud.row("ops")
         assert (row["mode"], row["placement"], row["machine_id"]) == ("cloud", "own", "m-ops")
@@ -1699,11 +1702,11 @@ def test_a_failed_slot_that_cannot_be_given_up_yet_writes_nothing(cloud, name):
             "INSERT INTO cloud_machines(bot,mode,placement,runner_id,state) VALUES('_burst:1','cloud','own',?,'running')",
             (out["runner_id"],),
         )
-    assert not looked(cloud, execution=False), "a look that would change nothing opens no write"
+    assert not writes(cloud, ()), "a look that would change nothing opens no write"
     assert not looked(cloud) and state(cloud, pid)[:2] == (1, None)
     with cloud.store.transaction() as c:
         c.execute("DELETE FROM cloud_machines WHERE bot='_burst:1'")
-    assert looked(cloud, execution=False) and looked(cloud)
+    assert writes(cloud, ()) and looked(cloud)
     assert state(cloud, pid) == (0, "create_failed", {})
 
 
@@ -1747,12 +1750,75 @@ def test_a_drained_base_lets_go_of_bots_that_run_elsewhere(cloud):
         c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (CM.SHARED, pid))
         CM.save(c, CM.SHARED, problem="hq:size_unavailable")
         pools.update(c, pid, {"tico_machines_mode": "off"})
-    assert looked(cloud, execution=False), "a preview says there is something to do"
+    assert writes(cloud, ()), "there is something to do"
     looked(cloud)
     with cloud.store.read() as c:
         assert CM.members(c, CM.SHARED) == []
         assert not c.execute("SELECT 1 FROM cloud_machine_pools").fetchone()
     assert where(api) == where(api, "finance") == byo["runner_id"]
+
+
+def stuck_slot(cloud, name, slots):
+    """A Pool of `slots` rented machines and one computer of its own, whose first slot HQ will not make while finance
+    still waits for it: (Pool, the computer)."""
+    roomy_company(cloud)
+    pid = pool(cloud.api, name, tico_machines_mode="fixed", tico_machines_count=slots)
+    own = add(cloud.api, pid)
+    host(cloud.api, pid, own, "ops")
+    with cloud.store.transaction() as c:
+        pools.set_bot(c, "finance", pid, "human:ana")
+        scheduler.reserve(c, "finance", CM.SHARED, "human:ana")
+        CM.ensure_shared(c)
+        c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (CM.SHARED, pid))
+        CM.save(c, CM.SHARED, problem="hq:size_unavailable")
+    return pid, own
+
+
+@both_pools
+def test_an_agent_every_home_refuses_holds_up_nothing_else_in_its_pool(cloud, name):
+    pid, own = stuck_slot(cloud, name, 2)
+
+    def kept(on):
+        with cloud.store.transaction() as c:
+            inbox_isolation.set_inbox_only(c, own["runner_id"], on, views.roster(c))
+
+    def waiting():
+        with cloud.store.read() as c:
+            return CM.members(c, CM.SHARED)
+
+    kept(True)  # the only home, and it refuses finance
+    looked(cloud)
+    assert len(state(cloud, pid)[2]) == 2, "the Pool's other machine is still made"
+    assert waiting() == ["finance"]
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_mode": "off"})
+    for _ in range(3):
+        looked(cloud)
+    assert list(state(cloud, pid)[2]) == [CM.SHARED] and waiting() == ["finance"]
+    assert not looked(cloud), "a slot that cannot empty yet is no change, so the Pool's gentle moves go on"
+    assert not writes(cloud, ())
+    kept(False)
+    assert looked(cloud) and waiting() == []
+    assert where(cloud.api, "finance") == own["runner_id"]
+
+
+def test_a_refused_placement_takes_no_writer_where_inbox_computers_were_never_stored(cloud):
+    _, own = stuck_slot(cloud, "Default", 1)
+
+    def stored():
+        with cloud.store.read() as c:
+            return c.execute("SELECT value FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,)).fetchone()
+
+    with cloud.store.transaction() as c:
+        finance = BS.read(c, "finance")
+        BS.write(c, "finance", {**finance, "folder": H.bot_folder("ops", BS.read(c, "ops"))})  # taken there by ops
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (inbox_isolation.KEY,))
+    assert not writes(cloud, ())
+    assert not looked(cloud) and stored() is None
+    with cloud.store.transaction() as c:
+        BS.write(c, "finance", finance)
+    assert looked(cloud) and stored() is not None
+    assert where(cloud.api, "finance") == own["runner_id"]
 
 
 @both_pools

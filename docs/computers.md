@@ -458,7 +458,9 @@ tico compute stop <job>
   root leaves in the job's folder cannot be deleted.
 - On a computer with systemd, agents' turns and jobs share one memory limit (`tico-work.slice`, 90% of its memory less
   what Docker has), and swap is off for them. A job without `--docker` also has to be unable to reach Docker, with
-  `sudo` included; once one computer of the Pool passes both checks, such jobs go only to computers that do.
+  `sudo` included; once one computer of the Pool passes both checks, such jobs go only to computers that do. Tico
+  machines have a user for them that reaches neither, `tico-job`, with its folders in `/var/lib/tico-jobs`. Jobs do not
+  run as it yet ([Cloud machines](cloud-machines.md)).
 - `--repo <owner/name> --ref <full commit>` starts the job in that commit of a private repository. The agent has to be
   able to read it by its own repository access; being in the Pool gives none. The computer fetches that one commit with
   a read-only token, and the job's folder holds no token, no remote and no other branch.

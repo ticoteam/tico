@@ -181,3 +181,59 @@ def test_reports_nobody_placed_follow_one_rule_humans_then_a_bots_order_then_nam
             (encode({"bot:doc-updater": {"manager": "bot:assistant", "position": 0}}),),
         )
     assert order(api, "assistant") == ["doc-updater", "ops", "finance"]
+
+
+def org_places(api, token="ana-test"):
+    """Each person's and bot's place as GET /api/v2/org, the app's own chart, gives it."""
+    chart = get(api, "org", token)
+    return {row["id"]: row["report_position"] for row in chart["people"] + chart["bots"]}
+
+
+def test_the_apps_chart_carries_the_saved_places_and_none_under_a_manager_the_viewer_may_not_see(api):
+    from backend.tests.helpers.api import restrict
+
+    chart(api)
+    assert set(org_places(api).values()) == {None}, "nobody ordered anyone"
+    put(api, "org/order/assistant", {"reports": ["ops", "doc-updater", "finance"]})
+    put(api, "org/order/ana", {"reports": ["cara", "ben"]})
+    for token in ("ana-test", "cara-test"):
+        places = org_places(api, token)
+        assert (places["ops"], places["doc-updater"], places["finance"]) == (0, 1, 2), token
+        assert places["cara"] < places["ben"], token
+        assert places["cpo"] is None, token
+    # Its reports hang from someone else on Cara's chart, where a place under the hidden manager means nothing.
+    with api.app.state.store.transaction() as c:
+        restrict(c, "assistant", people=["ana"])
+    places = org_places(api, "cara-test")
+    assert places["ops"] is None and places["finance"] is None
+    assert org_places(api)["ops"] == 0
+
+
+def org_rings(api, after):
+    """How many times open pages were told to read the chart again since change `after`."""
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT COUNT(*) FROM changes WHERE topic='setup' AND subject_id='org' AND seq>?", (after,)
+        ).fetchone()[0]
+
+
+def newest(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT COALESCE(MAX(seq),0) FROM changes").fetchone()[0]
+
+
+def test_open_pages_read_the_chart_again_when_an_order_is_saved_or_a_bot_is_paused_or_resumed(api):
+    chart(api)
+    for reports in (["ops", "finance"], ["finance", "ops"]):  # the first order anyone saves, then a change to it
+        at = newest(api)
+        put(api, "org/order/assistant", {"reports": reports})
+        assert org_rings(api, at) == 1, reports
+    at = newest(api)
+    put(api, "org/order/assistant", {"reports": ["finance", "ops"]})
+    assert org_rings(api, at) == 0, "the same order again moves nobody"
+    setup_attempt(api, "ops")  # it has a computer and a repository, so it can be resumed
+    for action, state in (("pause", "paused"), ("resume", "active")):
+        at = newest(api)
+        post(api, "bots/ops/control", {"action": action, "expected_revision": revision(api, "ops")})
+        assert org_rings(api, at) >= 1, action  # a resume moves the state more than once; the app reads once
+        assert {b["id"]: b["status"] for b in get(api, "org", "cara-test")["bots"]}["ops"] == state

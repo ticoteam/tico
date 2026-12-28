@@ -100,8 +100,8 @@ impl Logins {
         self.done.retain(|_, at| at.elapsed() < REMEMBER);
         // Each answer's tokens are stored as it comes, so a host waiting on one does not wait on the next poll.
         take_tokens(&answer);
-        if answer["inbox_rewrites"] == true {
-            crate::inbox_rewrites::trigger(runner);
+        if answer["pool_prompts"] == true || answer["inbox_rewrites"] == true {
+            crate::pool_prompt::trigger(runner);
         }
         // The rest of the plans held here, for their tokens only: each answer names the same jobs, done once below.
         let mut failed = None;

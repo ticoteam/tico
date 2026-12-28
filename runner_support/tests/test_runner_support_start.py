@@ -39,6 +39,7 @@ def started_with(monkeypatch, env=None):
     moved = []
     monkeypatch.setattr(cloud_machine, "move_at_start", lambda: moved.append("boot unit"))
     monkeypatch.setattr(cloud_machine, "ensure_docker_slice_if_needed", lambda: moved.append("docker slice"))
+    monkeypatch.setattr(cloud_machine, "ensure_job_user_if_needed", lambda: moved.append("job user"))
     monkeypatch.setattr(engine, "prepare", lambda root, env: (Path("/stand-in/tico-runner"), ""))
     seen = {}
     real = engine.exec_binary
@@ -51,8 +52,8 @@ def started_with(monkeypatch, env=None):
         runpy.run_module("runner_support", run_name="__main__", alter_sys=True)
     except SystemExit:
         pass
-    # Both run at every runner start and before the Rust runner, which sizes its turns by the Docker slice it finds.
-    assert seen.pop("moved") == ["boot unit", "docker slice"]
+    # All run at every runner start and before the Rust runner, which sizes its turns by the Docker slice it finds.
+    assert seen.pop("moved") == ["boot unit", "docker slice", "job user"]
     return seen
 
 
