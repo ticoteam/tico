@@ -695,8 +695,8 @@ Checks left pending are read afresh from GitHub: by the background pass once a l
 (at most once per link every 10 minutes), and when the task is opened. The fresh read rebuilds the head's checks from
 GitHub's current check runs, statuses and suites. A suite that has had no check run for 10 minutes never started (an
 installed App's suite, such as a deploy or monitoring service with nothing to run on that push). That suite is not
-pending, so it never holds a green head. A failed or cancelled GitHub Actions suite is read afresh
-the same way, and is left out when a newer run of its workflow replaced it (needs Actions: read; without it every
+pending, so it never holds a green head. Failed or cancelled checks are read afresh
+the same way, and a GitHub Actions suite is left out when a newer run of its workflow replaced it (needs Actions: read; without it every
 failed or cancelled suite counts). Checks that leave pending this way finish the head as a webhook's last
 check would: the owner gets the head's one `pr_checks_done`, at most once per head.
 The grouping survives server restarts and keeps at most 50 distinct notice items per burst.

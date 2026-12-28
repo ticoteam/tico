@@ -775,7 +775,7 @@ def test_a_replacing_run_still_going_holds_its_failed_job_on_the_link(api):
         return get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks']
 
     with api.app.state.store.transaction() as c:
-        read = G.ReadChecks({'suite:github-actions#2': G.REPLACING, 'lint': 'pending'}, {})
+        read = G.ReadChecks({'suite:github-actions#2': G.REPLACING}, {}, {})
         assert G.apply_checks(c, link_id, 'a' * 40, read) == 'pending'
     for n in range(G.SUITE_RUN_NAMES):
         _run(api, f'build {n}', 2, 'completed', 'success')
@@ -785,14 +785,24 @@ def test_a_replacing_run_still_going_holds_its_failed_job_on_the_link(api):
     _run(api, 'docs', 3, 'completed', 'failure')
     assert state() == 'failing'
     _run(api, 'docs', 3, 'completed', 'success')
+    for result, seen in [
+        ('failure', 'failing'),
+        ('success', 'pending'),
+    ]:  # a commit status with a job's name is its own
+        status = {'context': 'lint', 'state': result, 'sha': 'a' * 40, 'repository': {'full_name': 'ticoteam/tico'}}
+        hook(api, 'status', status)
+        _run(api, 'lint', 2, 'completed', 'failure')
+        assert state() == seen
     _suite(api, 'github-actions', 'completed', 'success', id=3)
     assert state() == 'pending'
     _run(api, 'integration', 2, 'completed', 'success')
     assert state() == 'pending'
+    status = {'context': 'integration', 'state': 'failure', 'sha': 'a' * 40}
+    hook(api, 'status', {**status, 'repository': {'full_name': 'ticoteam/tico'}})
     _suite(api, 'github-actions', 'completed', 'failure', id=2)
-    assert state() == 'failing'
+    assert state() == 'failing'  # the passed job `integration` does not cover the failed status of that name
     assert _burst(api, task['id']) == [
-        f"Checks finished on tico#412: failed (github-actions, lint) {PR}/checks at {'a' * 12}"
+        f"Checks finished on tico#412: failed (github-actions, lint, integration) {PR}/checks at {'a' * 12}"
     ]
 
 

@@ -914,6 +914,7 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
                 detail.pop("checks_dropped", None)
                 detail.pop(SUITE_RUNS, None)
                 detail.pop(SUITE_WORKFLOWS, None)
+                detail.pop(REPLACING_JOBS, None)
                 detail.pop(DROPPED_PENDING, None)
                 detail.pop("merge_gate", None)  # a new head was never queued: its gate is not the old head's
                 detail.pop("head_login", None)
@@ -1167,13 +1168,38 @@ SUITE_RUNS = "suite_runs"
 SUITE_RUN_NAMES = 20  # names kept per suite: one shared name is enough to tie two suites
 
 # The state of an Actions suite that replaced an older run of its workflow and is still going, as a fresh read stores it
-# (`read_checks`). It counts as pending, and so do its red jobs (`_counted`), until the suite's own end replaces it.
+# (`read_checks`). It counts as pending (`_counted`) until the suite's own end replaces it.
 REPLACING = "replacing"
+
+# A link's `detail` key: {suite key: {job: state}} for each `REPLACING` suite. Its jobs stay out of the checks by name,
+# where a commit status or another workflow's job can have the same one, until the suite ends (`_settle_jobs`).
+REPLACING_JOBS = "replacing_jobs"
+
+
+def _hold_job(jobs, suite_key, name, state):
+    """Keep one job's state with its REPLACING suite: at most CHECKS_KEPT a suite, and a red one always."""
+    held = jobs.setdefault(suite_key, {})
+    if name in held or len(held) < CHECKS_KEPT or state in RUNS.RED:
+        held[name] = state
+
+
+def _set_jobs(detail, jobs):
+    if jobs:
+        detail[REPLACING_JOBS] = jobs
+    else:
+        detail.pop(REPLACING_JOBS, None)
+
+
+def _settle_jobs(checks, jobs, suite_key):
+    """A REPLACING suite ended: its jobs join the checks by name, never over a worse result another check left there."""
+    rank = ("failing", "approval", "pending", "cancelled", "passing", "skipped")
+    for name, state in (jobs.pop(suite_key, None) or {}).items():
+        checks[name] = min(checks.get(name, state), state, key=rank.index)
 
 
 def _add_suite_run(suite_runs, suite_key, name, state=""):
-    """Note that `suite_key` has a check run `name`. A red one is kept past SUITE_RUN_NAMES: `_counted` and
-    `_drop_replaced` have to know whose it is."""
+    """Note that `suite_key` has a check run `name`. A red one is kept past SUITE_RUN_NAMES:
+    `_drop_replaced` has to know whose it is."""
     names = suite_runs.setdefault(suite_key, [])
     if name not in names and len(names) < (CHECKS_KEPT if state in RUNS.RED else SUITE_RUN_NAMES):
         names.append(name)
@@ -1186,8 +1212,7 @@ def _counted(checks, suite_runs=None):
     suite with no id, or whose runs were never seen, is never superseded: a cancelled workflow is never hidden behind
     another workflow of the same App. Two GitHub Actions workflows can share a job name, so there the suite reads pending
     until its workflow is known: by the finished runs' webhooks (`_drop_replaced`) or a fresh read (`read_checks`), which
-    keeps no names for a cancelled suite that nothing replaced. A `REPLACING` suite and its red jobs read pending.
-    Tico's own `tico/merge-ok` is left out too, with the
+    keeps no names for a cancelled suite that nothing replaced. A `REPLACING` suite reads pending. Tico's own `tico/merge-ok` is left out too, with the
     suite it ran in: it is the Merge stage's gate, red on every commit the stage did not queue, never a CI result (#395)."""
     from .item_sources.github import MERGE_OK
 
@@ -1211,12 +1236,11 @@ def _counted(checks, suite_runs=None):
     def gate(key):
         return key == MERGE_OK or set(suite_runs.get(key) or ()) == {MERGE_OK}
 
-    unfinished = {name for k, v in checks.items() if v == REPLACING for name in suite_runs.get(k) or ()}
     counted = {}
     for k, v in checks.items():
         if gate(k):
             continue
-        if v == REPLACING or k in unfinished and v in RUNS.RED:
+        if v == REPLACING:
             v = "pending"
         if v == "cancelled" and k.startswith("suite:") and superseded(k):
             if split(k)[0] != RUNS.ACTIONS:
@@ -1527,11 +1551,13 @@ def _finish(c, task, link, detail, full, checks):
 
 
 class ReadChecks(dict):
-    """`read_checks`' answer: {check key: state}, and `suite_runs` ({suite key: its check runs' names}, `SUITE_RUNS`)."""
+    """`read_checks`' answer: {check key: state}, and `suite_runs` ({suite key: its check runs' names}, `SUITE_RUNS`)
+    and `jobs` (`REPLACING_JOBS`)."""
 
-    def __init__(self, checks, suite_runs):
+    def __init__(self, checks, suite_runs, jobs):
         super().__init__(checks)
         self.suite_runs = suite_runs
+        self.jobs = jobs
 
 
 # A check suite GitHub queued for a head that has had no check run for this long never started: an installed App (a
@@ -1571,23 +1597,14 @@ def _workflow_runs(service, repo, head):
     return found
 
 
-def _run_again(link, detail):
-    """Whether a link's stored copy has a red Actions suite: a newer run may have replaced it, also one whose webhooks
-    never came, which only a fresh read (`read_checks`) can tell. A cancelled link is read whatever its copy holds: a
-    replaced suite can be gone while the name of a job only it had is left."""
-    return link.get("checks") == "cancelled" or any(
-        key.startswith(f"suite:{RUNS.ACTIONS}#") and state in RUNS.RED
-        for key, state in (detail.get("checks") or {}).items()
-    )
-
-
 def read_checks(service, headers, repo, head):
     """The checks on `head` as GitHub has them now, keyed as `pr_signal` keys them: each check run (the latest per name),
     each commit status (the latest per context) and each check suite, except a suite not completed with no check run
     that has sat `STUCK_SUITE_MINUTES`, which is not pending (a completed one keeps its conclusion, failed or not). None when GitHub's answer is incomplete or there is nothing on the head
     (a fresh read never turns a head with no checks green). A workflow run that a newer run of the same workflow replaced
     is left out, with its suite (`github_runs.replaced`), and the newer one reads `REPLACING` until it ends. When the App
-    may not read the workflow runs, every run counts."""
+    may not read the workflow runs, every run counts. When a run was replaced the checks are listed again, after the
+    runs: a newer run that ended in between is then there with its result."""
     base = f"/repos/{quote(repo, safe='/')}/commits/{quote(head, safe='')}"
 
     def pages(path, field):
@@ -1602,24 +1619,34 @@ def read_checks(service, headers, repo, head):
                 return rows
         return None
 
-    suites, runs, statuses = (
-        pages("/check-suites", "check_suites"),
-        pages("/check-runs", "check_runs"),
-        pages("/status", "statuses"),
-    )
+    def lists():
+        return (
+            pages("/check-suites", "check_suites"),
+            pages("/check-runs", "check_runs"),
+            pages("/status", "statuses"),
+        )
+
+    def red_suites(suites):
+        return {
+            s.get("id"): state
+            for s in suites
+            if (s.get("app") or {}).get("slug") == RUNS.ACTIONS
+            and (state := _check_state(s.get("conclusion") or s.get("status") or "pending")) in RUNS.RED
+        }
+
+    suites, runs, statuses = lists()
     if suites is None or runs is None or statuses is None:
         return None
-    going = []
-    red = {
-        s.get("id"): state
-        for s in suites
-        if (s.get("app") or {}).get("slug") == RUNS.ACTIONS
-        and (state := _check_state(s.get("conclusion") or s.get("status") or "pending")) in RUNS.RED
-    }
-    if red:
+    gone, going = set(), []
+    if red_suites(suites):
         gone, going = RUNS.replaced(_workflow_runs(service, repo, head) or [])
+    if gone:
+        suites, runs, statuses = lists()
+        if suites is None or runs is None or statuses is None:
+            return None
         suites = [s for s in suites if s.get("id") not in gone]
         runs = [r for r in runs if (r.get("check_suite") or {}).get("id") not in gone]
+    red = red_suites(suites)
     stuck_before = H.parse_ts(H.shift(H.now(), minutes=-STUCK_SUITE_MINUTES))
     checks = {}
     for suite in suites:
@@ -1632,20 +1659,26 @@ def read_checks(service, headers, repo, head):
         ):
             continue
         checks[_suite_key(suite, suite)] = _check_state(suite.get("conclusion") or suite.get("status") or "pending")
-    suite_runs = {}
+    for run in going:  # before its first job too, however long it has been queued
+        key = f"suite:{RUNS.ACTIONS}#{run['suite']}"
+        if checks.get(key, "pending") == "pending":  # else it ended after the runs were listed, with this result
+            checks[key] = REPLACING
+    suite_runs, jobs = {}, {}
     for run in sorted(runs, key=lambda r: int(r.get("id") or 0)):  # listed newest first; the newest of a name stays
         name = str(run.get("name") or "Checks")[:200]
-        checks[name] = _check_state(run.get("conclusion") or run.get("status") or "pending")
+        state = _check_state(run.get("conclusion") or run.get("status") or "pending")
         suite_id = (run.get("check_suite") or {}).get("id")
+        if suite_id and checks.get(key := _suite_key(run["check_suite"], run)) == REPLACING and state != "approval":
+            _hold_job(jobs, key, name, state)
+        else:
+            checks[name] = state
         if suite_id and red.get(suite_id) != "cancelled":  # a name would leave it in doubt (`_counted`)
-            _add_suite_run(suite_runs, _suite_key(run["check_suite"], run), name, checks[name])
-    for run in going:  # before its first job too, however long it has been queued
-        checks[f"suite:{RUNS.ACTIONS}#{run['suite']}"] = REPLACING
+            _add_suite_run(suite_runs, _suite_key(run["check_suite"], run), name, state)
     for status in statuses:
         checks[str(status.get("context") or "Checks")[:200]] = _check_state(
             status.get("state") or "pending", status.get("description")
         )
-    return ReadChecks(checks, suite_runs) if checks else None
+    return ReadChecks(checks, suite_runs, jobs) if checks else None
 
 
 def _fresh_checks(service, repo, head):
@@ -1667,8 +1700,9 @@ def refresh_pending_checks(service):
     the webhook from finishing the head, and its failed-check hand-off never came (Nov 8, PR 3055). A check waiting
     for approval is unfinished the same way: the read keeps it at approval while it waits, and a missed webhook after
     the approval cannot leave it there. A link whose stored
-    copy dropped a non-passing check (`checks_dropped`) is read the same way, so the copy's green cannot stand. So is a
-    red link that a newer run of the same workflow may have answered (`_run_again`). Reads outside the write, and applies
+    copy dropped a non-passing check (`checks_dropped`) is read the same way, so the copy's green cannot stand. So is
+    every red link: a newer run of the same workflow may have answered it with its webhooks missed, or a replaced run's
+    own webhook may have come late and turned a green head red. Reads outside the write, and applies
     a read only to a link nothing wrote while it ran (a webhook's newer check stands); the longest-quiet links first.
     Returns the ids of pending links that left pending."""
     with service.store.read() as c:
@@ -1681,13 +1715,8 @@ def refresh_pending_checks(service):
                 "SELECT l.id,l.repo,l.number,l.updated_at,l.checks,json_extract(l.detail,'$.head_sha') AS head "
                 "FROM task_links l "
                 "JOIN tasks t ON t.id=l.task_id JOIN repositories r ON lower(r.full_name)=lower(l.repo) "
-                "WHERE l.kind='pr' AND l.state='open' AND (l.checks IN ('pending','approval') "
-                "OR json_extract(l.detail,'$.checks_dropped') IS NOT NULL "
-                "OR l.checks='failing' AND EXISTS (SELECT 1 FROM json_each(l.detail,'$.checks') "
-                "WHERE value IN ('pending','approval','replacing')) "
-                # `_run_again`, in SQL.
-                "OR l.checks='cancelled' OR l.checks='failing' AND EXISTS (SELECT 1 FROM json_each(l.detail,'$.checks') "
-                "WHERE value IN ('failing','cancelled') AND key LIKE 'suite:github-actions#%')) "
+                "WHERE l.kind='pr' AND l.state='open' AND (l.checks IN ('pending','approval','failing','cancelled') "
+                "OR json_extract(l.detail,'$.checks_dropped') IS NOT NULL) "
                 "AND l.number IS NOT NULL AND r.reachable=1 "
                 f"AND lower(l.repo) LIKE ? AND t.status IN ({marks}) AND coalesce(l.updated_at,l.created_at)<? "
                 "ORDER BY coalesce(l.updated_at,l.created_at),l.id LIMIT 200",
@@ -1742,6 +1771,7 @@ def apply_checks(c, link_id, head, checks, since=None):
         suite_runs = {k: v for k, v in suite_runs.items() if k in checks}
     else:
         suite_runs = detail.get(SUITE_RUNS) or {}
+    jobs = getattr(checks, "jobs", detail.get(REPLACING_JOBS) or {})
     state, kept = _overall(checks, suite_runs, _required(c, link)), _kept(checks)
     dropped, dropped_pending = _dropped(checks, kept), _dropped_pending(checks, kept)
     # The stored copy still held a running check (kept or left out): a read that finds none going finishes the head
@@ -1754,6 +1784,7 @@ def apply_checks(c, link_id, head, checks, since=None):
         and detail.get("checks_dropped") == dropped
         and bool(detail.get(DROPPED_PENDING)) == dropped_pending
         and (detail.get(SUITE_RUNS) or {}) == suite_runs
+        and (detail.get(REPLACING_JOBS) or {}) == jobs
         and detail.get("merge_gate") == _merge_gate(checks)
         and not held
     ):
@@ -1761,6 +1792,7 @@ def apply_checks(c, link_id, head, checks, since=None):
     detail["checks"] = kept
     detail["merge_gate"] = _merge_gate(checks)
     _set_suite_runs(detail, suite_runs)
+    _set_jobs(detail, jobs)
     _set_dropped(detail, dropped, dropped_pending)
     changed = state != link.get("checks")
     # As the webhook: a head finishes only once no check on it is still going, whatever has failed already.
@@ -1885,9 +1917,17 @@ def pr_signal(c, event, payload):
             )
             # Approval is unfinished too: approved and then green is a finish like pending then green.
             left_pending = checks.get(name) in ("pending", "approval") and state not in ("pending", "approval")
-            if state != "pending" or checks.get(name) != REPLACING:
-                checks[name] = state
             own = (signal.get("check_suite") or {}) if event == "check_run" else {}
+            jobs = detail.get(REPLACING_JOBS) or {}
+            if own.get("id") and checks.get(_suite_key(own, signal)) == REPLACING and state != "approval":
+                _hold_job(jobs, _suite_key(own, signal), name, state)
+                if checks.get(name) == "approval":
+                    del checks[name]  # approved: the job goes on
+            elif checks.get(name) != REPLACING:
+                checks[name] = state
+            elif state != "pending":
+                checks[name] = state
+                _settle_jobs(checks, jobs, name)
             if (
                 own
                 and own.get("status") != "completed"
@@ -1913,6 +1953,7 @@ def pr_signal(c, event, payload):
             pending = bool(detail.get(DROPPED_PENDING)) or _dropped_pending(checks, kept)
             detail["checks"] = kept
             detail["merge_gate"] = _merge_gate(checks)
+            _set_jobs(detail, jobs)
             _set_dropped(detail, dropped, pending)
             _set_suite_runs(detail, suite_runs)
             required = _required(c, link)
@@ -2094,18 +2135,17 @@ def refresh_task_prs(service, task_id):
                         # no webhook (Dev 646), and a dropped check's own webhook cannot say the others are green. So is
                         # a failing link that still holds a running check: this refresh moves the link's updated_at, so
                         # task reads every few minutes would keep refresh_pending_checks from ever reading it (PR 3055).
-                        # A check waiting for approval is read the same way, for the same reason, and so is a red
-                        # workflow run that a newer run may have replaced (`_run_again`).
+                        # A check waiting for approval is read the same way, for the same reason, and so is a
+                        # red link, which a newer run may have answered.
                         checks = None
                         stored = H._json(link.get("detail"), {}) or {}
                         dropped = stored.get("checks_dropped")
                         if (
                             head
                             and (
-                                link.get("checks") in ("pending", "approval")
+                                link.get("checks") in ("pending", "approval", "failing", "cancelled")
                                 or dropped
                                 or _still_going(stored, "approval")
-                                or _run_again(link, stored)
                             )
                             and pr.get("state") == "open"
                         ):
@@ -3251,19 +3291,28 @@ class AppGitHub:
             slug = str(row["slug"] or "")
         permissions = {"checks": "read", "statuses": "read", "metadata": "read"}
         base = f"/commits/{quote(sha, safe='')}"
-        checks = []
-        for page in range(1, 11):
-            params = {"per_page": 100, "page": page, "filter": "latest"}
-            runs = self._get(repo, base + "/check-runs", permissions, params).json().get("check_runs") or []
-            checks.extend(GS.run_check(run, slug) for run in runs)
-            if len(runs) < 100:
-                break
-        for status in self._get(repo, base + "/status", permissions, {"per_page": 100}).json().get("statuses") or []:
-            checks.append(GS.status_check(status))
-        checks = GS.latest_checks(checks, hold=False)
+
+        def listed():
+            checks = []
+            for page in range(1, 11):
+                params = {"per_page": 100, "page": page, "filter": "latest"}
+                runs = self._get(repo, base + "/check-runs", permissions, params).json().get("check_runs") or []
+                checks.extend(GS.run_check(run, slug) for run in runs)
+                if len(runs) < 100:
+                    break
+            for status in (
+                self._get(repo, base + "/status", permissions, {"per_page": 100}).json().get("statuses") or []
+            ):
+                checks.append(GS.status_check(status))
+            return GS.latest_checks(checks, hold=False)
+
+        checks = listed()
+        gone, going = set(), []
         if RUNS.red(checks):
             gone, going = RUNS.replaced(_workflow_runs(self.service, repo, sha) or [])  # refused: every run counts
-            checks = [c for c in checks if c["app"] != RUNS.ACTIONS or c["suite"] not in gone] + going
+        if gone:
+            # Listed again after the runs: a newer run that ended in between is then there with its result.
+            checks = [c for c in listed() if c["app"] != RUNS.ACTIONS or c["suite"] not in gone] + going
         return checks
 
     def read_releases(self, repo):

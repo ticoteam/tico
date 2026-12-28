@@ -26,6 +26,8 @@ class Actions:
     def __init__(self, store=None):
         self.store, self.runs, self.jobs, self.asked = store, [], [], []
         self.refuse, self.status = False, 200
+        self.statuses = []
+        self.before_runs = lambda: None  # what happens on GitHub just before it lists the workflow runs
 
     def workflow(self, suite, conclusion, jobs, workflow=1, event="pull_request", started=None):
         """One workflow run (`conclusion` None: still going) and its jobs {name: conclusion}."""
@@ -69,13 +71,14 @@ class Actions:
         self.asked.append(path)
         if path.endswith("/actions/runs"):
             assert params["head_sha"] == HEAD
+            self.before_runs()
             return Answer({"workflow_runs": self.runs}, self.status)
         if path.endswith("/check-runs"):
             return Answer({"check_runs": sorted(self.jobs, key=lambda j: -j["id"])})
         if path.endswith("/check-suites"):
             app = {"slug": "github-actions"}
             return Answer({"check_suites": [{**r, "id": r["check_suite_id"], "app": app} for r in self.runs]})
-        return Answer({"statuses": []})
+        return Answer({"statuses": self.statuses})
 
 
 class Answer:
@@ -298,6 +301,48 @@ def test_a_draft_s_skipped_run_replaces_the_run_it_cancelled_but_never_a_failed_
     assert F._checks_state(G.AppGitHub(gh).read_checks(REPO, HEAD)) == "failure"
 
 
+@pytest.mark.parametrize(
+    ("conclusion", "metadata", "link"), [("failure", "failure", "failing"), ("success",) * 2 + ("passing",)]
+)
+def test_a_newer_run_that_ends_while_the_checks_are_read_still_counts(conclusion, metadata, link):
+    """The checks listed first do not have the newer run; the workflow runs listed next do, finished."""
+
+    def reader():
+        gh = also_failed(Actions(), "success")
+        gh.jobs[-1]["conclusion"] = "success"
+        gh.workflow(10, "failure", {"lint": "failure"})
+        gh.before_runs = lambda: gh.workflow(11, conclusion, {"lint": conclusion})
+        return gh
+
+    assert F._checks_state(G.AppGitHub(reader()).read_checks(REPO, HEAD)) == metadata
+    read = G.read_checks(reader(), {}, REPO, HEAD)
+    assert G._overall(read, read.suite_runs) == link
+
+
+def test_a_newer_run_that_ends_right_after_the_runs_are_listed_gives_the_link_its_result():
+    gh = stalled_then(conclusion=None, jobs={"plan": "success"})
+    listed = gh._call
+
+    def call(method, path, **kw):
+        answer = listed(method, path, **kw)
+        if path.endswith("/actions/runs"):
+            answer.body = {"workflow_runs": list(gh.runs)}
+            gh.workflow(2, "failure", {"plan": "success", "lint": "failure"})
+        return answer
+
+    gh._call = call
+    read = G.read_checks(gh, {}, REPO, HEAD)
+    assert G._overall(read, read.suite_runs) == "failing" and read["lint"] == "failing"
+
+
+def test_a_failed_status_with_the_name_of_a_job_in_an_unfinished_newer_run_still_fails():
+    gh = stalled_then(conclusion=None, jobs={"plan": "success", "lint": "failure"})
+    gh.statuses = [{"context": "lint", "state": "failure", "id": 5}]
+    assert F._checks_state(G.AppGitHub(gh).read_checks(REPO, HEAD)) == "failure"
+    read = G.read_checks(gh, {}, REPO, HEAD)
+    assert G._overall(read, read.suite_runs) == "failing"
+
+
 def test_a_run_queued_for_long_with_no_job_still_holds_the_link(c):
     """GitHub's suite with no check run for ten minutes reads as never started, but this one replaced a failed run."""
     gh = stalled_then(conclusion=None, jobs={})
@@ -316,6 +361,8 @@ SUITES = {"suite:github-actions#1": "failing", "suite:github-actions#2": "passin
     [
         ("failing", {**SUITES, "plan": "failing"}),
         ("failing", {"suite:github-actions#1": "failing", "plan": "failing"}),  # every webhook of suite 2 was missed
+        # The replaced run's end, delivered after the read that dropped it.
+        ("failing", {"suite:github-actions#2": "passing", "workflow:PR checks": "failing"}),
         # The replaced suite is gone, but not the name of a job only it had.
         ("cancelled", {"suite:github-actions#2": "passing", "full-tests": "cancelled"}),
     ],
