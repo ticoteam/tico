@@ -201,8 +201,10 @@ def pushed(conn, turn_id, computer, pushes):
     """Add the pushes a runner reported for a run to its `writes`: only those from a worktree of the run's own task on
     that computer, and only while the run is still open, so a result sent again is not counted twice. A runner that
     reports none (an older one, or a run that pushed nothing) leaves the run as it was."""
+    if not pushes:
+        return 0
     row = conn.execute("SELECT task_id FROM attempts WHERE id=? AND settled_at IS NULL", (turn_id,)).fetchone()
-    if not pushes or not row or not row[0]:
+    if not row or not row[0]:
         return 0
     paths = {
         r[0]
@@ -287,22 +289,17 @@ def session(conn, turn_id, session):
     history. A runner that reports none leaves the columns NULL."""
     if session is None:
         return 0
+    from .wake_presets import reported_session
+
     why = (session.why or "")[:60] or None
     done = conn.execute(
-        f"UPDATE attempts SET session_kind=?, session_why=?, idle_s=CASE WHEN ?='resumed' THEN {IDLE_SQL} END "
+        f"UPDATE attempts SET session_kind=?, session_why=?, idle_s=CASE WHEN ?='resumed' THEN {IDLE_SQL} END, "
+        # A job the release policy let go records what the runner did, not what was asked (backend/wake_presets.py).
+        "wake=CASE WHEN json_type(wake,'$.release')='object' THEN json_set(wake,'$.release.session',?) ELSE wake END "
         "WHERE id=? AND settled_at IS NULL",
-        (session.kind, why, session.kind, turn_id),
+        (session.kind, why, session.kind, reported_session(session.kind, why), turn_id),
     ).rowcount
     # A fork the release policy asked for (backend/wake_presets.py, session `fork`) is a new session on purpose.
-    if done:
-        # A job the release policy let go records what the runner did, not what was asked (backend/wake_presets.py).
-        from .wake_presets import reported_session
-
-        conn.execute(
-            "UPDATE attempts SET wake=json_set(wake,'$.release.session',?) WHERE id=? "
-            "AND json_type(wake,'$.release')='object'",
-            (reported_session(session.kind, why), turn_id),
-        )
     if done and session.kind == "new" and why not in ("none_saved", "forked", "fresh"):
         row = conn.execute("SELECT task_id FROM attempts WHERE id=?", (turn_id,)).fetchone()
         new_session(conn, row[0] if row else None, why)

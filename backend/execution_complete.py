@@ -46,13 +46,14 @@ def stamp_reply(self: "Execution", c: Any, reply: Any, row: Any, aid: Any, msg: 
             (aid, msg["conversation_id"]),
         )
     ]
+    stored = E.H.message(c, reply["id"])  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.message
     refs = {  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.message
-        **(E.H.message(c, reply["id"]).get("refs") or {}),
+        **(stored.get("refs") or {}),
         "run": {"job_id": row["job_id"], "attempt_id": aid},
         "answers": handled,
     }
     c.execute("UPDATE messages SET refs=? WHERE id=?", (E.encode(refs), reply["id"]))  # pyright: ignore[reportUnknownArgumentType] - untyped hubdb.message result
-    E.H.held_queue_recheck(c, reply["id"])
+    E.H.held_queue_recheck(c, reply["id"], stored)
 
 
 def file_result(self: "Execution", c: Any, row: Any, body: Any, held: Any = False):
@@ -300,8 +301,10 @@ def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, 
     )
 
 
-def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None):  # pyright: ignore[reportUnknownParameterType] - returns dicts that hold a bare {}, no declared type
-    """`rule_check`: the org rule check of the reply (backend/org_rule_check.py), made before this write."""
+def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None, clock: Any = None):  # pyright: ignore[reportUnknownParameterType] - returns dicts that hold a bare {}, no declared type
+    """`rule_check`: the org rule check of the reply (backend/org_rule_check.py), made before this write, or its
+    `UNADDRESSED` when it found the reply to be for nobody. `clock`: the server's part of the run's timings
+    (performance.ServerClock), written with the result."""
     from . import execution as E
 
     row = self.attempt(c, who, aid, final=True, voice_control=True)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped Execution.attempt
@@ -315,8 +318,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if checkout:
         body = body.model_copy(update={"outcome": "interrupted"})
-    from . import counsel
+    from . import counsel, org_rule_check
 
+    unaddressed = rule_check is org_rule_check.UNADDRESSED
     voice_closed = row["stop_requested_at"] and E.CH.calls().closed_attempt(c, aid)  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     if voice_closed:
         from .models import Completion
@@ -445,6 +449,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         and not self.settleable(c, who, row)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.settleable and attempt row
         and not self.settles_late(c, who, row, body.model_copy(update={"outcome": "completed"}) if checkout else body)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.settles_late and attempt row
     ):
+        if unaddressed:
+            raise org_rule_check.check_again()  # the lease lapsed since the check, and a late reply is filed only once checked
         held_late = self.forget_late_reply(c, row, rule_check)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.forget_late_reply and attempt row
         if held_late:
             body = body.model_copy(update={"text": held_late})
@@ -455,11 +461,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # The Stop stands over the answer, and over a second run of the request too: the job ends as a
             # stopped one would, rather than waiting uncertain for `auto_reconcile` to resume it.
             c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["job_id"],))
-            msg = E.H.message(
-                c,
-                c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0],
-                include_deleted=True,
-            )
+            msg = E.H.message(c, row["job_message_id"], include_deleted=True)
             self.stopped(c, row, msg["conversation_id"])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.stopped, attempt row and hubdb.message result
         return E.CH.CLOSED_COMPLETION.copy() if voice_closed else filed
     if late:
@@ -472,8 +474,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     self.release_undelivered(c, aid, body.undelivered)
     # A message its author took back during the turn (H.task_comment_delete) still started it: read its row.
-    job_row = c.execute("SELECT message_id,slot FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-    msg = E.H.message(c, job_row["message_id"], include_deleted=True)
+    msg = E.H.message(c, row["job_message_id"], include_deleted=True)
     conv = E.H.conversation(c, msg["conversation_id"])
     actor = "bot:" + row["bot_id"]  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     # A turn on a check subtask ran on the check's model, not the bot's (backend/check_models.py).
@@ -497,7 +498,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # A turn's reply goes past the request guard: a certain-tier key in it that no grant scrubbed (scrub_attempt
     # takes out only values granted in the attempt) is kept as a mark, in the post and on the run alike, with one
     # audit row; the rest of the reply stays as written (backend/task_text_keys.py).
-    if body.text:
+    if body.text and E.task_text_keys.any_in(body.text):  # pyright: ignore[reportUnknownArgumentType] - untyped completion body
         work = E.work_task_id(source, conv) if source is not None else None  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
         on = (E.H.task_untagged(c, work) or {}).get("id") if work else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped hubdb.task and execution.work_task_id results
         on = on or (E.task_text_keys.task_of_thread(c, conv["id"]) if conv else None)  # pyright: ignore[reportUnknownVariableType] - on holds the untyped hubdb.task result
@@ -644,9 +645,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 # The org rule check's verdict (backend/org_rule_check.py), whether the reply is posted now or
                 # waits on the run until Done: held, the run keeps only the note, never the reply.
                 rule_gate = None
+                if unaddressed and not refused:
+                    raise org_rule_check.check_again()  # someone is to be answered now: the check found nobody
                 if rule_check and not refused:
-                    from . import org_rule_check
-
                     checked = (
                         rule_check
                         if target in rule_check["recipients"]
@@ -795,6 +796,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if token_gap:
         body = body.model_copy(update={"outcome": "interrupted", "auth_rejected": None, "retryable": True})
+    from .performance import completed_timings, stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance
+
     # What the claim handed the turn, not what the bot is set to now. Read before `forget` drops it.
     gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
     c.execute(
@@ -806,6 +809,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             E.encode(
                 {  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                     **body.model_dump(exclude={"load_snapshot"}),
+                    **(
+                        {"timings": completed_timings(c, clock, body.timings.model_dump(), row, msg)}
+                        if clock is not None and body.timings is not None
+                        else {}
+                    ),
                     **(
                         {"source_continuation": stored_source} if stored_source and not body.source_continuation else {}
                     ),
@@ -841,8 +849,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         c.execute("UPDATE attempts SET result=json_set(result,'$.quota_continue',json('true')) WHERE id=?", (aid,))
     if body.outcome == "completed":
         E.H.notes_settle(c, aid)  # read for good; a failed or interrupted run gives its notes back
-    from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
-
     stamp_attempt(c, aid, row["runner_id"], "end", body.load_snapshot)  # pyright: ignore[reportUnknownArgumentType] - untyped performance.stamp_attempt
     # A usage-limited turn did nothing and had no effects, so the job goes back in the
     # queue however often it happens; the bot cools off (claim() honours the window) and
@@ -1168,7 +1174,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         else "uncertain"
     )
     settle_inputs(c, aid, turn_task, actor, row["started_at"] or row["created_at"], ending)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
-    if body.outcome == "completed" and not E.card_slot.of(job_row):  # a card slot's run settles its own job alone
+    if body.outcome == "completed" and not E.card_slot.of(
+        {"slot": row["job_slot"]}
+    ):  # a card slot's run settles its own job alone
         # Notices that queued in this turn's conversation before it was claimed were in the
         # room page it was given, so the turn has read them. Leaving their jobs queued costs
         # one more run each to read the same thing again: a bot could accumulate
@@ -1206,10 +1214,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         summary=E.split_runner_notices(body.text)[0][:2000],
         usage=self.run_usage(c, row, body),
         usage_reason=self.no_usage_reason(body),
+        attempt=row,
     )
     from . import automations
 
-    automations.turn_done(c, row, body.outcome, body.text)  # an automation that started this turn is charged it
+    automations.turn_done(c, row, body.outcome, body.text, msg)  # an automation that started this turn is charged it
     from . import counsel
 
     # The Rules Owner's completed turn on a document's read task finishes that task.
@@ -1301,6 +1310,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             hopped=E.fallback_mark(json.loads(config[0] or "{}") if config else {}) if hopped else None,
             primary_gateway=started_gateway,
             ended_gateway=ran_gateway,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+            claimed=row["created_at"],
         )
     elif check and not stopped and (limited or body.outcome == "completed"):
         # A check's own schedule stays its own (check_models.hold below), but a company subscription it signed in
@@ -1318,6 +1328,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             subscriptions_only=True,
             primary_gateway=started_gateway,
             ended_gateway=ran_gateway,  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+            claimed=row["created_at"],
         )
     if reset_wait or unstarted and body.primary_held and body.limited and not body.fallback:
         # The primary's hold keeps the bot off that fallback until it ends (`failed_fallback`, `stuck`).

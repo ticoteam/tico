@@ -106,8 +106,14 @@ def _structured(c: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def in_force(c: sqlite3.Connection) -> bool:
-    """Whether any structured rule is in force: the checks skip the walk when none is."""
-    return bool(_structured(c))
+    """Whether any structured rule is in force: the checks skip the walk when none is. Asked before every checked write,
+    so it reads one row and parses none: an active rule whose stored `toward_scope` is not an empty value."""
+    return (
+        c.execute(
+            "SELECT 1 FROM org_rules WHERE status='active' AND toward_scope NOT IN ('','[]','{}','null') LIMIT 1"
+        ).fetchone()
+        is not None
+    )
 
 
 def _binds(c: sqlite3.Connection, who: str, row: dict[str, Any]) -> bool:

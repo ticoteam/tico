@@ -310,9 +310,13 @@ def _held_queue_admit(conn: Any, actor: Any, target: Any, body: Any, refs_json: 
             )
 
 
-def held_queue_recheck(conn: Any, message_id: Any):
-    """Recheck a newly inserted message after its sending path adds stored references, in the same transaction."""
+def held_queue_recheck(conn: Any, message_id: Any, msg: Any = None):
+    """Recheck a newly inserted message after its sending path adds stored references, in the same transaction.
+    `msg`: the message as its caller read it before adding them. Only a bot's message to a bot counts against a held
+    queue (`_held_queue_admit`), and neither end of a message changes, so any other is settled without a read."""
     H = _H()
+    if msg is not None and not (H.is_bot(msg["sender_id"]) and H.is_bot(msg["recipient_id"])):
+        return
     msg = H.message(conn, message_id)
     if msg and not msg.get("delivered_at") and not msg.get("deleted_at"):
         H._held_queue_admit(conn, msg["sender_id"], msg["recipient_id"], msg["body"], msg["refs"], replacing=message_id)
@@ -566,9 +570,9 @@ def _write_message(
         cast(Any, threads).record(conn, H.message(conn, row["id"]), conv) or cast("dict[Any, Any]", {})
     ).get("warnings") or cast("list[Any]", [])
     H.event(conn, actor, f"message.{kind}", row["id"], {"to": target, "conversation": conv["id"]})
+    written = H.message(conn, row["id"])  # as `record` left it: nothing below writes to the message
     if held:
-        cast(Any, wake_rules).hold(conn, H.message(conn, row["id"]), held, rule_id=cast(Any, decision).rule)
-    written = H.message(conn, row["id"])
+        cast(Any, wake_rules).hold(conn, written, held, rule_id=cast(Any, decision).rule)
     if kind in ("say", "steer") and (H.is_human(actor) or H.is_bot(actor)) and row["body"].strip():
         from . import task_effects
 

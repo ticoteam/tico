@@ -884,6 +884,7 @@ def after_turn(
     subscriptions_only=False,
     primary_gateway=False,
     ended_gateway=False,
+    claimed=None,
 ):
     """Save or clear the logins' holds a finished turn shows, and return the hold that keeps the bot waiting, or {}.
     `profile` and `runtime` are the bot's own login. Every login the turn met a usage limit on is held, with the reset
@@ -896,7 +897,8 @@ def after_turn(
     the check keeps its own schedule (execution.complete) and the computer's own logins are left as they are.
     The Gateway is the login (GATEWAY) of a step whose notice is the Gateway's (`gateway_notice`), of the first step when
     the claim handed the turn a Tico model (`primary_gateway`), and of the last step when a Tico model ended the turn
-    (`ended_gateway`, gateway_connection.ran_tico): a Gateway wait never holds the computer's own login."""
+    (`ended_gateway`, gateway_connection.ran_tico): a Gateway wait never holds the computer's own login.
+    `claimed`: when the turn was claimed (its attempt's `created_at`), when the caller has it."""
     # Sent away from its held login, no fallback ran it (none was ready, or it failed before it acknowledged the
     # turn): the turn ran nowhere, so no login met a limit; the hop its notes name only failed to start.
     unstarted = body.primary_held and body.limited and not body.fallback
@@ -906,7 +908,8 @@ def after_turn(
     if body.profile_used is not None:
         profile = body.profile_used
     hop_profile = body.profile_used if body.fallback and body.profile_used is not None else profile
-    claimed = (c.execute("SELECT created_at FROM attempts WHERE id=?", (attempt_id,)).fetchone() or [""])[0] or ""
+    if claimed is None:
+        claimed = (c.execute("SELECT created_at FROM attempts WHERE id=?", (attempt_id,)).fetchone() or [""])[0] or ""
     kept = {}
     from .model_subscriptions import handed, row
 

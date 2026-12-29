@@ -67,12 +67,16 @@ COLUMNS = (
 INSERT = f"INSERT OR IGNORE INTO usage_facts({', '.join(COLUMNS)}) VALUES({', '.join(':' + name for name in COLUMNS)})"
 
 
-def record_run(c, run, usage, at):
+def record_run(c, run, usage, at, *, unrecorded=False):
     """The estimate facts of one finished run (`run`: its turns row; `usage`: what turn_finish was given). The first
-    report stands: a run finished again (a late result for an attempt already finished) adds nothing once it has facts."""
+    report stands: a run finished again (a late result for an attempt already finished) adds nothing once it has facts.
+    `unrecorded`: the caller has read, in this transaction, that the run has none."""
     if not usage or not run:
         return 0
-    if c.execute("SELECT 1 FROM usage_facts WHERE run_id=? AND source='estimate' LIMIT 1", (run["id"],)).fetchone():
+    if (
+        not unrecorded
+        and c.execute("SELECT 1 FROM usage_facts WHERE run_id=? AND source='estimate' LIMIT 1", (run["id"],)).fetchone()
+    ):
         return 0
     from .usage_records import family
 
