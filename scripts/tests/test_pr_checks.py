@@ -2256,7 +2256,7 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     # Every static check runs on the merge commit too, the per-file ones included: they share configuration (a lint rule
     # one pull request turns on can fail the other's new code).
     static = [str(step.get("run", "")) for step in jobs["static"]["steps"] if step.get("run")]
-    found = {re.search(r"scripts/[\w/]+\.(?:py|sh)", run).group(0) for run in static if "scripts/" in run}
+    found = {re.search(r"scripts/[\w/]+\.(?:py|sh|mjs)", run).group(0) for run in static if "scripts/" in run}
     found -= {"scripts/ci_install.sh"}  # the static job's install, which the merge commit checks job has already done
     found |= {"-m backend.openapi_v2 --check", "npm ci --ignore-scripts", "pinned_tool.sh actionlint"}
     assert found >= {
@@ -2276,7 +2276,7 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls"
-    for tool, code in (("python3", 0), ("bash", 1), ("uvx", 0), ("npm", 0)):
+    for tool, code in (("python3", 0), ("bash", 1), ("uvx", 0), ("npm", 0), ("node", 0)):
         stub = bin_dir / tool
         stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> {log}\nexit {code}\n')
         stub.chmod(0o755)
