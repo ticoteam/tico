@@ -2131,6 +2131,7 @@ impl Runner {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::readiness::probe_tests::{fake_runtimes, RuntimePath, PATH_LOCK};
 
     /// The run loop one tick at a time, with what it keeps between ticks. No heartbeat pass runs beside it.
     pub(crate) struct Ticks {
@@ -2372,6 +2373,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_panic_since_the_last_pass_is_the_first_thing_a_pass_sends() {
+        let _path_guard = PATH_LOCK.lock().await;
         let _one = crate::panics::TEST_LOCK.lock().await;
         let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"ok": true}"#)]).await;
         let dir = std::env::temp_dir().join(format!(
@@ -2407,6 +2409,7 @@ pub(crate) mod tests {
     /// What a refused heartbeat does to a result an outage left here: the requests the hub got, and what is still saved.
     async fn heartbeat_refused(status: &'static str, taken: bool) -> (Vec<String>, usize) {
         // A pass sends the panics another test noted for itself.
+        let _path_guard = PATH_LOCK.lock().await;
         let _one = crate::panics::TEST_LOCK.lock().await;
         let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
             if path.contains("/attempts/") && taken {
@@ -2915,6 +2918,7 @@ pub(crate) mod tests {
 
     /// A runner whose probes find only the fake runtimes on PATH (the caller holds readiness::probe_tests::PATH_LOCK).
     fn probe_runner(root: &std::path::Path) -> Runner {
+        std::fs::create_dir_all(root.join("projects")).unwrap();
         let data = json!({"projects_dir": root.join("projects").display().to_string()})
             .as_object()
             .unwrap()
@@ -2931,14 +2935,9 @@ pub(crate) mod tests {
     /// it is let through (finding 2).
     #[tokio::test]
     async fn a_probe_waits_at_the_gate_until_the_one_before_it_is_done() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!(
-            "tico-runner-gate-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("projects")).unwrap();
-        let (_log, path) = crate::readiness::probe_tests::fake_runtimes(&root, "2.1.303");
-        let runner = probe_runner(&root);
+        let _guard = PATH_LOCK.lock().await;
+        let fixture = fake_runtimes("2.1.303");
+        let runner = probe_runner(&fixture.root);
         let held = runner.probe_gate.lock().await;
         assert!(
             tokio::time::timeout(Duration::from_millis(100), runner.probe_now())
@@ -2950,7 +2949,6 @@ pub(crate) mod tests {
             !runner.probed.lock().unwrap().schedule.ran_before(),
             "and stores nothing meanwhile"
         );
-        // Not the fake runtimes' spawn log: PATH is process-wide, so a test elsewhere may run them meanwhile.
         assert!(
             runner.probed.lock().unwrap().rows.is_empty(),
             "and holds no rows meanwhile"
@@ -2958,21 +2956,14 @@ pub(crate) mod tests {
         drop(held);
         runner.probe_now().await;
         assert!(runner.probed.lock().unwrap().schedule.ran_before());
-        std::env::set_var("PATH", path);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// An event's probe that changes a row asks for a heartbeat at once; a timer's probe asks for none (finding 4).
     #[tokio::test]
     async fn an_event_probe_that_changes_a_row_asks_for_a_heartbeat_at_once() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!(
-            "tico-runner-heartbeat-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("projects")).unwrap();
-        let (_log, path) = crate::readiness::probe_tests::fake_runtimes(&root, "2.1.304");
-        let runner = probe_runner(&root);
+        let _guard = PATH_LOCK.lock().await;
+        let fixture = fake_runtimes("2.1.304");
+        let runner = probe_runner(&fixture.root);
         runner.probe_on(false).await;
         assert!(
             !runner.events.take("heartbeat"),
@@ -2984,15 +2975,13 @@ pub(crate) mod tests {
             runner.events.take("heartbeat"),
             "an event's probe that changed the rows asks for a heartbeat"
         );
-        std::env::set_var("PATH", path);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Fake runtimes that hold each run until `gate` exists, so a probe can be caught part way through.
-    fn held_runtimes(
-        root: &std::path::Path,
-        gate: &std::path::Path,
-    ) -> (std::path::PathBuf, String) {
+    fn held_runtimes() -> (RuntimePath, std::path::PathBuf, std::path::PathBuf) {
+        let runtimes = RuntimePath::new();
+        let root = &runtimes.root;
+        let gate = root.join("release");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = root.join("spawns.log");
@@ -3007,24 +2996,16 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let before = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
-        (log, before)
+        (runtimes.install(), gate, log)
     }
 
     /// An input that changes while a probe runs is not recorded as read: the rows keep the inputs the probe began with,
     /// and one more probe is asked for, which reads the new inputs (finding 1 of the re-review).
     #[tokio::test]
     async fn an_input_that_changes_during_a_probe_is_not_recorded_as_read_and_asks_for_another() {
-        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(format!(
-            "tico-runner-midprobe-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("projects")).unwrap();
-        let gate = root.join("release");
-        let (log, path) = held_runtimes(&root, &gate);
-        let runner = probe_runner(&root);
+        let _guard = PATH_LOCK.lock().await;
+        let (fixture, gate, log) = held_runtimes();
+        let runner = probe_runner(&fixture.root);
         let before = runner.inputs_now();
         let drive = async {
             for _ in 0..200 {
@@ -3052,8 +3033,6 @@ pub(crate) mod tests {
             readiness::requests() > requested,
             "so one more probe is requested"
         );
-        std::env::set_var("PATH", path);
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[tokio::test]
@@ -3077,7 +3056,7 @@ pub(crate) mod tests {
             }
         }
 
-        let _path_guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let _path_guard = PATH_LOCK.lock().await;
         let _rewrite_guard = crate::pool_prompt::TEST_LOCK.lock().await;
 
         let root = std::env::temp_dir().join(format!(

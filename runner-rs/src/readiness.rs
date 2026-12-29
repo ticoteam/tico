@@ -2317,8 +2317,8 @@ pub(crate) mod probe_tests {
     use super::*;
     use crate::util::write_script;
 
-    /// PATH is process-wide, so the tests that put fake runtimes on it run one at a time. An async test holds it across
-    /// its awaits, so it is tokio's: a sync test takes it with `blocking_lock`.
+    /// PATH is process-wide. Hold this for fake runtimes and for probes, including those in
+    /// maintenance. Take it before other test locks. A sync test uses `blocking_lock`.
     pub(crate) static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
@@ -2351,38 +2351,86 @@ exit 0
         assert!(!exe.with_extension("orphan").exists());
     }
 
-    /// Fake runtime executables first on PATH, each reporting `version`: each run appends its arguments to one log, so
-    /// spawns can be counted. Returns the log and the PATH to put back.
-    pub(crate) fn fake_runtimes(root: &Path, version: &str) -> (PathBuf, String) {
-        let bin = root.join("bin");
+    /// The caller holds PATH_LOCK until this drops. Restore PATH before removing the executables,
+    /// even if a probe assertion unwinds.
+    pub(crate) struct RuntimePath {
+        pub(crate) root: PathBuf,
+        before: Option<std::ffi::OsString>,
+    }
+
+    impl RuntimePath {
+        pub(crate) fn new() -> Self {
+            Self {
+                root: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+                before: std::env::var_os("PATH"),
+            }
+        }
+
+        pub(crate) fn install(self) -> Self {
+            let mut path = self.root.join("bin").into_os_string();
+            if let Some(before) = &self.before {
+                path.push(":");
+                path.push(before);
+            }
+            std::env::set_var("PATH", path);
+            self
+        }
+    }
+
+    impl Drop for RuntimePath {
+        fn drop(&mut self) {
+            match &self.before {
+                Some(path) => std::env::set_var("PATH", path),
+                None => std::env::remove_var("PATH"),
+            }
+            let removed = std::fs::remove_dir_all(&self.root);
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+
+    pub(crate) fn fake_runtimes(version: &str) -> RuntimePath {
+        let runtimes = RuntimePath::new();
+        let bin = runtimes.root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let log = root.join("spawns.log");
         for rt in crate::harness_tools::runtimes() {
             let exe = bin.join(crate::harness_tools::executable_for(&rt));
             write_script(
                 &exe,
-                &format!(
-                    "#!/bin/sh\necho \"{rt} $*\" >> '{}'\necho '{version} (Claude Code)'\n",
-                    log.display()
-                ),
+                &format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
             );
         }
-        let before = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
-        (log, before)
+        runtimes.install()
+    }
+
+    #[tokio::test]
+    async fn unwinding_a_probe_restores_path_and_removes_its_runtimes() {
+        let _guard = PATH_LOCK.lock().await;
+        let before = std::env::var_os("PATH");
+        let fixture = fake_runtimes("1.0.0");
+        let root = fixture.root.clone();
+        assert_ne!(std::env::var_os("PATH"), before);
+        let result = std::panic::catch_unwind(move || {
+            let _fixture = fixture;
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(result.is_err());
+        assert!(!root.exists());
+        assert_eq!(std::env::var_os("PATH"), before);
     }
 
     #[tokio::test]
     async fn antigravity_preflight_requires_its_own_sign_in() {
         let _guard = PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let fixture = fake_runtimes("1.0.0");
+        let root = &fixture.root;
         let agy = root.join("bin/agy");
         let config = Config {
             path: root.join("runner.json"),
             data: Map::new(),
         };
-        let sign = SignIn::new(&root);
+        let sign = SignIn::new(root);
         let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
         let assignment = json!({"bot": crate::sessions::RELATIONSHIP_WORKER,
             "config": {"runtime": "antigravity", "harness": "antigravity"}});
@@ -2405,8 +2453,6 @@ exit 0
                     .remove(0),
             );
         }
-        std::env::set_var("PATH", before);
-        std::fs::remove_dir_all(root).unwrap();
 
         assert_eq!(reports[0]["ready"], false);
         assert_eq!(reports[0]["sign_in"], "missing");
@@ -2419,8 +2465,8 @@ exit 0
     #[tokio::test]
     async fn the_sign_in_checks_agy_models_list_is_the_antigravity_rows_models() {
         let _guard = PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let fixture = fake_runtimes("1.0.0");
+        let root = &fixture.root;
         let ran = root.join("models-ran");
         write_script(
             &root.join("bin/agy"),
@@ -2435,7 +2481,7 @@ exit 0
             path: root.join("runner.json"),
             data: Map::new(),
         };
-        let sign = SignIn::new(&root);
+        let sign = SignIn::new(root);
         let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
         let (rows, _) = probe_all(&config, &sign, &client, &[], true, &Rows::new()).await;
         let runtimes = runtime_report(&config, &sign, &[], true, &rows);
@@ -2443,9 +2489,7 @@ exit 0
             .unwrap_or_default()
             .lines()
             .count();
-        let doc = document(&runtimes, &[], &root);
-        std::env::set_var("PATH", before);
-        std::fs::remove_dir_all(root).unwrap();
+        let doc = document(&runtimes, &[], root);
 
         assert_eq!(runtimes["antigravity"]["authenticated"], "ready");
         assert_eq!(
@@ -2484,8 +2528,8 @@ exit 0
     #[tokio::test]
     async fn a_signed_in_claude_codes_initialize_answer_is_the_claude_rows_models() {
         let _guard = PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let fixture = fake_runtimes("1.0.0");
+        let root = &fixture.root;
         let asked = root.join("asked");
         let status = root.join("status.json");
         let answer = root.join("answer.json");
@@ -2512,7 +2556,7 @@ exit 0
             path: root.join("runner.json"),
             data: Map::new(),
         };
-        let sign = SignIn::new(&root);
+        let sign = SignIn::new(root);
         let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
         let asks = || {
             std::fs::read_to_string(&asked)
@@ -2523,7 +2567,7 @@ exit 0
         let own = ("claude".to_string(), String::new());
         let (rows, _) = probe_all(&config, &sign, &client, &[], true, &Rows::new()).await;
         let runtimes = runtime_report(&config, &sign, &[], true, &rows);
-        let doc = document(&runtimes, &[], &root);
+        let doc = document(&runtimes, &[], root);
         let (again, _) = probe_all(&config, &sign, &client, &[], true, &rows).await;
         let asked_once = asks();
         std::fs::write(&status, r#"{"loggedIn": false}"#).unwrap();
@@ -2539,8 +2583,6 @@ exit 0
         .unwrap();
         let (keyed, _) = probe_all(&config, &sign, &client, &[], true, &out).await;
         let asked_keyed = asks();
-        std::env::set_var("PATH", before);
-        std::fs::remove_dir_all(root).unwrap();
 
         assert_eq!(runtimes["claude"]["authenticated"], "ready");
         let listed = json!([
@@ -2568,8 +2610,8 @@ exit 0
     #[tokio::test]
     async fn a_codex_login_its_app_server_finds_signed_out_is_missing() {
         let _guard = PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let (_, before) = fake_runtimes(&root, "codex-cli 0.172.0");
+        let fixture = fake_runtimes("codex-cli 0.172.0");
+        let root = &fixture.root;
         let reply = root.join("account.json");
         write_script(
             &root.join("bin/codex"),
@@ -2590,7 +2632,7 @@ exit 0
                 reply.display()
             ),
         );
-        let sign = SignIn::new(&root);
+        let sign = SignIn::new(root);
         let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
         let mut seen = vec![];
         for answer in [
@@ -2602,8 +2644,6 @@ exit 0
             let row = runtime_readiness("codex", &sign, &client, &[], None).await;
             seen.push(text_of(&row["authenticated"]));
         }
-        std::env::set_var("PATH", before);
-        std::fs::remove_dir_all(root).unwrap();
         assert_eq!(seen, ["missing", "ready", "ready"]);
     }
 
@@ -2612,17 +2652,15 @@ exit 0
     #[tokio::test]
     async fn a_claude_code_slow_to_answer_its_version_still_reports_it() {
         let _guard = PATH_LOCK.lock().await;
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let (_, before) = fake_runtimes(&root, "2.1.332");
+        let fixture = fake_runtimes("2.1.332");
+        let root = &fixture.root;
         crate::util::write_script(
             &root.join("bin/claude"),
             "#!/bin/sh\n[ \"$1\" = --version ] && sleep 6\necho '2.1.332 (Claude Code)'\n",
         );
-        let sign = SignIn::new(&root);
+        let sign = SignIn::new(root);
         let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
         let row = runtime_readiness("claude", &sign, &client, &[], None).await;
-        std::env::set_var("PATH", before);
-        std::fs::remove_dir_all(root).unwrap();
         assert_eq!(row["version"], "2.1.332 (Claude Code)");
     }
 
