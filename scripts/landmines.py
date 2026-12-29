@@ -1303,11 +1303,12 @@ def _replaced_triggers(sql):
 
 def db_triggers(path, text):
     """The line each CREATE [TEMP|TEMPORARY] TRIGGER statement starts on, outside comments, string literals, and
-    double-quoted SQL identifiers. A .sql migration may replace a trigger of baseline.sql (_replaced_triggers); a .py
-    one, whose statements need not run in the order they are written, may not."""
+    double-quoted SQL identifiers. A .sql migration may replace a trigger of baseline.sql (_replaced_triggers).
+    baseline.sql itself may not, or a new trigger there would exempt itself, and neither may a .py migration, whose
+    statements need not run in the order they are written."""
     if path.endswith(".sql"):
         sql = _blank_sql_comments(text, double_quotes=True)
-        replaced = _replaced_triggers(sql)
+        replaced = _replaced_triggers(sql) if path != "backend/migrations/baseline.sql" else ()
         return [sql.count("\n", 0, m.start()) + 1 for m in DB_TRIGGER.finditer(sql) if m.start() not in replaced]
     tree = parsed(text)
     if tree is None:

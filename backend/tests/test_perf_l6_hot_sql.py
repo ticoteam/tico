@@ -4,6 +4,7 @@ only."""
 
 import json
 import re
+import sqlite3
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, cast
@@ -11,7 +12,7 @@ from typing import Any, cast
 import pytest
 
 from backend import automations as AU
-from backend import bot_rows, dream, org_rule_check, read_deps, run_view, task_merge, task_models, turns
+from backend import agents, bot_rows, dream, org_rule_check, read_deps, run_view, task_merge, task_models, turns
 from backend import bot_settings as BS
 from backend import task_privacy as privacy
 from backend.auth import Identity
@@ -310,6 +311,52 @@ def test_a_deleted_last_row_makes_the_cost_be_summed_again(store):
     assert usd == 3 and "events_judge_call_cost_people" in only(seen, "")
 
 
+def test_a_write_that_rolls_back_leaves_the_kept_cost_as_it_was(store):
+    with store.transaction() as c:
+        judged(c, 1)
+    assert spent(store)[0] == 1
+    with pytest.raises(RuntimeError), store.transaction() as c:
+        lost = judged(c, 5)
+        assert org_rule_check.people_spend(c) == 6, "the write counts its own rows"
+        raise RuntimeError("rolled back")
+    with store.transaction() as c:
+        # The same rowid and the same id as the row that was rolled back: only never keeping its cost tells them apart.
+        c.execute("UPDATE events SET id=? WHERE id=?", (lost, judged(c, 2)))
+    assert spent(store)[0] == 3
+
+
+def test_a_reader_on_an_older_snapshot_and_a_newer_one_each_get_their_own_cost(store):
+    with store.transaction() as c:
+        judged(c, 1)
+    with store.read_transaction() as old:
+        assert org_rule_check.people_spend(old) == 1
+        with store.transaction() as c:
+            judged(c, 2)
+        assert spent(store)[0] == 3
+        assert org_rule_check.people_spend(old) == 1
+    assert spent(store)[0] == 3
+
+
+def test_databases_with_no_file_share_no_cost(store):
+    def memory(cost):
+        c = sqlite3.connect(":memory:")
+        with store.read() as real:
+            for (sql,) in real.execute("SELECT sql FROM sqlite_master WHERE tbl_name='events' AND type!='trigger'"):
+                if sql:
+                    c.execute(sql)
+        c.execute(
+            "INSERT INTO events(id,created_at,actor,action,target,detail) VALUES('same',?,?,'judge.call',?,?)",
+            (H.now(), H.TICO_ACTOR, "rule-check@1", json.dumps({"cost_usd": cost, "people": True})),
+        )
+        # As a borrowed connection that has written nothing.
+        return SimpleNamespace(execute=c.execute, total_changes=0, provenance_changes=0, close=c.close)
+
+    for cost in (1, 2):
+        c = memory(cost)
+        assert org_rule_check.people_spend(c) == cost
+        c.close()
+
+
 # ---- a finished run's step counts
 
 
@@ -379,6 +426,21 @@ def test_a_reader_on_an_older_snapshot_does_not_take_a_later_lookup_back(counted
         assert count(BEN) == ({"named": (1, 1)}, 0)
         assert turns._step_counts(old, privacy.actor(ANA), rows) == {"named": (1, 1)}, "no such task in its snapshot"
     assert count(ANA) == ({"named": (0, 0)}, 1)
+
+
+def test_a_count_on_an_older_snapshot_does_not_replace_a_later_one(counted, monkeypatch):
+    store, count = counted
+    monkeypatch.setattr(turns, "STEP_NAMES_LONGEST", 0)  # no names kept, so each `refs` has the steps read
+    with store.transaction() as c:
+        run_row(c, "two")
+        step(c, "two", "call-1")
+    with store.read_transaction() as old:
+        rows = {r["id"]: dict(r) for r in old.execute("SELECT * FROM attempts WHERE runner_id='rn'")}
+        with store.transaction() as c:
+            named_task(c, "unrelated")
+        assert count() == ({"two": (1, 1)}, 1)
+        assert turns._step_counts(old, privacy.actor(ANA), rows) == {"two": (1, 1)}
+    assert count() == ({"two": (1, 1)}, 0)
 
 
 def test_rewritten_steps_and_an_expired_run_are_read_again(counted):
@@ -688,11 +750,19 @@ def test_statuses_and_task_flow_from_one_read_show_what_two_reads_show(api):
             assert both.task_flow == flow.task_flow
 
 
-def test_the_bot_list_answers_as_the_bots_own_page(api):
+def test_the_list_shows_a_synced_bot_as_its_own_page_does_with_no_read_of_its_config(api):
+    for grok_id, name in (("grok-fresh", "Fresh"), ("grok-stale", "Stale")):
+        post(api, "grokbot/sync", {"bots": [{"grok_id": grok_id, "name": name}], "source": "Acme"}, token="ana-test")
     with api.app.state.store.transaction() as c:
-        c.execute("INSERT OR IGNORE INTO bot_config(bot,owner_id) VALUES('ops','ana')")
-    post(api, "tasks", {"owner": "ops", "title": "Ship the fix", "body": "Please ship it."})
-    rows = {row["slug"]: row for row in get(api, "bots")}
-    page = get(api, "bots/ops")
-    for field in ("presence", "task_model_warning"):
-        assert rows["ops"].get(field) == page.get(field)
+        ids = {name: H.resolve_bot(c, "grok-" + name)["id"] for name in ("fresh", "stale")}
+        config = BS.read(c, ids["stale"])
+        BS.write(c, ids["stale"], {**config, "grok": {**config["grok"], "last_sync": AT}})
+    rows, seen = listed(api)
+    assert {name: rows["grok-" + name]["online"] for name in ids} == {"fresh": True, "stale": False}
+    for name, bid in ids.items():
+        row, page = rows["grok-" + name], get(api, "bots/" + bid)
+        with api.app.state.store.read_transaction() as c:
+            alone = agents.presence(c, bid)
+        assert row["agent"] == page["agent"] == alone["agent"] and row["agent"]["profile"] == name.title()
+        assert row["online"] == page["online"] == alone["online"]
+        assert agents.CONFIG_SQL.replace("?", f"'{bid}'") not in seen, "the list has read the config already"

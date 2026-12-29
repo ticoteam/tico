@@ -664,7 +664,9 @@ def _step_counts(c, reader, turns):
             )
         with cache.lock:
             for aid in fresh:
-                kept[aid] = found[aid]
+                # A reader on an older snapshot leaves the same count looked up later as it is.
+                if aid not in kept or kept[aid].mark != settled[aid] or refs >= kept[aid].refs:
+                    kept[aid] = found[aid]
                 kept.move_to_end(aid)
             held = sum(len(entry.names or "") for entry in kept.values())
             while len(kept) > STEP_COUNTS_KEPT or held > STEP_NAMES_BYTES:
@@ -686,7 +688,7 @@ def _named_now(c, cache, kept, hits, refs):
     """{run: the tasks its steps name} for the kept counts `hits`, as this snapshot has them. A count looked up at
     another `refs` looks its names up again: a task may have come to exist under one of them. A task that is gone stays
     in the answer, so no reader passes for it and the run is counted from its steps."""
-    stale = {aid: set(entry.names.split(" ")) for aid, entry in hits.items() if entry.refs != refs}
+    stale = {aid: set(entry.names.split()) for aid, entry in hits.items() if entry.refs != refs}
     exist = set()
     for part in H.chunks(sorted(set().union(*stale.values()))):
         exist.update(

@@ -1849,6 +1849,7 @@ def test_a_migration_may_replace_a_baseline_trigger_and_add_none():
     assert found(drop + create, new) == 1, "a name baseline.sql does not have"
     assert found(drop.format(kept) + create, new) == 1, "another trigger dropped"
     assert found(drop + create.replace("CREATE", "CREATE TEMP")) == 1, "a temporary trigger replaces none"
+    assert found(drop + create, path="backend/migrations/baseline.sql") == 1, "baseline.sql exempts none of its own"
     assert (
         found(
             'def up(c):\n    c.execute("' + drop.strip() + '")\n    c.execute("' + create.strip() + '")\n',
