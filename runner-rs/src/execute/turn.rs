@@ -2049,6 +2049,8 @@ impl Runner {
         if let Some(r) = &redactor {
             reply = r.scrub_text(&reply).into_owned();
             if host.is_some() && !relationship {
+                #[cfg(test)]
+                tests::dies_unchecked();
                 let tree = scrub_changes(r, &execution_path, &started_at).await;
                 mark("scrubbed", &aid);
                 let mut stamps: Vec<(String, String)> = vec![];
