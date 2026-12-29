@@ -23,10 +23,10 @@ use crate::util::{log, mark, text_of, truthy};
 use super::start::{allocates_at_spawn, cold_sign_in, CLAUDE_COLD_START_HOLD_S};
 use super::{
     adopted_key, capacity_continue, clear_epoch, count, drop_session, first_turn_key, keep_session,
-    mask, replacement_prompt, reply_parent, scrub_changes, scrub_reply, served, serves_session,
-    session_key, source_continue, start_refusal, stateless_chat, thread_updates, tools_settled,
-    unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter, CHECKOUT_TIMEOUT,
-    CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
+    mask, postable, replacement_prompt, reply_parent, scrub_changes, scrub_reply, served,
+    serves_session, session_key, source_continue, start_refusal, stateless_chat, thread_updates,
+    tools_settled, unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter,
+    CHECKOUT_TIMEOUT, CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
 };
 
 #[cfg(test)]
@@ -2115,7 +2115,11 @@ impl Runner {
         let unsafe_yield = drove.yielded && drove.outcome != "completed";
         completion.insert(
             "text".into(),
-            json!(if unsafe_yield { "" } else { reply.as_str() }),
+            json!(if unsafe_yield {
+                "".into()
+            } else {
+                postable(&reply)
+            }),
         );
         // A reply to a message in a sub-thread goes under that message, so the Hub keeps it in the sub-thread.
         if let Some(parent) = reply_parent(&attempt) {

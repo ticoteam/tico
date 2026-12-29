@@ -1,3 +1,4 @@
+use super::conversation::{REPLY_CHARS, REPLY_CUT};
 use super::meter::MAX_REQUESTS;
 use super::start::{
     allocates_at_spawn, claude_cold_start, cold_sign_in, KEEP_GRANT_FOR, START_WAIT_TRIES,
@@ -148,6 +149,15 @@ fn the_shared_bot_thread_moves_with_the_bots_epoch_and_any_other_with_its_conver
         clear_epoch(&json!({"conversation": {"id": "c-ben"}}), "bot"),
         None
     );
+}
+
+#[test]
+fn a_reply_longer_than_the_hub_takes_is_cut_to_what_it_takes() {
+    let fits = "é".repeat(REPLY_CHARS);
+    assert_eq!(postable(&fits), fits);
+    let cut = postable(&format!("{fits}é")).into_owned();
+    assert_eq!(cut.chars().count(), REPLY_CHARS);
+    assert!(cut.starts_with("éé") && cut.ends_with(REPLY_CUT));
 }
 
 #[test]

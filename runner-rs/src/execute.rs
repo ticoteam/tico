@@ -30,6 +30,7 @@ mod start;
 mod stream;
 mod turn;
 mod voice;
+use conversation::postable;
 pub use conversation::{
     adopted_key, clear_epoch, first_turn_key, input_text, reply_parent, scrub_reply, session_key,
     stateless_chat,
