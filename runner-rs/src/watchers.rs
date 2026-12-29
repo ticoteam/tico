@@ -418,6 +418,32 @@ fn redact(text: &str, values: &[String]) -> String {
         .fold(text.to_string(), |t, v| t.replace(v.as_str(), "[redacted]"))
 }
 
+/// `output` without the start of a secret that OUTPUT_CAP cut: half a value is not one `redact` knows.
+fn drop_cut_secret(output: &mut Vec<u8>, values: &[String]) {
+    if output.len() < OUTPUT_CAP {
+        return;
+    }
+    let cut = values
+        .iter()
+        .filter_map(|v| {
+            (1..v.len())
+                .rev()
+                .find(|n| output.ends_with(&v.as_bytes()[..*n]))
+        })
+        .max()
+        .unwrap_or(0);
+    let whole = values
+        .iter()
+        .filter(|v| output.ends_with(v.as_bytes()))
+        .map(|v| v.len())
+        .max()
+        .unwrap_or(0);
+    // A whole value that ends as one begins stays whole, for `redact` to find.
+    if cut >= whole {
+        output.truncate(output.len() - cut);
+    }
+}
+
 pub fn now() -> String {
     let secs = crate::util::epoch_s();
     text_of(&crate::util::iso(&json!(secs))).replace("+00:00", "Z")
@@ -741,9 +767,10 @@ impl Watchers {
             env.insert(k.into(), v);
         }
         let started = now();
-        let (code, timed_out, output) =
+        let (code, timed_out, mut output) =
             run_program(&argv, path, &env, Duration::from_secs(spec.timeout as u64)).await?;
         vault.remove_files();
+        drop_cut_secret(&mut output, &secrets);
         let text = redact(&String::from_utf8_lossy(&output), &secrets);
         let (found, log_text) = events(&text);
         let trimmed = log_text.trim();
@@ -1053,6 +1080,24 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_secret_cut_by_the_output_cap_leaves_no_part_of_it() {
+        let secrets = ["granted-secret".to_string(), "tail-and-tail".to_string()];
+        let mut cut = vec![b'.'; OUTPUT_CAP - 8];
+        cut.extend_from_slice(b"granted-");
+        drop_cut_secret(&mut cut, &secrets);
+        assert_eq!(cut.len(), OUTPUT_CAP - 8);
+        assert!(cut.ends_with(b".."));
+        // A whole value is left for `redact`, and output under the cap was not cut.
+        let mut whole = vec![b'.'; OUTPUT_CAP - 13];
+        whole.extend_from_slice(b"tail-and-tail");
+        drop_cut_secret(&mut whole, &secrets);
+        assert!(whole.ends_with(b"tail-and-tail"));
+        let mut short = b"granted-".to_vec();
+        drop_cut_secret(&mut short, &secrets);
+        assert_eq!(short, b"granted-");
     }
 
     #[tokio::test]
