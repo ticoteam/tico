@@ -373,6 +373,8 @@ struct Shared {
     sweep: Mutex<Option<turn_sweep::Turn>>,
     sweep_redactor: Mutex<Option<Arc<Redactor>>>,
     sweep_reports: Mutex<Vec<Value>>,
+    /// Its process, written down until it is swept.
+    running: Mutex<Option<turn_sweep::Running>>,
     active_turn: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
     /// Turns failed by `retry_stalled` whose `turn/completed` has not yet arrived from Codex: still active on the
@@ -474,6 +476,7 @@ impl CodexHost {
             sweep: Mutex::new(None),
             sweep_redactor: Mutex::new(None),
             sweep_reports: Mutex::new(Vec::new()),
+            running: Mutex::new(None),
             active_turn: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
             stalled_turns: Mutex::new(HashSet::new()),
@@ -968,6 +971,8 @@ impl CodexHost {
                 let tracking = turn_sweep::Tracking::new(pid);
                 #[cfg(target_os = "macos")]
                 turn_sweep::Tracking::watch(&tracking);
+                *self.0.running.lock().unwrap() =
+                    turn_sweep::Running::new(&target.mark, Some(tracking.clone()));
                 target.tracking = Some(tracking);
                 let stem = self
                     .0
@@ -1192,7 +1197,9 @@ impl CodexHost {
                     .add(&secrets);
             }
         }
-        turn_sweep::finish(target, "codex", redactor).await
+        let report = turn_sweep::finish(target, "codex", redactor).await;
+        drop(self.0.running.lock().unwrap().take());
+        report
     }
 
     pub(crate) async fn finish_turn(&self) -> Vec<Value> {

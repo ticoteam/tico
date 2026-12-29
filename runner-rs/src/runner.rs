@@ -1761,6 +1761,8 @@ impl Runner {
         {
             log(&format!("Tico runner: Gateway turn users unavailable: {e}"));
         }
+        // Before their results are recovered: a killed runner's turns no longer change what they worked on.
+        crate::turn_sweep::start(&self.state.directory).await;
         let (state, workspace) = (self.state.directory.clone(), self.config.projects_dir());
         let _ = tokio::task::spawn_blocking(move || {
             let root = crate::sessions::TurnScratch::relationship_root(&state);

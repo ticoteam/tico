@@ -1631,6 +1631,8 @@ struct Agent {
     _plan: Option<crate::model_subscriptions::KeptHome>,
     /// The scope it was launched in where turns are limited (crate::turn_limits::launch_unit).
     unit: Option<String>,
+    /// For as long as it runs: a stop ends it with its commands, a killed runner does not.
+    _running: Option<crate::turn_sweep::Running>,
     /// The conversation it holds open, and that session's config options as they now stand.
     session: Option<String>,
     options: Value,
@@ -2563,10 +2565,12 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = super::bot_env(settings);
         let lease = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
+        let mark = uuid::Uuid::new_v4().to_string();
         let started = self
             .command(settings, home, Some(lease.path()))
             .and_then(|mut c| {
-                c.spawn()
+                c.env(crate::turn_sweep::MARK_ENV, &mark)
+                    .spawn()
                     .map_err(|e| failed(format!("could not start agy: {e}")))
             });
         let mut child = match started {
@@ -2578,6 +2582,7 @@ impl AntigravityHost {
         };
         self.0.allocation.mark();
         let unit = crate::turn_limits::launch_unit(&super::bot_env(settings), child.id());
+        let running = crate::turn_sweep::Running::of(&mark, child.id());
         let sink = super::StderrSink::to(self.inner().tx.clone());
         let stderr =
             crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), &settings.env);
@@ -2610,6 +2615,7 @@ impl AntigravityHost {
             home: home.to_string(),
             _plan: plan,
             unit,
+            _running: running,
             session: None,
             options: Value::Null,
             steers: false,

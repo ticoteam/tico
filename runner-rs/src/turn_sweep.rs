@@ -5,10 +5,13 @@
 //! Codex uses the scope where available, an environment mark, and recorded ancestry
 //! and sessions. Docker reads marks as the bot user while the supervisor verifies and signals
 //! candidates. Claude's sweep also preserves its background-wait shells and their reaper.
+//!
+//! A runner that is killed sweeps nothing, so the turns running are written down (`Running`) and the next runner ends
+//! what they left before it takes work (`end_left`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -352,6 +355,9 @@ pub struct Tracking {
     unique_ids: HashSet<u64>,
     #[cfg(target_os = "macos")]
     root_session: Option<u32>,
+    /// Where the unique ids go as they are learned, while a turn runs (`Running`).
+    #[cfg(target_os = "macos")]
+    record: Option<(PathBuf, std::fs::File)>,
 }
 
 impl Tracking {
@@ -370,7 +376,38 @@ impl Tracking {
     fn remember(&mut self, p: &Proc) {
         self.members.insert(p.id);
         #[cfg(target_os = "macos")]
-        self.unique_ids.insert(p.id.unique_id);
+        if self.unique_ids.insert(p.id.unique_id) {
+            if let Some((_, file)) = &mut self.record {
+                use std::io::Write;
+                let _ = file.write_all(format!("{}\n", p.id.unique_id).as_bytes());
+            }
+        }
+    }
+
+    /// The processes a killed runner's `Running` file names, and what those started.
+    #[cfg(target_os = "macos")]
+    fn recorded(text: &str) -> Self {
+        let mut tracking = Self::default();
+        // A line cut short by a full disk would name another process.
+        let mut lines = text
+            .split_inclusive('\n')
+            .filter_map(|l| l.strip_suffix('\n'));
+        // Unique ids start again with the computer.
+        if lines.next().is_none_or(|boot| boot != boot_id()) {
+            return tracking;
+        }
+        tracking.unique_ids = lines.filter_map(|l| l.parse().ok()).collect();
+        for p in table().values() {
+            if tracking.unique_ids.contains(&p.id.unique_id) {
+                tracking.remember(p);
+            }
+        }
+        tracking
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn recorded(_: &str) -> Self {
+        Self::default()
     }
 
     fn observe(&mut self, procs: &HashMap<u32, Proc>) {
@@ -455,6 +492,161 @@ impl Tracking {
             }
         });
     }
+}
+
+#[cfg(target_os = "macos")]
+fn boot_id() -> String {
+    let mut text = [0u8; 64];
+    let mut size = text.len();
+    // SAFETY: the name ends in NUL, and the kernel writes at most `size` bytes to `text`.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            text.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return String::new();
+    }
+    let text = &text[..size.min(text.len())];
+    String::from_utf8_lossy(text.split(|b| *b == 0).next().unwrap_or_default()).into_owned()
+}
+
+/// Where the turns running now are written down: set once the ones a killed runner left are ended (`end_left`).
+static RUNNING: OnceLock<PathBuf> = OnceLock::new();
+
+/// A turn running in processes that carry `mark`, in a file named after the mark for the next runner should this one
+/// be killed. Dropped, the file goes: once the turn is over and swept, what is left was left on purpose.
+///
+/// Linux finds a turn's processes by the mark alone and the file is empty. macOS hides the environment of its own
+/// programs (`sleep`, `sh`), so there the file names the processes followed from the harness.
+#[derive(Debug)]
+pub struct Running {
+    file: PathBuf,
+    /// Followed for as long as the turn runs.
+    #[cfg(target_os = "macos")]
+    tracking: Option<Arc<Mutex<Tracking>>>,
+}
+
+impl Running {
+    /// `tracking` follows the harness already (Claude's and Codex's own). None when the turn cannot be written down
+    /// (a full disk): it runs all the same.
+    pub fn new(mark: &str, tracking: Option<Arc<Mutex<Tracking>>>) -> Option<Self> {
+        Self::within(RUNNING.get()?, mark, tracking)
+    }
+
+    /// For a harness nothing follows yet.
+    pub fn of(mark: &str, pid: Option<u32>) -> Option<Self> {
+        RUNNING.get()?;
+        #[cfg(target_os = "macos")]
+        let tracking = pid.map(|pid| {
+            let tracking = Tracking::new(pid);
+            Tracking::watch(&tracking);
+            tracking
+        });
+        #[cfg(not(target_os = "macos"))]
+        let tracking = pid.and(None);
+        Self::new(mark, tracking)
+    }
+
+    fn within(
+        dir: &std::path::Path,
+        mark: &str,
+        tracking: Option<Arc<Mutex<Tracking>>>,
+    ) -> Option<Self> {
+        // A name of its own: a kept process's next turn, with the same mark, can start before this one is dropped.
+        let file = dir.join(format!("{mark}.{}", uuid::Uuid::new_v4().simple()));
+        let record = std::fs::File::create(&file).ok()?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = (record, tracking);
+        #[cfg(target_os = "macos")]
+        if let Some(tracking) = &tracking {
+            use std::io::Write;
+            let mut record = record;
+            let mut tracking = tracking.lock().unwrap();
+            let mut text = boot_id() + "\n";
+            for id in &tracking.unique_ids {
+                text += &format!("{id}\n");
+            }
+            let _ = record.write_all(text.as_bytes());
+            tracking.record = Some((file.clone(), record));
+        }
+        Some(Running {
+            file,
+            #[cfg(target_os = "macos")]
+            tracking,
+        })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(tracking) = &self.tracking {
+            // The next turn of a kept process may be recording already.
+            tracking
+                .lock()
+                .unwrap()
+                .record
+                .take_if(|(file, _)| *file == self.file);
+        }
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Before any turn runs: end what the turns a killed runner was running left behind, then write this runner's down
+/// under `state`.
+pub async fn start(state: &std::path::Path) {
+    let dir = state.join("running-turns");
+    end_left(&dir).await;
+    match std::fs::create_dir_all(&dir) {
+        Ok(()) => {
+            let _ = RUNNING.set(dir);
+        }
+        Err(e) => crate::util::log(&format!(
+            "Tico runner: cannot write down the turns running ({e}); what they leave if this runner is killed runs on"
+        )),
+    }
+}
+
+async fn end_left(dir: &std::path::Path) {
+    let mut ending = tokio::task::JoinSet::new();
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let Some((mark, _)) = name.to_str().and_then(|n| n.split_once('.')) else {
+            continue;
+        };
+        let mark = mark.to_string();
+        ending.spawn_blocking(move || {
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            let turn = Turn {
+                mark,
+                tracking: Some(Arc::new(Mutex::new(Tracking::recorded(&text)))),
+                ..Default::default()
+            };
+            let (stopped, error) = sweep(&turn, None);
+            if !stopped.is_empty() {
+                crate::util::log(&format!(
+                    "Tico runner: stopped {} processes a turn of the last runner left running ({})",
+                    stopped.len(),
+                    programs(&stopped)
+                ));
+            }
+            match error {
+                // The file stays, so the next start tries again.
+                Some(error) => crate::util::log(&format!(
+                    "Tico runner: a turn of the last runner may have left processes running. {error}"
+                )),
+                None => {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+        });
+    }
+    while ending.join_next().await.is_some() {}
 }
 
 /// The pids in a cgroup and the cgroups under it.
@@ -828,6 +1020,58 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Of two harnesses gone without a sweep, as when their runner is killed: the running turn's job, in a session of
+    /// its own, is ended by the next runner, and what a turn already over left is not.
+    #[tokio::test]
+    async fn what_a_killed_runners_turn_left_is_ended_by_the_next_and_a_finished_turns_is_not() {
+        let dir = std::env::temp_dir().join(format!("turn-left-{}", uuid::Uuid::new_v4().simple()));
+        let marks = dir.join("running");
+        std::fs::create_dir_all(&marks).unwrap();
+        let mut jobs = vec![];
+        for turn in ["cut", "over"] {
+            let pid = dir.join(format!("{turn}.pid"));
+            let mark = uuid::Uuid::new_v4().to_string();
+            let mut harness = tokio::process::Command::new("python3")
+                .args([
+                    "-c",
+                    "import subprocess, sys, time\n\
+                     p = subprocess.Popen(['sleep', '900'], start_new_session=True)\n\
+                     open(sys.argv[1], 'w').write(str(p.pid))\n\
+                     time.sleep(900)",
+                ])
+                .arg(&pid)
+                .env(MARK_ENV, &mark)
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let tracking = Tracking::new(harness.id().unwrap());
+            let running = Running::within(&marks, &mark, Some(tracking.clone())).unwrap();
+            jobs.extend(wait_for(&[pid]));
+            Tracking::sample(&tracking);
+            harness.kill().await.unwrap();
+            if turn == "cut" {
+                std::mem::forget(running); // a killed runner drops nothing
+            }
+        }
+        end_left(&marks).await;
+        let alive_after = (alive(jobs[0]), alive(jobs[1]));
+        unsafe { libc::kill(jobs[1] as i32, libc::SIGKILL) };
+        let left = std::fs::read_dir(&marks).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((alive_after, left), ((false, true), 0));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_record_of_another_boot_or_a_line_cut_short_names_no_process() {
+        let me = process(std::process::id()).unwrap().id;
+        let named = |text: &str| Tracking::recorded(text).members.contains(&me);
+        let boot = boot_id();
+        assert!(named(&format!("{boot}\n{}\n", me.unique_id)));
+        assert!(!named(&format!("{boot}\n{}", me.unique_id)));
+        assert!(!named(&format!("another\n{}\n", me.unique_id)));
     }
 
     /// A long-lived harness with a tool server it started before the turn, and the turn's own processes: a background

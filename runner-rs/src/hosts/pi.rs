@@ -1120,6 +1120,9 @@ struct Proc {
     /// The scope it was started in where turns are limited (crate::turn_limits::launch_unit): the attempt that
     /// started it names that scope, and a later attempt that takes it asks by this.
     unit: Option<String>,
+    /// Its mark, which what its turns start carries too, and its pid (crate::turn_sweep::Running).
+    mark: String,
+    pid: Option<u32>,
     stdin: mpsc::UnboundedSender<String>,
     stopper: super::Stopper,
     exited: watch::Receiver<bool>,
@@ -1154,6 +1157,7 @@ struct Run {
     compact: bool,
     confirmed: bool,
     aborted: bool,
+    _running: Option<crate::turn_sweep::Running>,
 }
 
 /// Error string returned by `Proc::ask_when` when the precondition no longer holds under `Proc::live`.
@@ -1677,8 +1681,13 @@ impl PiHost {
         lease: crate::warm::LeaseToken,
         thinking: &str,
     ) -> std::io::Result<Arc<Proc>> {
-        let mut child = self.command(argv, settings, env)?.spawn()?;
+        let mark = uuid::Uuid::new_v4().to_string();
+        let mut child = self
+            .command(argv, settings, env)?
+            .env(crate::turn_sweep::MARK_ENV, &mark)
+            .spawn()?;
         self.0.allocation.mark();
+        let pid = child.id();
         let unit = crate::turn_limits::launch_unit(env, child.id());
         let sink = super::StderrSink::default();
         let stderr = crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), env);
@@ -1707,6 +1716,8 @@ impl PiHost {
         let proc = Arc::new(Proc {
             key,
             unit,
+            mark,
+            pid,
             stdin: lines,
             stopper,
             exited: dead,
@@ -1875,6 +1886,7 @@ impl PiHost {
             compact: text.is_none(),
             confirmed: false,
             aborted: false,
+            _running: crate::turn_sweep::Running::of(&proc.mark, proc.pid),
         });
         let command = match text {
             Some(text) => json!({"type": "prompt", "id": ask, "message": text}),
@@ -3740,6 +3752,8 @@ mod tests {
         let proc = Proc {
             key: String::new(),
             unit: None,
+            mark: String::new(),
+            pid: None,
             stdin: mpsc::unbounded_channel().0,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(false).1,
@@ -3827,6 +3841,8 @@ mod tests {
         let proc = Proc {
             key: String::new(),
             unit: None,
+            mark: String::new(),
+            pid: None,
             stdin: mpsc::unbounded_channel().0,
             stopper,
             exited: watch::channel(false).1,
@@ -4074,6 +4090,8 @@ while True:
         let dummy = Arc::new(Proc {
             key: String::new(),
             unit: None,
+            mark: String::new(),
+            pid: None,
             stdin: mpsc::unbounded_channel().0,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(true).1,
