@@ -2617,7 +2617,10 @@ impl ClaudeHost {
         let mut launched: Vec<(u32, Option<String>)> = vec![];
         // A kept process's turns all carry the mark it was started with.
         let mark = live.mark.clone();
+        // Until the turn is swept, below.
+        let mut _running = None;
         loop {
+            _running = crate::turn_sweep::Running::new(&mark, live.tracking.clone());
             launched.extend(live.pid.map(|pid| (pid, live.stem.clone())));
             self.open_pipe(&tid, &live, &text, std::mem::take(&mut requeued));
             #[cfg(test)]

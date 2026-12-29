@@ -612,6 +612,7 @@ async fn start(command: Command, config: config::Config) -> i32 {
         fail(&format!("cannot create {}: {e}", state_dir.display()));
     }
     let _lock = lock::acquire(&state_dir.join("runner.lock")).unwrap_or_else(|e| fail(&e));
+    disk_clean::make_room(&config, &state_dir);
     // The mail copy and Google credentials the retired mail job kept on this computer go (docs/mail.md).
     mail_retire::once(&config);
     flight::init(&state_dir);

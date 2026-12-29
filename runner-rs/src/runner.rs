@@ -33,6 +33,10 @@ pub const KEPT_TOKENS: &str = "kept";
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
+/// Free space on the state's volume below which no new work is taken: about what the store's log takes before it is
+/// folded in, so that a turn's row and events can be saved (`holds_for_disk`). No more than that, as a small disk that
+/// stays nearly full still does its work.
+pub const CLAIM_ROOM: u64 = 4 << 20;
 /// The claimed turns, parked ones included, a server that grants start places lets this computer hold for each turn it
 /// may run (backend/start_places.py LIVE_CAP_FACTOR).
 const CLAIMS_PER_PLACE: usize = 2;
@@ -71,6 +75,8 @@ pub struct Runner {
     pub places: Mutex<HashSet<String>>,
     /// Fresh Linux memory readings hold preparation at 85% until below 80%, independently of diagnostics.
     pub(crate) memory_hold: Mutex<bool>,
+    /// The disk of the runner's state is too full to take work (`holds_for_disk`).
+    disk_hold: AtomicBool,
     /// Fresh Linux PSI memory pressure (`some avg10`) holds preparation at 10% until below 5%.
     pub(crate) psi_hold: Mutex<bool>,
     /// One push or history publish at a time on this computer.
@@ -277,6 +283,7 @@ impl Runner {
             active: Mutex::new(HashSet::new()),
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
+            disk_hold: AtomicBool::new(false),
             psi_hold: Mutex::new(false),
             push_lock: tokio::sync::Mutex::new(()),
             plan_refresh: tokio::sync::Mutex::new(()),
@@ -965,21 +972,7 @@ impl Runner {
         if full {
             // A low workspace volume starts the safe clean-up in the background; its last run is reported. It never
             // touches the runner's state (browser profiles included), configuration or any subscription profile.
-            let mut keep = vec![
-                self.state.directory.clone(),
-                self.config.state_dir(),
-                self.config.path.clone(),
-                self.config
-                    .path
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("profiles"),
-            ];
-            keep.extend(
-                crate::profiles::configured(&config.data)
-                    .into_iter()
-                    .map(|p| p.directory),
-            );
+            let keep = crate::disk_clean::own_folders(&config, &self.state.directory);
             let mut assigned_dirs: HashSet<String> = HashSet::new();
             let mut record_bot = |key: &str, cfg: &Value| {
                 if key.is_empty() {
@@ -1415,6 +1408,31 @@ impl Runner {
                 && self.active.lock().unwrap().len() < CLAIMS_PER_PLACE * limit)
     }
 
+    /// Free bytes on the volume of the runner's state; a volume that cannot be read holds nothing back.
+    fn free_disk(&self) -> u64 {
+        crate::readiness::disk_usage(&self.state.directory).map_or(u64::MAX, |d| d.1)
+    }
+
+    /// Whether a disk with `free` bytes holds new work. A turn whose row cannot be saved never starts, and the server
+    /// fails a job whose computers keep giving it back; one left in the queue waits for room or for another computer.
+    fn holds_for_disk(&self, free: u64) -> bool {
+        let held = self.disk_hold.load(Ordering::SeqCst);
+        let hold = free < if held { 2 * CLAIM_ROOM } else { CLAIM_ROOM };
+        if hold != held {
+            self.disk_hold.store(hold, Ordering::SeqCst);
+            log(&format!(
+                "Tico runner: {} ({:.0} MB free)",
+                if hold {
+                    "the disk is full, so this computer takes no new work until there is room"
+                } else {
+                    "the disk has room again, so this computer takes work"
+                },
+                free as f64 / 1e6
+            ));
+        }
+        hold
+    }
+
     fn has_unanswered_claim(&self) -> bool {
         self.unanswered_claim
             .lock()
@@ -1774,6 +1792,8 @@ impl Runner {
         {
             log(&format!("Tico runner: Gateway turn users unavailable: {e}"));
         }
+        // Before their results are recovered: a killed runner's turns no longer change what they worked on.
+        crate::turn_sweep::start(&self.state.directory).await;
         let (state, workspace) = (self.state.directory.clone(), self.config.projects_dir());
         let _ = tokio::task::spawn_blocking(move || {
             let root = crate::sessions::TurnScratch::relationship_root(&state);
@@ -2033,7 +2053,10 @@ impl Runner {
                     if !draining || !self.has_unanswered_claim() {
                         break;
                     }
-                } else if !self.may_claim(places.len(), limit) || !clock.claim_due(&self.events) {
+                } else if !self.may_claim(places.len(), limit)
+                    || !clock.claim_due(&self.events)
+                    || (self.holds_for_disk(self.free_disk()) && !self.has_unanswered_claim())
+                {
                     break;
                 }
                 if replay_only || places.len() < limit {
@@ -2186,6 +2209,27 @@ pub(crate) mod tests {
         assert_eq!(body["agent_instructions"], json!({"a": "# A"}));
         assert_eq!(body["mail_agent_instructions"], json!({"inbox": "# Inbox"}));
         assert!(seen.lock().unwrap()[1].contains(r##""b":"# B""##));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_full_disk_holds_new_work_until_there_is_room_again() {
+        let dir = std::env::temp_dir().join(format!("tico-disk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": "http://127.0.0.1:9", "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = Config::load(&path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Runner::new(config, client, State::open(&dir.join("state")).unwrap());
+        for (free, holds) in [
+            (CLAIM_ROOM, false),
+            (CLAIM_ROOM - 1, true),
+            (CLAIM_ROOM, true), // a disk at the limit does not take and hold work by turns
+            (2 * CLAIM_ROOM, false),
+            (u64::MAX, false),
+        ] {
+            assert_eq!(runner.holds_for_disk(free), holds, "{free} bytes free");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

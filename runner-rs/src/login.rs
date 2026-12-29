@@ -1574,9 +1574,10 @@ struct Moved {
     kept: Option<std::path::PathBuf>,
 }
 
-/// Put a finished switch's login in place of the old one: each of `files` the new sign-in wrote is moved over the old
-/// (a rename, so the CLI never reads half a file), the old one kept in the side home first. A step that fails puts
-/// back what was already moved, so the old login is whole again; the error says whether that worked.
+/// Put a finished switch's login in place of the old one: a copy of each old file is kept in the side home, then the
+/// one the new sign-in wrote is moved over it (a rename, so a CLI that starts meanwhile reads the old file or the new
+/// one, never half of one or none). A step that fails puts back what was already moved, so the old login is whole
+/// again; the error says whether that worked.
 fn adopt_files(
     files: &[String],
     home: &std::path::Path,
@@ -1603,15 +1604,12 @@ fn adopt_files(
             if had_old {
                 let kept = old.join(rel);
                 mkdir_for(&kept)?;
-                file_command(
-                    &[
-                        "mv",
-                        "-f",
-                        &to.display().to_string(),
-                        &kept.display().to_string(),
-                    ],
-                    env,
-                )?;
+                // Under its own name only once whole: `put_back` takes what has it for the old login. -R copies a link
+                // as a link.
+                let kept_s = kept.display().to_string();
+                let part = format!("{kept_s}.part");
+                file_command(&["cp", "-pR", &to.display().to_string(), &part], env)?;
+                file_command(&["mv", "-f", &part, &kept_s], env)?;
                 moved.push(Moved {
                     to: to.clone(),
                     kept: Some(kept),

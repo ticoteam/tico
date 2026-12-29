@@ -62,6 +62,20 @@ impl Runner {
         true
     }
 
+    /// Give back a turn whose row cannot be saved (`e`, as on a full disk). Nothing of it is on this computer, so no
+    /// recovery would report it, and the server would wait for its lease to lapse.
+    async fn never_saved(&self, aid: &str, bot: &str, e: &str) -> Result<(), String> {
+        log(&format!(
+            "Tico runner: {bot}: turn {aid} goes back unstarted: it could not be saved ({e})"
+        ));
+        let text = format!("This computer could not save the turn, so it did not start it: {e}");
+        let back = json!({"outcome": "interrupted", "text": text, "last_seq": 0});
+        self.complete(aid, &back)
+            .await
+            .map(|_| ())
+            .map_err(|e| describe(&e))
+    }
+
     /// One turn, start to result. Err only when the result could not be settled; the loop then saves an
     /// interrupted result for recovery.
     pub async fn execute(self: Arc<Self>, mut attempt: Value) -> Result<(), String> {
@@ -70,7 +84,10 @@ impl Runner {
         self.drain.register(&aid);
         // Pushes from the task's worktrees from here on are this turn's (crate::worktrees::pushes).
         let begun = crate::util::epoch_s() as i64;
-        self.state.record(&attempt)?;
+        if let Err(e) = self.state.record(&attempt) {
+            // Boxed, so that every other turn's future does not carry room for it.
+            return Box::pin(self.never_saved(&aid, &bot, &e)).await;
+        }
         let source_resume = crate::source_resume::apply(&mut attempt);
         let config = attempt["config"].clone();
         let key = session_key(&attempt);

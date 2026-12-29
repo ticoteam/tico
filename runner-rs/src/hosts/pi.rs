@@ -1159,6 +1159,7 @@ struct Run {
     compact: bool,
     confirmed: bool,
     aborted: bool,
+    _running: Option<turn_sweep::Running>,
 }
 
 /// Error string returned by `Proc::ask_when` when the precondition no longer holds under `Proc::live`.
@@ -1948,6 +1949,12 @@ impl PiHost {
         proc.sink.attach(Some(self.0.tx.clone()));
         live.queued.clear();
         let state = Turn::default();
+        let running = proc
+            .sweep
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|s| turn_sweep::Running::new(&s.mark, s.tracking.clone()));
         live.run = Some(Run {
             host: self.clone(),
             thread: thread_id.into(),
@@ -1957,6 +1964,7 @@ impl PiHost {
             compact: text.is_none(),
             confirmed: false,
             aborted: false,
+            _running: running,
         });
         let command = match text {
             Some(text) => json!({"type": "prompt", "id": ask, "message": text}),
