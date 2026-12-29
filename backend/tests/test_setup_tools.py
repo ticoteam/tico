@@ -81,7 +81,10 @@ def test_a_key_typed_as_a_name_is_refused_and_nothing_is_saved(environment):
     name(api, [SLACK])
     done = api.put(
         "/api/v2/setup/tools",
-        json={"named": [{"id": "", "name": ("sk_" "live_" "51HxQzLkY8aBcDeFgHiJkLmNo"), "row": "other"}], "skip": False},
+        json={
+            "named": [{"id": "", "name": "sk_" + "live_" + "51HxQzLkY8aBcDeFgHiJkLmNo", "row": "other"}],
+            "skip": False,
+        },
         headers=signed_in(),
     )
     assert done.status_code == 422, done.text
