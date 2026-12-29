@@ -2354,7 +2354,8 @@ impl Runner {
             left.push = burst_repository.is_none() && !memory_pass && !committed_secret;
             left.pushed = burst_pushed;
         }
-        let settled: Result<(), String> = async {
+        // On the heap: these steps would make every turn's future, and the stack it is started from, that much larger.
+        let settled: Result<(), String> = Box::pin(async {
             let id = aid.clone();
             if payer_returned {
                 return self.state.off(move |s| s.phase(&id, "historical")).await;
@@ -2446,7 +2447,7 @@ impl Runner {
                 }
                 Err(e) => Err(describe(&e)),
             }
-        }
+        })
         .await;
         if let Some(s) = &self.socket {
             s.unregister(&token);
