@@ -296,6 +296,22 @@ impl Client {
         self.send(method, path, data, key).await
     }
 
+    /// `post` for a body its caller has already encoded as JSON.
+    pub async fn post_encoded(
+        &self,
+        path: &str,
+        json: Vec<u8>,
+        key: &str,
+    ) -> Result<Value, ApiError> {
+        self.send(
+            Method::POST,
+            &format!("/api/v2/{path}"),
+            Some((json, "application/json")),
+            Some(key.to_string()),
+        )
+        .await
+    }
+
     /// A POST of raw bytes (`application/octet-stream`), as `Client.request(raw=...)`: a file upload.
     pub async fn post_raw(&self, path: &str, data: Vec<u8>, key: &str) -> Result<Value, ApiError> {
         self.send(

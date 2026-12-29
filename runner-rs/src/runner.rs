@@ -152,16 +152,25 @@ pub fn platform() -> &'static str {
 /// under this, with room for what the client adds.
 pub const HUB_BODY_BYTES: usize = 1_800_000;
 
-/// How many of `rows`, from the first, fit in an `{"events": [...]}` body of `limit` bytes; at least one.
-fn fitting(rows: &[Value], limit: usize) -> usize {
-    let mut size = r#"{"events":[]}"#.len();
-    for (n, row) in rows.iter().enumerate() {
-        size += serde_json::to_vec(row).map_or(0, |b| b.len()) + usize::from(n > 0);
-        if size > limit {
-            return n.max(1);
+/// The `{"events": [...]}` body of the first `rows` that fit in `limit` bytes, at most `cap` of them and at least one,
+/// and how many it took. Each row is encoded once, for its size and for the upload alike.
+fn events_body(rows: &[Value], limit: usize, cap: usize) -> (Vec<u8>, usize) {
+    let mut body = br#"{"events":["#.to_vec();
+    let mut taken = 0;
+    for row in rows.iter().take(cap.max(1)) {
+        let before = body.len();
+        if taken > 0 {
+            body.push(b',');
         }
+        body.extend(serde_json::to_vec(row).unwrap_or_default());
+        if taken > 0 && body.len() + b"]}".len() > limit {
+            body.truncate(before);
+            break;
+        }
+        taken += 1;
     }
-    rows.len()
+    body.extend_from_slice(b"]}");
+    (body, taken)
 }
 
 /// A heartbeat the hub refused as too large, made smaller: half the AGENT.md files it carried, else no Mail
@@ -519,7 +528,8 @@ impl Runner {
             if batch.is_empty() {
                 return Ok(());
             }
-            batch.truncate(fitting(&batch, HUB_BODY_BYTES).min(cap));
+            let (body, sent) = events_body(&batch, HUB_BODY_BYTES, cap);
+            batch.truncate(sent);
             let key = format!(
                 "events:{aid}:{}:{}",
                 batch[0]["seq"],
@@ -529,8 +539,7 @@ impl Runner {
                 .iter()
                 .any(|e| e["kind"] == "delta" || e["kind"] == "message");
             let began = Instant::now();
-            let sent = batch.len();
-            let result = self.post_events(aid, batch, &key).await;
+            let result = self.post_events(aid, body, batch, &key).await;
             self.upload_load.observe(began.elapsed());
             let result = match result {
                 Err(e) if e.status == 413 && sent > 1 => {
@@ -560,17 +569,16 @@ impl Runner {
         }
     }
 
+    /// Uploads `body`, the encoded `events`. The rows themselves are only for a server that refuses `planned_drain`.
     async fn post_events(
         &self,
         aid: &str,
+        body: Vec<u8>,
         mut events: Vec<Value>,
         key: &str,
     ) -> Result<Value, ApiError> {
         let path = format!("attempts/{aid}/events");
-        let result = self
-            .client
-            .post(&path, &json!({"events": events}), Some(key))
-            .await;
+        let result = self.client.post_encoded(&path, body, key).await;
         if matches!(&result, Err(e) if e.status == 422 && e.detail.contains("planned_drain")) {
             let mut stripped = false;
             for event in &mut events {
@@ -2139,10 +2147,23 @@ pub(crate) mod tests {
             |n: usize| json!({"seq": n, "kind": "delta", "payload": {"text": "x".repeat(1000)}});
         let rows: Vec<Value> = (1..=10).map(row).collect();
         let one = serde_json::to_vec(&rows[0]).unwrap().len();
-        assert_eq!(fitting(&rows, 13 + 3 * one + 2), 3);
-        assert_eq!(fitting(&rows, 13 + 3 * one + 1), 2);
-        assert_eq!(fitting(&rows, 10), 1);
-        assert_eq!(fitting(&rows, usize::MAX), 10);
+        let all = usize::MAX;
+        for (limit, cap, taken) in [
+            (13 + 3 * one + 2, all, 3),
+            (13 + 3 * one + 1, all, 2),
+            (10, all, 1),
+            (all, all, 10),
+            (all, 4, 4),
+            (13 + 3 * one + 2, 5, 3),
+        ] {
+            let (body, sent) = events_body(&rows, limit, cap);
+            assert_eq!(sent, taken, "limit {limit}, cap {cap}");
+            // The bytes a server has always been sent for these rows, so a retry matches what it stored.
+            assert_eq!(
+                body,
+                serde_json::to_vec(&json!({"events": &rows[..taken]})).unwrap()
+            );
+        }
     }
 
     #[tokio::test]
