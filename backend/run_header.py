@@ -390,7 +390,7 @@ def goal_line(c: Any, auth: Any, who: Any, bot: str, task: Row) -> list[str]:
 def org_rules_ranked(c: Any, bot_slug: str) -> list[str]:
     """The texts of the Who-only org rules `bot_slug` follows, each version once, in a stable order: the ones that
     block or escalate first, then by id."""
-    active: list[Row] = list(org_rules._active(c))
+    active: tuple[Row, ...] = org_rules.active_shared(c)
     if not active:
         return []
     raw: list[Row] = list(org_rules.followed_by(c, bot_slug, active))

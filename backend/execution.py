@@ -782,7 +782,7 @@ def assignment_name(config, bot, slug):
 FOLD_TEXT = 4000  # characters of each one given in the prompt; the bot reads the rest in its room
 
 
-def obsolete_notices_sql(c):
+def obsolete_notices_sql(c, *, one_job=False):
     """FROM and WHERE of the Tico notices a claim cancels, for one runner (?), Tico's actor (?) and now (?): any queued
     on a task already finished (on a task off the engine, unless a person's own act caused it: H._write_message, it
     still owes that person its answer; on the engine nothing wakes a bot about a Done or Closed task, and
@@ -796,11 +796,15 @@ def obsolete_notices_sql(c):
     milliseconds on each of a runner's claims."""
     # A held job waits for its wake preset's release; the pass takes it once it is free. A job a claim error holds is
     # taken too: canceling it closes the item its hold opened (suppress_notice).
+    # CROSS JOIN fixes the outer loop. A recheck starts at the selected job's primary key, even after ANALYZE.
+    source = "jobs j CROSS JOIN assignments x" if one_job else "assignments x CROSS JOIN jobs j"
+    # Unary + keeps the partial jobs_queued index out of the single-job plan.
+    queued = "j.id=?4 AND +j.state='queued'" if one_job else "j.state='queued'"
     return (
-        "FROM assignments x CROSS JOIN jobs j CROSS JOIN message_refs m "
+        f"FROM {source} CROSS JOIN message_refs m "
         f"JOIN conversations cv ON cv.id=m.conversation_id JOIN tasks t ON t.id={H.MESSAGE_TASK_SQL} "
-        f"WHERE x.runner_id=? AND j.bot_id=x.bot AND j.state='queued' AND {H.unheld_sql()} AND m.id=j.message_id "
-        "AND m.sender_id=? AND m.kind='notice' "
+        f"WHERE x.runner_id=?1 AND j.bot_id=x.bot AND {queued} AND {H.unheld_sql()} AND m.id=j.message_id "
+        "AND m.sender_id=?2 AND m.kind='notice' "
         "AND ((t.status IN ('done','closed') "
         "AND (t.pipeline_id IS NOT NULL OR coalesce(json_extract(m.refs,'$.caused_by'),'') NOT LIKE 'human:%')) "
         "OR (m.body LIKE 'New task from %' AND m.recipient_id=t.owner_id "
@@ -1283,13 +1287,16 @@ class Execution:
         selected=None,
         *,
         prepared=False,
+        notices_checked=False,
         maintained=False,
         failed=None,
         finance_for=None,
         prompt_ctx=None,
         replan=None,
     ):
-        """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
+        """`notices_checked`: the idle read found no obsolete notices before choosing this job. A fallback plan
+        prepares a job too, but may have been needed precisely because there are notices to cancel.
+        `maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.
         `failed`: the read snapshot's ClaimFaults (see candidate): the jobs and bots that raised there. They are held
         first; the claim then chooses under the lock as usual.
@@ -1328,7 +1335,7 @@ class Execution:
         # One page a claim, however often it plans again.
         obsolete = (
             []
-            if replan
+            if replan or (prepared and notices_checked)
             else c.execute(
                 "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
                 + obsolete_notices_sql(c)
@@ -2539,7 +2546,7 @@ class Execution:
         runner_id = row["burst"]["base_runner"] if isinstance(row, dict) and "burst" in row else who.runner_id
         return (
             c.execute(
-                "SELECT 1 FROM (SELECT j.id AS id " + obsolete_notices_sql(c) + ") o WHERE o.id=? LIMIT 1",
+                "SELECT 1 " + obsolete_notices_sql(c, one_job=True) + " LIMIT 1",
                 (runner_id, H.TICO_ACTOR, now, row["id"]),
             ).fetchone()
             is not None

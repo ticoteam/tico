@@ -437,7 +437,7 @@ def _bot_rows(c):
 
 
 _CTX_PARTS = {
-    "roster": lambda ctx: G._roster(ctx.c),
+    "roster": lambda ctx: G._roster(ctx.c, shared=True),
     "configs": lambda ctx: G._configs(ctx.c),
     "people": lambda ctx: ctx["roster"].get("people") or [],
     # Reversed: the first of two entries with one id names it.
@@ -655,6 +655,16 @@ def _active_data(c):
 
 def _active(c):
     return [deepcopy(row) for row in _active_data(c)[0]]
+
+
+_default_active = _active
+
+
+def active_shared(c):
+    """Active rules in order for read-only use, honoring the same overrides as mutable reads."""
+    if _active is not _default_active:
+        return _active(c)
+    return _active_data(c)[0]
 
 
 def any_active(c, ask=False):

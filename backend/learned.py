@@ -176,7 +176,7 @@ def _direct_boss(c, bot):
     try:
         from . import views
 
-        roster, entries, archived = views.roster(c), views.entries(c), H.archived_bots(c)
+        roster, entries, archived = views.roster(c, shared=True), views.entries(c, shared=True), H.archived_bots(c)
         return next(iter(G.above(actor, roster, entries, archived, True)), None)
     except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
         # An org chart that does not parse leaves out the manager's goals/plan, never the turn.

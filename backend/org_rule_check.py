@@ -592,7 +592,7 @@ def place_for(c, author, recipients=(), conversation_id=""):
 
 def _outside(c, people):
     """Whether someone in `people` is outside the roster, or a Slack actor."""
-    roster = {p.get("id") for p in (G._roster(c).get("people") or []) if p.get("id")}
+    roster = {p.get("id") for p in (G._roster(c, shared=True).get("people") or []) if p.get("id")}
     return any(
         (H.is_human(a) and H.actor_id(a) not in roster) or (a and not H.is_human(a) and not H.is_bot(a)) for a in people
     )

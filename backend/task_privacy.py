@@ -972,6 +972,7 @@ def page(
             clauses.append("id IN (SELECT value FROM json_each(?))")
             args.append(json.dumps(sorted(ids)))
     visible, positions, reader, size, full = [], [], actor(who), 0, False
+    page_cache = {}
 
     def consider(stored):
         """The same skip rules as one row of the old loop. True once the page must stop."""
@@ -1010,7 +1011,7 @@ def page(
         from .files import readable_page_refs
 
         message["refs"] = refs
-        message = readable_page_refs(c, auth, who, message, task_id=task_id)
+        message = readable_page_refs(c, auth, who, message, task_id=task_id, cache=page_cache)
         if max_bytes and len(visible) < limit:
             size += len(json.dumps(message, default=str).encode())
             if visible and size > max_bytes:

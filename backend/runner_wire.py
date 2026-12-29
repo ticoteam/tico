@@ -49,13 +49,19 @@ def messages(c, rows, *, who=None, auth=None):
     """Each message dict (decoded `refs`) also gets its stored text as `refs_json`, in place; returns `rows`."""
     rows = [m for m in rows or [] if isinstance(m, dict)]
     stored = _stored(c, "messages", "refs", [m.get("id") for m in rows])
-    for m in rows:
-        if who is not None:
-            from .files import readable_page_refs
+    if who is not None:
+        from .files import prime_page_references, readable_page_refs
 
-            m.update(readable_page_refs(c, auth, who, m))
+        prime_page_references(c, [*rows, *stored.values()])
+        cache = {}
+        for m in rows:
+            m.update(readable_page_refs(c, auth, who, m, cache=cache))
+        # A caller's view may omit a page the independently read stored JSON still names.
+        for mid, raw in stored.items():
+            stored[mid] = readable_page_refs(c, auth, who, raw, cache=cache)
+    for m in rows:
         if m.get("id") in stored:
-            m["refs_json"] = readable_page_refs(c, auth, who, stored[m["id"]]) if who is not None else stored[m["id"]]
+            m["refs_json"] = stored[m["id"]]
         _times("messages", m)
     return rows
 

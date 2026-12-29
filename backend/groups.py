@@ -67,13 +67,13 @@ GENERAL_TEAM = (
 )
 
 
-def _roster(c):
-    return row_clock.roster(c)
+def _roster(c, *, shared: bool = False):
+    return row_clock.roster(c, shared=shared)
 
 
 def names(c):
     """Map every org group id in the roster to its display name."""
-    org_groups = (_roster(c) or {}).get("org_groups") or {}
+    org_groups = (_roster(c, shared=True) or {}).get("org_groups") or {}
     return {str(gid): str((g or {}).get("name") or gid) for gid, g in org_groups.items()}
 
 
@@ -354,7 +354,7 @@ def may_add(c, auth, who, gid, people=(), bots=()):
 
 def _snapshot(c):
     """Every group's row, by id, for the audit."""
-    return {row["id"]: row for row in rows(_roster(c), _configs(c), _archived(c), leads=True)}
+    return {row["id"]: row for row in rows(_roster(c, shared=True), _configs(c), _archived(c), leads=True)}
 
 
 def _audit(c, actor, before, via=None):
