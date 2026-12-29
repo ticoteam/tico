@@ -196,7 +196,7 @@ def uuid7():
 
 def install_id(c):
     try:
-        row = c.execute("SELECT value FROM registry_metadata WHERE key='usage-count'").fetchone()
+        row = read_cache.metadata(c, "usage-count")
         value = json.loads(row[0]) if row else {}
         found = str((value or {}).get("install_id") or "")
         if found:

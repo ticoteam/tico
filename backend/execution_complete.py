@@ -29,16 +29,9 @@ __all__ = [
 ]
 
 
-def stamp_reply(self: "Execution", c: Any, reply: Any, row: Any, aid: Any, msg: Any):
-    """Mark a reply Tico posts for a run as that run's: counted as its write, with what it answered."""
-    from . import execution as E
-
-    # A reply (to a person, or an answer to a bot's ask) is the run acting, though Tico posts it for
-    # the run (backend/run_triggers.py). Only a newly written one: a reply already sent counts once.
-    c.execute("UPDATE attempts SET writes=coalesce(writes,0)+1 WHERE id=?", (aid,))
-    # Which run wrote this and which messages it took in (the one it was started for and
-    # what was folded into it), kept in the reply's refs for the frontends to show.
-    handled = [msg["id"]] + [
+def reply_answers(c: Any, aid: Any, msg: Any) -> list[Any]:
+    """The messages a run's reply answers: the one it was started for (`msg`) and what was folded into it."""
+    return [msg["id"]] + [
         r[0]
         for r in c.execute(
             "SELECT i.message_id FROM attempt_inputs i JOIN messages m ON m.id=i.message_id "
@@ -46,6 +39,19 @@ def stamp_reply(self: "Execution", c: Any, reply: Any, row: Any, aid: Any, msg: 
             (aid, msg["conversation_id"]),
         )
     ]
+
+
+def stamp_reply(self: "Execution", c: Any, reply: Any, row: Any, aid: Any, msg: Any):
+    """Mark a reply already written as a run's: counted as its write, with what it answered. `complete` writes its
+    reply with this stamp instead, since a change to a written message fires every message trigger a second time."""
+    from . import execution as E
+
+    # A reply (to a person, or an answer to a bot's ask) is the run acting, though Tico posts it for
+    # the run (backend/run_triggers.py). Only a newly written one: a reply already sent counts once.
+    c.execute("UPDATE attempts SET writes=coalesce(writes,0)+1 WHERE id=?", (aid,))
+    # Which run wrote this and which messages it took in (the one it was started for and
+    # what was folded into it), kept in the reply's refs for the frontends to show.
+    handled = reply_answers(c, aid, msg)
     stored = E.H.message(c, reply["id"])  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.message
     refs = {  # pyright: ignore[reportUnknownVariableType] - untyped hubdb.message
         **(stored.get("refs") or {}),
@@ -704,6 +710,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 if replyable and not refused:
 
                     def post_reply():  # pyright: ignore[reportUnknownParameterType] - returns the untyped Execution._say_reply result
+                        # Which run wrote this and which messages it took in, for the frontends to show. In the insert:
+                        # a later change to the message would index it, announce it and drop its room's read index again.
+                        stamped = {
+                            **refs,
+                            "run": {"job_id": row["job_id"], "attempt_id": aid},
+                            "answers": reply_answers(c, aid, source),
+                        }
                         # A reply during quarantine needs the same attempt identity as its tool calls.
                         hold = E.H.typed_by_person(msg) and (
                             E.H.quarantine_hold(c, row["bot_id"])
@@ -717,13 +730,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                                 text,
                                 conv,
                                 source,
-                                refs,
+                                stamped,
                                 body.parent_message_id,
                                 aid,
                                 carried,
                             )
                         if sent:
-                            self.stamp_reply(c, sent, row, aid, source)
+                            # A reply takes its source's meetings into its references after the held queue admits it.
+                            E.H.held_queue_recheck(c, sent["id"], sent)
                             if rule_gate and rule_gate.get("breaks"):  # pyright: ignore[reportUnknownMemberType] - untyped org_rule_check.apply result
                                 from . import rule_breaks
 
@@ -810,11 +824,14 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # What the claim handed the turn, not what the bot is set to now. Read before `forget` drops it.
     gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
     c.execute(
-        "UPDATE attempts SET state=?,finished_at=?,final_text=?,result=? WHERE id=?",
+        "UPDATE attempts SET state=?,finished_at=?,final_text=?,writes=coalesce(writes,0)+?,result=? WHERE id=?",
         (
             body.outcome,
             E.H.now(),
             body.text,
+            # A reply (to a person, or an answer to a bot's ask) is the run acting, though Tico posts it for the run
+            # (backend/run_triggers.py). Only one written now: a reply already sent counted when it was.
+            1 if reply else 0,
             E.encode(
                 {  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                     **body.model_dump(exclude={"load_snapshot"}),
