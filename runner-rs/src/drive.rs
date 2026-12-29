@@ -591,7 +591,8 @@ impl Runner {
                         let status = text_of(&event["status"]);
                         if (status == "met" || status == "paused") && !clearing {
                             // Waiting on others is done for now: paused, so a person can resume it.
-                            let note = text_of(&event["note"]);
+                            // Masked before it is cut to length: half a secret is not one the masker knows.
+                            let note = scrub(&text_of(&event["note"]));
                             let waiting = goals::waiting_on(&[&reply, &note]);
                             if !waiting.is_empty() {
                                 event["status"] = json!("paused");
@@ -1075,6 +1076,8 @@ pub(crate) mod tests {
     thread_local! {
         /// The wait before a first overload retry (`overload_wait`): next to none unless a test needs it to last.
         pub(super) static OVERLOAD_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_millis(1)) };
+        /// The masker of the turns `drive_rejected` and what is built on it drive; none unless a test sets one.
+        static MASKER: std::cell::RefCell<Option<Arc<Redactor>>> = const { std::cell::RefCell::new(None) };
     }
 
     /// A hub that has let this attempt's lease go: renewals, inputs and goal reads are refused as stale, while
@@ -1331,6 +1334,7 @@ pub(crate) mod tests {
     ) {
         runner.state.record(&json!({"id": "acme-late"})).unwrap();
         let wake = Notify::new();
+        let masker = MASKER.with(|m| m.borrow().clone());
         let d = Drive {
             limit_name: "max_run_minutes (60 minutes)",
             aid: "acme-late",
@@ -1340,7 +1344,7 @@ pub(crate) mod tests {
             limit: Instant::now() + within.max(Duration::from_secs(60)),
             flags: f,
             wake: &wake,
-            redactor: None,
+            redactor: masker.as_ref(),
             runtime,
             bot: "acme",
             session: thread,
@@ -2358,6 +2362,42 @@ pub(crate) mod tests {
                 if live { "up" } else { "down" }
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_secret_where_a_goals_long_wait_is_cut_leaves_no_part_of_it() {
+        let (url, _) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        let secret = "granted-secret-of-acme";
+        MASKER.with(|m| {
+            *m.borrow_mut() = Some(Arc::new(Redactor::new(&[secret.to_string()])));
+        });
+        // 290 characters, then the secret: the wait keeps 300.
+        let note = format!("Waiting on: {}{secret} from Ana", "a deploy. ".repeat(29));
+        tx.send(json!({"kind": "goal", "thread_id": "th-w", "status": "paused", "note": note, "objective": "Finish it"})).unwrap();
+        for ev in answer_events("th-w", "turn-1") {
+            tx.send(ev).unwrap();
+        }
+        let (drove, _, _) = drive_with(
+            &runner,
+            &host,
+            &mut rx,
+            &flags(true),
+            "th-w",
+            "claude",
+            Some(acme_goal()),
+            BTreeMap::new(),
+        )
+        .await;
+        assert!(drove.is_ok());
+        let rows = stored_rows(&runner, "acme-late");
+        let (_, _, goal) = rows.iter().find(|(_, kind, _)| kind == "goal").unwrap();
+        let kept = text_of(&goal["note"]);
+        assert_eq!(goal["status"], "paused");
+        assert!(kept.ends_with("a deploy. •••• from "), "{kept}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Goal continuations that reach the no-progress cap, then the turn's answer.
