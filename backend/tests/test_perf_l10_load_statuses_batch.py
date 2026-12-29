@@ -70,8 +70,10 @@ def test_quiet_fleet_statement_count(company, path):
 def test_finding_reuses_snapshot_summaries_under_writer(company):
     with company.transaction() as c:
         add_runners(c, ["b", "a"])
-        turns = org_turns.snapshot(c, company.settings)
+        # Installing a trace clears the connection cache, so start tracing before the snapshot populates it.
         with trace(c) as sql:
+            turns = org_turns.snapshot(c, company.settings)
+            sql.clear()
             found = turn_fixer.finding(c, company.settings, turns)
         assert [x["label"] for x in found["computers"]] == ["A", "B"]
         assert not [q for q in sql if "FROM runners_with_state" in q]
@@ -81,10 +83,11 @@ def test_finding_reuses_snapshot_summaries_under_writer(company):
 def test_finding_batches_only_missing_summaries_after_a_write(company):
     with company.transaction() as c:
         add_runners(c, ["a", "b"])
-        turns = org_turns.snapshot(c, company.settings)
-        add_runners(c, ["c"])
-        start_places.summary(c, "a", company.settings)
         with trace(c) as sql:
+            turns = org_turns.snapshot(c, company.settings)
+            add_runners(c, ["c"])
+            start_places.summary(c, "a", company.settings)
+            sql.clear()
             found = turn_fixer.finding(c, company.settings, turns)
         assert [x["label"] for x in found["computers"]] == ["A", "B", "C"]
         (batch,) = [q for q in sql if "FROM runners_with_state" in q]
