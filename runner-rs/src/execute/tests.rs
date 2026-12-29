@@ -7876,7 +7876,7 @@ else:
             .unwrap();
     }
     let attempt = room_attempt("a-active", claim);
-    let work = runner.clone().execute(attempt);
+    let work = Box::pin(runner.clone().execute(attempt)); // too big a future for a test thread's stack
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
         // Only the outer guard can cap this await; drive's own loop cannot run its deadline check.

@@ -84,7 +84,8 @@ impl Runner {
         // Pushes from the task's worktrees from here on are this turn's (crate::worktrees::pushes).
         let begun = crate::util::epoch_s() as i64;
         if let Err(e) = self.state.record(&attempt) {
-            return self.never_saved(&aid, &bot, &e).await;
+            // Boxed, so that every other turn's future does not carry room for it.
+            return Box::pin(self.never_saved(&aid, &bot, &e)).await;
         }
         let source_resume = crate::source_resume::apply(&mut attempt);
         let config = attempt["config"].clone();
