@@ -842,10 +842,14 @@ impl Redactor {
     }
 
     /// Scrub what a turn changed in the checkout at `root`: rewrite changed text files holding a secret,
-    /// report binary or oversized ones, and whether a commit made since `since` carries one.
+    /// report binary or oversized ones, and whether a commit made since `since`, or an older unpushed one, carries one.
     pub fn scrub_tree(&self, root: &Path, since: &str) -> Tree {
         let mut result = Tree::default();
-        if self.is_empty() || !root.join(".git").exists() {
+        if !root.join(".git").exists() {
+            return result;
+        }
+        result.held = self.holds_unpushed(root, since);
+        if self.is_empty() {
             return result;
         }
         let changed = git(
@@ -883,6 +887,132 @@ impl Redactor {
         }
         result
     }
+
+    /// Whether a commit that would go out with the next push holds a secret. One this turn knows is remembered: the next
+    /// push may be made by a turn that was not given it, or by none.
+    fn holds_unpushed(&self, root: &Path, since: &str) -> bool {
+        let held = held(root);
+        if self.is_empty() && held.is_empty() {
+            return false;
+        }
+        // A repository with no remote yet would be read from its first commit at the end of every turn.
+        let whole = since.is_empty()
+            || !held.is_empty()
+            || git(root, &["for-each-ref", "--count=1", "refs/remotes"])
+                .is_some_and(|refs| !refs.is_empty());
+        let range = if whole {
+            "HEAD".to_string()
+        } else {
+            format!("{since}..HEAD")
+        };
+        let mut found = false;
+        let mut fresh = String::new();
+        for change in unpushed(root, &range).unwrap_or_default() {
+            let id = change_id(&change);
+            if held.contains(&id) {
+                found = true;
+            } else if self.adds(&change) {
+                found = true;
+                fresh += &format!("{id}\n");
+            }
+        }
+        if !fresh.is_empty() {
+            if let Err(e) = hold(root, &fresh) {
+                crate::util::log(&format!(
+                    "Tico runner: could not remember a commit that holds a secret ({e})"
+                ));
+            }
+        }
+        found
+    }
+
+    /// Whether a commit's change (`unpushed`) puts a secret in. One that only takes out what is already on the remote is
+    /// free to go.
+    fn adds(&self, change: &[u8]) -> bool {
+        let lines = change.split_inclusive(|&b| b == b'\n');
+        let added: Vec<&[u8]> = lines.filter(|line| !line.starts_with(b"-")).collect();
+        self.holds(&added.concat())
+    }
+}
+
+/// In a repository's git directory, for all its worktrees: the changes (`change_id`) of commits found to hold a secret.
+/// A line for a commit that is gone, or that a person pushed, does nothing.
+const HELD: &str = "tico-held-commits";
+
+fn held_file(root: &Path) -> Option<PathBuf> {
+    Some(crate::gitlocks::checkout_metadata(root)?.pop()?.join(HELD))
+}
+
+fn held(root: &Path) -> BTreeSet<String> {
+    held_file(root)
+        .and_then(|file| crate::regular_file::text(file, crate::regular_file::CONTENT).ok())
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn hold(root: &Path, ids: &str) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let file = held_file(root).ok_or(io::ErrorKind::NotFound)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    let mut file = crate::regular_file::open(&file, &mut options, crate::regular_file::CONTENT)?;
+    // As regular_file::write: what an agent linked here must not receive the runner's writes.
+    if file.metadata()?.nlink() != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    file.write_all(ids.as_bytes())
+}
+
+/// What each commit of `range` that is on no remote's branch changed: only the lines it took out or put in, so that a
+/// rebase leaves it the same. A wip/ copy is a backup, not published work. None when git cannot say.
+fn unpushed(root: &Path, range: &str) -> Option<Vec<Vec<u8>>> {
+    let log = git(
+        root,
+        &[
+            "log",
+            "-p",
+            "-U0",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=commit %H",
+            range,
+            "--not",
+            "--exclude=*/wip/*",
+            "--remotes",
+        ],
+    )?;
+    let mut changes: Vec<Vec<u8>> = vec![];
+    for line in log.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"commit ") {
+            changes.push(vec![]);
+        } else if let Some(change) = changes.last_mut() {
+            if !line.starts_with(b"index ") && !line.starts_with(b"@@ ") {
+                change.extend_from_slice(line);
+            }
+        }
+    }
+    Some(changes)
+}
+
+fn change_id(change: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(change))
+}
+
+/// Why the commits of `rev` that no remote has must stay on this computer: one was found to hold a secret, or holds one
+/// that `known` hides.
+pub fn held_back(root: &Path, rev: &str, known: &[Arc<Redactor>]) -> Option<&'static str> {
+    let held = held(root);
+    if held.is_empty() && known.iter().all(|r| r.is_empty()) {
+        return None;
+    }
+    let Some(changes) = unpushed(root, rev) else {
+        return Some("its unpushed commits could not be checked for secrets");
+    };
+    changes
+        .iter()
+        .any(|c| held.contains(&change_id(c)) || known.iter().any(|r| r.adds(c)))
+        .then_some("an unpushed commit holds a secret")
 }
 
 /// What `since..HEAD` leaves out besides: the commits already on a remote's other branches. A turn that rebases its
@@ -1133,6 +1263,8 @@ pub struct Tree {
     pub left_out: Vec<PathBuf>,
     pub too_large: Vec<PathBuf>,
     pub committed: bool,
+    /// A commit that is still to be pushed holds one, whichever turn made it.
+    pub held: bool,
 }
 
 /// Credentials that can turn up in git's or the hub's words whoever's they are: a URL's user part, GitHub's
@@ -1420,7 +1552,7 @@ pub fn hide_plan(plan: &str, secrets: &[String]) {
 }
 
 /// Every running turn's redactor.
-fn running() -> Vec<Arc<Redactor>> {
+pub(crate) fn running() -> Vec<Arc<Redactor>> {
     active()
         .lock()
         .map(|l| l.iter().map(|(_, r)| r.clone()).collect())
@@ -1863,6 +1995,62 @@ mod tests {
         );
         sh("checkout -q --detach");
         assert!(r.scrub_tree(&root, &since).committed);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// A held commit stays held for a turn that was not given its secret, rebased or not, until it no longer adds it. One
+    /// that touches a secret the remote already has is held for nothing.
+    #[test]
+    fn a_held_commit_is_known_again_after_a_rebase_and_let_go_once_the_secret_is_out() {
+        let top = std::env::temp_dir().join(format!("tico-held-{}", uuid::Uuid::new_v4().simple()));
+        let root = top.join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |cmd: &str| {
+            let out = Command::new("sh")
+                .args(["-ec", cmd])
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr).to_string();
+            assert!(out.status.success(), "{cmd}: {said}");
+        };
+        sh("git init -q --bare -b main ../origin.git && git init -q -b main && git remote add origin ../origin.git");
+        sh("printf 'a\\nkey=granted-secret-value\\nb\\n' > public.txt && git add . && git commit -qm public");
+        sh("git push -q -u origin main && git fetch -q");
+        let knows = Redactor::new(&["granted-secret-value".into()]);
+        let other = Redactor::new(&["another-secret-value".into()]);
+        let nothing = Redactor::new(&[]);
+        let since = head(&root);
+
+        sh("printf 'A\\nB\\n' > public.txt && git commit -qam 'Take the key out'");
+        assert!(!knows.scrub_tree(&root, &since).held);
+        assert_eq!(held_back(&root, "HEAD", &[]), None);
+        sh("git push -q");
+
+        sh("echo key=granted-secret-value > key.txt && git add . && git commit -qm leak");
+        let leak = head(&root);
+        assert!(!other.scrub_tree(&root, &leak).held, "nobody has seen it");
+        let mid_turn = [Arc::new(Redactor::new(&["granted-secret-value".into()]))];
+        assert!(held_back(&root, "HEAD", &mid_turn).is_some());
+        let tree = knows.scrub_tree(&root, &leak);
+        assert!(tree.held && !tree.committed, "an earlier turn made it");
+        sh("git switch -q -c other origin/main && echo more > more.txt && git add . && git commit -qm more && git push -q origin other:main");
+        assert_eq!(held_back(&root, "HEAD", &[]), None, "another branch");
+        sh("git switch -q main && git fetch -q && git rebase -q origin/main");
+        assert_ne!(head(&root), leak);
+        for turn in [&other, &nothing] {
+            assert!(turn.scrub_tree(&root, &head(&root)).held);
+        }
+        assert!(held_back(&root, "HEAD", &[]).is_some());
+
+        sh("echo key=elsewhere > key.txt && git commit -qa --amend --no-edit");
+        assert!(!knows.scrub_tree(&root, &since).held);
+        assert_eq!(held_back(&root, "HEAD", &[]), None);
         let _ = std::fs::remove_dir_all(&top);
     }
 

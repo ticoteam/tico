@@ -100,6 +100,12 @@ pub async fn pull_repo(path: &Path, env: &Env) -> String {
     merged
 }
 
+/// Why nothing of a checkout may be pushed (`redact::held_back`).
+async fn held_back(path: &Path) -> Option<&'static str> {
+    let root = path.to_path_buf();
+    crate::util::off_worker(move || redact::held_back(&root, "HEAD", &[])).await
+}
+
 /// Push the turn's commits to the checkout's upstream (service.py push_repo): never forces or pulls; a
 /// checkout without an upstream, or not ahead of it, is left alone. A push refused as behind comes back as
 /// `non-fast-forward`, which sessions.rs push_checkout catches up and pushes again.
@@ -114,6 +120,9 @@ pub async fn push_repo(path: &Path, env: &Env) -> (i64, String) {
     };
     if ahead == 0 {
         return (0, String::new());
+    }
+    if let Some(why) = held_back(path).await {
+        return (ahead, why.into());
     }
     let branch = git(path, &env, &["symbolic-ref", "-q", "HEAD"], 10)
         .await
@@ -253,6 +262,9 @@ pub async fn publish_history(path: &Path, repository: &str, env: &Env) -> (&'sta
     }
     if run!(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).0 {
         return ("current", String::new());
+    }
+    if let Some(why) = held_back(path).await {
+        return ("failed", why.into());
     }
     let wanted = format!("https://github.com/{repository}.git");
     let (has_origin, current, _) = run!(&["config", "--get", "remote.origin.url"]);

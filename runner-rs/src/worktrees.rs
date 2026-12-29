@@ -1859,6 +1859,16 @@ pub fn backup_due(
     Some(head)
 }
 
+/// Why the commits of `rev` may not leave this computer (`redact::held_back`).
+async fn held_back(
+    path: &Path,
+    rev: &str,
+    known: Vec<Arc<crate::redact::Redactor>>,
+) -> Option<&'static str> {
+    let (path, rev) = (path.to_path_buf(), rev.to_string());
+    crate::util::off_worker(move || crate::redact::held_back(&path, &rev, &known)).await
+}
+
 /// Copy `head` of checkout `row` to its own wip/ branch on origin, the branch restore and recovery already read
 /// (`saved_history`). Only that branch is written; the checkout, its branch and its upstream are untouched. The push
 /// goes only to the task link's repository (`machine_git`: this machine's own sign-in, which can write elsewhere):
@@ -1874,6 +1884,10 @@ pub async fn back_up(
     let path = safe_path(workspace, &text_of(&row["path"]))?;
     if !is_sha(head) {
         return Err(WtErr::msg("Not a commit"));
+    }
+    // Copied while its turn may still run, so before that turn's own look through its commits.
+    if let Some(why) = held_back(&path, head, crate::redact::running()).await {
+        return Err(WtErr::msg(why));
     }
     let wip = checked_branch(&wip_branch(row)).await?;
     let origin = git(&path, env, &["config", "--get", "remote.origin.url"], false)
@@ -3094,6 +3108,17 @@ where
             .trim()
             .to_string();
         let against = upstreams(&path, env, &branch, &defaults).await?;
+        let pairs: Vec<(String, String)> =
+            env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let known = crate::redact::for_turn(&pairs, vault);
+        // Everything below that saves this checkout pushes its commits.
+        if dirty || current == wip || unpushed(&path, env, &against).await? > 0 {
+            let mut all = crate::redact::running();
+            all.extend(known.clone());
+            if let Some(why) = held_back(&path, "HEAD", all).await {
+                return Err(WtErr::msg(format!("kept: {why}")));
+            }
+        }
         // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
         // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
         // the branch refuses) goes to the wip/ copy (task #6829).
@@ -3223,9 +3248,6 @@ where
                     }
                 }
             }
-            let pairs: Vec<(String, String)> =
-                env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let known = crate::redact::for_turn(&pairs, vault);
             static SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
             let shaped = SECRET.get_or_init(|| {
                 Regex::new(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}").unwrap()

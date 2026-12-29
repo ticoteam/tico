@@ -4759,6 +4759,40 @@ async fn a_copy_is_not_published_work() {
     assert!(tree.exists());
 }
 
+/// A commit a turn held back for the secret in it leaves the computer by no other way either: not as its checkout's
+/// copy on origin, and not when the checkout is cleaned up, which keeps it.
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_is_not_copied_or_saved_by_cleanup() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let since = crate::redact::head(&tree);
+    std::fs::write(tree.join("key.txt"), "key=granted-secret-value\n").unwrap();
+    sh(&tree, &["add", "-A"]);
+    sh(&tree, &["commit", "-qm", "Key"]);
+    let turn = crate::redact::Redactor::new(&["granted-secret-value".into()]);
+    assert!(turn.scrub_tree(&tree, &since).committed);
+    let head = commit(&tree, "one.txt");
+
+    let copied = worktrees::back_up(&workspace, &row, &head, &env, false, "").await;
+    assert_eq!(remote_head(&bare, &worktrees::wip_branch(&row)), None);
+    assert!(copied.unwrap_err().text().contains("holds a secret"));
+
+    for closed in [false, true] {
+        let mut action_row = row.as_object().unwrap().clone();
+        action_row.insert("full_name".into(), json!("org/product"));
+        action_row.insert("task_closed".into(), json!(closed));
+        let kept = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+            true
+        })
+        .await;
+        let sent = sh(&bare, &["log", "-p", "--all"]);
+        assert!(!sent.contains("granted-secret-value"), "{sent}");
+        assert!(kept.unwrap_err().text().contains("holds a secret"));
+        assert!(tree.exists());
+    }
+}
+
 /// A remote that takes connections and never answers: its URL and a signal for each connection it holds.
 async fn stalled_remote() -> (
     String,
