@@ -51,7 +51,9 @@ can run at home can prepare on an idle worker, but it cannot trigger a launch or
 If capacity returns before the launch, the wait resets. A disconnected computer follows a different rule.
 After ten minutes offline, a published agent with eligible queued work can move to another machine in its
 Pool. On recovery, Tico moves eligible idle agents back from paid machines that can pause at most once per
-receiving computer every 30 minutes, subject to disk space and capacity.
+receiving computer every 30 minutes, subject to disk space and capacity. An idle agent with no unpublished work whose
+online computer has been unable to start its queued work for ten minutes, such as for a missing sign-in, can also move,
+at most once every six hours: only to an online computer in its Pool that has room and can run that work.
 
 ## Machine status
 

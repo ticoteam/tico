@@ -4,7 +4,7 @@ for another computer of its Pool that can."""
 import pytest
 
 from backend import cloud_machines as CM
-from backend import health, login_holds, queue_refusals, runner_online
+from backend import agent_subscriptions, health, login_holds, queue_refusals, runner_online
 from backend import pool_scheduler as scheduler
 from backend.store import H, encode
 from backend.tests.helpers.api import post
@@ -12,7 +12,7 @@ from backend.tests.helpers.cloud_machines import cloud, work, write_transactions
 from backend.tests.helpers.cloud_machines_shared import balance, base_computer
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.model_subscriptions import add as add_plan
-from backend.tests.helpers.model_subscriptions import company, machine, on, pick
+from backend.tests.helpers.model_subscriptions import codex_file, company, machine, on, pick
 from backend.tests.helpers.pools import GB, add, away, host, pool, where
 from backend.tests.helpers.statement_scope import measuring, recorder
 
@@ -131,16 +131,20 @@ def test_a_snoozed_tasks_notice_rests_and_is_not_stuck(api):
     assert [(r["reason"], r["resting"]) for r in slow] == [("task_wait", True)]
 
 
-@pytest.mark.parametrize("missing", ["checkout", "settings", "tool", "plan"])
+@pytest.mark.parametrize("missing", ["checkout", "settings", "tool", "plan", "plan_for_this_tool"])
 def test_what_a_plan_does_not_cover_is_still_not_ready(api, missing):
     row = {"checkout": {"repository_present": False}, "settings": {"configuration_valid": False}}.get(missing, {})
     computer, _ = paid_by(api, **row)
     if missing == "tool":
         says(api, computer, claude="missing", installed=False, ops=SIGNED_OUT)
-    if missing == "plan":
+    if missing in ("plan", "plan_for_this_tool"):
         pick(api, "ops", "claude")
+    if missing == "plan_for_this_tool":
+        pick(api, "ops", "codex", add_plan(api, "codex_login", codex_file(), name="Company ChatGPT")["id"])
+        with api.app.state.store.read() as c:
+            assert list(agent_subscriptions.picks(c, "ops")) == ["codex"]
     post(api, "chat/ops", {"text": "Please check the totals."})
-    assert [r["reason"] for r in shown(api)[1]] == ["not_ready"]
+    assert [(r["reason"], r["problem"]) for r in shown(api)[1]] == [("not_ready", "Claude login required")]
 
 
 # ----------------------------------------------------------------------------- the Pool

@@ -799,16 +799,18 @@ def _waiting(
     restarting = {r["id"] for r in live_runners if r["restart_since"] is not None}
 
     def plan_signs_in(slug: Any, document: Any, report: Any) -> bool:
-        """Whether a plan signs each of the bot's turns in, so that only its checkout, its settings or a tool its
-        computer lacks can make it not ready there (readiness._held_back)."""
+        """Whether a plan signs in each turn on the bot's own tool, so that only its checkout, its settings or a tool
+        its computer lacks can make it not ready there. A plan for another tool does not: the claim asks the computer
+        for this one's sign-in (agent_subscriptions.for_runner)."""
         if report.get("repository_present") is not True or report.get("configuration_valid") is not True:
             return False
-        if slug not in configs or not agent_subscriptions.loaded_picks(c, slug, loads):
+        picks = agent_subscriptions.loaded_picks(c, slug, loads)
+        if slug not in configs or not picks:
             return False
         config = cast(Any, follow)(c, slug, HE.H._json(configs[slug]["config"], {}) or {}, configs.get)
         record = loads.record if loads is not None else cast(Any, providers).load(c, settings)
         runtime = cast(Any, providers).bot_choice(c, settings, config, record)[0]
-        return bool(((document.get("runtimes") or {}).get(runtime) or {}).get("installed"))
+        return runtime in picks and bool(((document.get("runtimes") or {}).get(runtime) or {}).get("installed"))
 
     def report_for(slug: Any, where: Any) -> Any:
         if not where:
