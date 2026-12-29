@@ -4673,6 +4673,8 @@ mod tests {
         let s = Scope {
             temps: vec![shared.to_path_buf()],
             assigned_dirs: Some(HashSet::new()),
+            // Everything made here, links included, is old by then.
+            now: crate::util::epoch_s() + 2.0 * TMP_AGE,
             ..scope(&root)
         };
         let run = root.file_name().unwrap().to_str().unwrap().to_string();
@@ -4686,7 +4688,6 @@ mod tests {
                 file(&tree.join(rel), 4096);
             }
             symlink(&outside, tree.join("sticky/link")).unwrap();
-            age_tree(tree, 2.0 * TMP_AGE);
             for (rel, mode) in [("sticky", 0o1777), ("closed", 0o000)] {
                 let mode = std::fs::Permissions::from_mode(mode);
                 std::fs::set_permissions(tree.join(rel), mode).unwrap();
@@ -4700,7 +4701,6 @@ mod tests {
             fill(tree);
         }
         file(&loose, 4096);
-        age(&loose, 2.0 * TMP_AGE);
         give(&loose, 10003);
         let denied = std::fs::remove_file(&loose).unwrap_err();
         assert_eq!(denied.raw_os_error(), Some(libc::EPERM));
@@ -4737,7 +4737,6 @@ mod tests {
         // A file with a second name is not taken from whoever uses it there.
         let (linked, second) = (entry("linked"), root.join("ws/second"));
         file(&linked, 4096);
-        age(&linked, 2.0 * TMP_AGE);
         std::fs::hard_link(&linked, &second).unwrap();
         give(&linked, 10003);
         let kept = try_remove(&forged(Class::Tmp, &linked), &s, &[], || true);
