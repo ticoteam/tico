@@ -705,21 +705,8 @@ pub fn shim_dir(state_dir: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Add the bot's repository-scoped GitHub credentials to `env`. Never fails the turn.
-pub async fn apply(
-    env: &mut Env,
-    client: &Client,
-    cache: &TokenCache,
-    bot: &str,
-    socket: Option<&Path>,
-    state_dir: &Path,
-) -> bool {
-    let granted = cache.get(client, json!({"bot": bot})).await;
-    apply_granted(env, granted, bot, socket, state_dir)
-}
-
-/// `apply` with the token already asked for (`TokenCache::get` with `{"bot": bot}`), so the ask can run beside a
-/// turn's other preparation.
+/// Add the bot's repository-scoped GitHub credentials to `env`, from what the hub answered for its token
+/// (`TokenCache::get` with `{"bot": bot}`), so the ask can run beside a turn's other preparation. Never fails the turn.
 pub fn apply_granted(
     env: &mut Env,
     granted: Result<Value, ApiError>,
@@ -1389,7 +1376,8 @@ mod tests {
         // The start-of-turn helper: what `git push` runs when the turn has no token.
         let mut env = Env::new();
         let cache = TokenCache::new();
-        assert!(!apply(&mut env, &client, &cache, "legal-owner", None, &dir).await);
+        let granted = cache.get(&client, json!({"bot": "legal-owner"})).await;
+        assert!(!apply_granted(&mut env, granted, "legal-owner", None, &dir));
         let helper = env
             .iter()
             .find(|(k, v)| k.starts_with("GIT_CONFIG_VALUE_") && v.contains("quit=true"))

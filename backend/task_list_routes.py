@@ -35,6 +35,19 @@ if TYPE_CHECKING:
     from .auth import Auth
 
 
+# Which of the tables a task's full view reads have a row for it. Most tasks, and nearly every new one, have none in
+# most of them, so one statement answers for the lookups it saves; each is found by an index that leads with the task.
+TASK_HAS_SQL = (
+    "SELECT EXISTS(SELECT 1 FROM task_requesters WHERE task_id=:id) AS requesters,"
+    "EXISTS(SELECT 1 FROM schedule_occurrences WHERE task_id=:id) AS routine,"
+    "EXISTS(SELECT 1 FROM task_assets WHERE task_id=:id) AS attachments,"
+    "EXISTS(SELECT 1 FROM bot_files WHERE task_id=:id) AS files,"
+    "EXISTS(SELECT 1 FROM task_links WHERE task_id=:id) AS links,"
+    "EXISTS(SELECT 1 FROM task_relations WHERE to_task=:id AND kind='parent') AS children,"
+    "EXISTS(SELECT 1 FROM matters WHERE task_id=:id) AS matter"
+)
+
+
 # The query parameters GET /api/v2/tasks takes: its own filters (the handler's keywords below, kept equal by
 # test_task_reads) and `on_behalf_of`, which the Agent Ops middleware reads on every v2 route. Any other name is refused:
 # FastAPI drops unknown query parameters, so a misspelled or unsupported filter (`assignee=`) used to answer the
@@ -1241,9 +1254,12 @@ def readers(auth):
         value["roles"] = TRo.roles_of(c, row["id"])
         from .task_publication import stats, EMPTY_STATS
 
-        value.update({**EMPTY_STATS, **stats(c, [row["id"]]).get(row["id"], {})})
-        routine = c.execute("SELECT schedule_id FROM schedule_occurrences WHERE task_id=?", (row["id"],)).fetchone()
-        if routine:
+        has = c.execute(TASK_HAS_SQL, {"id": row["id"]}).fetchone()
+        value.update(EMPTY_STATS)
+        if has["requesters"]:
+            value.update(stats(c, [row["id"]]).get(row["id"], {}))
+        if has["routine"]:
+            routine = c.execute("SELECT schedule_id FROM schedule_occurrences WHERE task_id=?", (row["id"],)).fetchone()
             value.update(routine_id=routine["schedule_id"])
         value["origin_actor"] = H.task_origin(c, row)
         value["request"] = H.task_request(c, row["id"])
@@ -1266,35 +1282,31 @@ def readers(auth):
 
         from .blobs import brief
 
-        attachments = [
-            brief(r)
-            for r in c.execute(
-                "SELECT b.* FROM blobs b JOIN task_assets a ON a.blob_id=b.id WHERE a.task_id=?", (row["id"],)
-            )
-        ]
+        attachments = (
+            [
+                brief(r)
+                for r in c.execute(
+                    "SELECT b.* FROM blobs b JOIN task_assets a ON a.blob_id=b.id WHERE a.task_id=?", (row["id"],)
+                )
+            ]
+            if has["attachments"]
+            else []
+        )
         pictured = {row["id"]} if has_media(attachments) else set()
-        value["cover"] = task_reads.covers(c, [row["id"]], asset_ids=pictured).get(row["id"])
+        if pictured or has["files"]:  # else it has no picture, and `cover` is already None
+            value["cover"] = task_reads.covers(c, [row["id"]], asset_ids=pictured).get(row["id"])
         value["attachments"] = attachments
-        value["links"] = H.task_links(c, row["id"])
-        value["children_summary"] = H.children_summary(c, row["id"], visible_sql, has_children=has_children)
+        value["links"] = H.task_links(c, row["id"]) if has["links"] else []
+        children = bool(has["children"]) if has_children is None else has_children
+        summary = H.children_summary(c, row["id"], visible_sql, has_children=children)
+        value["children_summary"] = summary
         value["pr_state"] = H.pr_state(value["links"])
-        if parts is not None:
-            value["parts"] = parts
-        elif has_children is False:
-            value["parts"] = {"total": 0, "done": 0}
-        else:
-            counts = c.execute(
-                "SELECT COUNT(*), SUM(status IN ('done','closed')) FROM tasks WHERE id IN ("
-                + TR.CHILD_IDS
-                + ") AND ("
-                + visible_sql
-                + ")",
-                (row["id"],),
-            ).fetchone()
-            value["parts"] = {"total": counts[0] or 0, "done": counts[1] or 0}
+        # Its own children that the reader may see: the summary counts them under the same rule.
+        value["parts"] = parts or {"total": summary["direct_total"], "done": summary["direct_done"]}
         from . import risk
 
-        matter = risk.matter_of(c, who, row["id"])  # its facts as a matter, when it carries a risk's
+        # Its facts as a matter, when it carries a risk's.
+        matter = risk.matter_of(c, who, row["id"]) if has["matter"] else None
         if matter:
             value["matter"] = matter
         if who is not None:

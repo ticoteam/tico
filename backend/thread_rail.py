@@ -1448,7 +1448,32 @@ class _NewMessages:
         if sparse:
             yield from self._sparse_candidates(sparse)
 
-    def _sparse_candidates(self, sparse):
+    def _cached_sparse_rows(self, marks, args, people):
+        values = read_cache.cache(self.c)
+        found = values.get(("thread_reads.delivered_unread", self.v.actor)) if values is not None else None
+        if found is None:
+            return None
+        # The snapshot walk only covers open, rooted threads past the viewer's mark. An attention item can
+        # bring in another thread, so fall back to the delivery query unless the walk covers the whole batch.
+        covered = self.c.execute(
+            f"SELECT t.key, s.root_id, {people} FROM json_each(:marks) t CROSS JOIN {T._SUBTREE.format(me=':me')}"
+            f"WHERE s.id=t.key AND s.root_id IS NOT NULL AND {T._SUBTREE_OPEN} "
+            f"AND s.last_unread_seq>{self.mark} AND t.value>={self.mark}",
+            args,
+        ).fetchall()
+        if len(covered) != len(marks):
+            return None
+        bots = {tid: [] for tid in marks}
+        for root in {r[1] for r in covered}:
+            # _delivered_unread uses the same bot and unread predicates, in delivery order, across all subthreads.
+            for _, tid, _, mid, seq, *_ in found.get(root, ()):
+                if tid in marks and seq > marks[tid]:
+                    bots[tid].append([mid, seq])
+        for rows in bots.values():
+            rows.sort(key=lambda row: row[1])
+        return ((tid, humans, bots[tid]) for tid, _, humans in covered)
+
+    def _sparse_rows(self, marks):
         # A delivery's thread_id can be NULL or stale after a move. Use the message's current conversation.
         human = (
             "SELECT m.id, m.seq FROM messages m INDEXED BY messages_thread_human "
@@ -1456,15 +1481,22 @@ class _NewMessages:
             f"AND {T.unread_message_sql(me=':me')} ORDER BY m.seq LIMIT :per"
         )
         delivered = f"m.sender_id NOT LIKE 'human:%' AND {T.unread_message_sql(me=':me', delivery='d')}"
+        people = f"(SELECT json_group_array(json_array(id,seq)) FROM ({human}))"
+        args = {"me": self.v.actor, "marks": json.dumps(marks), "per": self.per}
         if T._many_deliveries(self.c, self.v):
-            # Seek from each mark so a refill never walks this reader's entire delivery history.
             prefix = ""
+            # The sequence index holds the rowid too. Seek the message row only after its delivery matches.
             bot = (
-                "SELECT m.id, m.seq FROM messages m INDEXED BY messages_thread_seq "
-                "CROSS JOIN message_deliveries d ON d.message_id=m.id AND d.recipient=:me "
-                f"WHERE m.conversation_id=t.key AND m.seq>t.value AND {delivered} ORDER BY m.seq LIMIT :per"
+                "SELECT i.id, i.seq FROM messages i INDEXED BY messages_thread_seq "
+                "CROSS JOIN message_deliveries d INDEXED BY message_deliveries_recipient "
+                "ON d.message_id=i.id AND d.recipient=:me CROSS JOIN messages m ON m.rowid=i.rowid "
+                "WHERE i.conversation_id=t.key AND i.seq>t.value "
+                f"AND CASE WHEN d.message_id=i.id THEN ({delivered}) END ORDER BY i.seq LIMIT :per"
             )
         else:
+            cached = self._cached_sparse_rows(marks, args, people)
+            if cached is not None:
+                return cached
             # A small delivery history is cheaper to read once than a long run of undelivered bot chatter.
             prefix = (
                 "WITH bots AS MATERIALIZED (SELECT m.conversation_id, m.id, m.seq "
@@ -1474,13 +1506,16 @@ class _NewMessages:
             )
             bot = "SELECT id, seq FROM bots WHERE conversation_id=t.key AND seq>t.value ORDER BY seq LIMIT :per"
         sql = (
-            f"{prefix}SELECT t.key, (SELECT json_group_array(json_array(id,seq)) FROM ({human})), "
-            f"(SELECT json_group_array(json_array(id,seq)) FROM ({bot})) FROM json_each(:marks) t"
+            f"{prefix}SELECT t.key, {people}, (SELECT json_group_array(json_array(id,seq)) FROM ({bot})) "
+            "FROM json_each(:marks) t"
         )
+        return ((tid, humans, json.loads(bots)) for tid, humans, bots in self.c.execute(sql, args))
+
+    def _sparse_candidates(self, sparse):
         marks = {tid: mark for tid, (mark, _) in sparse.items()}
-        for tid, people, bots in self.c.execute(sql, {"me": self.v.actor, "marks": json.dumps(marks), "per": self.per}):
+        for tid, people, bots in self._sparse_rows(marks):
             rows = sparse[tid][1]
-            merged = heapq.merge(json.loads(people), json.loads(bots), key=lambda row: row[1])
+            merged = heapq.merge(json.loads(people), bots, key=lambda row: row[1])
             rows.extend(itertools.islice(merged, self.per - len(rows)))
             yield tid, rows
 

@@ -1,13 +1,16 @@
 """The runner wire contract (contracts/runner, docs/runner-wire-contract.md): validate it, regenerate its requests,
-snapshot it at a release, and refuse a change that breaks a runner or server inside the supported window.
+and refuse a change that breaks a runner or server inside the supported window.
 
-    python scripts/check_wire_contract.py                    # the check: current contract against each kept release
-    python scripts/check_wire_contract.py --write-requests   # regenerate requests.json from backend/models.py
-    python scripts/check_wire_contract.py --snapshot 0.6.458 # keep the current contract as that release's copy
+    python scripts/check_wire_contract.py                      # the check: this contract against the window's releases
+    python scripts/check_wire_contract.py --offline            # only that requests.json is what backend/models.py says
+    python scripts/check_wire_contract.py --baselines-dir DIR  # releases from DIR/VERSION/runner-contract.json
+    python scripts/check_wire_contract.py --write-requests     # regenerate requests.json from backend/models.py
 
-The window is the server's runner floor (backend/runner_versions.py): the release copies from MIN_RUNNER_RELEASE on and
-at most MAX_RUNNER_LAG patch releases behind the newest copy, on its minor line. For every release copy inside the
-window (contracts/runner/releases/<version>/) the check asks four things, both ways:
+The window is the server's runner floor (backend/runner_versions.py), anchored on the newest published release of the
+line main is on: from MIN_RUNNER_RELEASE on and at most MAX_RUNNER_LAG patch releases behind that release. Each release
+publishes its contract as `runner-contract.json` (scripts/release_baselines.py reads them). A line that has shipped
+nothing yet has an empty window, and the check passes saying so; from its first release on, a contract that cannot be
+fetched fails. For every release inside the window the check asks four things, both ways:
 
 1. old runner, new server, requests: does the current server take everything that release's runner may send?
 2. old runner, new server, answers: does that release's runner read everything the current server sends?
@@ -17,23 +20,22 @@ window (contracts/runner/releases/<version>/) the check asks four things, both w
 
 A runner reads an answer leniently (unknown fields are ignored; an `x-open-enum` string takes values it does not
 know); a server reads a request strictly (backend/models_base.py Contract forbids unknown fields). Exit status: 0 when
-compatible, 1 with the breaks listed, 2 when the contract cannot be read.
+compatible, 1 with the breaks listed, 2 when a contract cannot be read.
 
-A release copy is kept as that release shipped it, and checked as its runner behaves: without what the current
-contract lists under `retired`, the fields and values the copy names but its runner never sends or reads. An entry that
-names nothing in any kept copy fails the check, so the list only lives as long as the copies that need it.
+A release's contract is what it shipped, and is checked as its runner behaves: without what the current contract lists
+under `retired`, the fields and values it names but its runner never sends or reads. An entry that names nothing in the
+window any more is reported, not failed: a release moves the window, and that must not fail a change that is not about
+the contract.
 """
 
 import argparse
 import json
 import re
-import shutil
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "contracts" / "runner"
-RELEASES = CONTRACT / "releases"
 FIXTURES = "fixtures"
 # The request models behind each endpoint's `request` (backend/models.py).
 REQUEST_MODELS = ("Heartbeat", "Claim", "StartPlace", "Started", "EventBatch", "Empty", "Completion")
@@ -92,34 +94,19 @@ def stripped(node):
     return node
 
 
-def releases(directory=RELEASES):
-    """[(version tuple, path)] of the kept release copies, oldest first."""
-    found = []
-    for path in Path(directory).glob("*/wire.json"):
-        parsed = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", path.parent.name)
-        if parsed:
-            found.append((tuple(int(p) for p in parsed.groups()), path.parent))
-    return sorted(found)
-
-
-def window(kept):
-    """The copies inside the window: from the runner floor (MIN_RUNNER_RELEASE) on, and at most MAX_RUNNER_LAG patch
-    releases behind the newest copy on its minor line. The code here ships after the newest copy, and its server pauses
-    any runner further behind (backend/runner_versions.py incompatible)."""
+def window(releases):
+    """The contracts inside the window (release_baselines.Window), from `releases`, a source of published releases. The
+    code here ships after the newest release on its line, and its server pauses any runner further behind
+    (backend/runner_versions.py incompatible)."""
     sys.path.insert(0, str(ROOT))
     from backend import runner_versions
+    from scripts import release_baselines
 
-    if not kept:
-        return []
-    major, minor, patch = kept[-1][0]
-    floor = max(
-        tuple(int(p) for p in runner_versions.MIN_RUNNER_RELEASE.split("-")[0].split(".")),
-        (major, minor, max(0, patch - runner_versions.MAX_RUNNER_LAG)),
-    )
-    return [(version, path) for version, path in kept if version >= floor]
+    floor = release_baselines.parse(runner_versions.MIN_RUNNER_RELEASE.split("-")[0])
+    return release_baselines.runner_window(releases, floor, runner_versions.MAX_RUNNER_LAG)
 
 
-# --- what a kept release's runner never sends or reads -------------------------------------------------------------
+# --- what a release's runner never sends or reads ------------------------------------------------------------------
 
 
 def _steps(key):
@@ -150,7 +137,7 @@ def _targets(schema, root, steps):
 
 
 def retire(copy, retired):
-    """(`copy` as its runner behaves, the (key, name) pairs of `retired` it held): a kept release's contract without
+    """(`copy` as its runner behaves, the (key, name) pairs of `retired` it held): a release's contract without
     the fields (`fields`) and enum values (`values`) the current contract lists under `retired`."""
     copy, held = json.loads(json.dumps(copy)), set()
     for key, entry in retired.items():
@@ -174,30 +161,8 @@ def retire(copy, retired):
     return copy, held
 
 
-def sent(endpoint, request, retired):
-    """A request a kept release recorded for `endpoint`, as its runner sends it: without what `retired` lists."""
-    request = json.loads(json.dumps(request))
-    for key, entry in retired.items():
-        found, side, steps = _steps(key) if not key.startswith("x-") else ("", "", [])
-        if (found, side) != (endpoint, "request"):
-            continue
-        nodes = [request]
-        for step in steps:
-            if step == "[]":
-                nodes = [node for node in nodes if isinstance(node, list)]
-            else:
-                nodes = [node[step] for node in nodes if isinstance(node, dict) and step in node]
-        for node in nodes:
-            if isinstance(node, list):
-                node[:] = [v for v in node if v not in entry.get("values", [])]
-            elif isinstance(node, dict):
-                for name in entry.get("fields", []):
-                    node.pop(name, None)
-    return request
-
-
 def stale(retired, held):
-    """The (key, name) pairs of `retired` that no kept copy holds: entries to delete."""
+    """The (key, name) pairs of `retired` that no contract in the window holds: entries to delete."""
     listed = {
         (key, name)
         for key, entry in retired.items()
@@ -605,36 +570,31 @@ def breaks(new, old, old_name="the previous release"):
 # --- the command ---------------------------------------------------------------------------------------------------
 
 
-def snapshot(version, contract=CONTRACT, directory=RELEASES):
-    """Keep the current contract and its fixtures as release `version`'s copy."""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise SystemExit("A release copy is named for a plain release (1.2.3), not " + version)
-    target = Path(directory) / version
-    if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True)
-    for name in ("wire.json", "requests.json"):
-        shutil.copy2(Path(contract) / name, target / name)
-    shutil.copytree(Path(contract) / FIXTURES, target / FIXTURES)
-    # A copy outside the window is no longer anyone's promise.
-    inside = {path for _, path in window(releases(directory))}
-    for _, path in releases(directory):
-        if path not in inside:
-            shutil.rmtree(path)
-    return target
+def report(current, baselines):
+    """Print how the contract `current` compares with each of `baselines`; 1 when any breaks."""
+    failed, held = False, set()
+    retired = current["wire"].get("retired", {})
+    for baseline in baselines:
+        held |= retire(baseline.document, retired)[1]
+        found = breaks(current, baseline.document, baseline.name)
+        print("%s: %s" % (baseline.name, "compatible both ways" if not found else "%d break(s)" % len(found)))
+        for line in found:
+            print("  " + line)
+        failed = failed or bool(found)
+    for key, name in sorted(stale(retired, held)):
+        print("retired: %s %s names nothing in the window: delete it when you next edit wire.json" % (key, name))
+    return 1 if failed else 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--write-requests", action="store_true", help="regenerate requests.json from backend/models.py")
-    parser.add_argument("--snapshot", metavar="VERSION", help="keep the current contract as this release's copy")
+    parser.add_argument("--offline", action="store_true", help="check requests.json only; compare with no release")
+    parser.add_argument("--baselines-dir", metavar="DIR", help="read releases from DIR instead of GitHub")
     args = parser.parse_args(argv)
     if args.write_requests:
         (CONTRACT / "requests.json").write_text(render(generate_requests()))
         print("Wrote", (CONTRACT / "requests.json").relative_to(ROOT))
-        return 0
-    if args.snapshot:
-        print("Kept", snapshot(args.snapshot).relative_to(ROOT))
         return 0
     try:
         current = load()
@@ -644,25 +604,20 @@ def main(argv=None):
     if stripped(current["requests"]) != stripped(generate_requests()):
         print("contracts/runner/requests.json is stale: run python scripts/check_wire_contract.py --write-requests")
         return 1
-    kept = window(releases())
-    if not kept:
-        print("No release copy to compare with under", RELEASES.relative_to(ROOT))
+    if args.offline:
+        print("requests.json is current; no release was compared (--offline)")
+        return 0
+    from scripts import release_baselines
+
+    try:
+        found = window(release_baselines.source(args.baselines_dir))
+    except release_baselines.BaselineError as e:
+        print("The runner window cannot be read:", e)
         return 2
-    failed, held = False, set()
-    retired = current["wire"].get("retired", {})
-    for version, path in kept:
-        name = ".".join(map(str, version))
-        copy = load(path)
-        held |= retire(copy, retired)[1]
-        found = breaks(current, copy, name)
-        print("%s: %s" % (name, "compatible both ways" if not found else "%d break(s)" % len(found)))
-        for line in found:
-            print("  " + line)
-        failed = failed or bool(found)
-    for key, name in sorted(stale(retired, held)):
-        print("retired: %s %s names nothing in a kept release copy: delete it" % (key, name))
-        failed = True
-    return 1 if failed else 0
+    if found.bootstrap:
+        print("window empty — bootstrap")
+        return 0
+    return report(current, found.baselines)
 
 
 if __name__ == "__main__":

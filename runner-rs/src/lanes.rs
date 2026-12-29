@@ -400,45 +400,20 @@ mod tests {
         (known.iter().map(text_of).collect(), max)
     }
 
-    /// Capabilities a kept release's server takes but no runner it serves sends: the contract's `retired` values,
-    /// which scripts/check_wire_contract.py also leaves out of each kept copy.
-    fn retired_capabilities() -> Vec<String> {
-        let wire = read(&contract().join("wire.json"));
-        wire["retired"]["heartbeat.request.capabilities[]"]["values"]
-            .as_array()
-            .map(|values| values.iter().map(text_of).collect())
-            .unwrap_or_default()
-    }
+    /// How many of the runner's newest capabilities the older server below does not know.
+    const UNKNOWN_TO_OLDER: usize = 5;
 
-    /// The current server, then every kept release (contracts/runner/releases/<version>, from the supported floor), each
-    /// kept release without the retired capabilities.
-    fn servers() -> Vec<(String, Vec<String>, usize)> {
-        let mut found = vec![("current".to_string(), contract().join("requests.json"))];
-        let mut kept: Vec<PathBuf> = std::fs::read_dir(contract().join("releases"))
-            .unwrap()
-            .map(|e| e.unwrap().path().join("requests.json"))
-            .filter(|p| p.exists())
-            .collect();
-        kept.sort();
-        assert!(
-            !kept.is_empty(),
-            "no kept release under contracts/runner/releases"
-        );
-        for path in kept {
-            let version = path.parent().unwrap().file_name().unwrap();
-            found.push((version.to_string_lossy().into(), path));
-        }
-        let retired = retired_capabilities();
-        found
-            .into_iter()
-            .map(|(name, path)| {
-                let (mut known, max) = takes(&path);
-                if name != "current" {
-                    known.retain(|c| !retired.contains(c));
-                }
-                (name, known, max)
-            })
-            .collect()
+    /// The current server, and one from before the runner's newest capabilities, with room for all of
+    /// today's: each one it does not know is refused by name, not dropped for the count.
+    /// What each published release takes is compared in scripts/check_wire_contract.py.
+    fn servers() -> Vec<(&'static str, Vec<String>, usize)> {
+        let (current, max) = takes(&contract().join("requests.json"));
+        let mut older = current.clone();
+        older.retain(|c| !NEWEST_FIRST[..UNKNOWN_TO_OLDER].contains(&c.as_str()));
+        vec![
+            ("current", current, max),
+            ("older", older, sendable().len()),
+        ]
     }
 
     /// What that server's validation answers a heartbeat with (backend/app.py `validation_error`: each Pydantic
@@ -513,7 +488,7 @@ mod tests {
     #[test]
     fn a_new_runner_checks_in_with_every_supported_server_and_keeps_what_it_knows() {
         let _turn = holding();
-        // Today's server and every kept release from the supported floor on (the server pauses any older runner).
+        // Today's server, and an older one that refuses what it does not know.
         for (server, known, max) in servers() {
             for indexed in [true, false] {
                 release_all();
@@ -570,28 +545,6 @@ mod tests {
             refused_field("capabilities.0: Input should be 'x'", &body).as_deref(),
             Some("task_lanes_v2")
         );
-    }
-
-    #[test]
-    fn every_capability_an_older_server_refuses_is_gated_in_the_contract_both_ways() {
-        let wire = read(&contract().join("wire.json"));
-        let gated = wire["gated"].as_object().unwrap();
-        let servers = servers();
-        let (_, current, _) = &servers[0];
-        for (server, known, _) in &servers[1..] {
-            // New runner, old server: each capability that server refuses is one the runner drops (above), and the
-            // contract says so, so scripts/check_wire_contract.py does not wave a new one through unlisted.
-            for name in sendable() {
-                if !known.iter().any(|k| k == name) {
-                    let key = format!("heartbeat.request.capabilities[]=\"{name}\"");
-                    assert!(gated.contains_key(&key), "{server}: {key} is not gated");
-                }
-            }
-            // Old runner, new server: today's server takes every capability that release's runner may send.
-            for name in known {
-                assert!(current.contains(name), "{server}'s {name} is refused today");
-            }
-        }
     }
 
     #[test]

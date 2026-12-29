@@ -454,21 +454,20 @@ def test_a_bot_whose_template_the_new_release_no_longer_ships_keeps_working(comp
 
 
 COMPUTER_TOKEN = "the-shared-computer-test-token-0123456789"
-# One turn as a runner sends it (contracts/runner/fixtures, the kept release's copy), in order.
+# One turn as a runner sends it (contracts/runner/fixtures), in order.
 TURN = ["heartbeat.ok", "claim.attempt", "start_place.reserved", "started.ok", "events.ok", "renew.ok", "complete.ok"]
 
 
 def test_a_computer_on_the_oldest_runner_the_server_takes_keeps_working_until_it_updates(company):
     """The server is updated first; the company's computer runs an older runner until it updates itself. On the oldest
-    release the server still gives work to (the oldest kept wire copy), its requests, as that release recorded them,
-    are still taken: its heartbeat, a claim that hands it the work its bots had waiting, and the turn through to done.
+    release the server still gives work to, the recorded requests of a turn are still taken: its heartbeat, a claim that hands it the work its bots had waiting, and the turn through to done.
     A refusal here stops every bot of the company at once."""
     from backend.auth import digest
+    from backend import runner_versions
     from scripts import check_wire_contract as W
 
-    _, kept = W.window(W.releases())[0]
-    wire = W.load(kept)["wire"]
-    retired = W.load()["wire"].get("retired", {})
+    oldest = runner_versions.floor()
+    wire = W.load()["wire"]
     with closing(sqlite3.connect(company.db)) as c:
         # The computer's own token never leaves it: the test gives the enrolled computer one it knows.
         c.execute("UPDATE runners SET token_hash=? WHERE revoked_at IS NULL", (digest(COMPUTER_TOKEN),))
@@ -480,9 +479,9 @@ def test_a_computer_on_the_oldest_runner_the_server_takes_keeps_working_until_it
         aid = ""
         for step in TURN:
             name = step.split(".")[0]
-            body = W.sent(name, json.loads((kept / W.FIXTURES / (step + ".json")).read_text())["request"], retired)
+            body = json.loads((W.CONTRACT / W.FIXTURES / (step + ".json")).read_text())["request"]
             if name == "heartbeat":
-                body["version"] = body["release"] = kept.name
+                body["version"] = body["release"] = oldest
                 body["readiness"] = {
                     "schema_version": 1,
                     "bots": {
@@ -502,7 +501,7 @@ def test_a_computer_on_the_oldest_runner_the_server_takes_keeps_working_until_it
                 headers={"Authorization": "Bearer " + COMPUTER_TOKEN, "Idempotency-Key": f"{name}:{aid}"},
             )
             assert answer.status_code == 200, (
-                f"After the update the computer on {kept.name} is refused at {name}: {answer.text[:400]}"
+                f"After the update the computer on {oldest} is refused at {name}: {answer.text[:400]}"
             )
             if name == "heartbeat":
                 # Work is handed out once a computer that was out of contact has reported in for two minutes
@@ -511,6 +510,6 @@ def test_a_computer_on_the_oldest_runner_the_server_takes_keeps_working_until_it
                     c.execute("UPDATE runner_states SET awake_since=?", (H.shift(H.now(), seconds=-AWAKE_SETTLE - 1),))
             if name == "claim":
                 attempt = answer.json()["attempt"]
-                assert attempt, f"The computer on {kept.name} is handed no work after the update: {answer.json()}"
+                assert attempt, f"The computer on {oldest} is handed no work after the update: {answer.json()}"
                 aid = attempt["id"]
     assert not company.failed, company.failed

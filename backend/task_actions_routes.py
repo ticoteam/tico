@@ -14,7 +14,7 @@ from . import teammate_access
 from . import task_documents, task_followers
 from . import sources as SRC
 from . import delivery
-from . import org_rule_check, task_creation_rule
+from . import flight, org_rule_check, task_creation_rule
 from .task_publication import exact_approval
 from . import bot_stops, holds, task_caps, reach
 from . import check_models, task_run_models, usage_limits
@@ -68,19 +68,19 @@ class Services:
     """What this module's routes take that Deps (backend/deps.py) does not carry: services built in create_app, and
     the closures `core` builds that the routes share with the rest of create_app."""
 
-    cap_before_preflight: Callable[..., Any]
+    cap_in: Callable[..., Any]
+    close_item: Callable[..., Any]
     held_item: Callable[..., Any]
     mover: Callable[..., Any]
     person_only: Callable[..., Any]
     prefetch_close: Callable[..., Any]
     routed_preview: Callable[..., Any]
-    rule_check: Callable[..., Any]
     rule_create_text: Callable[..., Any]
+    rule_prepare: Callable[..., Any]
     rule_public: Callable[..., Any]
     rule_target: Callable[..., Any]
     rule_update_check: Callable[..., Any]
     preflight_actor: Callable[..., Any]
-    saved_retry: Callable[..., Any]
     settings_admin: Any
     task_create: Callable[..., Any]
     task_update_one: Callable[..., Any]
@@ -91,19 +91,19 @@ class Services:
 def wire(
     app: Any,
     *,
-    cap_before_preflight: Callable[..., Any],
+    cap_in: Callable[..., Any],
+    close_item: Callable[..., Any],
     held_item: Callable[..., Any],
     mover: Callable[..., Any],
     person_only: Callable[..., Any],
     prefetch_close: Callable[..., Any],
     routed_preview: Callable[..., Any],
-    rule_check: Callable[..., Any],
     rule_create_text: Callable[..., Any],
+    rule_prepare: Callable[..., Any],
     rule_public: Callable[..., Any],
     rule_target: Callable[..., Any],
     rule_update_check: Callable[..., Any],
     preflight_actor: Callable[..., Any],
-    saved_retry: Callable[..., Any],
     settings_admin: Any,
     task_create: Callable[..., Any],
     task_update_one: Callable[..., Any],
@@ -111,19 +111,19 @@ def wire(
     visual_view: Callable[..., Any],
 ) -> None:
     app.state.task_actions_routes_services = Services(
-        cap_before_preflight=cap_before_preflight,
+        cap_in=cap_in,
+        close_item=close_item,
         held_item=held_item,
         mover=mover,
         person_only=person_only,
         prefetch_close=prefetch_close,
         routed_preview=routed_preview,
-        rule_check=rule_check,
         rule_create_text=rule_create_text,
+        rule_prepare=rule_prepare,
         rule_public=rule_public,
         rule_target=rule_target,
         rule_update_check=rule_update_check,
         preflight_actor=preflight_actor,
-        saved_retry=saved_retry,
         settings_admin=settings_admin,
         task_create=task_create,
         task_update_one=task_update_one,
@@ -201,6 +201,7 @@ def core(
     rule_check,
     rule_comment_audience,
     rule_create_text,
+    rule_prepare,
     rule_public,
     rule_summary_allowance,
     rule_target,
@@ -636,16 +637,15 @@ def core(
                 wake_refs=wake_refs,
                 asks=owner if asks_person and holder != owner else None,
                 entity_id=entity_id,
+                acceptance=encode(body.acceptance_criteria),
             )
         if row.get("reused"):
             return {"task": task_view(row, c, visible_sql=auth.task_sql(c, who), who=who)}
         if routed and not (H.task_untagged(c, row["id"]) or {}).get("owner_id"):
             # A stage rule held its person out: routed work always has a named owner, so nothing is filed.
             raise Problem("route", "The stage's rules held it; routed work needs a named owner", 422)
-        c.execute("UPDATE tasks SET acceptance=? WHERE id=?", (encode(body.acceptance_criteria), row["id"]))
         if asks_person:
             person_asks.ask_on(c, who.actor, row, owner, body.title, person_asks.HANDED_WHY)
-            row = {**row, **(H.task(c, row["id"]) or {})}
         if body.for_actor:
             H._task_event(
                 c,
@@ -823,24 +823,27 @@ def core(
             **({"note": COMPANY_READERS_NOTE} if body.readers and not H.task_private(c, created) else {}),
         }
 
-    def cap_before_preflight(request, who, owner_ref, parent_ref=None, primary_link=None, request_id=None):
+    def cap_before_preflight(request, who, owner_ref):
+        """`cap_in` for a send whose route has no other reads to share its snapshot. A retry whose Idempotency-Key
+        already has a saved answer is not checked: `mutate` replays that answer."""
+        with store.read_transaction() as c:
+            if not store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
+                cap_in(c, who, owner_ref)
+
+    def cap_in(c, who, owner_ref, parent_ref=None, primary_link=None, request_id=None):
         """The task cap (CONTRACT §1) and reach (docs/reach.md) before any LLM preflight: a refused send spends no
-        judgment and writes nothing. A retry whose Idempotency-Key already has a saved answer is not checked: `mutate`
-        replays that answer."""
+        judgment and writes nothing."""
         if not owner_ref:
             return
         from .shared_bots import route
 
-        with store.read() as c:
-            if store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
-                return
-            if primary_link and not request_id and _held_item(c, who, primary_link) == "readable":
-                return  # it returns the task holding the item: nothing is sent to the owner
-            original = auth.target(c, who, owner_ref, need="write")
-            owner = auth.target(c, who, route(c, who.actor, original), need="write")
-            task_caps.check(c, who.actor, owner)
-        reach.precheck(
-            store,
+        if primary_link and not request_id and _held_item(c, who, primary_link) == "readable":
+            return  # it returns the task holding the item: nothing is sent to the owner
+        original = auth.target(c, who, owner_ref, need="write")
+        owner = auth.target(c, who, route(c, who.actor, original), need="write")
+        task_caps.check(c, who.actor, owner)
+        reach.precheck_in(
+            c,
             who,
             lambda c: reach.check(
                 c, who, owner, "task", task_id=auth.resolve_task(c, who, parent_ref) if parent_ref else None
@@ -856,52 +859,55 @@ def core(
         with store.read() as c:
             return store.saved(c, who, request.url.path, key)
 
-    def prefetch_close(body):
+    def close_item(c, body):
+        """The Close opportunity a create names whose saved fields it could use, or None: what `prefetch_close` asks
+        Close about."""
         if body.entity or not body.primary_link or body.primary_status or body.private is True or body.live_meeting_id:
             return None
         ref = body.primary_link.strip()
         if not (ref.startswith("close:") or close_items.match_link(ref)):
             return None
-        with store.read() as c:
-            try:
-                item, _ = IS.primary_of(c, ref)
-            except ValueError:
-                return None
-        return close_items.prefetch(store, app.state.vault, item)
+        try:
+            return IS.primary_of(c, ref)[0]
+        except ValueError:
+            return None
 
-    def routed_preview(who, body, close_read=None):
+    def prefetch_close(item):
+        """Close's own answer about `item` (`close_item`), read over the network with no connection held."""
+        return close_items.prefetch(store, app.state.vault, item) if item else None
+
+    def routed_preview(c, who, body, close_read=None):
         """The person a `route: true` create goes to, picked before the org rule check so the check judges that
         recipient; the write files the task as theirs. None when nothing would be routed: no route, or a primary
         link a task already holds (that task comes back). A refusal that must be recorded is left to the write."""
         if not getattr(body, "route", False):
             return None
-        with store.read() as c:
-            if body.primary_link and _held_item(c, who, body.primary_link):
-                return None
-            probe = H.CLOSE_PROBE.set(True)  # nothing is written here
-            lent = H.DELEGATION.get()
+        if body.primary_link and _held_item(c, who, body.primary_link):
+            return None
+        probe = H.CLOSE_PROBE.set(True)  # nothing is written here
+        lent = H.DELEGATION.get()
+        try:
+            actual_bot = who.task_actor or (who.actor if who.role == "bot" else "")
+            # The filer the write acts as (a person's request it carries: that person), as task_create resolves
+            # it, so the helper comes only from tasks they read and the write keeps this same choice.
+            handoff = who.role == "bot" and who.actor != "bot:" + AGENT_OPS and not who.via
+            if body.request_id and not handoff and who.via != "assistant":
+                who = delegated_identity(c, who, body.request_id, new_task=True)
+            parent_id = auth.resolve_task(c, who, body.parent) if body.parent else None
             try:
-                actual_bot = who.task_actor or (who.actor if who.role == "bot" else "")
-                # The filer the write acts as (a person's request it carries: that person), as task_create resolves
-                # it, so the helper comes only from tasks they read and the write keeps this same choice.
-                handoff = who.role == "bot" and who.actor != "bot:" + AGENT_OPS and not who.via
-                if body.request_id and not handoff and who.via != "assistant":
-                    who = delegated_identity(c, who, body.request_id, new_task=True)
-                parent_id = auth.resolve_task(c, who, body.parent) if body.parent else None
-                try:
-                    item = IS.primary_of(c, body.primary_link)[0] if body.primary_link else None
-                except ValueError:
-                    return None
-                if close_read and (item != close_read.item or not close_items.current(c, close_read)):
-                    close_read = None
-                return routing.person_for_create(
-                    c, who, body, parent_id, actual_bot, *routed_inputs(c, who, body, parent_id, item, close_read)
-                )
-            except H.Refused:
+                item = IS.primary_of(c, body.primary_link)[0] if body.primary_link else None
+            except ValueError:
                 return None
-            finally:
-                H.DELEGATION.set(lent)  # the write lends it again, under its own transaction
-                H.CLOSE_PROBE.reset(probe)
+            if close_read and (item != close_read.item or not close_items.current(c, close_read)):
+                close_read = None
+            return routing.person_for_create(
+                c, who, body, parent_id, actual_bot, *routed_inputs(c, who, body, parent_id, item, close_read)
+            )
+        except H.Refused:
+            return None
+        finally:
+            H.DELEGATION.set(lent)  # the write lends it again, under its own transaction
+            H.CLOSE_PROBE.reset(probe)
 
     def routed_inputs(c, who, body, parent_id, item, close_read):
         """(entity id, readable-task SQL) routing reads for a routed create: the entity as the effective reader sees it
@@ -930,7 +936,7 @@ def core(
             return False
         return True
 
-    def preflight_actor(who_in, request_id):
+    def preflight_actor(c, who_in, request_id):
         """Resolve `request_id` delegation read-only before preflight so the first quality check runs for the
         effective actor instead of spending budget under the incoming identity."""
         handoff = who_in.role == "bot" and who_in.actor != "bot:" + AGENT_OPS and not who_in.via
@@ -940,8 +946,7 @@ def core(
         lent = H.DELEGATION.get()
         via = H.VIA.get()
         try:
-            with store.read() as c:
-                return delegated_identity(c, who_in, request_id, new_task=True)
+            return delegated_identity(c, who_in, request_id, new_task=True)
         except Problem:
             return who_in
         finally:
@@ -951,7 +956,9 @@ def core(
 
     def rule_prepare_task(store_, bot, replay):
         body = replay.get("body") or {}
-        eff = preflight_actor(bot, body.get("request_id"))
+        with store.read_transaction() as c:
+            eff = preflight_actor(c, bot, body.get("request_id"))
+            item = close_item(c, M.TaskFile.model_validate(body))
         verdict = task_creation_rule.preflight(
             store_,
             app.state.judge,
@@ -962,7 +969,7 @@ def core(
             routed=bool(body.get("route")),
             assistant_bot=settings.assistant_bot,
         )
-        close_read = prefetch_close(M.TaskFile.model_validate(body))
+        close_read = prefetch_close(item)
         return org_rule_check.ReplayPreparation(verdict, close_read) if close_read else verdict
 
     @org_rule_check.replayer("task_create", prepare=rule_prepare_task)
@@ -1114,19 +1121,19 @@ def core(
 
     wire(
         app,
-        cap_before_preflight=cap_before_preflight,
+        cap_in=cap_in,
+        close_item=close_item,
         held_item=_held_item,
         mover=mover,
         person_only=person_only,
         prefetch_close=prefetch_close,
         routed_preview=routed_preview,
-        rule_check=rule_check,
         rule_create_text=rule_create_text,
+        rule_prepare=rule_prepare,
         rule_public=rule_public,
         rule_target=rule_target,
         rule_update_check=rule_update_check,
         preflight_actor=preflight_actor,
-        saved_retry=saved_retry,
         settings_admin=settings_admin,
         task_create=task_create,
         task_update_one=task_update_one,
@@ -1534,14 +1541,20 @@ def create_task(request: Request, body: M.TaskFile):
     # A create carrying a person's request reads the item as that person, at the write: its cap is checked as ever.
     # A routed create's person is picked first (a saved retry's answer comes back without one), so the cap, reach
     # and the org rule check below are for them.
-    saved = s.saved_retry(request, who)
-    eff_who = who if saved else s.preflight_actor(request.state.identity, body.request_id)
+    # Everything read before a model or Close is asked is one snapshot, given back before the asking: a judge can take
+    # seconds, and a connection held meanwhile is one no other request has.
+    key = request.headers.get("idempotency-key")
+    text = s.rule_create_text(body)
+    assistant_bot = deps.settings.assistant_bot
+    saved = False
+    eff_who, routed_to = who, None
 
-    def check_for(person):
+    def rule_ready(c, person):
+        """The cap, reach and the org rule check's reads for a create that goes to `person`, else to its owner."""
         owner = person or body.owner
         if saved:
-            return None
-        s.cap_before_preflight(request, who, owner, body.parent, body.primary_link, body.request_id)
+            return lambda: None
+        s.cap_in(c, who, owner, body.parent, body.primary_link, body.request_id)
 
         def target_audience(c):
             from .shared_bots import route
@@ -1553,53 +1566,87 @@ def create_task(request: Request, body: M.TaskFile):
                 *(org_rule_check.company(c) if s.rule_public(body) else []),
             ]
 
-        result = s.rule_check(
+        return s.rule_prepare(
+            c,
             who,
             "task_create",
-            s.rule_create_text(body),
+            text,
             target_audience,
-            track_route=bool(org_rule_check.author_of(who, deps.settings.assistant_bot) and s.rule_create_text(body)),
+            track_route=bool(org_rule_check.author_of(who, assistant_bot) and text),
         )
+
+    def ruled(ask):
+        with flight.part("rule_check"):
+            result = ask()
         if body.route and org_rule_check.holds(result):
             raise Problem("route", ROUTED_HELD, 422)
         return result
 
-    routed_to = None if saved else s.routed_preview(who, body)
-    rc = None if body.route else check_for(None)
-
-    def lookup_close():
-        nonlocal routed_to
+    def item_of(c):
         # A routed preview also checks whether the task can be routed at all, including its privacy.
-        read = s.prefetch_close(body) if not body.route or routed_to else None
+        return s.close_item(c, body) if not body.route or routed_to else None
+
+    def lookup_close(item):
+        nonlocal routed_to
+        read = s.prefetch_close(item)
         if body.route and read and read.fields:
-            person = s.routed_preview(who, body, read)
+            with store.read_transaction() as c:
+                person = s.routed_preview(c, who, body, read)
             if person and person != routed_to:
                 routed_to = person
         return read
 
+    def judged_filing(actor, owner):
+        with flight.part("task_creation_rule"):
+            return task_creation_rule.preflight(
+                store,
+                request.app.state.judge,
+                actor,
+                owner,
+                body.title,
+                body.body,
+                routed=bool(body.route),
+                assistant_bot=assistant_bot,
+            )
+
     # A write the rule check holds, a saved retry, or a create whose item a task already holds (nothing is filed)
     # skips the Task Creation Rule's call.
-    held = False
-    if body.primary_link:  # most creates name no item, and take no connection to look one up
-        with store.read() as c:
+    held, item, ask_rules, ask_filing = False, None, None, None
+    with store.read_transaction() as c:
+        saved = store.saved(c, who, request.url.path, key)
+        if not saved:
+            eff_who = s.preflight_actor(c, who, body.request_id)
+            routed_to = s.routed_preview(c, who, body)
+        if not body.route:
+            ask_rules = rule_ready(c, None)
+        if body.primary_link:
             held = s.held_item(c, who, body.primary_link) is not None
-    close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
+        if not saved and not held:
+            item = item_of(c)
+            if not body.route:
+                ask_filing = task_creation_rule.prepare(
+                    c,
+                    store,
+                    request.app.state.judge,
+                    eff_who,
+                    body.owner,
+                    body.title,
+                    body.body,
+                    assistant_bot=assistant_bot,
+                )
+        if body.route and not item:
+            ask_rules = rule_ready(c, routed_to)  # else once Close has said who it goes to
+    rc = None if body.route else ruled(ask_rules)
+    close_read = None if org_rule_check.holds(rc) else lookup_close(item)
     if body.route:
-        rc = check_for(routed_to)
-    verdict = (
-        None
-        if org_rule_check.holds(rc) or saved or held or body.route
-        else task_creation_rule.preflight(
-            store,
-            request.app.state.judge,
-            eff_who,
-            body.owner,
-            body.title,
-            body.body,
-            routed=bool(body.route),
-            assistant_bot=deps.settings.assistant_bot,
-        )
-    )
+        if ask_rules is None:
+            with store.read_transaction() as c:
+                ask_rules = rule_ready(c, routed_to)
+        rc = ruled(ask_rules)
+    verdict = None
+    if ask_filing and not org_rule_check.holds(rc):
+        with flight.part("task_creation_rule"):
+            verdict = ask_filing()
     # The hash leaves both out when absent (M.TaskFile.model_dump), as before they existed; a create saved while
     # only `primary_link` existed hashed it as null.
     plain = body.primary_link is None and body.primary_status is None
@@ -1630,45 +1677,33 @@ def create_task(request: Request, body: M.TaskFile):
         try:
             return attempt(verdict, judged_flag)  # a held create is never judged
         except ClaimGone:  # the task holding the item went before the write: judge the filing, then file it
-            eff_who = s.preflight_actor(request.state.identity, body.request_id)
+            with store.read_transaction() as c:
+                eff_who = s.preflight_actor(c, request.state.identity, body.request_id)
+                if body.route:
+                    routed_to = s.routed_preview(c, who, body)
+                item = item_of(c)
+            close_read = lookup_close(item)
             if body.route:
-                routed_to = s.routed_preview(who, body)
-            close_read = lookup_close()
-            if body.route:
-                rc = check_for(routed_to)
-            verdict = task_creation_rule.preflight(
-                store,
-                request.app.state.judge,
-                eff_who,
-                body.owner,
-                body.title,
-                body.body,
-                routed=bool(body.route),
-                assistant_bot=deps.settings.assistant_bot,
-            )
+                with store.read_transaction() as c:
+                    ask_rules = rule_ready(c, routed_to)
+                rc = ruled(ask_rules)
+            verdict = judged_filing(eff_who, body.owner)
             judged_flag = True
         except CompanyRuleMoved:
             if moved_retries >= 1:
                 raise Problem("rule_changed", "Company rules changed while filing; try again.", 409) from None
             moved_retries += 1
-            eff_who = s.preflight_actor(request.state.identity, body.request_id)
-            rc = check_for(routed_to if body.route else None)
+            with store.read_transaction() as c:
+                eff_who = s.preflight_actor(c, request.state.identity, body.request_id)
+                ask_rules = rule_ready(c, routed_to if body.route else None)
+            rc = ruled(ask_rules)
             if org_rule_check.holds(rc):
                 verdict = None
         except task_creation_rule.StaleVerdict as stale:
             if stale_retries >= 1:
                 raise Problem("rule_changed", "Task creation rules changed while filing; try again.", 409) from None
             stale_retries += 1
-            verdict = task_creation_rule.preflight(
-                store,
-                request.app.state.judge,
-                stale.who,
-                stale.owner,
-                body.title,
-                body.body,
-                routed=bool(body.route),
-                assistant_bot=deps.settings.assistant_bot,
-            )
+            verdict = judged_filing(stale.who, stale.owner)
 
 
 def handoff_receipt(who):

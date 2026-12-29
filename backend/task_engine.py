@@ -333,6 +333,7 @@ def task(conn: "sqlite3.Connection", task_id: str) -> Row | None:
     """A task as the engine sees it: its row, with `visit` (the open one), `stage`, `pipeline` and `snooze` (the open
     one, or None). None for a task that is not on the engine."""
     H = _h()
+    H.prime_tasks(conn, (task_id,), with_tags=False)  # one read of the row in a snapshot for this and for H.task
     row = H._one(conn, "SELECT * FROM tasks WHERE id=?", (task_id,))
     if not row or not row.get("pipeline_id"):
         return None
@@ -1019,10 +1020,15 @@ def _wake_turn(
     from . import waiting_on as W
 
     # A snoozed or ended task wakes nobody, and its span needs no waits worked out (wait_spans._settled).
-    waits = W.of(conn, row) if row["status"] == "open" and not row.get("snooze") else None
+    turns = row["status"] == "open" and not row.get("snooze")
+    standings: list[R.Standing] | None = None
+    # Read once for the waits and for the wake's own words. A task whose pick found everyone full needs none (W.of).
+    if turns and row["stage"]["kind"] == "work" and (row.get("owner_id") or row["visit"].get("pick_state") != "full"):
+        standings = R.standings(conn, row)
+    waits = W.of(conn, row, standings=standings) if turns else None
     wait_spans.sync(conn, str(row["id"]), row, waits)
-    if waits:
-        approval_asks.sync(conn, row, waits)  # a Human approval ready on entry is asked in a comment
+    if waits and approval_asks.sync(conn, row, waits):  # a Human approval ready on entry is asked in a comment
+        standings = None  # the ask it just posted is part of where the approval stands
     refs, instructions = task_wakes.split_instructions(refs)
     if row["stage"]["kind"] != "work":
         task_wakes.keep_instructions(conn, row, instructions)
@@ -1036,7 +1042,9 @@ def _wake_turn(
         row,
         target,
         row["visit"],
-        task_wakes.with_instructions(task_wakes.body(conn, row, turn_lead or lead, to=target), instructions),
+        task_wakes.with_instructions(
+            task_wakes.body(conn, row, turn_lead or lead, to=target, standings=standings), instructions
+        ),
         refs={**refs, task_wakes.INSTRUCTIONS: True} if instructions else refs,
         trigger=trigger,
         source=source,
@@ -2050,7 +2058,8 @@ def move(
         # The Done's receipt: the version its move answered, which its Undo must name, and whether it reached past
         # the task here (what reaches it later is read when the Undo comes: `_consumed_since`).
         reached = reached or _reached(conn, task_id, mark, outbound)
-        receipt = {"receipt": int(_task(conn, task_id).get("version") or 0), "reached": reached}
+        now = H._one(conn, "SELECT version FROM tasks WHERE id=?", (task_id,)) or {}
+        receipt = {"receipt": int(now.get("version") or 0), "reached": reached}
         conn.execute(
             "UPDATE history_events SET data=json_patch(coalesce(data,'{}'),?) WHERE id=?",
             (json.dumps(receipt), revision),

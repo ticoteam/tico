@@ -270,7 +270,7 @@ What a server accepts is what the code enforces. This is the matrix the release 
 |---|---|---|
 | Database | made or upgraded by v0.6.450 (the compatibility floor) or later, up to this release's migrations | `backend/migrations` `preflight`, before the first write |
 | Runner | release `MIN_RUNNER_RELEASE` (0.6.458) and newer, and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its minor line | `backend/runner_versions.py` `floor`: claims from an older runner are paused, with the reason, and it still updates |
-| Runner wire | the kept release copies inside the runner window (from `MIN_RUNNER_RELEASE`, at most `MAX_RUNNER_LAG` patch releases behind the newest), both directions | `scripts/check_wire_contract.py`, [runner-wire-contract.md](runner-wire-contract.md) |
+| Runner wire | the `runner-contract.json` of each release inside the runner window (from `MIN_RUNNER_RELEASE`, at most `MAX_RUNNER_LAG` patch releases behind the newest on its line), both directions | `scripts/check_wire_contract.py`, [runner-wire-contract.md](runner-wire-contract.md) |
 | Desktop app | the release's own version, or the previous release's files when the shell did not change | the release workflow; see [Desktop apps follow the release](#desktop-apps-follow-the-release) |
 
 A database below the floor (made by an older 0.6 release, by Tico 0.5 or older, or not by Tico) is refused: "This
@@ -895,6 +895,12 @@ The tagged repository is the source for that release's manual. The API spec is g
 generates `openapi-v2.json` from the tag and attaches it to the release, and the public docs link to
 `https://github.com/ticoteam/tico/releases/latest/download/openapi-v2.json`. Run `python3 scripts/build_api_docs.py` after
 changing API descriptions or tags; check the spec and API guide together.
+
+It also attaches `runner-contract.json`, the [runner wire contract](runner-wire-contract.md). Pull requests are compared
+with both assets (`scripts/check_api_contract.py`, `scripts/check_wire_contract.py`), so a release without one fails
+every pull request until it is uploaded:
+`python3 scripts/release_baselines.py runner-contract --version vX.Y.Z --output runner-contract.json` in a checkout of
+the tag, then `gh release upload vX.Y.Z runner-contract.json`.
 
 Publish the public site's docs from the same tag, including the docs landing page's three reader paths and its **Use Tico** and
 **Glossary** links. The website source and publishing process live outside this repository. Check that its install and demo pages

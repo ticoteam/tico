@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -2780,6 +2781,24 @@ async fn pause(span: Duration, ended: &AtomicBool) -> bool {
     !ended.load(Ordering::SeqCst)
 }
 
+/// What a completed turn left in the checkout it worked in, saved until its commits and files have gone out
+/// (execute/after.rs).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Checkout {
+    pub task: String,
+    pub main: PathBuf,
+    /// The task's own worktree; None for a turn in the bot's checkout.
+    pub session: Option<PathBuf>,
+    /// Where the turn worked: one of the two above.
+    pub at: PathBuf,
+    /// The files held back because they hold a secret.
+    pub skipped: Vec<String>,
+    /// Its commits are to be pushed: none holds a secret.
+    pub push: bool,
+    /// They were pushed before the result went (a Burst turn's).
+    pub pushed: bool,
+}
+
 /// Where a turn runs and the locks it holds while it does.
 pub struct Place {
     pub bot: String,
@@ -3323,6 +3342,20 @@ impl Place {
         self._scratch.take()
     }
 
+    /// What a turn that completed here leaves to push and publish: None from a disposable checkout, whose files go with
+    /// it. `skipped` as in Checkout.
+    pub(crate) fn left(&self, skipped: &[String]) -> Option<Checkout> {
+        (!self.disposable).then(|| Checkout {
+            task: self.task.clone(),
+            main: self.main_path.clone(),
+            session: self.session_path.clone(),
+            at: self.execution_path.clone(),
+            skipped: skipped.to_vec(),
+            push: true,
+            pushed: false,
+        })
+    }
+
     /// A hold on this turn's chat copy for the session kept after it (PersonalCopy::hold).
     pub(crate) fn hold_copy(&self) -> Option<PersonalCopy> {
         self._copy.as_ref().map(PersonalCopy::hold)
@@ -3839,50 +3872,42 @@ impl Runner {
         false
     }
 
-    /// After a completed turn: unless a commit holds a secret, a task lane's commits are finished and pushed under
-    /// the checkout's git lock, any other lane pushes its checkout; a closed task's clean worktree then goes.
-    pub async fn finish_place(
+    /// After a completed turn: a task lane's commits are finished and pushed under the checkout's git lock, any other
+    /// lane pushes its checkout.
+    pub(crate) async fn finish_checkout(
         &self,
-        place: &Place,
+        left: &Checkout,
         attempt: &Value,
         env: &Env,
-        skipped: &[String],
-        secret: bool,
     ) -> bool {
-        if place.disposable {
-            return false;
-        }
-        let aid = text_of(&attempt["id"]);
-        let Some(session) = &place.session_path else {
-            let pushed = !secret && self.push_checkout(&place.main_path, env).await;
+        let bot = text_of(&attempt["bot"]);
+        let Some(session) = &left.session else {
+            let pushed = self.push_checkout(&left.main, env).await;
             if pushed {
-                crate::product_files::pushed(&place.bot);
+                crate::product_files::pushed(&bot);
             }
             return pushed;
         };
-        !secret && {
-            let _git = self.lanes.git_lock(&place.main_path).lock_owned().await;
-            let problem = finish(
-                session,
-                &aid,
-                env,
-                skipped,
-                !crate::continuity::stateless(&attempt["config"]),
-            )
-            .await;
-            if !problem.is_empty() {
-                log(&format!(
-                    "Tico runner: {}: task {}'s commits stay in {} ({problem})",
-                    place.bot,
-                    place.task,
-                    session.display()
-                ));
-            }
-            self.push_checkout(session, env).await
+        let _git = self.lanes.git_lock(&left.main).lock_owned().await;
+        let problem = finish(
+            session,
+            &text_of(&attempt["id"]),
+            env,
+            &left.skipped,
+            !crate::continuity::stateless(&attempt["config"]),
+        )
+        .await;
+        if !problem.is_empty() {
+            log(&format!(
+                "Tico runner: {bot}: task {}'s commits stay in {} ({problem})",
+                left.task,
+                session.display()
+            ));
         }
+        self.push_checkout(session, env).await
     }
 
-    /// A nightly memory tidy pass's turn ends here instead of `finish_place`: its checkout is discarded under the
+    /// A nightly memory tidy pass's turn ends here instead of `finish_checkout`: its checkout is discarded under the
     /// checkout's git lock and nothing is pushed (`discard_pass`). Returns what it had changed, for the run log, or the problem.
     pub async fn discard_pass_place(
         &self,

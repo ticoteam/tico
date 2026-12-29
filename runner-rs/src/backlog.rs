@@ -6,13 +6,18 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
+use crate::client::ApiError;
+use crate::env::Env;
+use crate::gitcred::CredentialSocket;
 use crate::runner::Runner;
 use crate::util::text_of;
 
 /// How long the backlog waits for the run loop's first read of this computer's bots before reading them itself.
 const OWN_READ_AFTER: Duration = Duration::from_secs(60);
 
-/// The credential helper `gitcred::apply` sets when no token could be had (git_credentials.is_failed_helper).
+/// The credential helper `gitcred::apply_granted` sets when no token could be had (git_credentials.is_failed_helper).
 fn failed_helper(value: &str) -> bool {
     value == crate::gitcred::FAILED_HELPER
         || (value.starts_with("!f() { echo ") && value.ends_with(" >&2; echo quit=true; }; f"))
@@ -53,34 +58,60 @@ impl Runner {
             if pushed.contains(&path) || !path.join(".git").exists() {
                 continue;
             }
-            let mut env = crate::env::process_environment();
-            // A temporary socket capability, never the registration token.
-            let token = self.socket.as_ref().map(|s| {
-                let token = uuid::Uuid::new_v4().simple().to_string();
-                s.register(&token, &bot);
-                env.insert("HUB_TOKEN".into(), token.clone());
-                token
-            });
-            let socket = self.socket.as_ref().map(|s| s.path.clone());
-            crate::gitcred::apply(
-                &mut env,
-                &self.client,
-                &self.tokens,
-                &bot,
-                socket.as_deref(),
-                &self.state.directory,
-            )
-            .await;
-            // Never fall back to another login when scoped access failed.
-            let failed = env
-                .iter()
-                .any(|(k, v)| k.starts_with("GIT_CONFIG_VALUE_") && failed_helper(v));
-            if !failed && self.push_checkout_as(&path, &env, false).await {
+            let granted = self
+                .tokens
+                .get(&self.client, serde_json::json!({"bot": bot}))
+                .await;
+            let Some(push) = self.push_env(&bot, granted) else {
+                continue;
+            };
+            if self.push_checkout_as(&path, &push.env, false).await {
                 pushed.insert(path);
             }
-            if let (Some(s), Some(t)) = (&self.socket, token) {
-                s.unregister(&t);
-            }
+        }
+    }
+
+    /// What git runs with for `bot` outside a turn, from the access the hub `granted`. None when that failed: it never
+    /// falls back to another login.
+    pub(crate) fn push_env(
+        &self,
+        bot: &str,
+        granted: Result<Value, ApiError>,
+    ) -> Option<PushEnv<'_>> {
+        let mut env = crate::env::process_environment();
+        // A temporary socket capability, never the registration token.
+        let socket = self.socket.as_ref().map(|s| {
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            s.register(&token, bot);
+            env.insert("HUB_TOKEN".into(), token.clone());
+            (s, token)
+        });
+        let path = self.socket.as_ref().map(|s| s.path.clone());
+        crate::gitcred::apply_granted(
+            &mut env,
+            granted,
+            bot,
+            path.as_deref(),
+            &self.state.directory,
+        );
+        let failed = env
+            .iter()
+            .any(|(k, v)| k.starts_with("GIT_CONFIG_VALUE_") && failed_helper(v));
+        let push = PushEnv { env, socket };
+        (!failed).then_some(push)
+    }
+}
+
+/// `Runner::push_env`'s environment; its socket capability ends with it.
+pub(crate) struct PushEnv<'a> {
+    pub env: Env,
+    socket: Option<(&'a CredentialSocket, String)>,
+}
+
+impl Drop for PushEnv<'_> {
+    fn drop(&mut self) {
+        if let Some((socket, token)) = &self.socket {
+            socket.unregister(token);
         }
     }
 }

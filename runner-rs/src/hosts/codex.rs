@@ -3161,6 +3161,14 @@ fn terminal_failure(err: &Value, message: &str) -> Value {
             fields["code"] = json!("api_error_401");
             fields["class"] = json!(super::failure::PERMISSION_ERROR);
         }
+        // The same history fails the same way again: without this the server takes the quick, silent failure for one
+        // worth trying again (backend/run_failures.py `terminal`).
+        status if status == Some(413) || super::failure::too_large(message) => {
+            fields["code"] = json!("request_too_large");
+            fields["class"] = json!(super::failure::VALIDATION_ERROR);
+            fields["retryable"] = json!(false);
+            fields["limit"] = json!(false);
+        }
         _ => {}
     }
     fields
@@ -3331,6 +3339,32 @@ pub(crate) mod tests {
             }
             assert_eq!(got, expected, "{}", path.display());
         }
+    }
+
+    /// The server never tries a request again that is too large to send, and only the typed failure tells it so.
+    #[test]
+    fn a_request_too_large_is_a_failure_that_is_not_tried_again() {
+        for (error, message) in [
+            (
+                json!({"message": "Request failed", "codexErrorInfo": {"responseStreamConnectionFailed": {"httpStatusCode": 413}}}),
+                "Request failed",
+            ),
+            (
+                json!({"message": "unexpected status 413 Payload Too Large", "codexErrorInfo": "other"}),
+                "unexpected status 413 Payload Too Large",
+            ),
+        ] {
+            let fields = terminal_failure(&error, message);
+            assert_eq!(fields["class"], "validation_error", "{fields}");
+            assert_eq!(fields["retryable"], false, "{fields}");
+            assert_eq!(fields["limit"], false, "{fields}");
+        }
+        // A lost connection says nothing about the next try.
+        let fields = terminal_failure(
+            &json!({"message": "x", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}}),
+            "stream disconnected before completion",
+        );
+        assert!(fields["class"].is_null(), "{fields}");
     }
 
     /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:

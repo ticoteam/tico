@@ -14,6 +14,7 @@ Checks a bot's task for a person (`POST /api/v2/tasks`) and a bot handing its ow
 - Charges `task.for_person` ONLY when a new bot->person ask commits, in the same write transaction as the task.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -159,28 +160,66 @@ def preflight(
     Returns None when the caller or target is not gated (person, Assistant/Agent Ops for person, bot owner, routed)."""
     if routed or not person_asks.gated(who, assistant_bot):
         return None
-    with store.read() as c:
-        person = _resolve_human(c, owner_raw)
-        if not person:
-            return None
-        rules = org_rules.task_creation_rules(c, who.actor, person)
-        versions = tuple((str(r["id"]), int(r.get("version") or 1)) for r in rules)
-        if _quota_full(c, person):
-            # Deterministic limit will refuse at commit ($0 Decide spent).
-            return Verdict(who.actor, person, versions, False, "", "", "", "quota_full")
-        if not rules:
-            return Verdict(who.actor, person, (), False, "", "", "", "no_rules")
-        if over_spend_cap(c, store.settings) is not None:
-            return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
-        engine = server_engine(store, c, primary_engine)
-        if engine is None:
-            return Verdict(who.actor, person, versions, False, "", "", "", "unconfigured")
-        bot_name = H.actor_name(c, who.actor)
+    with store.read_transaction() as c:
+        finish = prepare(c, store, primary_engine, who, owner_raw, title, body, assistant_bot=assistant_bot)
+    return finish()
 
+
+def prepare(
+    c: Any,
+    store: Any,
+    primary_engine: Any,
+    who: Any,
+    owner_raw: Any,
+    title: Any,
+    body: Any,
+    *,
+    assistant_bot: str = "",
+) -> Callable[[], Verdict | None]:
+    """`preflight` up to its calls: all it reads, on the caller's connection, so a create's reads share one snapshot.
+    Returns what takes no argument and gives the verdict, to call once `c` is given back: it asks Decide."""
+    if not person_asks.gated(who, assistant_bot):
+        return lambda: None
+    person = _resolve_human(c, owner_raw)
+    if not person:
+        return lambda: None
+    rules = org_rules.task_creation_rules(c, who.actor, person)
+    versions = tuple((str(r["id"]), int(r.get("version") or 1)) for r in rules)
+
+    def decided(status: str, versions: tuple[tuple[str, int], ...] = versions) -> Callable[[], Verdict]:
+        verdict = Verdict(who.actor, person, versions, False, "", "", "", status)
+        return lambda: verdict
+
+    if _quota_full(c, person):
+        # Deterministic limit will refuse at commit ($0 Decide spent).
+        return decided("quota_full")
+    if not rules:
+        return decided("no_rules", ())
+    if over_spend_cap(c, store.settings) is not None:
+        return decided("failed_open")
+    engine = server_engine(store, c, primary_engine)
+    if engine is None:
+        return decided("unconfigured")
+    bot_name = str(H.actor_name(c, who.actor))
+    return lambda: _judged(store, engine, who, person, rules, versions, bot_name, title, body)
+
+
+def _judged(
+    store: Any,
+    engine: Any,
+    who: Any,
+    person: str,
+    rules: list[Any],
+    versions: tuple[tuple[str, int], ...],
+    bot_name: str,
+    title: Any,
+    body: Any,
+) -> Verdict:
+    """The rules' answer on one task, a call a rule, holding no connection while it asks."""
     pool = calls_for(store)
     state = {
         "target": {"kind": "task_create", "from": "bot", "to": "person"},
-        "facts": {"sender_kind": "bot", "recipient_kind": "person", "bot": str(bot_name)},
+        "facts": {"sender_kind": "bot", "recipient_kind": "person", "bot": bot_name},
         "evidence": [{"by": "bot", "at": H.now(), "quote": _excerpt(title, body)}],
     }
     saw_unsure = False
@@ -322,18 +361,20 @@ def handoff(
 ) -> Verdict | None:
     """`preflight` for a bot handing its own task to `owner_raw`: checked like a task it files for them, on the task's
     title and request with the hand-over's `note`, and the title and request kept as `judged` for `opening`."""
-    with store.read() as c:
+    with store.read_transaction() as c:
         row = H.task(c, task_id)
         if not row:
             return None
         title, asked = row["title"], H.task_request_text(c, task_id)
-    verdict = preflight(
-        store,
-        primary_engine,
-        who,
-        owner_raw,
-        title,
-        "\n\n".join(filter(None, (asked, note))),
-        assistant_bot=assistant_bot,
-    )
+        finish = prepare(
+            c,
+            store,
+            primary_engine,
+            who,
+            owner_raw,
+            title,
+            "\n\n".join(filter(None, (asked, note))),
+            assistant_bot=assistant_bot,
+        )
+    verdict = finish()
     return None if verdict is None else replace(verdict, judged=_digest(title, asked))

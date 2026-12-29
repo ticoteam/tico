@@ -29,7 +29,7 @@ from .deps import Injected
 from .models import Contract, Empty, ID
 from .plain_time import day_time
 from .store import Problem, encode, readiness_document
-from .api_contract import KEYLESS, api_v2, error, ref
+from .api_contract import DEPRECATED_AT, KEYLESS, api_v2, error, ref
 
 STATUSES = ("new", "working", "needs_reconnect")
 MAX_SUBSCRIPTIONS = 200
@@ -3823,6 +3823,7 @@ def computer_subscriptions(request: Request, deps: Injected):
         "Use PUT /api/v2/bots/{bot}/subscriptions",
         responses={"410": error("The computer picker moved to the agent's Paid by")},
         idempotency=KEYLESS,
+        openapi_extra={DEPRECATED_AT: "2026-12-28"},
     ),
 )
 def set_computer_subscription(request: Request, deps: Injected):

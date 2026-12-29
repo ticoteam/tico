@@ -3,8 +3,8 @@
 Each test drives the real endpoints with the bodies the Rust runner sends, checks every request and answer against
 the contract, and keeps each exchange as a golden fixture (contracts/runner/fixtures) that runner-rs/src/wire.rs
 parses too. A fixture whose shape no longer matches fails here; after a deliberate change, rewrite them with
-TICO_WRITE_WIRE_FIXTURES=1 and keep the diff in review. The skew tests replay each kept release's fixtures against
-this server (old runner, new server) and check this contract reads each release's answers (new runner, old server).
+TICO_WRITE_WIRE_FIXTURES=1 and keep the diff in review. The skew tests replay the recorded turn against this server and
+check the window's rules on made-up releases; scripts/check_wire_contract.py compares with the published ones in CI.
 """
 
 import copy
@@ -24,6 +24,7 @@ from backend.tests.helpers.events import live  # noqa: F401  (a listening server
 from backend.tests.helpers.org_rule_check import Judge, color_rule, ruled  # noqa: F401  (ruled: a fixture)
 from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES
 from scripts import check_wire_contract as W
+from scripts import release_baselines as RB
 
 CONTRACT = W.load()
 WIRE, REQUESTS = CONTRACT["wire"], CONTRACT["requests"]
@@ -646,33 +647,83 @@ def test_the_committed_requests_are_the_servers_models():
 # --- version skew --------------------------------------------------------------------------------------------------
 
 
-def kept():
-    return [path for _, path in W.window(W.releases())]
+def shipped(tmp_path, *versions, change=lambda contract: None):
+    """A directory of published releases, each with today's contract after `change`."""
+    for version in versions:
+        contract = {"version": version, **copy.deepcopy(CONTRACT)}
+        change(contract)
+        (tmp_path / version).mkdir()
+        (tmp_path / version / RB.RUNNER_ASSET).write_text(json.dumps(contract))
+    return tmp_path
 
 
-RETIRED = WIRE.get("retired", {})
+def checked(directory, capsys):
+    code = W.main(["--baselines-dir", str(directory)])
+    return code, capsys.readouterr().out
 
 
-def test_the_contract_is_compatible_both_ways_with_every_release_in_the_window():
-    assert kept(), "seed a release copy: python scripts/check_wire_contract.py --snapshot <version>"
-    held = set()
-    for path in kept():
-        assert W.breaks(CONTRACT, W.load(path), path.name) == [], path.name
-        held |= W.retire(W.load(path), RETIRED)[1]
-    assert W.stale(RETIRED, held) == set(), "a retired entry no kept copy names: delete it from wire.json"
+LINE = "%d.%d" % RB.LINE
 
 
-def test_a_retired_field_excuses_only_itself_and_only_while_a_kept_copy_names_it():
-    """`retired` lets a kept copy (as its release shipped it) stand for what its runner really does. Each entry is
-    the only thing between the copy and a break, and an entry that names nothing is reported, never kept silently."""
-    copy = W.load(kept()[0])
-    for key in [k for k in RETIRED if not k.startswith("x-")]:
-        without = json.loads(json.dumps(CONTRACT))
-        del without["wire"]["retired"][key]
-        assert W.breaks(without, copy), key
-    entry = RETIRED.get("heartbeat.answer", {})
-    named = {**RETIRED, "heartbeat.answer": {**entry, "fields": [*entry.get("fields", []), "never_sent"]}}
-    assert W.stale(named, W.retire(copy, named)[1]) == {("heartbeat.answer", "never_sent")}
+def test_a_line_that_shipped_nothing_passes_with_an_empty_window(tmp_path, capsys):
+    """The first release of a line has nothing to compare with; an older line's releases are never in its window."""
+    shipped(tmp_path, "0.6.615", change=lambda c: c["wire"]["endpoints"].pop("renew"))
+    assert checked(tmp_path, capsys) == (0, "window empty — bootstrap\n")
+
+
+def test_the_window_hangs_off_the_newest_release_of_the_line_and_reads_one_contract_once(tmp_path, capsys):
+    newest = runner_versions.MAX_RUNNER_LAG + 5
+    shipped(tmp_path, *["%s.%d" % (LINE, patch) for patch in range(6, newest + 1)])
+    # Behind the window: neither its break nor its missing contract counts.
+    shipped(tmp_path, LINE + ".4", change=lambda c: c["wire"]["endpoints"].pop("renew"))
+    (tmp_path / (LINE + ".3")).mkdir()
+    shipped(tmp_path, LINE + ".5", change=lambda c: c["wire"]["endpoints"]["renew"].update({"x-note": "older"}))
+    found = W.window(RB.LocalReleases(tmp_path)).baselines
+    assert [len(b.versions) for b in found] == [1, runner_versions.MAX_RUNNER_LAG]
+    assert found[0].versions == (LINE + ".5",) and found[1].versions[-1] == "%s.%d" % (LINE, newest)
+    code, out = checked(tmp_path, capsys)
+    assert code == 0 and out.count("compatible both ways") == 2
+
+
+def test_a_release_in_the_window_without_its_contract_fails_the_check(tmp_path, capsys):
+    shipped(tmp_path, LINE + ".1")
+    (tmp_path / (LINE + ".0")).mkdir()
+    code, out = checked(tmp_path, capsys)
+    assert code == 2 and "release %s.0 has no runner-contract.json" % LINE in out
+
+
+def test_a_change_that_breaks_a_released_runner_or_server_fails_the_check(tmp_path, capsys):
+    """Both ways: the release's runner reads an answer field this server no longer promises, and its server refuses a
+    request field this contract does not list under `gated`."""
+
+    def older(contract):
+        answer = W.resolve(ref(WIRE["endpoints"]["renew"]["answer"]), contract["wire"])
+        answer.setdefault("properties", {})["promised"] = {"type": "string"}
+        answer["required"] = [*answer.get("required", []), "promised"]
+        del W.resolve(ref("Completion"), contract["requests"])["properties"]["text"]
+
+    code, out = checked(shipped(tmp_path, LINE + ".0", change=older), capsys)
+    assert code == 1
+    assert "old runner, new server: renew.answer: the reader requires promised" in out
+    assert "new runner, old server" in out and "complete.request.text" in out
+
+
+def test_a_retired_field_excuses_only_itself(tmp_path, capsys, monkeypatch):
+    """`retired` lets a release's contract stand for what its runner really does: the entry is all that lets the server
+    drop the field, and one that names nothing in the window is reported without failing an unrelated change."""
+
+    def older(contract):
+        answer = W.resolve(ref(WIRE["endpoints"]["renew"]["answer"]), contract["wire"])
+        answer.setdefault("properties", {})["unread"] = {"type": "string"}
+        answer["required"] = [*answer.get("required", []), "unread"]
+
+    shipped(tmp_path, LINE + ".0", change=older)
+    assert checked(tmp_path, capsys)[0] == 1
+    current = copy.deepcopy(CONTRACT)
+    current["wire"]["retired"] = {"renew.answer": {"fields": ["unread", "never_sent"]}}
+    monkeypatch.setattr(W, "load", lambda: current)
+    code, out = checked(tmp_path, capsys)
+    assert code == 0 and "retired: renew.answer never_sent names nothing" in out and "answer unread" not in out
 
 
 # The recorded requests of one turn, in the order a runner sends them.
@@ -687,36 +738,30 @@ TURN = [
 ]
 
 
-def test_an_old_runners_requests_still_drive_this_server(api):
-    """Old runner, new server: each kept release's recorded requests, replayed in turn order, are still taken, and
-    what this server answers satisfies that release's contract as its runner reads it."""
-    for path in kept():
-        old = W.retire(W.load(path), RETIRED)[0]["wire"]  # the copy as its runner reads answers
-        computer = runner(api, label="Runner " + path.name)
-        assign(api, computer, "ops", generation=current_generation(api, "ops"))
-        # The computer reports its release first, as every runner does: a computer that never did is not served.
-        post(api, "runners/heartbeat", heartbeat_body("ops"), token=computer["token"])
-        aid = ""
-        for name, case in TURN:
-            recorded = json.loads((path / W.FIXTURES / ("%s.%s.json" % (name, case))).read_text())
-            request = W.sent(name, recorded["request"], RETIRED)
-            if name == "heartbeat":
-                # The runner the copy stands for reports that release, whatever its recorded heartbeat said.
-                request = {**request, "release": path.name}
-            if name == "claim":
-                post(api, "chat/ops", {"text": "Please summarize the current work."})
-            response = api.post(
-                WIRE["endpoints"][name]["path"].replace("{aid}", aid),
-                json=request,
-                headers=headers(computer["token"], "%s:%s:%s" % (name, aid, uuid.uuid4())),
-            )
-            assert response.status_code == 200, (path.name, name, response.text[:400])
-            answer = response.json()
-            problems = lenient_errors(answer, ref(old["endpoints"][name]["answer"]), old)
-            assert not problems, (path.name, name, problems)
-            if name == "claim":
-                assert answer["attempt"], (path.name, answer)
-                aid = answer["attempt"]["id"]
+def test_a_recorded_turn_still_drives_this_server(api):
+    """The recorded requests of one turn, replayed in order, are taken, and what this server answers satisfies the
+    contract as a runner reads it."""
+    computer = runner(api, label="Recorded runner")
+    assign(api, computer, "ops", generation=current_generation(api, "ops"))
+    # The computer reports its release first, as every runner does: a computer that never did is not served.
+    post(api, "runners/heartbeat", heartbeat_body("ops"), token=computer["token"])
+    aid = ""
+    for name, case in TURN:
+        request = json.loads((FIXTURES / ("%s.%s.json" % (name, case))).read_text())["request"]
+        if name == "claim":
+            post(api, "chat/ops", {"text": "Please summarize the current work."})
+        response = api.post(
+            WIRE["endpoints"][name]["path"].replace("{aid}", aid),
+            json=request,
+            headers=headers(computer["token"], "%s:%s:%s" % (name, aid, uuid.uuid4())),
+        )
+        assert response.status_code == 200, (name, response.text[:400])
+        answer = response.json()
+        problems = lenient_errors(answer, ref(WIRE["endpoints"][name]["answer"]), WIRE)
+        assert not problems, (name, problems)
+        if name == "claim":
+            assert answer["attempt"], answer
+            aid = answer["attempt"]["id"]
 
 
 def current_generation(api, bot):
@@ -751,17 +796,16 @@ def opened(schema, root, depth=0):
     return schema
 
 
-def test_this_runner_reads_every_answer_a_kept_release_recorded():
-    """New runner, old server: each kept release's recorded answers satisfy the current contract, read leniently."""
-    for path in kept():
-        for fixture_path in sorted((path / W.FIXTURES).glob("*.json")):
-            fixture = json.loads(fixture_path.read_text())
-            end = WIRE["endpoints"][fixture["endpoint"]]
-            if fixture["endpoint"] == "runner_events":
-                schema = ref(end["stream"][{"ready": "ready"}.get(fixture_path.stem.split(".")[1], "runner")])
-            else:
-                schema = ref(end["answer"] if fixture["status"] == 200 else WIRE["error"])
-            assert not lenient_errors(fixture["answer"], schema, WIRE), (path.name, fixture_path.name)
+def test_a_runner_reads_every_recorded_answer():
+    """Every recorded answer satisfies the contract, read leniently."""
+    for path in sorted(FIXTURES.glob("*.json")):
+        fixture = json.loads(path.read_text())
+        end = WIRE["endpoints"][fixture["endpoint"]]
+        if fixture["endpoint"] == "runner_events":
+            schema = ref(end["stream"][{"ready": "ready"}.get(path.stem.split(".")[1], "runner")])
+        else:
+            schema = ref(end["answer"] if fixture["status"] == 200 else WIRE["error"])
+        assert not lenient_errors(fixture["answer"], schema, WIRE), path.name
 
 
 def test_one_hour_cache_writes_are_an_optional_field_a_new_runner_sends_only_when_the_server_says_so(api):
@@ -779,7 +823,7 @@ def test_one_hour_cache_writes_are_an_optional_field_a_new_runner_sends_only_whe
         "complete.request.usage.cache_write_1h_tokens",
         "complete.request.usage.segments[].cache_write_1h_tokens",
     ]
-    ungated, older = copy.deepcopy(CONTRACT), copy.deepcopy(W.load(kept()[0]))
+    ungated, older = copy.deepcopy(CONTRACT), copy.deepcopy(CONTRACT)
     for key in gated:
         del ungated["wire"]["gated"][key]
     for name in ("RunUsagePart", "RunUsage"):  # a server from before the field

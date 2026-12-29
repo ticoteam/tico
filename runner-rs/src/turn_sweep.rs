@@ -1,8 +1,8 @@
-//! What a Claude or Codex turn leaves running when it ends, found and stopped. A tool command's
+//! What a Claude, Codex or pi turn leaves running when it ends, found and stopped. A tool command's
 //! background job, a dev server, a browser or a busy loop the bot never ended would otherwise run on after the turn,
 //! on a machine other bots share.
 //!
-//! Codex uses the scope where available, an environment mark, and recorded ancestry
+//! Codex and pi use the scope where available, an environment mark, and recorded ancestry
 //! and sessions. Docker reads marks as the bot user while the supervisor verifies and signals
 //! candidates. Claude's sweep also preserves its background-wait shells and their reaper.
 //!
