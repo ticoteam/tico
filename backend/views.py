@@ -31,6 +31,7 @@ from . import personal_tokens, profiles, rooms, team_rules, turns, wake_presets
 from . import run_triggers
 
 from . import read_cache, roster_clock, row_clock
+from .row_clock import load_roster as _roster
 from .store import (
     H,
     P,
@@ -293,7 +294,7 @@ def team_services(c, who, auth):
 
 
 def roster(c: Any, shared: Any = False):
-    return row_clock.roster(c, shared=shared)
+    return row_clock.roster(c, shared=shared, build=_roster)
 
 
 def entries(c, github_owner="", shared=False):

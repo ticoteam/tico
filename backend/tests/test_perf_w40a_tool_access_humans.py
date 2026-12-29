@@ -159,7 +159,10 @@ def test_a_check_reads_every_name_only_to_word_a_refusal(api, world):
                 assert found.why == why.format(cpo), case
             if action == TA.NOTE and why is not None:
                 assert found.extra["link"] == "#/tools"
-                assert count(asked, BOTS) < count(worded, BOTS)  # the bot's name is a refusal's word too
+                # Only the refusal looks up the bot's name. A warm index answers after checking its clock.
+                clock = "SELECT value FROM row_clock WHERE name='bots'"
+                assert count(asked, BOTS) == count(worded, BOTS) == 0, case
+                assert asked.count(clock) < worded.count(clock), case
                 with pytest.raises(TA.Problem) as refused:
                     TA.require(*args, **given)
                 assert refused.value.detail == found.why

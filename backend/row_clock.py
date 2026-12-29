@@ -469,15 +469,21 @@ def _freeze(value):
     return value
 
 
-def _roster(c, _statement):
+def load_roster(c):
     from . import hubdb, people, read_cache
 
     row = read_cache.metadata(c, "people")
-    return _freeze(people.load(json.loads(row[0]) if row else {"people": hubdb.humans(c)}))
+    return people.load(json.loads(row[0]) if row else {"people": hubdb.humans(c)})
 
 
-def roster(c, shared=False):
-    found = _shared(c, "people", "people", _roster, writer_reads=True)
+def roster(c, shared=False, *, build=load_roster):
+    if getattr(c, "row_cache", None) is None:
+        # SQL inventory reads have a snapshot cache but no Store cache. Reuse the roster across their privacy checks.
+        from . import read_cache
+
+        found = read_cache.value(c, ("row_clock_val", "people"), lambda: _freeze(build(c)), shared=True)
+    else:
+        found = _shared(c, "people", "people", lambda conn, _statement: _freeze(build(conn)), writer_reads=True)
     return found if shared else deepcopy(found)
 
 
