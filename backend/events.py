@@ -1130,6 +1130,10 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
     ids = list(last)
     if not ids:
         return out
+    # A gone event needs to distinguish a deleted task from one this viewer cannot see. Read that
+    # neutral set with its parties once for the round, before rendering checks the tasks' dependencies.
+    current = view.privacy._task_rows(c, {tid for tid in ids if tid is not None}, prefetch=True)
+    present = {tid for tid, row in current.items() if row is not None}
     # The viewer's own bot access, read once for the whole read (task_sql would read it again): the same answer.
     unreadable = {slug for slug, level in view.bots().items() if not level["read"]} if who.role == "human" else None
     visible_sql = view.auth.task_sql(c, who, unreadable=unreadable)
@@ -1185,7 +1189,6 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
             visibility.record_chain_reads(
                 getattr(view.auth, "store", None), c, visibility.viewer_for(c, view.auth, who), chain_tasks
             )
-    present = {r[0] for r in c.execute(f"SELECT id FROM tasks WHERE id IN ({marks})", ids)}
     visible = {task["id"] for task in found}
     for task_id, row in last.items():
         entry = {"id": task_id, "kind": row["kind"], "kinds": sorted(kinds[task_id])}

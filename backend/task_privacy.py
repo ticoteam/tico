@@ -161,12 +161,13 @@ def _task_rows(c, ids, *, public_flags_only=False, prefetch=False):
                     known[tid] = values[key]
                     break
         missing = {tid for tid in missing if tid not in known}
-        if missing and (task_ids := _task_ids(c)) is not None:
+        # A batch of known task IDs can prefetch complete parties in one bounded read. Reuse warm
+        # indexes there without building maps of the entire store just for a prefetch.
+        use_index = not prefetch or ("visibility_private_task_meta",) in values
+        if missing and use_index and (task_ids := _task_ids(c)) is not None:
             known.update(dict.fromkeys(missing - task_ids))
             missing.intersection_update(task_ids)
-            # A message batch prefetches complete parties in one bounded read. Reuse an existing
-            # map there, but avoid indexing every private task just for speculative reads.
-            if missing and (not prefetch or ("visibility_private_task_meta",) in values):
+            if missing:
                 private = _private_task_meta(c)  # row_clock.parties indexed by id
                 known.update((tid, private[tid]) for tid in missing if tid in private)
                 if public_flags_only:
