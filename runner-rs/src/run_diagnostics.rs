@@ -74,9 +74,9 @@ pub fn failed_tool(
     json!({"kind": "diagnostic", "failed_tool": {
         "item_id": item_id,
         "tool": tool,
-        "command": safe(clip_command(command.trim(), FAILED_COMMAND_CHARS), &none),
+        // Scrubbed whole before it is cut, the output too: a token cut in half no longer looks like one.
+        "command": clip_command(&safe(command.trim(), &none), FAILED_COMMAND_CHARS),
         "exit_code": exit_code,
-        // Scrubbed whole before it is cut: a token cut in half no longer looks like one.
         "output_tail": failed_tail(&safe(output, &none)),
     }})
 }
@@ -307,6 +307,18 @@ mod tests {
             assert!(command.starts_with("deploy a.b"), "{command}");
             assert!(!command.contains(&secret[..4]), "{command}");
         }
+        // A running turn's value with spaces in it could be cut between its words.
+        let secret = "correct horse battery\nstaple of acme";
+        redact::register(
+            "a-long-failed-command",
+            Arc::new(Redactor::new(&[secret.to_string()])),
+        );
+        let start = "deploy ".repeat(FAILED_COMMAND_CHARS / 7 - 2);
+        let kept = failed_tool("c1", "shell", &format!("{start}{secret} now"), "", Some(1));
+        redact::release("a-long-failed-command");
+        let command = kept["failed_tool"]["command"].as_str().unwrap();
+        assert!(command.starts_with("deploy deploy"), "{command}");
+        assert!(!command.contains("correct"), "{command}");
         assert_eq!(clip_command("cargo build", 11), "cargo build");
         assert_eq!(
             clip_command(r#"{"path":"a.md","key":"granted.value"}"#, 28),
