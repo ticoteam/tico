@@ -260,8 +260,8 @@ ASKS_OK = ("asks you to OK what it sends, spends or publishes", "may get it wron
 
 
 def ok_askers(c, bots):
-    """Those of `bots` (ids) that have asked a person for an OK on a task, in one statement: no index leads with who
-    added a requirement, so each read is the whole table."""
+    """Those of `bots` (ids) that have asked a person for an OK on a task, in one statement
+    (requirements_ok_added_by)."""
     actors = json.dumps([H.bot_actor(bot) for bot in bots])
     return {
         H.actor_id(row[0])
@@ -273,11 +273,23 @@ def ok_askers(c, bots):
     }
 
 
-def stakes(c, settings, bot, askers=None):
+def tool_reads(c, bots):
+    """What `stakes` reads of the tools of `bots` (ids), read once for all of them into this snapshot: gives the
+    repositories.Reads it takes as `reads`. The tool list itself is still bot_tools.listing's, so a bot's grants count
+    here exactly as on its own page."""
+    from . import bot_tools
+    from .repositories import Reads
+
+    bot_tools.prime_state(c, bots)
+    return Reads(c, bots)
+
+
+def stakes(c, settings, bot, askers=None, repo=None, reads=None):
     """What is at stake on `bot`, plain words per signal: an OK it has asked a person for on a task, and each tool grant
     that lets it write beyond its own repository (backend/bot_tools.py). Empty for a bot with none. Customer data and
     permission changes have no signal of their own beyond these. `askers`: gives `ok_askers` of many bots, `bot` among
-    them, for a caller that lists them."""
+    them, for a caller that lists them. `repo`: the bot's stored repository ("" for none), when the caller has read it.
+    `reads`: gives `tool_reads` of many bots, `bot` among them, likewise."""
     asked = (
         bot in askers()
         if askers
@@ -289,8 +301,10 @@ def stakes(c, settings, bot, askers=None):
     from . import bot_tools
     from .github_app import repo_of
 
-    row = c.execute("SELECT repo FROM bot_config WHERE bot=?", (bot,)).fetchone()
-    stored = (row and row[0]) or "emp-" + (H.bot(c, bot) or {}).get("slug", bot)
+    if repo is None:
+        row = c.execute("SELECT repo FROM bot_config WHERE bot=?", (bot,)).fetchone()
+        repo = row and row[0]
+    stored = repo or "emp-" + (H.bot(c, bot) or {}).get("slug", bot)
     own = (repo_of(stored, settings.github_owner) or stored).lower()
 
     def own_repo(tool):
@@ -301,10 +315,11 @@ def stakes(c, settings, bot, askers=None):
             return tool["id"] == "repo"
         return named == own or (("/" not in named or "/" not in own) and named.split("/")[-1] == own.split("/")[-1])
 
+    held = bot_tools.listing(c, settings, bot, reads=reads()) if reads else bot_tools.listing(c, settings, bot)
     # Only grants it holds now: a requested tool not added yet (`pending: add`) gives it nothing to write with.
     writes = [
         tool
-        for tool in bot_tools.listing(c, settings, bot)["tools"]
+        for tool in held["tools"]
         if tool["id"] != "model"
         and tool.get("pending") != "add"
         and not own_repo(tool)
@@ -332,16 +347,16 @@ def _named(model):
     return text[:1].upper() + text[1:]
 
 
-def warning(c, settings, bot, config, choice, record=None, askers=None):
+def warning(c, settings, bot, config, choice, record=None, askers=None, repo=None, reads=None):
     """The plain-words warning for a task model below the minimum on a high-stakes bot, or "". It never refuses: the
     task model saves and its tasks run on it. `record`: providers.load(c, settings), when the caller has read it.
-    `askers`: as `stakes` takes it."""
+    `askers`, `repo` and `reads`: as `stakes` takes them."""
     if not choice:  # most bots: no lookups at all, so the bot list does not grow with them
         return ""
     own = providers.bot_choice(c, settings, config, record)[1]
     if not below_minimum(own, choice):
         return ""
-    found = stakes(c, settings, bot, askers)
+    found = stakes(c, settings, bot, askers, repo, reads)
     if not found:
         return ""
     does = " and ".join(row["does"] for row in found[:2]) + (" and more" if len(found) > 2 else "")

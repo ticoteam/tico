@@ -83,6 +83,7 @@ from . import judge as B
 from . import org_rules as R
 from . import read_cache
 from . import roster_clock
+from . import row_clock
 from . import rule_breaks
 from . import groups as G
 from . import team_rules
@@ -3162,6 +3163,61 @@ def _replay_thread(c, bot, hold, replay, prepared, gate=None):
 
 
 # ----------------------------------------------------------------------------- stats and health
+# What the people's checks have cost per (database file, month): (total, the newest `events` rowid looked at, that row's
+# id). A call adds only the rows after that one. A judge.call row is never changed or deleted (store.EVENT_SWEEP_ACTIONS)
+# and a new row gets a higher rowid than every row kept, so the total stays exact. When the row looked at last is gone
+# or renumbered (retention, a VACUUM), or many rows came since, the month is summed again from the people's own index,
+# which holds these rows alone. It is the newest row of any action, not of the people's: theirs are rare, and the rows
+# after the last of them would soon be most of the table. Only committed rows are kept: a write transaction may still roll
+# back, and a database with no file has no name to keep a total under, so both sum the month.
+_PEOPLE_SPEND, _PEOPLE_SPEND_LOCK = {}, threading.Lock()
+PEOPLE_SPEND_ROWS = 2000  # rows of any action a call reads by rowid at most
+MONTH_PEOPLE_SPEND_SQL = (
+    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events INDEXED BY events_judge_call_cost_people "
+    "WHERE actor=? AND action='judge.call' AND target LIKE ? AND created_at>=? AND json_extract(detail,'$.people')=1 "
+    "AND rowid<=?"
+)
+# CASE, so the detail of no other action is parsed; `+` keeps SQLite on the rowid range.
+NEW_PEOPLE_SPEND_SQL = (
+    "SELECT coalesce(sum(CASE WHEN action='judge.call' AND json_extract(detail,'$.people')=1 "
+    "THEN json_extract(detail,'$.cost_usd') END),0) FROM events "
+    "WHERE +actor=? AND +target LIKE ? AND +created_at>=? AND rowid<=? AND rowid>?"
+)
+NEWEST_EVENT_SQL = "SELECT rowid,id FROM events ORDER BY rowid DESC LIMIT 1"
+
+
+def _month_people_spend(c, since, top):
+    return float(c.execute(MONTH_PEOPLE_SPEND_SQL, (*since, top)).fetchone()[0] or 0)
+
+
+def people_spend(c, at=None):
+    """USD the people's rule checks have cost since the 1st of this UTC month: the sum of their `judge.call` rows."""
+    month = (at or H.now())[:7]
+    path = next((r[2] for r in c.execute("PRAGMA database_list") if r[1] == "main"), "")
+    since = (H.TICO_ACTOR, RULES_TARGET, month + "-01T00:00:00")
+    if not path or row_clock._written(c):
+        newest = c.execute(NEWEST_EVENT_SQL).fetchone()
+        return round(_month_people_spend(c, since, newest[0]), 6) if newest else 0.0
+    with _PEOPLE_SPEND_LOCK:
+        # Read first, the rowid and its id in one statement: a row written while the sum is read is past `top`, so the
+        # next call counts it, and one that takes over a deleted `top` has another id, so the next call sums the month.
+        newest = c.execute(NEWEST_EVENT_SQL).fetchone()
+        if newest is None:
+            _PEOPLE_SPEND.pop((path, month), None)
+            return 0.0
+        top, top_id = newest
+        total, last, last_id = _PEOPLE_SPEND.get((path, month), (0.0, 0, None))
+        held = c.execute("SELECT id FROM events WHERE rowid=?", (last,)).fetchone() if last else None
+        if held is not None and held[0] == last_id and 0 <= top - last <= PEOPLE_SPEND_ROWS:
+            total += float(c.execute(NEW_PEOPLE_SPEND_SQL, (*since, top, last)).fetchone()[0] or 0)
+        else:
+            total = _month_people_spend(c, since, top)
+        # Kept even when `top` is below `last`: that is an older snapshot, whose total is right for the rows up to
+        # `top`, or a table whose newest rows went or were renumbered, where the kept row never comes back.
+        _PEOPLE_SPEND[path, month] = (total, top, top_id)
+    return round(total, 6)
+
+
 def stats(c, settings):
     day = _day()
     label = J.load_set(QUESTION_SET)["label"]
@@ -3180,22 +3236,13 @@ def stats(c, settings):
     hits = count("rules.blocked", "rules.escalated", "rules.warned")
     cap = float(B.budget_cap(c, settings))
     left = None if cap <= 0 else round(max(0.0, cap - B.spent_this_month(c)), 2)
-    # What the people's checks cost this month, out of Decide's budget: the judge.call rows carry each call's cost, which
-    # events_judge_call_cost holds, so the sum reads that index alone (from the rows it read a month of them, 18 s cold).
-    # INDEXED BY, since its statistics count only judge.call rows, so the planner rates the actor index above it.
-    month = H.now()[:7] + "-01T00:00:00"
-    people = c.execute(
-        "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events INDEXED BY events_judge_call_cost "
-        "WHERE actor=? AND action='judge.call' AND target LIKE ? AND created_at>=? AND json_extract(detail,'$.people')=1",
-        (H.TICO_ACTOR, RULES_TARGET, month),
-    ).fetchone()[0]
     return {
         "checks_today": checks,
         "unchecked_today": count("rules.unchecked"),
         "blocked_today": count("rules.blocked", "rules.escalated"),
         "hits_today": hits,
         "usd_left": left,
-        "people_usd": round(float(people or 0), 2),
+        "people_usd": round(people_spend(c), 2),  # out of Decide's budget
         "on": on(c),
     }
 

@@ -562,8 +562,9 @@ def core(
             body = body.model_copy(update={"pipeline": routing.support_pipeline(c)})
         requester_actor = None
         if who.role == "bot" and owner == who.actor and not unassigned and not parent_id and who.attempt_id and private:
+            # Its id and sender are all that is used here: message_readable reads the stored row itself.
             origin = c.execute(
-                "SELECT m.* FROM attempts a JOIN jobs j ON j.id=a.job_id "
+                "SELECT m.id,m.sender_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
                 "JOIN messages m ON m.id=j.message_id WHERE a.id=? AND a.bot_id=?",
                 (who.attempt_id, H.actor_id(who.actor)),
             ).fetchone()
@@ -1267,6 +1268,12 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # Whether the task's chat is its own thread (a task filed in its owner's main chat is not): the page opens
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
+        # Its comments and its timeline are both read from that thread's messages, so they are read once for the two.
+        room = None
+        if own_thread and view != "detail":
+            privacy.snapshot(c)
+            stored = c.execute("SELECT rowid,* FROM messages WHERE conversation_id=? ORDER BY rowid DESC", (cid,))
+            room = [dict(message) for message in stored]
         parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
         shown_task = s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts, has_children=has_children)
         # The parent ticket, when there is one the reader's rule lists. Its title is given only when the reader may read
@@ -1309,7 +1316,9 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             else s.visual_view(
                 c,
                 who,
-                turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)), filtered=True),
+                turn_work.annotate(
+                    c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who), room=room), filtered=True
+                ),
             ),
             "execution": None if slim else task_execution(c, auth, settings, who, row),
             # Each agent on the task with its own session view (one row per agent, `session=` on the timeline).
@@ -1337,7 +1346,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             **(
                 {"messages": [], "has_more": False, "next_before": None}
                 if slim
-                else privacy.page(c, who, cid, task_id=tid, auth=auth)
+                else privacy.page(c, who, cid, task_id=tid, auth=auth, room=room)
             ),
         }
 

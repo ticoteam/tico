@@ -1236,12 +1236,21 @@ def comment_delivery(conn: Any, msg: Any, *, since: Any = 0):
 
 
 def task_comments(
-    conn: Any, task_id: Any, *, actor: Any = None, session: Any = None, comments: Any = False, limit: Any = None
+    conn: Any,
+    task_id: Any,
+    *,
+    actor: Any = None,
+    session: Any = None,
+    comments: Any = False,
+    limit: Any = None,
+    room: Any = None,
 ) -> list[Any]:
     """Every comment and ask on this task, oldest first, with who wrote it. A deleted comment is not
     listed; an edited one carries `edited_at`. `session` (an agent) keeps only that agent's session and `comments`
     only the comments (threads.session_sql); neither, everything, which is what a writer reads its own write back
-    from. `limit`: only the newest that many that pass every check, newest first."""
+    from. `limit`: only the newest that many that pass every check, newest first. `room`: every stored row of the task's
+    room with its rowid, for a caller that has read them in this snapshot (privacy.page takes the same). They are read
+    again when they are not the whole answer: a room that moved, a view or a limit."""
     H = _H()
     from . import task_privacy as privacy
 
@@ -1278,11 +1287,17 @@ def task_comments(
     query = "SELECT * FROM messages WHERE " + sql + " AND deleted_at IS NULL ORDER BY created_at"
     # With a limit, newest first in bounded chunks, so a long task is not read and primed whole for a few rows.
     chunk = max(limit * 8, 16) if limit else 0
+    whole = room is not None and not (session or comments or limit) and clauses == ["conversation_id=?"]
     offset = 0
     while True:
         if limit:
             rows = H._rows(conn.execute(query + " DESC, rowid DESC LIMIT ? OFFSET ?", [*args, chunk, offset]))
             offset += chunk
+        elif whole:
+            # The order the query gives: by time, a tie by rowid, a row with no time first.
+            kept = [m for m in room if m["deleted_at"] is None]
+            kept.sort(key=lambda m: (m["created_at"] or "", m["rowid"]))
+            rows = [{key: value for key, value in m.items() if key != "rowid"} for m in kept]  # its own: changed below
         else:
             rows = H._rows(conn.execute(query, args))
         for m in rows:

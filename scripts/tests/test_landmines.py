@@ -1833,6 +1833,32 @@ def test_each_architecture_ratchet_finds_its_bad_case_and_not_its_good_one(rule,
     assert rule not in hits(path, good)
 
 
+def test_a_migration_may_replace_a_baseline_trigger_and_add_none():
+    drop = "DROP TRIGGER IF EXISTS {0};\n"
+    create = "CREATE TRIGGER {0} AFTER UPDATE OF id ON attempts BEGIN SELECT 1; END;\n"
+    kept, new = "read_deps_attempt_update", "read_deps_attempt_new"
+
+    def found(sql, name=kept, path=MIGRATION_SQL):
+        return hits(path, sql.format(name)).get("no-new-db-trigger", 0)
+
+    assert found(drop + create) == 0
+    assert found(create) == 1, "not dropped first"
+    assert found(create + drop) == 1, "dropped only after"
+    assert found("-- " + drop + create) == 1, "the drop is a comment"
+    assert found(drop + create + create) == 1, "one drop covers one trigger"
+    assert found(drop + create, new) == 1, "a name baseline.sql does not have"
+    assert found(drop.format(kept) + create, new) == 1, "another trigger dropped"
+    assert found(drop + create.replace("CREATE", "CREATE TEMP")) == 1, "a temporary trigger replaces none"
+    assert found(drop + create, path="backend/migrations/baseline.sql") == 1, "baseline.sql exempts none of its own"
+    assert (
+        found(
+            'def up(c):\n    c.execute("' + drop.strip() + '")\n    c.execute("' + create.strip() + '")\n',
+            path=MIGRATION_PY,
+        )
+        == 1
+    )
+
+
 def test_architecture_ratchet_scopes_and_no_install_closure_ban():
     assert landmines.BY_ID["no-install-closure"].mode == "ban"
     # no-new-db-trigger only scans backend/migrations/

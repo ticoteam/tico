@@ -3,6 +3,7 @@ as reading them one bot at a time, and about the same number of statements for 7
 
 import collections
 import json
+import re
 
 import pytest
 
@@ -556,8 +557,9 @@ def test_bot_list_reads_each_open_task_and_bot_row_once(api, monkeypatch):
         with measuring(seen):
             response = api.get("/api/v2/bots", headers=T.headers("ana-test"))
     assert response.status_code == 200, response.text
-    slim = [sql for sql in seen if sql.startswith(f"SELECT {W.SLIM_TASK_COLUMNS} FROM tasks")]
-    assert len(slim) == 1 and "owner_id IN" in slim[0], slim
+    slim = [sql for sql in seen if re.search(r"FROM tasks WHERE owner_id IN \([^)]*\) AND status='open'", sql)]
+    assert len(slim) == 1 and all(re.search(rf"\b{name}\b", slim[0]) for name in W.SLIM_TASK_COL_NAMES), slim
+    assert not re.search(r"\b(body|title)\b|\*", slim[0]), slim
     assert not [sql for sql in seen if sql.startswith("SELECT * FROM tasks WHERE owner_id IN")], seen
     assert not [sql for sql in seen if sql.startswith("SELECT * FROM tasks WHERE id IN")], seen
     # Nothing in the list shows or checks a task's tags (TIDY, Nov 19: 0.4 s a list under load to read them).
