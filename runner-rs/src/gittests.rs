@@ -4793,6 +4793,36 @@ async fn a_commit_held_back_for_a_secret_is_not_copied_or_saved_by_cleanup() {
     }
 }
 
+/// What a turn committed before it was cut off is not copied, nor saved by cleanup, until a turn granted the same has
+/// looked through it.
+#[tokio::test]
+async fn commits_nobody_has_checked_are_not_copied_or_saved_by_cleanup() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let granted = std::collections::BTreeSet::from(["cred-acme".to_string()]);
+    crate::redact::mark(&tree, "a-cut-off", &granted);
+    let head = commit(&tree, "one.txt");
+    let wip = worktrees::wip_branch(&row);
+
+    let copied = worktrees::back_up(&workspace, &row, &head, &env, false, "").await;
+    assert!(copied.unwrap_err().text().contains("not checked"));
+    let mut action_row = row.as_object().unwrap().clone();
+    action_row.insert("full_name".into(), json!("org/product"));
+    action_row.insert("task_closed".into(), json!(true));
+    let open = || async { true };
+    let kept = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], open).await;
+    assert!(kept.unwrap_err().text().contains("not checked"));
+    assert_eq!(remote_head(&bare, &wip), None);
+
+    assert!(crate::redact::checked(&tree, "a-next", &Default::default()));
+    assert!(!crate::redact::checked(&tree, "a-last", &granted));
+    worktrees::back_up(&workspace, &row, &head, &env, false, "")
+        .await
+        .unwrap();
+    assert_eq!(remote_head(&bare, &wip), Some(head));
+}
+
 /// A remote that takes connections and never answers: its URL and a signal for each connection it holds.
 async fn stalled_remote() -> (
     String,

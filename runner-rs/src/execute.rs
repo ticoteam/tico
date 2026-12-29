@@ -166,6 +166,32 @@ pub(crate) async fn scrub_changes(
     crate::util::off_worker(move || r.scrub_tree(&root, &since)).await
 }
 
+/// Look through what turn `run` committed in the other checkouts it was given too, and drop its marks (`redact::mark`).
+/// `marked` is every checkout and the commit the turn started from, its own first, which `looked` says was read. Whether
+/// that one still has commits nobody has checked.
+pub(crate) async fn commits_checked(
+    r: &Arc<Redactor>,
+    run: &str,
+    granted: &std::collections::BTreeSet<String>,
+    marked: Vec<(std::path::PathBuf, String)>,
+    looked: bool,
+) -> bool {
+    let (r, run, granted) = (r.clone(), run.to_string(), granted.clone());
+    crate::util::off_worker(move || {
+        let mut left = vec![];
+        for (n, (root, since)) in marked.iter().enumerate() {
+            let looked = if n == 0 {
+                looked
+            } else {
+                r.look(root, since).1
+            };
+            left.push(!looked || redact::checked(root, &run, &granted));
+        }
+        left.first() == Some(&true)
+    })
+    .await
+}
+
 /// The provider thread a turn resumes next, saved as its model ends, on the blocking pool: two turns ending while
 /// the database is busy must not take both async workers from every other turn's events and result.
 pub(crate) async fn keep_session(

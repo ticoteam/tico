@@ -32,6 +32,8 @@ thread_local! {
     static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The runner dies once the hub has the next result, before anything that comes after it.
     static DIES_OWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set: the next turn dies once its harness is done, before its commits are looked through.
+    static DIES_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What the recording server answers next to a request whose path ends so, in order, in place of its own answer.
     static HUB_SAYS: RefCell<Vec<(&'static str, &'static str, Value)>> = const { RefCell::new(vec![]) };
 }
@@ -45,6 +47,12 @@ fn hub_away(route: &'static str, requests: usize) {
     for _ in 0..requests {
         hub_says(route, "503 Service Unavailable", Value::Null);
     }
+}
+
+/// The runner dies here, before it looked through what the turn committed, when DIES_UNCHECKED says so.
+pub(super) fn dies_unchecked() {
+    let dies = DIES_UNCHECKED.with(|dies| dies.take());
+    assert!(!dies, "synthetic death before the check");
 }
 
 /// Whether the runner dies here, as DIES_OWING says.
@@ -87,6 +95,7 @@ impl Drop for RunControls {
         KILL_KEPT.with(|at| at.set(false));
         PANICS.with(|panics| panics.set(false));
         DIES_OWING.with(|dies| dies.set(false));
+        DIES_UNCHECKED.with(|dies| dies.set(false));
         HUB_SAYS.with(|says| says.borrow_mut().clear());
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
@@ -3651,7 +3660,7 @@ async fn claude_rig_each_turn(
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|(k, _)| k != "attempt"),
+                .filter(|(k, _)| k != "attempt" && k != "dies"),
         );
         let mut attempt = json!({"id": format!("a-claude-{n}"), "job_id": format!("j{n}"), "bot": "ops", "token": "synthetic-turn", "lease_seconds": 120,
                              "conversation": {"id": "c1", "kind": "chat"},
@@ -3666,6 +3675,12 @@ async fn claude_rig_each_turn(
             .as_object_mut()
             .unwrap()
             .extend(turn["attempt"].as_object().cloned().unwrap_or_default());
+        if turn["dies"] == true {
+            DIES_UNCHECKED.with(|dies| dies.set(true));
+            let died = tokio::spawn(runner.clone().execute(attempt)).await;
+            assert!(died.unwrap_err().is_panic());
+            continue;
+        }
         tokio::time::timeout(Duration::from_secs(60), runner.clone().execute(attempt))
             .await
             .expect("the turn did not end")
@@ -6961,6 +6976,27 @@ async fn started_again(dir: &Path) -> (Arc<Runner>, tokio::task::JoinHandle<()>)
 /// The hub token the first turn below is given and commits.
 const LEAKED: &str = "synthetic-leaked-value";
 
+/// A bot's checkout with a remote, `remote.git` beside the projects: a rig's first turn commits `first` to it, and each
+/// of `later` more an innocent note.
+fn notes_ready(projects: &Path, first: &str, later: usize) {
+    let root = projects.parent().unwrap();
+    let checkout = projects.join("bot-ops");
+    let remote = root.join("remote.git");
+    repo_git(root, &["init", "--bare", "-q", remote.to_str().unwrap()]);
+    repo_git(&checkout, &["init", "-q"]);
+    repo_git(&checkout, &["add", "AGENT.md"]);
+    repo_git(&checkout, &["commit", "-qm", "start"]);
+    repo_git(
+        &checkout,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    repo_git(&checkout, &["push", "-qu", "origin", "main"]);
+    std::fs::write(root.join("notes-0"), first).unwrap();
+    for n in 1..=later {
+        std::fs::write(root.join(format!("notes-{n}")), "Innocent\n").unwrap();
+    }
+}
+
 /// A turn that commits its own token, then one for each of `later`, a token of its own each, that commits an innocent
 /// note in the same checkout. The remote is `remote.git` in the returned folder.
 async fn turns_after_a_leak(
@@ -6979,24 +7015,7 @@ async fn turns_after_a_leak(
         &[],
         &[],
         place,
-        |projects| {
-            let root = projects.parent().unwrap();
-            let checkout = projects.join("bot-ops");
-            let remote = root.join("remote.git");
-            repo_git(root, &["init", "--bare", "-q", remote.to_str().unwrap()]);
-            repo_git(&checkout, &["init", "-q"]);
-            repo_git(&checkout, &["add", "AGENT.md"]);
-            repo_git(&checkout, &["commit", "-qm", "start"]);
-            repo_git(
-                &checkout,
-                &["remote", "add", "origin", remote.to_str().unwrap()],
-            );
-            repo_git(&checkout, &["push", "-qu", "origin", "main"]);
-            std::fs::write(root.join("notes-0"), format!("key={LEAKED}\n")).unwrap();
-            for n in 1..=later.len() {
-                std::fs::write(root.join(format!("notes-{n}")), "Innocent\n").unwrap();
-            }
-        },
+        |projects| notes_ready(projects, &format!("key={LEAKED}\n"), later.len()),
         before_turn,
     )
     .await;
@@ -7047,14 +7066,119 @@ async fn a_commit_held_back_for_a_secret_does_not_go_out_with_the_next_turn_in_a
 #[tokio::test]
 async fn a_commit_held_back_for_a_secret_does_not_go_out_when_the_runner_starts() {
     let (_, dir) = turns_after_a_leak(json!({"lane": "main"}), &[], |_, _| ()).await;
-    let (runner, server) = started_again(&dir).await;
+    push_at_start(&dir).await;
+    assert_held(&dir, &dir.join("projects/bot-ops"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The runner of a rig's folder starts again and pushes what its bot's checkout still has.
+async fn push_at_start(dir: &Path) {
+    let (runner, server) = started_again(dir).await;
     *runner.assignments.lock().unwrap() =
         Arc::new(vec![json!({"bot": "ops", "runner_id": "r1", "config": {}})]);
     runner.assignments_answers.store(1, Ordering::SeqCst);
     runner.push_backlog().await;
-    assert_held(&dir, &dir.join("projects/bot-ops"));
     server.abort();
+}
+
+/// A rig's turn that is granted the company's credential, or nothing, and in which the runner may die.
+fn granted_turn(granted: bool, dies: bool) -> Value {
+    let token = format!("run-{}", uuid::Uuid::new_v4().simple());
+    let credential = json!({"id": "cred-acme", "name": "Acme", "env": "ACME_KEY", "kind": "secret", "value": LEAKED});
+    let credentials = if granted { vec![credential] } else { vec![] };
+    let answer = json!({ "credentials": credentials });
+    grants().lock().unwrap().insert(token.clone(), answer);
+    let mut attempt = json!({"token": token, "credential_vault": true});
+    if dies {
+        // Marks are told apart by the runs under way in this process, those of other tests too.
+        attempt["id"] = json!(format!("a-dies-{}", uuid::Uuid::new_v4().simple()));
+    }
+    json!({"session": "task", "dies": dies, "attempt": attempt})
+}
+
+/// A turn that commits `first` and is cut off with its runner before that was looked through, then one for each of
+/// `later`, granted the first one's credential or nothing.
+async fn turns_after_a_death(place: Value, first: &str, later: &[bool]) -> (Vec<Value>, PathBuf) {
+    let turns: Vec<Value> = std::iter::once(granted_turn(true, true))
+        .chain(later.iter().map(|granted| granted_turn(*granted, false)))
+        .collect();
+    let ready = |projects: &Path| notes_ready(projects, first, later.len());
+    let (_, _, completions, _, _, dir) =
+        claude_rig_each_turn(&turns, &[], &[], &[], place, ready, |_, _| ()).await;
+    (completions, dir)
+}
+
+#[tokio::test]
+async fn a_secret_committed_before_the_runner_died_does_not_go_out_when_it_starts() {
+    let first = format!("key={LEAKED}\n");
+    let (_, dir) = turns_after_a_death(json!({"lane": "main"}), &first, &[]).await;
+    push_at_start(&dir).await;
+    assert_held(&dir, &dir.join("projects/bot-ops"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The turns after it in its checkout hold the commit, whether they were granted the secret in it or not.
+async fn later_turns_hold_it(place: Value, checkout: &str) {
+    let first = format!("key={LEAKED}\n");
+    for later in [&[false][..], &[true], &[true, false]] {
+        let (completions, dir) = turns_after_a_death(place.clone(), &first, later).await;
+        let last = completions.last().unwrap();
+        assert_eq!(last["outcome"], "completed", "{completions:?}");
+        assert_held(&dir, &dir.join("projects").join(checkout));
+        let expected = if later[0] {
+            "not pushed: an earlier commit contains a secret"
+        } else {
+            "not pushed: what a turn that was cut off committed is not checked for secrets yet"
+        };
+        let said = text_of(&last["text"]);
+        assert!(said.contains(expected), "{later:?}: {said}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Work with no secret in it waits for no more than the next turn that is granted what the one cut off was.
+#[tokio::test]
+async fn a_note_committed_before_the_runner_died_goes_out_with_the_next_turn_that_can_check_it() {
+    let place = json!({"lane": "main"});
+    let sent = |dir: &Path| {
+        let files = ["ls-tree", "-r", "--name-only", "main"];
+        repo_git(&dir.join("remote.git"), &files).contains("memory/note-0.md")
+    };
+    let (_, dir) = turns_after_a_death(place.clone(), "Innocent\n", &[]).await;
+    push_at_start(&dir).await;
+    assert!(!sent(&dir), "nobody has checked it");
+    std::fs::remove_dir_all(dir).unwrap();
+    for (later, goes) in [
+        (&[false][..], false),
+        (&[true][..], true),
+        (&[false, true][..], true),
+    ] {
+        let (completions, dir) = turns_after_a_death(place.clone(), "Innocent\n", later).await;
+        assert_eq!(sent(&dir), goes, "{later:?}");
+        let said = text_of(&completions.last().unwrap()["text"]);
+        assert_eq!(said.contains("not pushed"), !goes, "{later:?}: {said}");
+        let left = std::fs::read_dir(dir.join("projects/bot-ops/.git")).unwrap();
+        let marks = left.flatten().filter(|file| {
+            let name = file.file_name().to_string_lossy().to_string();
+            name.starts_with("tico-unchecked-")
+        });
+        assert_eq!(marks.count(), usize::from(!goes), "{later:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_secret_committed_before_the_runner_died_does_not_go_out_with_later_turns_in_the_bots_checkout(
+) {
+    later_turns_hold_it(json!({"lane": "main"}), "bot-ops").await;
+}
+
+#[tokio::test]
+async fn a_secret_committed_before_the_runner_died_does_not_go_out_with_later_turns_in_a_tasks_worktree(
+) {
+    let place = json!({"lane": "task:t-dead", "task": {"id": "t-dead"}});
+    let session = crate::sessions::path_for(Path::new(""), "ops", "t-dead");
+    later_turns_hold_it(place, session.to_str().unwrap()).await;
 }
 
 #[tokio::test]
