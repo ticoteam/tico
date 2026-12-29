@@ -2,7 +2,8 @@
 (privacy_index.ReadIndex, once per privacy-checked request), the owner/access/rules registry rows (auth.sync_access,
 once per request), the task ids and room-to-task map (ReadIndex, once per SQL request and per task list), every bot's
 row (H.bots, `last_turn_at` included, so a finished turn moves it), and the Rules Owner's page copies
-(counsel.page_copies, once per ReadIndex and per tag check).
+(counsel.page_copies, once per ReadIndex and per tag check). The people roster, active rules and budget nodes
+each have their own counter.
 
 Each is stored rows, never a permission result: each request still decides what its caller may read from them. The
 counters move only for the columns these reads name, so a task's status or an unrelated metadata row bumps nothing.
@@ -11,9 +12,12 @@ a write transaction, reads its own rows and shares none: its uncommitted changes
 connection later reuses (roster_clock, provenance_clock.cached).
 """
 
+import json
 import sqlite3
+from copy import deepcopy
 from threading import Event, Lock
 from types import MappingProxyType
+from typing import Any
 
 OPS = ("INSERT", "UPDATE", "DELETE")
 
@@ -51,7 +55,8 @@ def ensure(c):
     c.execute("CREATE TABLE IF NOT EXISTS row_clock(name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
     c.execute(
         "INSERT OR IGNORE INTO row_clock "
-        "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0),('bot_owners',0)"
+        "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0),('bot_owners',0),"
+        "('people',0),('org_rules',0),('budget_nodes',0)"
     )
     bump = "UPDATE row_clock SET value=value+1 WHERE name='%s'"
     triggers = (
@@ -77,6 +82,13 @@ def ensure(c):
             f"AFTER UPDATE OF key,value ON registry_metadata WHEN OLD.key {_IN_ACCESS} OR NEW.key {_IN_ACCESS}",
             bump % "access",
         ),
+        ("row_clock_people_insert", "AFTER INSERT ON registry_metadata WHEN NEW.key='people'", bump % "people"),
+        ("row_clock_people_delete", "AFTER DELETE ON registry_metadata WHEN OLD.key='people'", bump % "people"),
+        (
+            "row_clock_people_update",
+            "AFTER UPDATE OF key,value ON registry_metadata WHEN OLD.key='people' OR NEW.key='people'",
+            bump % "people",
+        ),
         ("row_clock_refs_task_insert", "AFTER INSERT ON tasks", bump % "refs"),
         ("row_clock_refs_task_delete", "AFTER DELETE ON tasks", bump % "refs"),
         (
@@ -92,8 +104,14 @@ def ensure(c):
             bump % "refs",
         ),
     )
-    # Every column of every bot, `last_turn_at` with them (roster_clock leaves it out): H.bots reads them all.
-    triggers += tuple((f"row_clock_bots_{op.lower()}", f"AFTER {op} ON bots", bump % "bots") for op in OPS)
+    # Unlike roster_clock, the full rows include last_turn_at and every human field in the fallback roster.
+    for table, counter in (
+        ("bots", "bots"),
+        ("humans", "people"),
+        ("org_rules", "org_rules"),
+        ("budget_nodes", "budget_nodes"),
+    ):
+        triggers += tuple((f"row_clock_{table}_{op.lower()}", f"AFTER {op} ON {table}", bump % counter) for op in OPS)
     triggers += _bot_owners_triggers(bump % "bot_owners")
     triggers += _copies_triggers(bump % "copies")
     triggers += _page_identities_triggers(bump % "page_identities")
@@ -265,14 +283,19 @@ def _shared(c, name, statement, build, writer_reads=False):
     cache = getattr(c, "row_cache", None)
     if cache is None:
         return build(c, statement)
-    if _written(c):
-        return _writer_read(c, cache, name, statement, build) if writer_reads else build(c, statement)
     from . import read_cache
 
     values = read_cache.cache(c)
     snap_key = ("row_clock_val", name)
     if values is not None and snap_key in values:
         return values[snap_key]
+    if _written(c):
+        found = _writer_read(c, cache, name, statement, build) if writer_reads else build(c, statement)
+        # A targeted page lookup probes for the whole map with a builder that returns None on a miss.
+        # A later page_graph in the same snapshot still needs to build the map.
+        if values is not None and found is not None:
+            values[snap_key] = found
+        return found
     try:
         clock = _clock(c, name)
     except (sqlite3.OperationalError, TypeError, KeyError):
@@ -301,7 +324,7 @@ def _shared(c, name, statement, build, writer_reads=False):
         flight.found = build(c, statement)
         # Outside a snapshot the clock and the rows are two reads: the rows are this clock's only if no change
         # committed between them, as the counters only go up. Otherwise this reader keeps its rows and shares none.
-        flight.ok = c.in_transaction or _clock(c, name) == clock
+        flight.ok = flight.found is not None and (c.in_transaction or _clock(c, name) == clock)
     finally:
         with cache.lock:
             del cache.building[key]
@@ -310,7 +333,7 @@ def _shared(c, name, statement, build, writer_reads=False):
             if flight.ok and (current is None or current[0] < clock):
                 cache.values[name] = (clock, flight.found)
         flight.done.set()
-    if values is not None:
+    if values is not None and flight.found is not None:
         values[snap_key] = flight.found
     return flight.found
 
@@ -338,15 +361,23 @@ def parties(c):
     return _shared(c, "parties", PARTIES, _rows, writer_reads=True)
 
 
+def _access(c, statement):
+    rows = tuple(sorted(tuple(r) for r in c.execute(statement)))
+    try:
+        rules = json.loads(dict(rows).get("rules", "{}"))
+    except (TypeError, ValueError):
+        rules = {}
+    return rows, rules if isinstance(rules, dict) else {}
+
+
 def access_rows(c):
     """The owner, access and rules registry rows, sorted, as (key, value_json) tuples."""
-    return _shared(
-        c,
-        "access",
-        ACCESS,
-        lambda conn, statement: tuple(sorted(tuple(r) for r in conn.execute(statement))),
-        writer_reads=True,
-    )
+    return _shared(c, "access", ACCESS, _access, writer_reads=True)[0]
+
+
+def stored_rules(c):
+    """Only the stored values share a clock. Defaults can change independently of the database."""
+    return deepcopy(_shared(c, "access", ACCESS, _access, writer_reads=True)[1])
 
 
 def _refs_rows(conn, _statement):
@@ -362,9 +393,98 @@ def refs(c):
 BOTS = "SELECT * FROM bots ORDER BY slug"
 
 
+def _bots(c, statement):
+    rows = tuple(c.execute(statement))
+    return rows, MappingProxyType({r["id"]: r for r in rows})
+
+
 def bots(c):
     """Every bot's row (sqlite3.Row, which no caller can change), ordered by slug."""
-    return _shared(c, "bots", BOTS, lambda conn, statement: tuple(conn.execute(statement)), writer_reads=True)
+    return _shared(c, "bots", BOTS, _bots, writer_reads=True)[0]
+
+
+BOT_MISS = object()
+
+
+def bot(c: Any, bot_id: str) -> sqlite3.Row | None | object:
+    """Probe an existing index only. None means the bot is absent, BOT_MISS calls for a primary-key lookup."""
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    key = ("row_clock_val", "bots")
+    if values is not None and key in values:
+        return values[key][1].get(bot_id)
+    cache = getattr(c, "row_cache", None)
+    if cache is None:
+        return BOT_MISS
+    with cache.lock:
+        hit = cache.values.get("bots")
+    if hit is None:
+        return BOT_MISS
+    clock, bots_at_clock = hit
+    try:
+        if clock != _clock(c, "bots"):
+            return BOT_MISS
+    except (sqlite3.OperationalError, TypeError, KeyError):
+        return BOT_MISS
+    if values is not None:
+        values[key] = bots_at_clock
+    return bots_at_clock[1].get(bot_id)
+
+
+def active_rules(c, statement, build):
+    return _shared(c, "org_rules", statement, build, writer_reads=True)
+
+
+def budget_nodes(c, statement, build):
+    return _shared(c, "budget_nodes", statement, build, writer_reads=True)
+
+
+def _readonly(*args, **kwargs):
+    raise TypeError("The shared roster is read-only")
+
+
+# Keep JSON and isinstance compatibility for people.load and the views. A caller that edits its roster gets
+# ordinary mutable containers all the way down, including each person's lists and each group's fields.
+class _RosterDict(dict):
+    __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = update = _readonly
+
+    def __deepcopy__(self, memo):
+        return {k: deepcopy(v, memo) for k, v in self.items()}
+
+
+class _RosterList(list):
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _readonly
+    append = clear = extend = insert = pop = remove = reverse = sort = _readonly
+
+    def __deepcopy__(self, memo):
+        return [deepcopy(v, memo) for v in self]
+
+
+def _freeze(value):
+    if isinstance(value, dict):
+        return _RosterDict({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return _RosterList(_freeze(v) for v in value)
+    return value
+
+
+def load_roster(c):
+    from . import hubdb, people, read_cache
+
+    row = read_cache.metadata(c, "people")
+    return people.load(json.loads(row[0]) if row else {"people": hubdb.humans(c)})
+
+
+def roster(c, shared=False, *, build=load_roster):
+    if getattr(c, "row_cache", None) is None:
+        # SQL inventory reads have a snapshot cache but no Store cache. Reuse the roster across their privacy checks.
+        from . import read_cache
+
+        found = read_cache.value(c, ("row_clock_val", "people"), lambda: _freeze(build(c)), shared=True)
+    else:
+        found = _shared(c, "people", "people", lambda conn, _statement: _freeze(build(conn)), writer_reads=True)
+    return found if shared else deepcopy(found)
 
 
 def page_copies(c, build):

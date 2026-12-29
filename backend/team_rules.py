@@ -21,7 +21,7 @@ is still enforced AND surfaced as a visible removable row (`retired_overrides`) 
 import json
 import os
 
-from . import read_cache
+from . import row_clock
 from .store import H, Problem
 
 KEY = "rules"
@@ -144,12 +144,7 @@ def default_of(name):
 
 
 def _stored(c):
-    row = read_cache.metadata(c, KEY)  # once a snapshot; a write in it reads again
-    try:
-        stored = json.loads(row[0]) if row else {}
-    except ValueError:
-        stored = {}
-    return stored if isinstance(stored, dict) else {}
+    return row_clock.stored_rules(c)
 
 
 def _resolve_delegated_direct(stored):
