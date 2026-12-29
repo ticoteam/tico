@@ -13,7 +13,6 @@ use crate::client::ApiError;
 use crate::drive::Drive;
 use crate::hosts::claude::{ClaudeHost, ClaudeProcess, TurnUsage};
 use crate::hosts::{self, Host, HostError};
-use crate::pieces::Pieces;
 use crate::runner::Runner;
 use crate::util::text_of;
 
@@ -116,11 +115,7 @@ impl Runner {
         // The poll runs beside the session's output, so a slow poll never holds back a frame.
         let mut input_poll = None;
         let mut poll_began = Instant::now();
-        let mut pieces = Pieces::new(&self.state, d);
         loop {
-            if active.is_none() {
-                pieces.cut_off(); // an answer the person interrupted says no more
-            }
             if let Some(grace) = restart.take() {
                 input_poll = None;
                 resident.stop(grace).await?;
@@ -169,7 +164,7 @@ impl Runner {
                             clock.text();
                             let answer = text_of(&frame["result"]);
                             let answer = voice_answer(&spoken, &answer);
-                            self.voice_event(d, &mut pieces, "message", json!({
+                            self.voice_event(d, "message", json!({
                                 "voice_turn": turn, "text": answer, "model": model, "final": true,
                                 "timing": clock.json(),
                             })).await?;
@@ -186,13 +181,13 @@ impl Runner {
                             clock.text();
                             text_block = true;
                             spoken.push_str(text);
-                            self.voice_event(d, &mut pieces, "delta", json!({"voice_turn": turn, "text": text})).await?;
+                            self.voice_event(d, "delta", json!({"voice_turn": turn, "text": text})).await?;
                         } else if frame["type"] == "stream_event" && frame["parent_tool_use_id"].is_null()
                             && frame["event"]["type"] == "content_block_stop" && std::mem::take(&mut text_block)
                             && voice::needs_sentence_boundary(&spoken)
                         {
                             spoken.push(' ');
-                            self.voice_event(d, &mut pieces, "delta", json!({"voice_turn": turn, "text": " "})).await?;
+                            self.voice_event(d, "delta", json!({"voice_turn": turn, "text": " "})).await?;
                         }
                     }
                 }
@@ -252,38 +247,19 @@ impl Runner {
         }
     }
 
-    /// Writes one event of a voice call. Its text goes through `pieces`, one for the whole session.
-    pub(crate) async fn voice_event(
+    pub(super) async fn voice_event(
         &self,
         d: &Drive<'_>,
-        pieces: &mut Pieces<'_>,
         kind: &str,
         payload: Value,
     ) -> Result<(), Fail> {
-        let mut rows: Vec<(String, String)> = vec![];
-        if kind == "delta" {
-            rows.extend(
-                pieces
-                    .next(payload)
-                    .iter()
-                    .map(|p| ("delta".into(), p.to_string())),
-            );
-        } else {
-            rows.extend(
-                pieces
-                    .end(kind == "error")
-                    .map(|p| ("delta".into(), p.to_string())),
-            );
-            let clean = d
-                .redactor
-                .map_or_else(|| payload.clone(), |r| r.scrub_json(&payload).into_owned());
-            rows.push((kind.into(), clean.to_string()));
-        }
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let aid = d.aid.to_owned();
-        self.state.off(move |s| s.append_batch(&aid, &rows)).await?;
+        let payload = d
+            .redactor
+            .map_or_else(|| payload.clone(), |r| r.scrub_json(&payload).into_owned());
+        let (aid, kind) = (d.aid.to_owned(), kind.to_owned());
+        self.state
+            .off(move |s| s.append(&aid, &kind, &payload))
+            .await?;
         d.wake.notify_one();
         Ok(())
     }

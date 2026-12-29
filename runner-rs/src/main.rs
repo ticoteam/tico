@@ -89,7 +89,6 @@ mod op;
 mod panics;
 mod perbot;
 mod perf;
-mod pieces;
 mod placement;
 mod playbook;
 mod pool_prompt;
