@@ -321,8 +321,8 @@ def test_a_claim_gone_before_the_write_is_judged_before_it_is_filed(api, jira, m
         return (primary, "a-task-gone-by-the-write") if len(calls) == 1 else (primary, held_by)
 
     monkeypatch.setattr(IS, "lookup", lookup)
-    preflight = task_creation_rule.preflight
-    monkeypatch.setattr(task_creation_rule, "preflight", lambda *a, **k: judged.append(a) or preflight(*a, **k))
+    prepare = task_creation_rule.prepare
+    monkeypatch.setattr(task_creation_rule, "prepare", lambda *a, **k: judged.append(a) or prepare(*a, **k))
     made = _create(api, f"jira:issue:PROJ-61@{acme}")
     assert "found" not in made and len(judged) == 1  # skipped while held, judged once it was not
     assert [link["is_primary"] for link in _links(api, "PROJ-61")] == [1]

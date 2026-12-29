@@ -668,7 +668,6 @@ def _judged(store, engine, qset, level, operation, batch, questions, state, draf
     return broken, (None if broken is not None else error or "shape"), call["id"]
 
 
-@SRC.scoped("rule-check")
 def check_as(
     store,
     primary,
@@ -707,59 +706,125 @@ def check_as(
     unchecked (`too_many_calls`), asking nothing. `first_only`: ask one provider, never a second after it fails (unchecked
     instead): the link checks (backend/rule_links.py); email keeps its fallback. A `task_gate` check trims oversized
     judge input and lets a transient timeout or busy check warn."""
+    if not principal:
+        return None
+    try:
+        with store.read() as c:
+            finish = prepare_as(
+                c,
+                store,
+                primary,
+                principal,
+                sender,
+                via,
+                operation,
+                output,
+                recipients,
+                context=context,
+                obj=obj,
+                draft=draft,
+                skip=skip,
+                place=place,
+                attempt_id=attempt_id,
+                origin=origin,
+                most_calls=most_calls,
+                first_only=first_only,
+                advisory=advisory,
+                matched_rules=matched_rules,
+                task_gate=task_gate,
+            )
+    except Problem:
+        raise
+    except Exception as exc:  # no connection to read on: a fault here too, so the write fails
+        LOG.exception("Rule check failed")
+        raise Problem("rule_check", CHECK_FAILED, 503, retryable=True) from exc
+    return finish()
+
+
+def _decided(verdict):
+    """The second half of a check that needs no call: its verdict, as it is."""
+    return lambda: verdict
+
+
+@SRC.scoped("rule-check")
+def prepare_as(
+    c,
+    store,
+    primary,
+    principal,
+    sender,
+    via,
+    operation,
+    output,
+    recipients=(),
+    *,
+    context=None,
+    obj="",
+    draft=False,
+    skip=(),
+    place=None,
+    attempt_id="",
+    origin=None,
+    most_calls=None,
+    first_only=False,
+    advisory=False,
+    matched_rules: list[tuple[str, int]] | None = None,
+    task_gate=False,
+):
+    """`check_as` up to its call: everything it reads, on the caller's connection, so one snapshot serves this check and
+    whatever else the write reads first. Returns what takes no argument and gives the verdict; call it once `c` is
+    given back, since it asks the judge."""
     author = principal
     if not author:
-        return None
-    verdict = None
-    pending, unasked = [], []  # reserved calls not yet made, and those a call gave back unasked (`reserve_gate`)
+        return _decided(None)
     try:
         recipients = sorted({r for r in recipients or () if r and r != author})
         is_person = H.is_human(author)
-        with store.read() as c:
-            if not in_force(c, asking(place, c)):
-                return None  # no rule in force: nothing more is read, and the output is never serialized
-            where = _place_now(c, place, author, recipients)
-            rules = _rule_rows(R.matching(c, author, recipients, where))
-            matched = sorted((r["id"], r["version"]) for r in rules)
-            if matched_rules is not None:
-                matched_rules.extend(matched)
-            skip = {tuple(x) for x in skip or ()}
-            rules = [r for r in rules if (r["id"], r["version"]) not in skip]
-            if not rules:
-                return None
-            if where is None and callable(place):
-                where = place(c, author, recipients)  # a held write keeps its place, whether or not a rule reads it
-            output = output if isinstance(output, str) else json.dumps(output, sort_keys=True, default=str)
-            level = RULE_LEVEL
-            qset = J.load_set(QUESTION_SET)
-            ctx = _with_structured_facts(operation, where, context)
-            key = digest(operation, author, recipients, output, obj, rules, qset["label"], level, ctx)
-            verdict = {
-                "author": author,
-                "sender": sender or author,
-                "via": via or "",
-                "operation": operation,
-                "recipients": recipients,
-                "rules": rules,
-                "digest": key,
-                "broken": [],
-                "outcome": "pass",
-                "error": None,
-                "call": None,
-                "cached": False,
-                "draft": draft,
-                "matched": matched,
-                "place": where,
-                "origin": origin,
-                "attempt_id": attempt_id or "",
-                "context": ctx,
-                "obj": obj or "",
-                "task_gate": task_gate,
-            }
-            hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
-            if hit:
-                broken, unchecked = _cached(hit[0])
-                return {
+        if not in_force(c, asking(place, c)):
+            return _decided(None)  # no rule in force: nothing more is read, and the output is never serialized
+        where = _place_now(c, place, author, recipients)
+        rules = _rule_rows(R.matching(c, author, recipients, where))
+        matched = sorted((r["id"], r["version"]) for r in rules)
+        if matched_rules is not None:
+            matched_rules.extend(matched)
+        skip = {tuple(x) for x in skip or ()}
+        rules = [r for r in rules if (r["id"], r["version"]) not in skip]
+        if not rules:
+            return _decided(None)
+        if where is None and callable(place):
+            where = place(c, author, recipients)  # a held write keeps its place, whether or not a rule reads it
+        output = output if isinstance(output, str) else json.dumps(output, sort_keys=True, default=str)
+        level = RULE_LEVEL
+        qset = J.load_set(QUESTION_SET)
+        ctx = _with_structured_facts(operation, where, context)
+        key = digest(operation, author, recipients, output, obj, rules, qset["label"], level, ctx)
+        verdict = {
+            "author": author,
+            "sender": sender or author,
+            "via": via or "",
+            "operation": operation,
+            "recipients": recipients,
+            "rules": rules,
+            "digest": key,
+            "broken": [],
+            "outcome": "pass",
+            "error": None,
+            "call": None,
+            "cached": False,
+            "draft": draft,
+            "matched": matched,
+            "place": where,
+            "origin": origin,
+            "attempt_id": attempt_id or "",
+            "context": ctx,
+            "obj": obj or "",
+            "task_gate": task_gate,
+        }
+        hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
+        if hit:
+            broken, unchecked = _cached(hit[0])
+            return _decided(
+                {
                     **verdict,
                     "broken": broken,
                     "outcome": "broken" if broken else "pass",
@@ -767,47 +832,75 @@ def check_as(
                     "call": hit[1],
                     **({"unchecked_rules": unchecked} if unchecked else {}),
                 }
-            # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
-            # one (`J.pack`), never silently the first ones only.
-            sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
+            )
+        # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
+        # one (`J.pack`), never silently the first ones only.
+        sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
 
-            def build(batch):
-                return (
-                    _questions(qset, batch),
-                    {
-                        "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
-                        "operation": OPERATIONS.get(operation, operation),
-                        "output": output,
-                        "from": sender_name,
-                        "to": recipient_names,
-                        "context": judge_context,
-                    },
-                )
+        def build(batch):
+            return (
+                _questions(qset, batch),
+                {
+                    "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
+                    "operation": OPERATIONS.get(operation, operation),
+                    "output": output,
+                    "from": sender_name,
+                    "to": recipient_names,
+                    "context": judge_context,
+                },
+            )
 
-            judge_context = ctx
-            batches = J.pack(rules, build)
-            truncated = task_gate and batches is None
-            if truncated:
-                # Trim what is sent to Decide, leaving the full write and each rule intact.
-                excerpt = json.dumps({k: v for k, v in ctx.items() if k != "facts"}, default=str)
-                while batches is None and (output or excerpt):
-                    if len(output) >= len(excerpt):
-                        output = output[: len(output) // 2]
-                    else:
-                        excerpt = excerpt[: len(excerpt) // 2]
-                        judge_context = {"facts": ctx["facts"], "context_excerpt": excerpt}
-                    batches = J.pack(rules, build)
-                if batches is None:
-                    return {**verdict, "outcome": "unchecked", "error": "too_large"}
+        judge_context = ctx
+        batches = J.pack(rules, build)
+        truncated = task_gate and batches is None
+        if truncated:
+            # Trim what is sent to Decide, leaving the full write and each rule intact.
+            excerpt = json.dumps({k: v for k, v in ctx.items() if k != "facts"}, default=str)
+            while batches is None and (output or excerpt):
+                if len(output) >= len(excerpt):
+                    output = output[: len(output) // 2]
+                else:
+                    excerpt = excerpt[: len(excerpt) // 2]
+                    judge_context = {"facts": ctx["facts"], "context_excerpt": excerpt}
+                batches = J.pack(rules, build)
             if batches is None:
-                return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
-            if most_calls is not None and len(batches) > most_calls:
-                return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
-            gate = gates(rules, draft, is_person, advisory=advisory)
-            engine = B.server_engine(store, c, primary, first_only=first_only, gate=gate)
-            if engine is None:
-                capped = B.over_spend_cap(c, store.settings, gate=gate)
-                return {**verdict, "outcome": "unchecked", "error": "budget" if capped else "no_engine"}
+                return _decided({**verdict, "outcome": "unchecked", "error": "too_large"})
+        if batches is None:
+            return _decided({**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]})
+        if most_calls is not None and len(batches) > most_calls:
+            return _decided({**verdict, "outcome": "unchecked", "error": "too_many_calls"})
+        gate = gates(rules, draft, is_person, advisory=advisory)
+        engine = B.server_engine(store, c, primary, first_only=first_only, gate=gate)
+        if engine is None:
+            capped = B.over_spend_cap(c, store.settings, gate=gate)
+            return _decided({**verdict, "outcome": "unchecked", "error": "budget" if capped else "no_engine"})
+    except Exception as exc:  # nothing is reserved yet; the write fails, never goes unchecked
+        LOG.exception("Rule check failed")
+        raise Problem("rule_check", CHECK_FAILED, 503, retryable=True) from exc
+
+    @SRC.scoped("rule-check")
+    def finish():
+        return _asked(
+            store,
+            engine,
+            verdict,
+            batches,
+            qset=qset,
+            level=level,
+            gate=gate,
+            is_person=is_person,
+            truncated=truncated,
+        )
+
+    return finish
+
+
+def _asked(store, engine, verdict, batches, *, qset, level, gate, is_person, truncated):
+    """`prepare_as`'s verdict once the judge has answered. Holds no connection while it asks."""
+    author, operation, draft = verdict["author"], verdict["operation"], verdict["draft"]
+    rules, key, task_gate = verdict["rules"], verdict["digest"], verdict["task_gate"]
+    pending, unasked = [], []  # reserved calls not yet made, and those a call gave back unasked (`reserve_gate`)
+    try:
         reserved = reserve_gate(store, author, len(batches)) if gate else reserve_rules(store, is_person, len(batches))
         if not isinstance(reserved, list):
             return {**verdict, "outcome": "unchecked", "error": "day_cap"}
@@ -1192,33 +1285,78 @@ def preflight(
     structured rules run on the same write: a structured hold carries the judged verdict it was checked with (`judged`),
     so a block of either holds it; a structured Warn rides on a judged verdict (`structured_warned`). `contacts` are the
     addresses the write goes to (a mail's), `targets` the entities it is about; a person recipient's address is one too."""
+    if not checked_as(who, store.settings.assistant_bot):
+        return None
+    with store.read() as c:
+        finish = prepare(
+            c,
+            store,
+            primary,
+            who,
+            operation,
+            output,
+            recipients,
+            context,
+            obj,
+            draft,
+            skip,
+            place,
+            contacts=contacts,
+            targets=targets,
+            most_calls=most_calls,
+            task_gate=task_gate,
+        )
+    return finish()
+
+
+def prepare(
+    c,
+    store,
+    primary,
+    who,
+    operation,
+    output,
+    recipients=(),
+    context=None,
+    obj="",
+    draft=False,
+    skip=(),
+    place=None,
+    *,
+    contacts=(),
+    targets=(),
+    most_calls=None,
+    task_gate=False,
+):
+    """`preflight` up to its call, on the caller's connection (`prepare_as`): returns what takes no argument and gives
+    the verdict, to call once `c` is given back."""
     found = checked_as(who, store.settings.assistant_bot)
     if not found:
-        return None
+        return _decided(None)
     attempt_id = getattr(who, "attempt_id", "") or ""
     people = _people(recipients, found[0])
     structured = None
-    with store.read() as c:
-        if DR.in_force(c):
-            where = _place_now(c, place, found[0], people)
-            if where is None and callable(place):
-                where = place(c, found[0], people)
-            structured = structured_verdict(
-                c,
-                found[0],
-                found[1],
-                found[2],
-                operation,
-                people,
-                targets=targets,
-                contacts=sorted({*contacts, *_emails(c, people)}),
-                context=context,
-                obj=obj,
-                place=where,
-                attempt_id=attempt_id,
-                draft=draft,
-            )
-    verdict = check_as(
+    if DR.in_force(c):
+        where = _place_now(c, place, found[0], people)
+        if where is None and callable(place):
+            where = place(c, found[0], people)
+        structured = structured_verdict(
+            c,
+            found[0],
+            found[1],
+            found[2],
+            operation,
+            people,
+            targets=targets,
+            contacts=sorted({*contacts, *_emails(c, people)}),
+            context=context,
+            obj=obj,
+            place=where,
+            attempt_id=attempt_id,
+            draft=draft,
+        )
+    judged = prepare_as(
+        c,
         store,
         primary,
         *found,
@@ -1235,10 +1373,15 @@ def preflight(
         task_gate=task_gate,
     )
     if structured is None:
-        return verdict
-    if structured["outcome"] == "held":
-        return {**structured, "judged": verdict} if verdict else structured
-    return {**verdict, "structured_warned": structured["warned"]} if verdict else structured
+        return judged
+
+    def finish():
+        verdict = judged()
+        if structured["outcome"] == "held":
+            return {**structured, "judged": verdict} if verdict else structured
+        return {**verdict, "structured_warned": structured["warned"]} if verdict else structured
+
+    return finish
 
 
 def inbound(

@@ -1,6 +1,5 @@
-"""Filing a task reads each task it names once and without its tags, and takes a connection before the write only for a
-question the create asks: an outside item to look up, or a saved answer to an Idempotency-Key. What is filed, inherited
-and refused stays the same."""
+"""Filing a task reads each task it names once and without its tags, and takes one connection before the write, for one
+snapshot of everything the create asks first. What is filed, inherited and refused stays the same."""
 
 import sys
 from datetime import datetime, timezone
@@ -46,15 +45,20 @@ def row_reads(monkeypatch):
 def checkouts(api, monkeypatch):
     """The functions of the create route's file that take a pooled read connection, in order."""
     seen, store = [], api.app.state.store
-    original = store.read
 
-    def read():
-        caller = sys._getframe(1).f_code
-        if Path(caller.co_filename).name == ROUTES:
-            seen.append(caller.co_name)
-        return original()
+    def watch(name):
+        original = getattr(store, name)
 
-    monkeypatch.setattr(store, "read", read)
+        def read():
+            caller = sys._getframe(1).f_code
+            if Path(caller.co_filename).name == ROUTES:
+                seen.append(caller.co_name)
+            return original()
+
+        monkeypatch.setattr(store, name, read)
+
+    watch("read")
+    watch("read_transaction")
     return seen
 
 
@@ -160,24 +164,35 @@ def test_routed_work_checks_its_parent_and_its_owner_without_tags(api, row_reads
     assert filed(api, hidden["title"]) == []
 
 
-def test_a_create_that_names_no_item_takes_no_connection_to_look_one_up(api, checkouts):
+def test_a_create_takes_one_connection_before_its_write(api, checkouts):
     body = {"owner": "ben", "title": "Write the launch note", "body": "Two lines."}
     first = made(post(api, "tasks", body, key="launch-note"))
-    assert checkouts == ["saved_retry", "cap_before_preflight"]
+    assert checkouts == ["create_task"]
     assert (first["title"], first["owner_id"], first["requester_id"]) == (body["title"], "human:ben", "human:ana")
 
     checkouts.clear()
     again = made(post(api, "tasks", body, key="launch-note"))
-    assert checkouts == ["saved_retry"]  # the saved answer comes back, checked and filed once
+    assert checkouts == ["create_task"]  # the saved answer comes back, checked and filed once
     assert again["id"] == first["id"] and filed(api, body["title"]) == [first["id"]]
 
 
-def test_a_create_without_a_key_looks_for_no_saved_answer_and_is_refused(api, checkouts):
+def test_a_create_without_a_key_looks_for_no_saved_answer_and_is_refused(api, monkeypatch):
+    seen, pooled = [], api.app.state.store.pooled
+    execute = pooled.execute
+
+    def watched(self, statement, *args, **kwargs):
+        seen.append(statement)
+        return execute(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(pooled, "execute", watched)
     body = {"owner": "ben", "title": "Write the launch note", "body": "Two lines."}
     r = api.post("/api/v2/tasks", json=body, headers={"Authorization": "Bearer ana-test"})
     assert (r.status_code, r.json()["error"]["code"]) == (422, "idempotency_key")
-    assert "saved_retry" not in checkouts and "create_task" not in checkouts
+    assert seen and not [statement for statement in seen if "FROM idempotency" in statement]
     assert filed(api, body["title"]) == []
+
+    post(api, "tasks", body, key="launch-note")
+    assert [statement for statement in seen if "FROM idempotency" in statement]  # with a key it does look
 
 
 def test_a_create_that_names_an_item_still_looks_it_up(api, jira, checkouts, row_reads):  # noqa: F811
@@ -185,12 +200,12 @@ def test_a_create_that_names_an_item_still_looks_it_up(api, jira, checkouts, row
     body = {"owner": "ben", "title": "Fix the export", "body": "From Jira.", "primary_link": link}
     checkouts.clear()
     first = post(api, "tasks", body, key="export")
-    assert "found" not in first and checkouts == ["saved_retry", "cap_before_preflight", "create_task"]
+    assert "found" not in first and checkouts == ["create_task"]
 
     checkouts.clear()
     replay = post(api, "tasks", body, key="export")
     assert "found" not in replay and made(replay)["id"] == made(first)["id"]
-    assert checkouts == ["saved_retry", "create_task"]
+    assert checkouts == ["create_task"]
 
     row_reads.clear()
     held = post(api, "tasks", {**body, "title": "Fix it again"})

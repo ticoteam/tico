@@ -160,12 +160,20 @@ def instructions(conn: "sqlite3.Connection", task_id: str) -> str:
 ASSIGNEE_LINE = "{name} is this task's assignee, so ask them the questions and OKs it needs from a person (--to {to})."
 
 
-def body(conn: "sqlite3.Connection", task: Row, lead: str = "", *, to: str | None) -> str:
+def body(
+    conn: "sqlite3.Connection",
+    task: Row,
+    lead: str = "",
+    *,
+    to: str | None,
+    standings: list[R.Standing] | None = None,
+) -> str:
     """What a bot reads when it is woken for a task: the stage, the person's notes on the sign-off that let it in
     (stage_effects.notes_on_the_way_in), what earlier stages handed on (stage_inputs), what is missing, whom to ask (a
     person assignee, while the task falls to them), and how its run may end. Said to `to`, whom it wakes, in words kept
     in the task's thread: a task this one filed is named only as `told` allows, and the pages of the task that filed
-    this one only when it is not private."""
+    this one only when it is not private. `standings`: task_requirements.standings of this task, when the caller read
+    them and has written nothing they are read from since."""
     from . import stage_inputs, task_asks
     from . import waiting_on as W
 
@@ -190,7 +198,8 @@ def body(conn: "sqlite3.Connection", task: Row, lead: str = "", *, to: str | Non
         if one := stage_inputs.one_pr(handed):
             lines.append(one)
         lines.append(stage_inputs.IF_MISSING)
-    standings = R.standings(conn, task)
+    if standings is None:
+        standings = R.standings(conn, task)
     fresh = _unreviewed(conn, task, standings)
     if fresh:
         lines.append(f"{fresh} Say so on the page the person OKs.")
