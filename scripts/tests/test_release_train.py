@@ -2808,3 +2808,21 @@ def test_ceiling_held_sets_no_output_when_the_run_cannot_be_read(monkeypatch, tm
     with pytest.raises(rt.Fail):
         rt.cmd_ceiling_held(gh, 9)
     assert not out.exists()
+
+
+def test_release_train_runs_directly_without_pythonpath():
+    """GitHub Actions invokes `python3 scripts/release_train.py guard` with no PYTHONPATH in sparse checkouts."""
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, str(rt.ROOT / "scripts/release_train.py"), "--help"],
+        cwd=str(rt.ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

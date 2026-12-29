@@ -223,9 +223,10 @@ def next_patch(tag):
     return "v%d.%d.%d" % (major, minor, patch + 1)
 
 
-# The release line main is on: defined in the leaf release_baselines module so contract checks can read it without
-# importing release_train (and transitively pr_checks).
-from scripts.release_baselines import LINE
+# The release line main is on: loaded from the leaf release_baselines module via _load() so running
+# `python3 scripts/release_train.py ...` without PYTHONPATH works in sparse GitHub Actions checkouts, and contract
+# checks can read LINE without importing release_train (and transitively pr_checks).
+LINE = _load("tico_release_baselines", ROOT / "scripts/release_baselines.py").LINE
 
 
 def off_line(newest):
