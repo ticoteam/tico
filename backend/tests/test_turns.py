@@ -204,6 +204,9 @@ def test_a_hub_phrase_is_the_longest_command_it_starts_with():
     assert turns.tool_label({"tool": "Bash", "summary": "tico settings set"}) == "Changing a setting"
     assert turns.tool_label({"tool": "shell", "summary": "tico history"}) == "Reading the chat"
     assert turns.tool_label({"tool": "Bash", "summary": "tico task ask 12 --to ana"}) == "Asking a teammate"
+    assert turns.tool_label({"tool": "Bash", "summary": "tico calendar list"}) == "Reading the calendar"
+    assert turns.tool_label({"tool": "mcp__tico__tico_calendar_list"}) == "Reading the calendar"
+    assert turns.tool_label({"tool": "Bash", "summary": "tico calendar add"}) == "Working on the calendar"
 
 
 def test_what_a_run_did_is_read_within_each_runs_own_time_by_index(api, monkeypatch):
