@@ -327,6 +327,7 @@ REAL_CHANGED_BETWEEN = rt.changed_between
 def clean_log(monkeypatch):
     monkeypatch.setattr(rt, "LOG", [])
     # The tests' world is a 0.6 main (v0.6.500); a new line has a test of its own (test_a_new_line_...).
+    monkeypatch.setattr(rt, "LINE", (0, 6))
     monkeypatch.setattr(rt, "sleep", lambda seconds: None)
     COMMANDS.clear()
     monkeypatch.setattr(rt, "run_command", lambda argv, timeout=180: COMMANDS.append(argv) or (0, ""))
