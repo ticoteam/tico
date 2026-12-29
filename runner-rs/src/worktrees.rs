@@ -3019,6 +3019,26 @@ where
     }
 }
 
+/// Whether the base clone's branch `branch` has commits that are on no branch of origin, a wip/ copy included.
+async fn only_here(base: &Path, branch: &str, env: &Env) -> R<bool> {
+    let branch = format!("refs/heads/{branch}");
+    if !base.exists()
+        || !git(base, env, &["show-ref", "--verify", &branch], false)
+            .await?
+            .ok()
+    {
+        return Ok(false);
+    }
+    let commits = [
+        "rev-list",
+        "--count",
+        branch.as_str(),
+        "--not",
+        "--remotes=origin",
+    ];
+    Ok(count(base, env, &commits).await? > 0)
+}
+
 async fn act_inner<F, Fut>(
     workspace: &Path,
     row: &mut Map<String, Value>,
@@ -3060,7 +3080,19 @@ where
             if base.exists() {
                 git(&base, env, &["worktree", "prune", "--expire", "now"], true).await?;
             }
-            return Ok("removed");
+            // Reported removed, a left-behind checkout goes to its bot's new computer. Commits still only in the
+            // base clone are checked out again, so that they are looked through and saved below as any others are.
+            let branch = own(row, "branch");
+            if branch.is_empty()
+                || !crate::util::truthy(detail(&value).get("left_behind"))
+                || !only_here(&base, &checked_branch(&branch).await?, env).await?
+            {
+                return Ok("removed");
+            }
+            crate::isolation::mkdir(path.parent().unwrap(), 0o755)?;
+            let p = path.display().to_string();
+            git(&base, env, &["worktree", "add", &p, &branch], true).await?;
+            crate::isolation::adopt(&[path.clone(), base]);
         }
         if repo.is_empty() {
             return Err(WtErr::msg("Repository not identified; kept worktree"));
