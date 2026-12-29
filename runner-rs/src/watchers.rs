@@ -422,32 +422,6 @@ fn masker(values: &[String]) -> Redactor {
     r
 }
 
-/// `output` without the start of a secret that OUTPUT_CAP cut: half a value is not one the masker knows.
-fn drop_cut_secret(output: &mut Vec<u8>, values: &[String]) {
-    if output.len() < OUTPUT_CAP {
-        return;
-    }
-    let cut = values
-        .iter()
-        .filter_map(|v| {
-            (1..v.len())
-                .rev()
-                .find(|n| output.ends_with(&v.as_bytes()[..*n]))
-        })
-        .max()
-        .unwrap_or(0);
-    let whole = values
-        .iter()
-        .filter(|v| output.ends_with(v.as_bytes()))
-        .map(|v| v.len())
-        .max()
-        .unwrap_or(0);
-    // A whole value that ends as one begins stays whole, for the masker to find.
-    if cut >= whole {
-        output.truncate(output.len() - cut);
-    }
-}
-
 pub fn now() -> String {
     let secs = crate::util::epoch_s();
     text_of(&crate::util::iso(&json!(secs))).replace("+00:00", "Z")
@@ -462,13 +436,24 @@ pub struct Ctx {
     pub state_dir: PathBuf,
 }
 
-/// The program's exit code and output (up to OUTPUT_CAP), killed with its process group at the timeout.
+/// What a watcher's program did.
+struct Ran {
+    code: i64,
+    timed_out: bool,
+    /// What it printed, up to OUTPUT_CAP.
+    output: Vec<u8>,
+    /// The output may stop part way through what the program was saying: the cap was reached, the program was killed,
+    /// or one it left running still held the pipe.
+    cut: bool,
+}
+
+/// Runs the program, killed with its process group at the timeout.
 async fn run_program(
     argv: &[String],
     cwd: &Path,
     env: &Env,
     timeout: Duration,
-) -> Result<(i64, bool, Vec<u8>), String> {
+) -> Result<Ran, String> {
     let (read_fd, write_fd) = {
         let mut fds = [0i32; 2];
         // SAFETY: pipe fills two fds on success.
@@ -501,7 +486,8 @@ async fn run_program(
         let mut block = vec![0u8; 65536];
         loop {
             match file.read(&mut block).await {
-                Ok(0) | Err(_) => break,
+                Ok(0) => return true,
+                Err(_) => return false,
                 Ok(n) => {
                     let mut kept = kept.lock().unwrap();
                     let take = n.min(OUTPUT_CAP - kept.len());
@@ -535,9 +521,16 @@ async fn run_program(
     };
     // A program it left running may hold the pipe open: what was said by now is the output, never nothing, or the
     // events it printed would be lost while its state says they were reported.
-    let _ = tokio::time::timeout(Duration::from_secs(5), reader).await;
+    let read = tokio::time::timeout(Duration::from_secs(5), reader).await;
     let output = std::mem::take(&mut *output.lock().unwrap());
-    Ok((code, timed_out, output))
+    // Below 0 is a signal, the timeout's among them.
+    let cut = !matches!(read, Ok(Ok(true))) || code < 0 || output.len() == OUTPUT_CAP;
+    Ok(Ran {
+        code,
+        timed_out,
+        output,
+        cut,
+    })
 }
 
 /// A pipe fd this process owns, closed in programs it starts later.
@@ -771,11 +764,18 @@ impl Watchers {
             env.insert(k.into(), v);
         }
         let started = now();
-        let (code, timed_out, mut output) =
-            run_program(&argv, path, &env, Duration::from_secs(spec.timeout as u64)).await?;
+        let Ran {
+            code,
+            timed_out,
+            mut output,
+            cut,
+        } = run_program(&argv, path, &env, Duration::from_secs(spec.timeout as u64)).await?;
         vault.remove_files();
-        drop_cut_secret(&mut output, &secrets);
         let scrub = masker(&secrets);
+        if cut {
+            // Half a secret is not one the masker knows, so the start of one is left out.
+            output.truncate(scrub.settled(&output));
+        }
         let text = String::from_utf8_lossy(&output);
         let (found, log_text) = events(&scrub.scrub_text(&text), &scrub);
         let trimmed = log_text.trim();
@@ -1154,22 +1154,35 @@ END
         std::fs::remove_dir_all(dir).ok();
     }
 
-    #[test]
-    fn a_secret_cut_by_the_output_cap_leaves_no_part_of_it() {
-        let secrets = ["granted-secret".to_string(), "tail-and-tail".to_string()];
-        let mut cut = vec![b'.'; OUTPUT_CAP - 8];
-        cut.extend_from_slice(b"granted-");
-        drop_cut_secret(&mut cut, &secrets);
-        assert_eq!(cut.len(), OUTPUT_CAP - 8);
-        assert!(cut.ends_with(b".."));
-        // A whole value is left for the masker, and output under the cap was not cut.
-        let mut whole = vec![b'.'; OUTPUT_CAP - 13];
-        whole.extend_from_slice(b"tail-and-tail");
-        drop_cut_secret(&mut whole, &secrets);
-        assert!(whole.ends_with(b"tail-and-tail"));
-        let mut short = b"granted-".to_vec();
-        drop_cut_secret(&mut short, &secrets);
-        assert_eq!(short, b"granted-");
+    #[tokio::test]
+    async fn a_secret_cut_where_the_output_stops_leaves_no_part_of_it() {
+        // Killed at its timeout, left with a child that holds the pipe, and cut at the cap.
+        let (killed, held, capped) = tokio::join!(
+            reported(
+                "#!/bin/sh\nprintf 'so far granted-sec'; sleep 30\n",
+                "granted-secret-value"
+            ),
+            reported(
+                "#!/bin/sh\nprintf 'so far granted-sec'; sleep 8 &\n",
+                "granted-secret-value"
+            ),
+            reported(
+                // 262,137 characters, then 7 of the secret's 20.
+                "#!/bin/sh\nhead -c 262129 /dev/zero | tr '\\0' .; printf ' so far granted-secret-value'\n",
+                "granted-secret-value"
+            ),
+        );
+        for (body, timed_out) in [(killed, true), (held, false), (capped, false)] {
+            assert_eq!(body["timed_out"], timed_out);
+            let output = body["output"].as_str().unwrap();
+            assert!(output.ends_with("so far"), "{output}");
+        }
+        // Whole output keeps what only looks like the start of one.
+        let body = reported(
+            "#!/bin/sh\nprintf 'so far granted-sec'\n",
+            "granted-secret-value",
+        );
+        assert_eq!(body.await["output"], "so far granted-sec");
     }
 
     #[tokio::test]
@@ -1185,11 +1198,11 @@ END
             .map(|s| s.to_string())
             .collect();
         let begun = Instant::now();
-        let (code, timed_out, output) = run_program(&argv, &dir, &env, Duration::from_millis(500))
+        let ran = run_program(&argv, &dir, &env, Duration::from_millis(500))
             .await
             .unwrap();
-        assert_eq!((code, timed_out), (-9, true));
-        assert_eq!(String::from_utf8_lossy(&output), "before\n");
+        assert_eq!((ran.code, ran.timed_out, ran.cut), (-9, true, true));
+        assert_eq!(String::from_utf8_lossy(&ran.output), "before\n");
         assert!(
             begun.elapsed() < Duration::from_secs(8),
             "the background child did not keep the pipe open"
@@ -1215,15 +1228,15 @@ END
         .map(|s| s.to_string())
         .collect();
         let begun = Instant::now();
-        let (code, timed_out, output) = run_program(&argv, &dir, &env, Duration::from_secs(30))
+        let ran = run_program(&argv, &dir, &env, Duration::from_secs(30))
             .await
             .unwrap();
-        assert_eq!((code, timed_out), (0, false));
+        assert_eq!((ran.code, ran.timed_out, ran.cut), (0, false, true));
         assert!(
             begun.elapsed() >= Duration::from_secs(5),
             "the child did not hold the pipe"
         );
-        let (found, _) = events(&String::from_utf8_lossy(&output), &masker(&[]));
+        let (found, _) = events(&String::from_utf8_lossy(&ran.output), &masker(&[]));
         assert_eq!(
             found,
             vec![json!({"op": "task", "key": "hq:1", "title": "New"})]

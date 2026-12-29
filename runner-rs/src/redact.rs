@@ -301,6 +301,18 @@ impl Needles {
         out
     }
 
+    /// The first place in `starts` where `data` runs out part way through a form: more text could complete it.
+    fn open(&self, data: &[u8], starts: std::ops::Range<usize>) -> Option<usize> {
+        // A form that ends past `data` begins within its last `longest() - 1` bytes.
+        let first = (data.len() + 1).saturating_sub(self.longest());
+        (starts.start.max(first)..starts.end).find(|&at| {
+            let rest = &data[at..];
+            self.whole
+                .iter()
+                .any(|f| f.len() > rest.len() && f.starts_with(rest))
+        })
+    }
+
     /// The longest form's length.
     fn longest(&self) -> usize {
         self.whole.first().map_or(0, Vec::len)
@@ -612,6 +624,32 @@ impl Redactor {
         } else {
             Cow::Borrowed(text)
         }
+    }
+
+    /// How much of `data`, which stops part way through what is being said, can be masked as it stands: what comes next
+    /// changes nothing in it. The rest, usually nothing, is a secret's start or a number that may yet be a code. In
+    /// UTF-8 text it begins on a character.
+    pub fn settled(&self, data: &[u8]) -> usize {
+        let inner = self.built();
+        let (mut from, mut at) = (0, data.len());
+        while let Some(m) = &inner.matcher {
+            let hit = m.find(data, from);
+            // Not inside a secret found whole; at its first byte, a longer one may still be coming.
+            let starts = from..hit.as_ref().map_or(data.len(), |h| h.start + 1);
+            if let Some(open) = m.open(data, starts) {
+                at = open;
+                break;
+            }
+            let Some(hit) = hit else { break };
+            from = hit.end;
+        }
+        if !self.codes.read().unwrap().is_empty() && data.get(at).is_none_or(|b| b.is_ascii_digit())
+        {
+            // A code is a whole run of digits, so a run is never split.
+            let digits = data[from..at].iter().rev();
+            at -= digits.take_while(|b| b.is_ascii_digit()).count();
+        }
+        at
     }
 
     /// Bytes scrubbed as they are: bytes that are not UTF-8 are kept, not replaced (Python's surrogateescape).
@@ -1881,6 +1919,37 @@ mod tests {
         turn.add_codes(&["135790".into()]);
         assert_eq!(scrub_log("code 135790"), "code ••••");
         release("a-code-turn");
+    }
+
+    #[test]
+    fn text_that_stops_part_way_is_settled_up_to_where_a_secret_may_have_begun() {
+        let r = Redactor::new(&[
+            "granted-value".into(),
+            "granted-value-and-more".into(),
+            "value-tail-é-end".into(),
+            "tail-and-tail".into(),
+        ]);
+        let settled = |text: &str| &text[..r.settled(text.as_bytes())];
+        for whole in ["", "The plan is ready.", "a granted sea", "granted-valve"] {
+            assert_eq!(settled(whole), whole);
+        }
+        assert_eq!(settled("a long g"), "a long ");
+        assert_eq!(settled("key granted-val"), "key ");
+        // Whole, yet the start of a longer one.
+        assert_eq!(settled("key granted-value"), "key ");
+        assert_eq!(settled("key granted-value now"), "key granted-value now");
+        // Its end begins another, which is no start of one: the first is taken whole.
+        assert_eq!(settled("granted-value-tail-é"), "granted-value-tail-é");
+        assert_eq!(settled("a tail-and-tail"), "a tail-and-tail");
+        assert_eq!(settled("a value-tail-é"), "a ");
+        // The forms a value is written in count too.
+        assert_eq!(settled("a value-tail-%C3"), "a ");
+
+        assert_eq!(settled("code 28"), "code 28", "no code is known");
+        r.add_codes(&["287082".into()]);
+        assert_eq!(settled("code 28"), "code ");
+        assert_eq!(settled("code 287082"), "code ");
+        assert_eq!(settled("code 287082."), "code 287082.");
     }
 
     #[test]
