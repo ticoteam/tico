@@ -1786,6 +1786,8 @@ const LATE_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else {
 const UNTITLED: &str = "an action it gave no name";
 /// How much of the reply the wake carries.
 const LATE_CHARS: usize = 6000;
+/// How much of it is held until it goes: more than goes, so a secret across that cut is still whole when it is masked.
+const LATE_HELD_CHARS: usize = 2 * LATE_CHARS;
 /// How long a kept agy that woke its thread stays past the idle time for the turn that wake asked for.
 const WAKE_HOLD: Duration = Duration::from_secs(30 * 60);
 
@@ -1823,12 +1825,21 @@ impl Late {
         self.sent = true;
         self.due = None;
         agent.hold();
-        let body = json!({"text": self.text.trim(), "asked": self.asked});
+        let text = masked_start(self.text.trim(), agent.scrub.as_deref(), LATE_CHARS);
+        let body = json!({"text": text, "asked": self.asked});
         let (tx, rx) = oneshot::channel();
         self.answer = Some(rx);
         tokio::spawn(async move {
             let _ = tx.send(wake(body).await);
         });
+    }
+}
+
+/// The first `chars` of `text` with `scrub`'s secrets masked: before the cut, as half a secret no longer matches.
+fn masked_start(text: &str, scrub: Option<&crate::redact::Redactor>, chars: usize) -> String {
+    match scrub {
+        Some(r) => r.scrub_text(text).chars().take(chars).collect(),
+        None => text.chars().take(chars).collect(),
     }
 }
 
@@ -1926,7 +1937,8 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
                     } else {
                         title.trim()
                     };
-                    late.asked.push(title.chars().take(200).collect());
+                    late.asked
+                        .push(masked_start(title, agent.scrub.as_deref(), 200));
                 }
                 agent.held.push((id, params));
                 agent.waiting().held = agent.held.len();
@@ -1953,13 +1965,14 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
                     "agent_message_chunk" if late.sent => {
                         if let Some(text) = u["content"]["text"].as_str() {
                             let mut waiting = agent.waiting();
-                            let room = LATE_CHARS.saturating_sub(waiting.after.chars().count());
+                            let room =
+                                LATE_HELD_CHARS.saturating_sub(waiting.after.chars().count());
                             waiting.after.extend(text.chars().take(room));
                         }
                     }
                     "agent_message_chunk" => {
                         if let Some(text) = u["content"]["text"].as_str() {
-                            let room = LATE_CHARS.saturating_sub(late.text.chars().count());
+                            let room = LATE_HELD_CHARS.saturating_sub(late.text.chars().count());
                             late.text.extend(text.chars().take(room));
                         }
                         if !late.text.trim().is_empty() {
@@ -2662,9 +2675,7 @@ impl AntigravityHost {
                 {
                     let mut waiting = agent.waiting();
                     waiting.until = None;
-                    if let Some(scrub) = scrub {
-                        waiting.after = scrub.scrub_text(&waiting.after).into_owned();
-                    }
+                    waiting.after = masked_start(&waiting.after, scrub.as_deref(), LATE_CHARS);
                 }
                 if let Some(plan) = &agent._plan {
                     plan.hide_current();
@@ -7151,9 +7162,12 @@ for line in sys.stdin:
     async fn what_agy_says_after_its_wake_reaches_the_next_turn_scrubbed_of_the_earlier_attempts_secrets(
     ) {
         let rig = Rig::new();
+        // The second one lies across the cut of what is passed on.
+        let said = " Pushed with tok-SYNTH-41.";
+        let pad = ".".repeat(LATE_CHARS - 6 - said.len());
         let s = rig.settings(&[
             ("LATE_ASK_FIRST", "1".into()),
-            ("LATE_AFTER", " Pushed with tok-SYNTH-41.".into()),
+            ("LATE_AFTER", format!("{said}{pad}tok-SYNTH-41")),
         ]);
         let (host, mut rx) = rig.host();
         let thread = host.start_thread(&s);
@@ -7178,7 +7192,7 @@ for line in sys.stdin:
         let events = turn_events(&mut rx).await;
         let said = format!("{events:?}");
         assert!(said.contains("Pushed with"), "{said}");
-        assert!(!said.contains("tok-SYNTH-41"), "{said}");
+        assert!(!said.contains("tok-"), "{said}");
         next.stop().await;
     }
 
