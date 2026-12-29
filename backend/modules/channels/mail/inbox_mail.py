@@ -540,7 +540,11 @@ def _fetch_singleflight(box_id, address, gen, token, store=None):
 def _fetch_one(entry):
     addr = entry["address"]
     try:
-        threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry.get("token"), entry.get("store"))
+        store = entry.get("store")
+        if store is None:
+            threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry.get("token"))
+        else:
+            threads = _fetch_singleflight(entry["id"], addr, entry["gen"], None, store=store)
     except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
         return addr, (_failed(addr, exc, entry["gen"]), [])
     return addr, ("ok", threads)
