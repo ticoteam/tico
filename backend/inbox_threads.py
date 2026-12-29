@@ -64,15 +64,11 @@ BOT_ROOTS = 20  # roots bots alone raised that one Inbox lists, all bots togethe
 INBOX_MAX_AGE_DAYS = 45  # unpinned, unsnoozed threads older than this stay out of Inbox by default
 FINISHED_TASK_STATUSES = ("done", "closed")
 
-# The delivery reasons that need the person: an @ of them (threads' delivery trigger), and a reply to a message of theirs
-# (threads' reply trigger). Every other reason only marks the thread unread.
-MENTION = "mention"
-REPLY = "reply"
 # The delivery states that still wait on the person.
 WAITING = ("pending", "delivered", "read")
 # The partial index message_deliveries_addressed (migration 0056, redefined in 20261106040000) holds these reasons in these
 # states. SQLite uses a partial index only when the query names its terms, so the query lists the index's reasons and
-# narrows to the reasons that count (MENTION and REPLY, in the WHERE below): `reason = 'mention'` alone plans a scan of
+# narrows to the reasons that count (R.WAITING_TASK): `reason = 'mention'` alone plans a scan of
 # the person's every delivery (a follower's many follower rows), which is what the index exists to avoid.
 INDEXED_REASONS = ("mention", "ask", "assign", "addressed", "reply")
 
@@ -87,22 +83,7 @@ def _in(values):
 # delivered or read: not moot after an edit or a delete, not held or capped), its message is neither deleted nor
 # superseded, its conversation is open, and the person has posted nothing in that conversation since. A bot's @ or reply
 # counts as a person's does. Parameters: the person, three times, then the roots and the mentions of each.
-TASK_MENTIONS_FOUND = (
-    "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, "
-    "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
-    # Pin the partial index: the general recipient index would expand this to all of the person's deliveries. CROSS JOIN
-    # keeps deliveries first whatever sqlite_stat1 says, then each message and conversation by key.
-    "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
-    "CROSS JOIN messages m ON m.id=d.message_id CROSS JOIN conversations cv ON cv.id=m.conversation_id "
-    f"WHERE d.recipient=? AND d.reason IN ({_in(INDEXED_REASONS)}) AND d.state IN ({_in(WAITING)}) "
-    "AND m.sender_id<>? "
-    f"AND (d.reason IN ('{REPLY}','{MENTION}') OR {R.REPLIED_TO_RECIPIENT}) "
-    f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
-    "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
-    "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
-    "AND r.created_at>m.created_at AND r.deleted_at IS NULL) "
-    "AND cv.task_id IS NOT NULL"
-)
+TASK_MENTIONS_FOUND = R.addressed_found() + R.WAITING_TASK
 TASK_MENTIONS_SQL = R.newest_roots(TASK_MENTIONS_FOUND)
 # The same, of people's @s alone: read once the read above is full, so however many task threads bots @ the person on,
 # a person's @ is never crowded out of its TASK_MENTIONS roots.
@@ -116,6 +97,8 @@ def viewer(auth, who):
 def task_mentions(c, me, limit=TASK_MENTIONS, people_only=False):
     """The open @mentions of `me` on tasks' own threads (TASK_MENTIONS_SQL: of `limit` roots), newest first, as dicts,
     unchecked: each reader checks what `me` may read of each. `people_only`: people's @s alone."""
+    if not people_only and limit == TASK_MENTIONS and read_cache.cache(c) is not None:
+        return [dict(r) for r in R.inbox_deliveries(c, me)[1]]
     sql = PEOPLE_TASK_MENTIONS_SQL if people_only else TASK_MENTIONS_SQL
     return [dict(r) for r in c.execute(sql, (me, me, me, limit, R.ATTENTION_EACH))]
 
@@ -127,7 +110,7 @@ def _told_tasks(c, v, me, limit=TOLD_TASKS):
     sql = (
         "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, m.seq, "
         "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
-        "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
+        "FROM message_deliveries d INDEXED BY message_deliveries_addressed_cover "
         "CROSS JOIN messages m ON m.id=d.message_id "
         "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
         "JOIN tasks t ON t.id=cv.task_id "
@@ -293,7 +276,9 @@ def current_versions(c, actor, roots, modes=None, *, sourced=None):
     if mentions_roots:
         mentions_roots -= _finished_task_roots(c, mentions_roots)
         if mentions_roots:
-            out.update(_mention_versions_of(c, actor, mentions_roots))
+            snapshot = read_cache.cache(c) is not None and not getattr(c, "write_transaction", False)
+            named = (mention_versions if snapshot else _mention_versions_of)(c, actor, mentions_roots)
+            out.update((rid, named[rid]) for rid in mentions_roots if rid in named)
     return out
 
 
@@ -524,13 +509,6 @@ def _mention_previews(c, v, roots_to_ids, seen):
         for rid, (key, line, wrote, at, thread, clean) in best.items()
         if line
     }
-
-
-def _from(c, known, root, wrote):
-    """The card's sender (an actor id) and the name Decide reads for it (inbox.score_input), or neither when the reader
-    may not be told who wrote it (teammate_access.Known)."""
-    actor = known.name(wrote, root) if wrote else ""
-    return {"sender": actor, "_from": str(H.actor_name(c, actor))} if actor else {}
 
 
 def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None, direct=None, mine=False):
@@ -1306,15 +1284,20 @@ def _whole_cards(c, auth, who, v, me, entries, channel_mentions, seen):
             continue
         lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean, mid, mseq, mclean)
 
-    from . import inbox_pass, inbox_rewrite
+    from . import inbox, inbox_pass, inbox_rewrite
 
+    if known.people:
+        known._prime_members(entry_ids)
+    senders = {rid: known.name(lines[rid][1], rid) for rid in entry_ids if rid in lines and lines[rid][1]}
+    display = inbox._actor_names(c, {actor for actor in senders.values() if actor})
     out = []
     for e in entries:
         rid = e.row["id"]
         line, preview_wrote, newest_wrote, msg_id, clean, preview_id, _preview_seq, preview_clean = lines.get(
             rid, ("", "", "", "", "", "", 0, "")
         )
-        sender = _from(c, known, rid, preview_wrote)
+        actor = senders.get(rid)
+        sender = {"sender": actor, "_from": display[actor]} if actor else {}
         audience = T.audience_of(e.row)
         direct = e.mention or audience == "personal"
         if direct and audience == "task" and newest_wrote.startswith("bot:"):
@@ -1406,7 +1389,8 @@ def items(
         spared = {*pinned, *snoozes, *(marked_roots or ()), *flags[0], *on_tasks}
         walk_settled = _walk_settler(c, settled, spared, modes, cutoff_dt)
     R.kept_raisers(c, v, keep=True)
-    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled)
+    # The Inbox settler keeps pinned and post-finish mentions. Catch up's revival rule can drop those again.
+    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled, check_finished_tasks=False)
     recheck = {rid for rid, ats in unchecked.items() if len(on_tasks.get(rid, ())) < len(ats)}
 
     walked, channel_mentions, scanned, full = _walk_entries(
@@ -1516,9 +1500,24 @@ def _unread_dms(c, v):
     return [cv["id"] for cv in eligible if cv["id"] in readable_dms]
 
 
+def readable_versions(c, auth, who, root_ids):
+    """Current versions only for roots this viewer can still read. Prime inputs, then check each root as for a mark."""
+    from . import task_privacy
+
+    rows = R._rows_by_id(c, sorted({rid for rid in root_ids if rid}))
+    roots = {rid: T.thread_row(c, row) for rid, row in rows.items() if not row.get("parent_id")}
+    if not roots:
+        return {}
+    v = viewer(auth, who)
+    T.prime_members(c, v, roots, roots=roots)
+    task_ids = [row["task_id"] for row in roots.values() if row.get("task_id")]
+    if task_ids:
+        H.prime_tasks(c, task_ids, with_tags=False)
+    task_privacy.prime_rooms(c, roots)
+    allowed = [rid for rid, row in roots.items() if T.readable(c, v, row)]
+    return current_versions(c, str(who.actor), allowed)
+
+
 def readable_version(c, auth, who, root_id):
     """The root's current version when the person may read it, else None: a mark is made only on what they read."""
-    row = T.thread_row(c, root_id)
-    if row is None or row.get("parent_id") or not T.readable(c, viewer(auth, who), row):
-        return None
-    return current_versions(c, str(who.actor), [root_id]).get(root_id)
+    return readable_versions(c, auth, who, [root_id]).get(root_id)
