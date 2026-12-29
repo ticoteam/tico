@@ -3615,6 +3615,7 @@ async fn claude_rig_each_turn(
              mkdir -p \"$HOME/.claude/projects/rig\" && echo '{{\"type\": \"user\", \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
              for c in $(cat '{d}/compacts-'$n 2>/dev/null); do echo '{{\"type\": \"system\", \"subtype\": \"compact_boundary\", \"compact_metadata\": {{\"trigger\": \"auto\"}}}}'; done\n\
              if [ -e '{d}/edits-'$n ]; then mkdir -p memory && echo 'rewritten' > memory/learnings.md && echo 'stray' > stray.txt && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a pass commit' && echo 'more' >> memory/learnings.md; fi\n\
+             if [ -e '{d}/notes-'$n ]; then mkdir -p memory && cp '{d}/notes-'$n memory/note-$n.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a note'; fi\n\
              if [ -e '{d}/chat-writes-'$n ]; then pwd > '{d}/cwd-'$n; git remote > '{d}/remotes-'$n; echo 'Ana prefers mornings' >> memory/learnings.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'from a chat' && git -c user.name=Fixture -c user.email=fixture@example.invalid revert --no-edit HEAD >/dev/null && echo 'Ana again' >> knowledge/company.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'again'; git push -q origin HEAD:main 2>/dev/null; echo 'Ana earns 1' > knowledge/people.md; fi\n\
              if [ -e '{d}/refuses-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"API Error: 400 invalid_request_error: messages.1.content.0: Invalid signature in thinking block\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 0}}}}'; exit 1; fi\n\
              if [ -e '{d}/fails-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"error_during_execution\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"Synthetic failure\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 2}}}}'; exit 1; fi\n\
@@ -6933,11 +6934,7 @@ async fn a_runner_that_dies_before_it_pushed_a_turns_commits_pushes_them_when_it
         let head = |at: &Path| repo_git(at, &["rev-parse", "main"]);
         let (before, made) = (head(&remote), head(&dir.join("projects/bot-ops")));
         assert_ne!(before, made, "it died before the push");
-        let (url, _seen, server) = recording_server().await;
-        let projects = dir.join("projects");
-        let config = json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": projects});
-        std::fs::write(dir.join("runner.json"), config.to_string()).unwrap();
-        let runner = runner_from(&dir);
+        let (runner, server) = started_again(&dir).await;
         if later {
             let claim = json!({"id": "a-later", "bot": "ops", "lane": "main"});
             runner.state.record(&claim).unwrap();
@@ -6947,6 +6944,129 @@ async fn a_runner_that_dies_before_it_pushed_a_turns_commits_pushes_them_when_it
         let expected = if later { before } else { made };
         assert_eq!(head(&remote), expected, "later: {later}");
         assert!(runner.state.owing().unwrap().is_empty());
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The runner of a rig's folder, started again on what the last one saved.
+async fn started_again(dir: &Path) -> (Arc<Runner>, tokio::task::JoinHandle<()>) {
+    let (url, _seen, server) = recording_server().await;
+    let projects = dir.join("projects");
+    let config = json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": projects});
+    std::fs::write(dir.join("runner.json"), config.to_string()).unwrap();
+    (runner_from(dir), server)
+}
+
+/// The hub token the first turn below is given and commits.
+const LEAKED: &str = "synthetic-leaked-value";
+
+/// A turn that commits its own token, then one for each of `later`, a token of its own each, that commits an innocent
+/// note in the same checkout. The remote is `remote.git` in the returned folder.
+async fn turns_after_a_leak(
+    place: Value,
+    later: &[&str],
+    before_turn: impl Fn(usize, &Path),
+) -> (Vec<Value>, PathBuf) {
+    let turns: Vec<Value> = [LEAKED]
+        .iter()
+        .chain(later)
+        .map(|token| json!({"session": "task", "attempt": {"token": token}}))
+        .collect();
+    let (_, _, completions, _, _, dir) = claude_rig_each_turn(
+        &turns,
+        &[],
+        &[],
+        &[],
+        place,
+        |projects| {
+            let root = projects.parent().unwrap();
+            let checkout = projects.join("bot-ops");
+            let remote = root.join("remote.git");
+            repo_git(root, &["init", "--bare", "-q", remote.to_str().unwrap()]);
+            repo_git(&checkout, &["init", "-q"]);
+            repo_git(&checkout, &["add", "AGENT.md"]);
+            repo_git(&checkout, &["commit", "-qm", "start"]);
+            repo_git(
+                &checkout,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            repo_git(&checkout, &["push", "-qu", "origin", "main"]);
+            std::fs::write(root.join("notes-0"), format!("key={LEAKED}\n")).unwrap();
+            for n in 1..=later.len() {
+                std::fs::write(root.join(format!("notes-{n}")), "Innocent\n").unwrap();
+            }
+        },
+        before_turn,
+    )
+    .await;
+    let said = text_of(&completions[0]["text"]);
+    assert!(
+        said.contains("not pushed: a commit made this turn contains a secret"),
+        "{said}"
+    );
+    (completions, dir)
+}
+
+/// The leaked commit is on no branch of the remote, and still in the checkout it was made in.
+fn assert_held(dir: &Path, checkout: &Path) {
+    let kept = repo_git(checkout, &["log", "-p"]);
+    assert!(kept.contains(LEAKED), "the commit is gone: {kept}");
+    let sent = repo_git(&dir.join("remote.git"), &["log", "-p", "--all"]);
+    assert!(!sent.contains(LEAKED), "the secret went out: {sent}");
+}
+
+/// The next turn in a checkout holds back the commit an earlier one left there and says so, whether it was given the
+/// secret in it or not.
+async fn next_turn_holds_it(place: Value, checkout: &str) {
+    for token in [LEAKED, "synthetic-other-value"] {
+        let (completions, dir) = turns_after_a_leak(place.clone(), &[token], |_, _| ()).await;
+        assert_eq!(completions[1]["outcome"], "completed", "{completions:?}");
+        assert_held(&dir, &dir.join("projects").join(checkout));
+        let said = text_of(&completions[1]["text"]);
+        assert!(
+            said.contains("not pushed: an earlier commit contains a secret"),
+            "{token}: {said}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_with_the_next_turn_in_the_bots_checkout() {
+    next_turn_holds_it(json!({"lane": "main"}), "bot-ops").await;
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_with_the_next_turn_in_a_tasks_worktree() {
+    let place = json!({"lane": "task:t-leak", "task": {"id": "t-leak"}});
+    let session = crate::sessions::path_for(Path::new(""), "ops", "t-leak");
+    next_turn_holds_it(place, session.to_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_when_the_runner_starts() {
+    let (_, dir) = turns_after_a_leak(json!({"lane": "main"}), &[], |_, _| ()).await;
+    let (runner, server) = started_again(&dir).await;
+    *runner.assignments.lock().unwrap() =
+        Arc::new(vec![json!({"bot": "ops", "runner_id": "r1", "config": {}})]);
+    runner.assignments_answers.store(1, Ordering::SeqCst);
+    runner.push_backlog().await;
+    assert_held(&dir, &dir.join("projects/bot-ops"));
+    server.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_with_a_later_turns_late_push() {
+    for token in [LEAKED, "synthetic-other-value"] {
+        let dies = |n, _: &Path| DIES_OWING.with(|dies| dies.set(n == 1));
+        let (_, dir) = turns_after_a_leak(json!({"lane": "main"}), &[token], dies).await;
+        let (runner, server) = started_again(&dir).await;
+        assert!(!runner.state.owing().unwrap().is_empty());
+        runner.pay_owed().await;
+        assert!(runner.state.owing().unwrap().is_empty());
+        assert_held(&dir, &dir.join("projects/bot-ops"));
         server.abort();
         std::fs::remove_dir_all(dir).unwrap();
     }
