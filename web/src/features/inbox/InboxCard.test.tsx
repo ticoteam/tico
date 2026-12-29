@@ -913,6 +913,15 @@ describe('card swiping and action info popovers', () => {
     await vi.waitFor(() => expect(sent.some((s) => s.method === 'PUT')).toBe(true));
   });
 
+  it('archives a task assigned to the person as a mark on their Inbox, leaving the task alone', async () => {
+    const task: InboxItem = { ...ASK, item_ref: 'assignment:k1', kind: 'task', requirement_id: undefined, snoozable: true };
+    const { t } = deck(task);
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }));
+    expect(t.hold).toHaveBeenCalledWith(task, 'read');
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'PUT', body: { item_ref: 'assignment:k1', state: 'done', expected_version: task.item_version } });
+  });
+
   it('aborts an in-flight drag cleanly if the active card changes mid-swipe', async () => {
     const commits = new Commits();
     const t: Triage = { hold: vi.fn(), release: vi.fn(), commits };

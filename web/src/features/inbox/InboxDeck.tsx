@@ -16,7 +16,7 @@ import { cardActionGuide, swipeSpec, type CardSwipeSide } from './actions';
 import { InboxCard, isDocumentApproval } from './InboxCard';
 import { PassMenu } from './PassMenu';
 import { rereadInbox, type InboxItem } from './queries';
-import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeChoices, snoozeTimes, unsnooze, type Triage } from './triage';
+import { answeredHere, answerLabel, archiveTask, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeChoices, snoozeTimes, unsnooze, type Triage } from './triage';
 
 export interface DeckProps {
   /** The cards in view, in order (the page's pager in the head steps through them). */
@@ -240,6 +240,14 @@ export function TriageBar({
     return row(
       <>
         {item.snoozable && <SnoozeButton key={`snz:${item.item_ref}`} t={triage} item={item} icon={phone} />}
+        {item.kind === 'task' &&
+          (phone ? (
+            <IconButton icon="archive" label="Archive" className="ibx-icon" onClick={() => void archiveTask(triage, item)} />
+          ) : (
+            <Button icon="archive" onClick={() => void archiveTask(triage, item)}>
+              Archive
+            </Button>
+          ))}
         {inline === 'ask' &&
           (phone ? (
             <Popover
@@ -453,6 +461,7 @@ export function InboxDeck({
   const runSwipe = (side: CardSwipeSide, item: InboxItem) => {
     onSwipeCommit?.();
     if (side.action === 'archive_mail') markRead(triage, item, true);
+    else if (side.action === 'archive_task') void archiveTask(triage, item);
     else if (side.action === 'mark_read') markRead(triage, item, false);
     else if (side.action === 'skip') onStep(1);
     else if (side.action === 'snooze') void snooze(triage, item, snoozeTimes()[1]!.until);

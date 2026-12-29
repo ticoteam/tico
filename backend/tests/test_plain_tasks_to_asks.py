@@ -62,7 +62,7 @@ def test_a_person_asked_on_a_bots_task_finds_it_in_needs_you_and_the_bot_holds_i
         "It is stuck.",
         bot="bot:builder",
     )
-    assert made["owner_id"] == "bot:builder" and len(asked(c, ANA, made["id"], by="bot:builder")) == 1
+    assert made["owner_id"] == made["assignee_id"] == ANA and len(asked(c, ANA, made["id"], by="bot:builder")) == 1
 
 
 def test_with_no_such_bot_the_task_is_the_persons_and_agent_ops_asks(c):
@@ -102,14 +102,14 @@ def test_a_stopped_bot_asks_its_operator(c):
     assert task_id and len(asked(c, ANA, task_id)) == 1
 
 
-def test_a_bots_task_for_a_person_through_the_api_is_its_own_with_a_question_to_them(asking_bot):  # noqa: F811
+def test_a_bots_task_for_a_person_through_the_api_is_theirs_with_a_question_to_them(asking_bot):  # noqa: F811
     api, _model, token = asking_bot
     r = api.post(
         "/api/v2/tasks", json={"owner": "ben", "title": "Pick the payroll vendor", "body": "x"}, headers=headers(token)
     )
     assert r.status_code == 200, r.text
     task = r.json()["task"]
-    assert task["owner_id"] == "bot:ops"
+    assert task["owner_id"] == "human:ben"
     with api.app.state.store.read() as c:
         assert len(asked(c, "human:ben", task["id"], by="bot:ops")) == 1  # the bot that filed it asks
 
@@ -119,7 +119,7 @@ def test_a_bot_that_cannot_run_has_agent_ops_ask_for_it_and_with_no_bot_nobody_a
     made = PA.ask(
         c, "bot:curator", ANA, "Pick a vendor", "x", "Which vendor should we use?", "It is due.", bot="bot:curator"
     )
-    assert made["owner_id"] == "bot:curator" and len(asked(c, ANA, made["id"])) == 1
+    assert made["owner_id"] == ANA and len(asked(c, ANA, made["id"])) == 1
     c.execute("UPDATE bots SET state='archived' WHERE id IN ('botops','builder')")
     alone = PA.ask(c, H.TICO_ACTOR, ANA, "Check the lease", "x", "Can you check the lease?", "It ends soon.")
     # Tico never writes the question: with no bot to ask, the task is only in her Tasks.

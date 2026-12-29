@@ -507,7 +507,7 @@ def inbox_show(api, args):
     "thread; a task's ask is answered, and mail is read or archived.",
     {
         "item_ref": _s("The item's `item_ref`, from tico_inbox_show"),
-        "state": _s("snoozed (with until) or done (a thread only)", enum=list(INBOX_STATES)),
+        "state": _s("snoozed (with until) or done (a thread, or a task assigned to you)", enum=list(INBOX_STATES)),
         "until": _s("With snoozed: an ISO date-time to come, at most a year on"),
         "clear_state": {"type": "boolean", "description": "Bring a snoozed or done item back now"},
         "pinned": {"type": "boolean", "description": "true keeps it in their main list; false unpins it"},

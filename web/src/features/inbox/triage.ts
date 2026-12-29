@@ -191,12 +191,17 @@ export async function answeredHere(t: Triage, item: InboxItem, ok: boolean) {
 }
 
 /** Snooze until `until`: written at once at the version the person saw; Undo brings it back. */
-export async function snooze(t: Triage, item: InboxItem, until: string) {
-  t.hold(item, 'snooze');
+export const snooze = (t: Triage, item: InboxItem, until: string) => putAway(t, item, until);
+
+/** Archive a task assigned to the person: out of their Inbox, still open and theirs; Undo brings it back. */
+export const archiveTask = (t: Triage, item: InboxItem) => putAway(t, item);
+
+async function putAway(t: Triage, item: InboxItem, until?: string) {
+  t.hold(item, until ? 'snooze' : 'read');
   try {
-    await markItem({ item_ref: item.item_ref, state: 'snoozed', until, expected_version: item.item_version });
+    await markItem({ item_ref: item.item_ref, ...(until ? { state: 'snoozed', until } : { state: 'done' }), expected_version: item.item_version });
     toast({
-      text: 'Snoozed',
+      text: until ? 'Snoozed' : 'Archived',
       action: {
         label: 'Undo',
         run: () => {
@@ -213,7 +218,7 @@ export async function snooze(t: Triage, item: InboxItem, until: string) {
     });
     await rereadInbox();
   } catch (e) {
-    failed(e, 'snooze it');
+    failed(e, until ? 'snooze it' : 'archive it');
     void rereadInbox();
   } finally {
     t.release(item);

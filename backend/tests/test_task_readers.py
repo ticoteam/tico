@@ -85,8 +85,8 @@ def test_private_bot_task_reaches_one_named_person_and_nobody_else(api, requeste
     # Dry-run says what the create does: no privacy refusal, then the create goes through.
     assert not [p for p in dry_run(api, body, attempt["token"]) if "rivate" in p]
     child = post(api, "tasks", body, attempt["token"])
-    # The bot's own subtask, with its question to Ben (backend/person_asks.py).
-    assert child["private"] and child["owner_id"] == "bot:ops" and child["requester_id"] == "bot:ops"
+    # Ben's own subtask, with the bot's question to him (backend/person_asks.py).
+    assert child["private"] and child["owner_id"] == "human:ben" and child["requester_id"] == "bot:ops"
     assert asked(api, child)
 
     # Ben, and only Ben, now reads the task and the subtask; its history says who it reached.
@@ -150,7 +150,7 @@ def test_a_hand_off_under_a_person_s_private_task_files_the_subtask_alone(api):
 def test_only_the_owning_bot_brings_a_person_in(api):
     row = task(api, "bot:cpo", "bot:ops", "Zip triage")
     child = post(api, "tasks", subtask(row["id"], "ben"), bot_token(api, "cpo"))
-    assert child["owner_id"] == "bot:cpo"  # its own subtask, with its question to Ben
+    assert child["owner_id"] == "human:ben" and child["requester_id"] == "bot:cpo"
     # The requester bot's hand-off goes on as before (the subtask alone), and makes nobody a reader of the task.
     assert readers(api, row["id"]) == set()
 
@@ -202,7 +202,7 @@ def test_a_reader_who_cannot_read_the_bots_opens_that_task_and_no_other_work_of_
     assert api.get("/api/v2/tasks/" + other["id"], headers=headers("cara-test")).status_code == 403
 
 
-def test_the_readers_answer_clears_the_wait(api):
+def test_the_wait_on_the_reader_ends_when_they_finish_not_when_they_reply(api):
     row = task(api, "bot:cpo", "bot:ops", "Zip triage")
     attempt = run_on(api)
     card = post(api, "tasks", subtask(row["id"], "ben"), attempt["token"])
@@ -212,14 +212,10 @@ def test_the_readers_answer_clears_the_wait(api):
         assert [(w.state, w.who) for w in waiting_on(c, row["id"])][:1] == [("tasks", card["id"])]
     answer_ask(api, card, "Approved.")
     with api.app.state.store.read() as c:
-        # The subtask is the bot's: Ben's answer reaches it, and the bot closes its subtask, which ends the wait.
-        assert [(w.state, w.who) for w in waiting_on(c, card["id"])][:1] == [("bot", "bot:ops")]
-    post(
-        api,
-        "tasks/" + card["id"] + "/done",
-        {"version": get(api, "tasks/" + card["id"], attempt["token"])["task"]["version"], "note": "Ben approved."},
-        attempt["token"],
-    )
+        # A reply does not take the subtask off Ben: it waits on him until it is done.
+        assert [(w.state, w.who) for w in waiting_on(c, card["id"])][:1] == [("person", "human:ben")]
+    version = get(api, "tasks/" + card["id"], "ben-test")["task"]["version"]
+    post(api, "tasks/" + card["id"] + "/done", {"version": version, "note": "Approved."}, "ben-test")
     with api.app.state.store.read() as c:
         assert card["id"] not in {w.who for w in waiting_on(c, row["id"])}
         assert H.task(c, row["id"])["status"] == "open"

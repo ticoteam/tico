@@ -220,8 +220,8 @@ def test_tools_write_through_the_same_rules_as_http(api):
     )
     assert not err and out["ok"] is True and "warnings" not in out
     err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": wordy}, token=token)
-    # The bot's own task, with its question to Ana (backend/person_asks.py).
-    assert not err and out["task"]["owner_id"] == "bot:ops" and "warnings" not in out
+    # Ana's task, with the bot's question to her (backend/person_asks.py).
+    assert not err and out["task"]["owner_id"] == "human:ana" and "warnings" not in out
     wordy_task = out["task"]["id"]
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM tasks WHERE requester_id='bot:ops'").fetchone()[0] == 1

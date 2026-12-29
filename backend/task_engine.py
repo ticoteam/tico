@@ -682,6 +682,10 @@ def _write(conn: "sqlite3.Connection", task_id: str, **fields: Any) -> None:
     finally:
         conn.execute("UPDATE task_move_guards SET open=0, task_id=NULL WHERE id=1")
     paid_renders.holder_moved(conn, task_id, before)
+    if "assignee_id" in fields or "status" in fields:
+        from . import inbox_marks
+
+        inbox_marks.assignment_moved(conn, task_id, fields)
 
 
 def _open_visit(conn: "sqlite3.Connection", task_id: str, stage_id: str, how: str, ts: str) -> str:

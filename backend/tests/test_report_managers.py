@@ -577,7 +577,7 @@ def test_the_weekly_cap_refuses_and_asks_the_person_above_the_manager(api, agent
     assert get(api, "bots/junior3")["state"] != "archived"
     finish(api, agent_ops, attempt)
     with api.app.state.store.read() as c:
-        # The lead's own task, with its comment asking Cara (backend/person_asks.py): in her Inbox.
+        # Cara's task, with the lead's comment asking her (backend/person_asks.py): in her Inbox.
         asks = c.execute(
             "SELECT t.owner_id, t.requester_id, json_extract(m.refs, '$.asks'), m.sender_id FROM tasks t "
             "JOIN messages m ON m.conversation_id=t.conversation_id AND json_valid(m.refs) "
@@ -585,7 +585,7 @@ def test_the_weekly_cap_refuses_and_asks_the_person_above_the_manager(api, agent
         ).fetchall()
     lead_bot = "bot:" + bot_id(api, "lead")
     # The lead asks, in its own words: only bots write questions.
-    assert [tuple(a) for a in asks] == [(lead_bot, lead_bot, "human:cara", lead_bot)]
+    assert [tuple(a) for a in asks] == [("human:cara", lead_bot, "human:cara", lead_bot)]
 
 
 def test_agent_ops_archives_a_report_and_the_change_is_recorded_and_restorable(api, agent_ops):

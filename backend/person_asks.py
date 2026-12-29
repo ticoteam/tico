@@ -3,12 +3,10 @@
 
     ask(conn, by, person, title, body, question, why, bot=..., asker=..., **create) -> the task
 
-A plain task given to a person lands in their Tasks and nowhere they are told. So a feature that needs a person to act files a task owned by the bot that
-owns the feature (`bot`), and that bot asks the person `question` on it, with `why` it matters: its comment on the
-task's chat that @mentions them (`mention`). The person finds it in their Inbox, and their reply reaches the bot. With no
-such bot here (none named, removed or archived) the task is the person's own. Only bots write questions, never Tico
-(`author`): the bot that holds the task or filed it asks when it can run, else Agent Ops, the built-in bot that owns
-Tico's own notices.
+The task is the person's own: it is in their Inbox until it is done or reassigned, whatever they reply. A bot also asks
+them `question` on it, with `why` it matters: its comment on the task's chat that @mentions them (`mention`), so their
+reply reaches the bot. Only bots write questions, never Tico (`author`): the bot that owns the feature (`bot`) or filed
+the task asks when it can run, else Agent Ops, the built-in bot that owns Tico's own notices.
 
 The question is the message's first line, short and plain: it says what is asked, with no paths or hashes
 (hubdb_text.plain_ask_refusal); the why follows it, and the task's body keeps the detail. It is worded so that
@@ -82,17 +80,6 @@ def manager_of(conn: "sqlite3.Connection", bot_actor: str) -> tuple[str | None, 
     return actor, str(H.person_name(conn, H.actor_id(actor)) or H.actor_id(actor))
 
 
-def owner_bot(conn: "sqlite3.Connection", bot: str | None) -> str | None:
-    """`bot` as an actor when it is a bot this company has, set up and not archived, else None."""
-    if not bot or not is_bot(bot):
-        return None
-    H = _h()
-    found: Any = H.bot(conn, H.actor_id(bot))
-    if not found or found.get("state") in (None, "planned", "archived"):
-        return None
-    return str(H.bot_actor(H.actor_id(bot)))
-
-
 def agent_ops() -> str:
     """Agent Ops, the built-in bot that owns Tico's own notices to a person, as an actor."""
     return "bot:" + str(_h().FLEET_MAINTAINER)
@@ -131,19 +118,18 @@ def ask(
     refs: Row | None = None,
     **create: Any,
 ) -> Row:
-    """File `title` as a task owned by `bot` (when it is here, else by `person`) and ask `person` `question` on it, with
-    `why` it matters. The bot that asks: `asker` when it is here (the bot acting now, whose words the question is, or
-    Agent Ops for a notice no other bot should write), else `author` of the task's bot and `by`; with no bot here at all,
+    """File `title` as `person`'s own task and ask them `question` on it, with `why` it matters. The bot that asks:
+    `asker` when it is here (the bot acting now, whose words the question is, or Agent Ops for a notice no other bot
+    should write), else `author` of `bot` (the feature's own) and `by`; with no bot here at all,
     the task is left without a question, in the person's Tasks. `create` goes to hubdb.task_create as it is (due, private, labels, ...). Returns
     the task as hubdb.task_create gives it, read again after the ask."""
     H = _h()
     target = str(H.resolve_actor(conn, person) or person)
-    owner = owner_bot(conn, bot) or target
     create.setdefault("lint", False)
-    made: Row = H.task_create(conn, by, title, body, owner, **create)
+    made: Row = H.task_create(conn, by, title, body, target, **create)
     if made.get("reused"):
         return made
-    writer = asker if _here(conn, asker) else author(conn, owner if is_bot(owner) else None, by)
+    writer = asker if _here(conn, asker) else author(conn, bot, by)
     if not writer:
         log.warning("No bot here to ask %s about task %s; it stays in their Tasks", target, made["id"])
         return made
