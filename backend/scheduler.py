@@ -213,7 +213,7 @@ def _source_outages_due(c, settings=None):
     if c.execute(login_holds.OPEN_SQL + " LIMIT 1").fetchone():
         return True
     now_ts = H.parse_ts(H.now()).timestamp()
-    for (runner_id,) in c.execute("SELECT id FROM runners").fetchall():
+    for (runner_id,) in c.execute("SELECT id FROM runners WHERE revoked_at IS NULL").fetchall():
         if performance.load_status(c, runner_id, now=now_ts)["overloaded"]:
             return True
     for (raw,) in c.execute(
