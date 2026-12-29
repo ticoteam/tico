@@ -197,8 +197,10 @@ pub fn check_size(size: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// (real path, relative name) of a file inside `root` a bot may publish, or why not (bot_files.local_file).
-pub fn local_file(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
+/// (the open file, its relative name) of a file inside `root` a bot may publish, or why not (bot_files.local_file). The
+/// bot can swap any name in its checkout at any moment, so what is judged and what is read is this one open file:
+/// opening the name again could follow a link to a file only the runner may read.
+pub fn local_file(root: &Path, rel: &str) -> Result<(std::fs::File, String), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     if rel.contains('\0') {
         return Err("That path is not valid".into());
@@ -229,15 +231,16 @@ pub fn local_file(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
         }
     }
     let joined = parts.join("/");
-    let meta = std::fs::metadata(&walk)
-        .ok()
-        .filter(|m| m.is_file())
-        .ok_or_else(|| format!("{joined} is not a regular file"))?;
-    if !walk
-        .canonicalize()
-        .is_ok_and(|r| r.starts_with(&root) && r != root)
-    {
-        return Err("That path is outside the bot's checkout".into());
+    let irregular = || format!("{joined} is not a regular file");
+    // Without waiting: a pipe in the file's place would hold the open for a writer.
+    let mut file =
+        crate::isolation::open_unfollowed(&walk, libc::O_NONBLOCK).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => irregular(),
+            _ => e.to_string(),
+        })?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(irregular());
     }
     let base = check_name(
         &walk
@@ -252,20 +255,19 @@ pub fn local_file(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
     }
     check_size(meta.len())?;
     let mut head = Vec::with_capacity(16);
-    std::fs::File::open(&walk)
-        .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 16), &mut head))
+    std::io::Read::read_to_end(&mut std::io::Read::take(&file, 16), &mut head)
+        .and_then(|_| std::io::Seek::rewind(&mut file))
         .map_err(|e| e.to_string())?;
     check_program(&base, &head)?;
-    Ok((walk, joined))
+    Ok((file, joined))
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-fn file_digest(path: &Path) -> std::io::Result<String> {
+fn file_digest(mut f: std::fs::File) -> std::io::Result<String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
@@ -478,8 +480,8 @@ pub fn scan(
             if !why.is_empty() {
                 return Err((rel.clone(), why.clone()));
             }
-            let (path, rel) = local_file(root, &rel).map_err(|e| (rel.clone(), e))?;
-            let digest = file_digest(&path).map_err(|e| (rel.clone(), e.to_string()))?;
+            let (file, rel) = local_file(root, &rel).map_err(|e| (rel.clone(), e))?;
+            let digest = file_digest(file).map_err(|e| (rel.clone(), e.to_string()))?;
             Ok((rel, digest))
         })();
         let (rel, digest) = match checked {
@@ -500,19 +502,25 @@ pub fn scan(
             }
         };
         // ":t": the upload carries its content time (a key from before it named the same bytes without one).
-        let key = format!(
+        let mut key = format!(
             "file:{bot}:{}:{}:t",
             &sha256_hex(rel.as_bytes())[..16],
             &digest[..32]
         );
-        let known = state.with(|c| {
+        let fresh = state.with(|c| {
             // Accepted now: a later refusal of this file is news again.
             c.execute("DELETE FROM file_refused WHERE bot=?1 AND rel=?2", params![bot, rel])?;
             let same = c.query_row("SELECT 1 FROM file_published p JOIN file_dated d ON d.bot=p.bot AND d.rel=p.rel WHERE p.bot=?1 AND p.rel=?2 AND p.digest=?3", params![bot, rel, digest], |_| Ok(())).optional()?;
-            let queued_already = c.query_row("SELECT 1 FROM file_outbox WHERE key=?1", [&key], |_| Ok(())).optional()?;
-            Ok(same.is_some() || queued_already.is_some())
+            // Every time these bytes were queued at this path (`;` follows `:`): still waiting or refused by the hub,
+            // they are not queued again. Sent before another version, or given up on, they go under a key of their
+            // own: the hub answers a key it has seen with its old answer and changes nothing.
+            let (settled, before): (bool, bool) = c.query_row("SELECT coalesce(max(phase IN ('pending','failed')),0), count(*)>0 FROM file_outbox WHERE key>=?1 AND key<?1||';'", [&key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(if same.is_some() || settled { None } else { Some(before) })
         })?;
-        if !known {
+        if let Some(before) = fresh {
+            if before {
+                key = format!("{key}:{}", uuid::Uuid::new_v4().simple());
+            }
             let modified = content_time(root, &rel);
             found.push(Found {
                 rel,
@@ -756,8 +764,14 @@ fn mark(state: &State, row: &Row, phase: &str, error: &str, tries: Option<i64>) 
 }
 
 async fn upload(state: &State, client: &Client, row: &Row) -> usize {
-    let checked = local_file(Path::new(&row.root), &row.rel).and_then(|(path, _)| {
-        let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let checked = local_file(Path::new(&row.root), &row.rel).and_then(|(mut file, _)| {
+        let mut data = vec![];
+        // The file can still grow: past the limit, what is read no longer matches its digest and is not sent.
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut file, MAX_BYTES + 1),
+            &mut data,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(data)
     });
     let data = match checked {
@@ -773,7 +787,7 @@ async fn upload(state: &State, client: &Client, row: &Row) -> usize {
         }
         Ok(data) => data,
         Err(why) => {
-            mark(state, row, "failed", &why, None);
+            mark(state, row, "unsent", &why, None);
             return 0;
         }
     };
@@ -800,7 +814,9 @@ async fn upload(state: &State, client: &Client, row: &Row) -> usize {
                 "Tico runner: {}: could not publish {} ({why}); it shows as not synced",
                 row.bot, row.rel
             ));
-            mark(state, row, "failed", &why, Some(tries));
+            // Only a refusal is final: a hub that could not be reached may take the file after a later turn.
+            let phase = if e.retryable { "unsent" } else { "failed" };
+            mark(state, row, phase, &why, Some(tries));
             report_not_synced(client, row).await;
             0
         }
@@ -952,6 +968,21 @@ mod tests {
         assert!(local_file(&dir, "reports/hard.md")
             .unwrap_err()
             .contains("more than one hard link"));
+        // A name swapped for a link after the check: what was checked is what is read.
+        let (mut held, _) = local_file(&dir, "reports/a.md").unwrap();
+        std::fs::remove_file(dir.join("reports/a.md")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.md"), dir.join("reports/a.md")).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut held, &mut text).unwrap();
+        assert_eq!(text, "# A");
+        // A pipe nobody writes to is refused at once, not waited on.
+        let pipe = std::ffi::CString::new(dir.join("reports/pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path in this test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            local_file(&dir, "reports/pipe").unwrap_err(),
+            "reports/pipe is not a regular file"
+        );
         // A program is known by its first bytes too; a script without `#!` or with an extension is a work file.
         // The first 16 bytes of a 64-bit little-endian ELF and of a 64-bit Mach-O.
         std::fs::write(
@@ -1001,6 +1032,41 @@ mod tests {
         );
         assert!(!found.iter().any(|rel| rel.contains(".cache")), "{found:?}");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A bot that keeps swapping its report for a link out of its checkout never has the runner read what it points to.
+    #[test]
+    fn a_name_swapped_for_a_link_during_the_scan_is_never_followed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = checkout();
+        let out = checkout();
+        let state = State::open(&out.join("state")).unwrap();
+        std::fs::write(out.join("private.md"), "only the runner may read this").unwrap();
+        let private = sha256_hex(b"only the runner may read this");
+        let stop = AtomicBool::new(false);
+        let followed = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let (name, next) = (dir.join("reports/a.md"), out.join("next"));
+                while !stop.load(Ordering::Relaxed) {
+                    std::fs::write(&next, "# A").unwrap();
+                    std::fs::rename(&next, &name).unwrap();
+                    std::os::unix::fs::symlink(out.join("private.md"), &next).unwrap();
+                    std::fs::rename(&next, &name).unwrap();
+                }
+            });
+            let followed = (0..400).any(|_| {
+                scan(&state, "ops", &dir, &json!({}), &[])
+                    .unwrap()
+                    .0
+                    .iter()
+                    .any(|f| f.digest == private)
+            });
+            stop.store(true, Ordering::Relaxed);
+            followed
+        });
+        assert!(!followed);
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(out).ok();
     }
 
     #[test]
@@ -1235,6 +1301,52 @@ mod tests {
             })
             .unwrap();
         assert_eq!(phase, "failed");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_earlier_version_goes_again_and_only_a_refusal_is_final() {
+        let dir = checkout();
+        let state = State::open(&dir.join("state")).unwrap();
+        let queue = || {
+            prepare(&state, "ops", "a", &dir, &json!({}), false, &[])
+                .unwrap()
+                .0
+        };
+        let (url, seen) = hub(vec![200, 200, 200]).await;
+        let client = Client::new(&url, "t", 5, 0).unwrap();
+        for text in ["# A", "# B", "# A"] {
+            std::fs::write(dir.join("reports/a.md"), text).unwrap();
+            assert_eq!(queue(), 1, "{text}");
+            assert_eq!(queue(), 0, "{text} waits already");
+            assert_eq!(drain(&state, &client).await, 1, "{text}");
+            assert_eq!(queue(), 0, "{text} is what the hub holds");
+        }
+        let keys: HashSet<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| {
+                r.lines()
+                    .find(|l| l.to_lowercase().starts_with("idempotency-key:"))
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+
+        // Out of tries while the hub was down: the next turn queues it again. Refused by the hub: it stays refused.
+        std::fs::write(dir.join("reports/a.md"), "# C").unwrap();
+        assert_eq!(queue(), 1);
+        state
+            .with(|c| c.execute("UPDATE file_outbox SET tries=?1", [GIVE_UP_AFTER - 1]))
+            .unwrap();
+        // (an upload is tried twice before it counts as one failure)
+        for (answers, again) in [(vec![503, 503, 200], 1), (vec![413, 200], 0)] {
+            let (url, _) = hub(answers.clone()).await;
+            let client = Client::new(&url, "t", 5, 0).unwrap();
+            assert_eq!(drain(&state, &client).await, 0);
+            assert_eq!(queue(), again, "{answers:?}");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

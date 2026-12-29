@@ -747,31 +747,36 @@ class Library:
             from .files import prime_reader, prime_visible
 
             cache, out, texts = {}, [], {}
-            weights = {t: 1.0 for t in tokens}
+            want = limit * 4
             for start in range(0, len(candidates), SCAN_CHUNK):
                 chunk = candidates[start : start + SCAN_CHUNK]
                 prime_visible(c, chunk)
                 prime_reader(c, self.auth, who, chunk)
                 shown = [r for r in chunk if self.files.visible(c, who, r, cache)]
-                if tokens:
-                    texts.update(file_texts(c, [r["id"] for r in shown]))
-                for r in shown:
-                    text = texts.get(r["id"], "")
-                    title_words, body = set(manual._words(r["title"] or "")), text.casefold()
-                    have = [t for t in tokens if manual._hits(title_words, t) or manual._stem(t) in body]
-                    if tokens and not have:
-                        continue
-                    score = sum(
-                        weights[t] * (10 + 15 * manual._hits(title_words, t) + min(body.count(manual._stem(t)), 5))
-                        for t in have
-                    )
-                    if len(have) == len(tokens):
-                        score *= 2
-                    out.append((score, r))
-                if len(out) >= limit * 4:
+                if not tokens:  # a tag alone keeps the newest first
+                    out.extend((0, r) for r in shown[:limit])
+                    if len(out) >= limit:
+                        break
+                    continue
+                pos = 0
+                while pos < len(shown) and len(out) < want:
+                    need = want - len(out)
+                    batch = shown[pos : pos + max(limit, need)]
+                    pos += len(batch)
+                    out.extend(_search_batch(c, batch, tokens, texts))
+                if len(out) >= want:
+                    # The final chunk still contributes to ranking. A later title can rule out its body only
+                    # when even five hits per token cannot beat the last result (ties keep the earlier row).
+                    if pos < len(shown) and limit:
+                        cutoff = sorted(map(_search_rank, out))[limit - 1]
+                        contenders = [
+                            r for r in shown[pos:] if _search_rank((_search_score(r, tokens, None), r)) < cutoff
+                        ]
+                        for i in range(0, len(contenders), want):
+                            out.extend(_search_batch(c, contenders[i : i + want], tokens, texts))
                     break
-            if tokens:  # a tag alone keeps the newest first
-                out.sort(key=lambda pair: (-pair[0], pair[1]["title"].casefold()))
+            if tokens:
+                out.sort(key=_search_rank)
             out = out[:limit]
             page_links.prime(c, [r for _, r in out])
             tags_by_file = file_details.tags_of(c, who, [r["id"] for _, r in out])
@@ -881,6 +886,32 @@ class Library:
         result = self.files.write(request, who, {"id": fid, "delete": True}, work)
         drain(self.store, self.files.blobs)
         return result
+
+
+def _search_batch(c, batch, tokens, texts):
+    texts.update(file_texts(c, [r["id"] for r in batch]))
+    for r in batch:
+        score = _search_score(r, tokens, texts.get(r["id"], ""))
+        if score:
+            yield score, r
+
+
+def _search_rank(pair):
+    return -pair[0], pair[1]["title"].casefold()
+
+
+def _search_score(row, tokens, text):
+    """A missing body (None) gives the upper bound, as if every token occurred at least five times."""
+    words = set(manual._words(row["title"] or ""))
+    body = text.casefold() if text is not None else None
+    score, matches = 0.0, 0
+    for token in tokens:
+        title_hit = manual._hits(words, token)
+        count = 5 if body is None else min(body.count(manual._stem(token)), 5)
+        if title_hit or count:
+            score += 10 + 15 * title_hit + count
+            matches += 1
+    return score * 2 if matches == len(tokens) else score
 
 
 def file_texts(c, ids):
