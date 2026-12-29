@@ -5978,6 +5978,40 @@ async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to
     assert_eq!(String::from_utf8_lossy(&file.stdout), "two\n");
 }
 
+/// Somebody deleted the folder of a checkout its bot left here. Its commits are still in the base clone, and reporting
+/// it removed hands the task to the bot's new computer: they are saved first, or it is not reported removed.
+#[tokio::test]
+async fn a_left_behind_checkout_whose_folder_is_gone_has_its_commits_saved_before_it_counts_as_removed(
+) {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let granted = std::collections::BTreeSet::from(["cred-acme".to_string()]);
+    crate::redact::mark(&tree, "a-cut-off", &granted);
+    let published = remote_head(&bare, "tico/feature");
+    let head = commit(&tree, "one.txt");
+    std::fs::remove_dir_all(&tree).unwrap();
+
+    // Nobody has looked through what the turn that was cut off committed, so it stays on this computer.
+    let mut action_row = left_behind(&row);
+    let open = || async { true };
+    let kept = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], open).await;
+    assert!(kept.unwrap_err().text().contains("not checked"));
+    assert_eq!(remote_head(&bare, "tico/feature"), published);
+    assert_eq!(remote_head(&bare, &worktrees::wip_branch(&row)), None);
+
+    assert!(!crate::redact::checked(&tree, "a-last", &granted));
+    std::fs::remove_dir_all(&tree).unwrap();
+    // A second time, as after a report that was lost, there is nothing left to save.
+    for _ in 0..2 {
+        let mut action_row = left_behind(&row);
+        let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], open).await;
+        assert_eq!(removed.map_err(|e| e.text()), Ok("removed"));
+        assert!(!tree.exists());
+        assert_eq!(remote_head(&bare, "tico/feature"), Some(head.clone()));
+    }
+}
+
 /// An archived bot's checkout (task #7448) holding a file with a staged edit and a different unstaged edit on top:
 /// the wip/ copy keeps both versions, the staged one in its own commit under the working-tree one. Before, the save
 /// staged everything at once, so the staged text was lost when the checkout was removed.
