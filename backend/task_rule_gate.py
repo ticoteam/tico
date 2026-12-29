@@ -203,17 +203,19 @@ class Place:
 
 
 class TaskRules:
-    """The check of a task write, built once per app (backend/app.py) from its rule check and audience."""
+    """The check of a task write, built once per app (backend/app.py) from its rule check and audience. `rule_prepare`
+    is that check up to its call: it reads on the connection it is given and returns what asks the judge, so each check
+    here is one read snapshot, closed before anything is asked."""
 
     def __init__(
         self,
         auth: Any,
-        rule_check: Callable[..., Any],
+        rule_prepare: Callable[..., Callable[[], Any]],
         rule_task_audience: Callable[..., Any],
         rule_target: Callable[..., Any],
         store: Any,
     ) -> None:
-        self.auth, self.rule_check, self.store = auth, rule_check, store
+        self.auth, self.rule_prepare, self.store = auth, rule_prepare, store
         self.rule_task_audience, self.rule_target = rule_task_audience, rule_target
 
     def audience(
@@ -254,7 +256,7 @@ class TaskRules:
                 return None
             if not any(value for _, value in said) and not hands_over:
                 return None
-            with self.store.read() as c:
+            with self.store.read_transaction() as c:
                 ask = (
                     operation == ASKS
                     and H.is_bot(str(who.actor))
@@ -271,15 +273,15 @@ class TaskRules:
                 except Problem as exc:
                     return org_rule_check.refused(exc)
                 words = str(H.task_words(c, row["id"])) if hands_over else ""
-            text = said_text(row, said, hands_over, words=words)
-            if not text:
-                return None
+                text = said_text(row, said, hands_over, words=words)
+                if not text:
+                    return None
 
-            def reached(c: Any) -> Any:
-                return self.audience(c, who, row, to, also)
+                def reached(c: Any) -> Any:
+                    return self.audience(c, who, row, to, also)
 
-            return held_locally(
-                self.rule_check(
+                finish = self.rule_prepare(
+                    c,
                     who,
                     operation,
                     text,
@@ -290,7 +292,7 @@ class TaskRules:
                     track_route=True,  # the audience is kept even when no rule matches: apply compares it
                     task_gate=True,
                 )
-            )
+            return held_locally(finish())
         except Exception:  # fail closed: the write is refused, never sent unchecked
             LOG.exception("Task rule check failed")
             return org_rule_check.refused(Problem("rule_check", org_rule_check.CHECK_FAILED, 503, retryable=True))
@@ -383,12 +385,13 @@ class TaskRules:
             text = said_text(None, said)
             if not text:
                 return None
-            with self.store.read() as c:
+            with self.store.read_transaction() as c:
                 if not org_rule_check.in_force(c):
                     return None
-            return held_locally(
-                self.rule_check(who, operation, text, reach, context=context, track_route=True, task_gate=True)
-            )
+                finish = self.rule_prepare(
+                    c, who, operation, text, reach, context=context, track_route=True, task_gate=True
+                )
+            return held_locally(finish())
         except Exception:
             LOG.exception("Task rule check failed")
             return org_rule_check.refused(Problem("rule_check", org_rule_check.CHECK_FAILED, 503, retryable=True))
