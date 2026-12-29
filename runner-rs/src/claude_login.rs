@@ -131,6 +131,11 @@ impl Logins {
             {
                 continue; // done here already: only its upload may still be owed
             }
+            // A runner on its way out starts none: its end would cut the refresh off. The lease lapses to another.
+            let _running = runner.plan_refresh.lock().await;
+            if runner.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
             self.done.insert(lease, Instant::now());
             refresh(&dir, job).await;
         }
@@ -213,7 +218,7 @@ fn work_path(dir: &Path, job: &Value) -> Option<PathBuf> {
 }
 
 /// Write `text` 0600, whole or not at all, in the supervisor's own state.
-fn keep(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn keep(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let parent = path.parent().ok_or("no folder")?;
@@ -237,9 +242,10 @@ fn keep(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Send every refresh outcome still on disk. The server answers each lease once and the same way again after
-/// (backend/claude_login.py refresh_result), so any answer, kept or not, ends it; a network failure keeps it. A kept
-/// login's revision is now this computer's turns' too; one not kept leaves them to take the server's. Returns whether
-/// the server answered any.
+/// (backend/claude_login.py refresh_result), so any answer about the lease, kept or not, ends it. A network failure, a
+/// refusal that is not about it (a proxy's, an older server's, this computer's own sign-in) and a file that cannot be
+/// read now all leave it for the next poll: it may be the only copy of the plan's login. A kept login's revision is now
+/// this computer's turns' too; one not kept leaves them to take the server's. Returns whether the server answered any.
 async fn flush(runner: &Runner, dir: &Path) -> Result<bool, ApiError> {
     let mut answered = false;
     for sub in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -253,10 +259,10 @@ async fn flush(runner: &Runner, dir: &Path) -> Result<bool, ApiError> {
             if !(name.starts_with("pending-") && name.ends_with(".json")) || !safe(&sid) {
                 continue;
             }
-            let Some(body) = std::fs::read_to_string(entry.path())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            else {
+            let Ok(text) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(body) = serde_json::from_slice::<Value>(&text) else {
                 let _ = std::fs::remove_file(entry.path());
                 continue;
             };
@@ -275,6 +281,11 @@ async fn flush(runner: &Runner, dir: &Path) -> Result<bool, ApiError> {
                     let _ = std::fs::remove_file(entry.path());
                 }
                 Err(e) if !e.retryable && e.status != 0 && e.status != 429 && e.status < 500 => {
+                    let about_it =
+                        e.code != crate::client::UNNAMED && ![401, 403].contains(&e.status);
+                    if body["state"] == "succeeded" && !about_it {
+                        continue;
+                    }
                     answered = true;
                     acknowledged(&sid, &body, &json!({"stored": false}));
                     let _ = std::fs::remove_file(entry.path());
@@ -354,7 +365,7 @@ async fn refresh(dir: &Path, job: &Value) {
     let outcome = if job["provider"] == "codex" {
         codex_refresh(&work, job, &old).await
     } else {
-        run_refresh(&work, job, &old).await
+        run_refresh(&work, job, &old, REFRESH_TIMEOUT).await
     };
     settle(&work, &pending, job, outcome);
 }
@@ -362,6 +373,9 @@ async fn refresh(dir: &Path, job: &Value) {
 /// Keep a refresh's outcome as `pending-<lease>.json`, and only then remove the lease's workspace (a crash in between
 /// leaves both: the pending file wins). A refreshed login goes into this computer's own turns at once.
 fn settle(work: &Path, pending: &Path, job: &Value, outcome: Result<Value, &'static str>) {
+    if outcome == Err(UNREAD) {
+        return; // the workspace stays: `recover` reads it on a later poll
+    }
     let sid = text_of(&job["subscription"]);
     let mut body = json!({"lease": job["lease"], "revision": job["revision"]});
     match &outcome {
@@ -372,9 +386,7 @@ fn settle(work: &Path, pending: &Path, job: &Value, outcome: Result<Value, &'sta
             } else {
                 crate::model_subscriptions::claude_secrets(&text)
             };
-            for secret in secrets {
-                crate::redact::hide_everywhere(&secret, false);
-            }
+            crate::redact::hide_plan(&sid, &secrets);
             body["state"] = json!("succeeded");
             body["value"] = json!(text);
         }
@@ -394,6 +406,30 @@ fn settle(work: &Path, pending: &Path, job: &Value, outcome: Result<Value, &'sta
     let _ = std::fs::remove_dir_all(work);
 }
 
+/// A refresh's outcome when the login it left is there and could not be read now (too many open files, a disk error).
+const UNREAD: &str = "unread";
+
+/// A file a refresh left, None when there is none.
+fn left(path: &Path) -> Result<Option<String>, &'static str> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNREAD),
+    }
+}
+
+/// What `claude auth status` left in a refresh's workspace, judged with what it said (`refreshed`).
+fn claude_refreshed(
+    work: &Path,
+    old: &Value,
+    status: Option<&Value>,
+) -> Result<Value, &'static str> {
+    let config = work.join(".claude");
+    let creds = left(&config.join(".credentials.json"))?;
+    let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
+    refreshed(old, creds.as_deref(), settings.as_deref(), status)
+}
+
 /// Workspaces a stopped runner left: the outcome each holds is kept and sent like any other. A login rotated there is
 /// the only copy of the plan's login, so it is never thrown away unsent.
 fn recover(dir: &Path) {
@@ -408,9 +444,10 @@ fn recover(dir: &Path) {
                 continue;
             }
             let work = entry.path();
-            let job = std::fs::read_to_string(work.join("job.json"))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            let Ok(job) = left(&work.join("job.json")) else {
+                continue;
+            };
+            let job = job.and_then(|t| serde_json::from_str::<Value>(&t).ok());
             let Some((job, pending)) = job.and_then(|j| pending_path(dir, &j).map(|p| (j, p)))
             else {
                 let _ = std::fs::remove_dir_all(&work); // the job was never kept: nothing was refreshed
@@ -424,17 +461,19 @@ fn recover(dir: &Path) {
             let outcome = if job["provider"] == "codex" {
                 codex_refreshed(&work, &old, false)
             } else {
-                let config = work.join(".claude");
-                let creds = std::fs::read_to_string(config.join(".credentials.json")).ok();
-                let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
-                refreshed(&old, creds.as_deref(), settings.as_deref(), None)
+                claude_refreshed(&work, &old, None)
             };
             settle(&work, &pending, &job, outcome);
         }
     }
 }
 
-async fn run_refresh(work: &Path, job: &Value, old: &Value) -> Result<Value, &'static str> {
+async fn run_refresh(
+    work: &Path,
+    job: &Value,
+    old: &Value,
+    limit: Duration,
+) -> Result<Value, &'static str> {
     use std::os::unix::fs::DirBuilderExt;
     let exe =
         crate::env::which("claude", &std::env::var("PATH").unwrap_or_default()).ok_or("failed")?;
@@ -485,17 +524,18 @@ async fn run_refresh(work: &Path, job: &Value, old: &Value) -> Result<Value, &'s
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(REFRESH_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| "failed")?
-        .map_err(|_| "failed")?;
-    let status: Option<Value> = serde_json::from_slice(&out.stdout).ok();
-    let creds = std::fs::read_to_string(config.join(".credentials.json")).ok();
-    let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
-    refreshed(old, creds.as_deref(), settings.as_deref(), status.as_ref())
+    // Whatever became of the command, the files say whether the login rotated: one that hung, or left a child holding its
+    // output, may already have spent the old refresh token, and the copy here is then the only login there is.
+    let out = tokio::time::timeout(limit, cmd.output()).await;
+    let status: Option<Value> = out
+        .ok()
+        .and_then(|o| o.ok())
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok());
+    claude_refreshed(work, old, status.as_ref())
 }
 
 fn codex_refreshed(work: &Path, old: &Value, signed_out: bool) -> Result<Value, &'static str> {
+    left(&work.join("auth.json"))?;
     let file = crate::model_subscriptions::read_codex_auth(&work.join("auth.json"));
     let Some(new) = file.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
         return Err(if signed_out { "rejected" } else { "failed" });
@@ -525,7 +565,18 @@ async fn codex_refresh(work: &Path, job: &Value, old: &Value) -> Result<Value, &
     }
     keep(&work.join("job.json"), &job.to_string()).map_err(|_| "failed")?;
     keep(&work.join("auth.json"), &old.to_string()).map_err(|_| "failed")?;
-    let result = codex_rpc(work, None, "account/read", json!({"refreshToken": true})).await;
+    // As long as Claude's refresh gets, and within the server's lease: stopping Codex after it sent the single-use
+    // refresh token and before it wrote the answer loses the login.
+    let result = codex_session(
+        work,
+        None,
+        "account/read",
+        json!({"refreshToken": true}),
+        false,
+        REFRESH_TIMEOUT,
+    )
+    .await
+    .map(|(reply, _)| reply);
     codex_refreshed(work, old, result.is_ok_and(|v| v["account"].is_null()))
 }
 
@@ -542,6 +593,7 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
             "account/rateLimits/read",
             json!({}),
             list,
+            crate::subscription_refresh::TIMEOUT,
         )
         .await
     } else {
@@ -616,27 +668,17 @@ async fn plan_models(sid: &str, token: &str) -> Option<Vec<Value>> {
     (!rows.is_empty()).then_some(rows)
 }
 
-async fn codex_rpc(
-    home: &Path,
-    login: Option<Value>,
-    method: &str,
-    params: Value,
-) -> Result<Value, ()> {
-    codex_session(home, login, method, params, false)
-        .await
-        .map(|(reply, _)| reply)
-}
-
-/// `method` on a fresh app-server in `home`, signed in with `login`, and with `list_models` the login's models after
-/// it (hosts::codex_models, None when listing failed; it never fails the call).
+/// `method` on a fresh app-server in `home`, signed in with `login` and answered within `limit`, and with `list_models`
+/// the login's models after it (hosts::codex_models, None when listing failed; it never fails the call).
 async fn codex_session(
     home: &Path,
     login: Option<Value>,
     method: &str,
     params: Value,
     list_models: bool,
+    limit: Duration,
 ) -> Result<(Value, Option<Vec<Value>>), ()> {
-    use crate::subscription_refresh::rpc;
+    use crate::subscription_refresh::{rpc, rpc_within};
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
 
@@ -695,7 +737,7 @@ async fn codex_session(
                 return Err(());
             }
         }
-        let reply = rpc(&mut stdin, &mut lines, 3, method, params).await?;
+        let reply = rpc_within(&mut stdin, &mut lines, 3, method, params, limit).await?;
         let mut id = 3;
         let models = if !list_models {
             None
@@ -1574,6 +1616,177 @@ done
         assert!(text_of(&read("lease-r")["value"]).contains("new-synthetic"));
         assert_eq!(read("lease-i")["state"], "failed");
         assert!(!rotated.exists() && !idle.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude Code spent the old refresh token, wrote the new login and then never ended: the login is still kept.
+    #[tokio::test]
+    async fn a_refresh_that_hangs_after_it_rotated_the_login_keeps_the_new_one() {
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let new = login("sk-ant-oat01-new-synthetic", "r2");
+        std::fs::write(dir.join("new.json"), new.to_string()).unwrap();
+        crate::util::write_script(
+            &bin.join("claude"),
+            &format!(
+                "#!/bin/sh\ncat '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\nexec sleep 30\n",
+                dir.join("new.json").display()
+            ),
+        );
+        let old = login("sk-ant-oat01-old-synthetic", "r1");
+        let job = json!({"lease": "lease-h", "subscription": "sub-1", "revision": 2, "value": old.to_string()});
+        let work = work_path(&dir, &job).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let got = run_refresh(&work, &job, &old, Duration::from_secs(3)).await;
+        std::env::set_var("PATH", before);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            got.map(|v| v["claudeAiOauth"]["refreshToken"].clone()),
+            Ok(json!("r2"))
+        );
+    }
+
+    /// A Codex refresh slower than an ordinary app-server call still lands: Codex writes the login only at its end.
+    #[tokio::test]
+    async fn a_slow_codex_refresh_is_waited_for() {
+        let guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let auth = |access: &str, refresh: &str| json!({"tokens": {"access_token": access, "refresh_token": refresh, "account_id": "acct-1"}});
+        std::fs::write(dir.join("new.json"), auth("new-access", "r2").to_string()).unwrap();
+        crate::util::write_script(
+            &bin.join("codex"),
+            &format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"id":1,"result":{{}}}}';;
+    *'"account/read"'*)
+      : > '{dir}/asked'
+      sleep 17
+      cat '{dir}/new.json' > "$CODEX_HOME/auth.json"
+      echo '{{"id":3,"result":{{"account":{{"type":"chatgpt"}}}}}}';;
+  esac
+done
+"#,
+                dir = dir.display()
+            ),
+        );
+        let old = auth("old-access", "r1");
+        let job = json!({"lease": "lease-c", "subscription": "sub-1", "provider": "codex", "revision": 2, "value": old.to_string()});
+        let work = work_path(&dir, &job).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let refresh = tokio::spawn(async move { codex_refresh(&work, &job, &old).await });
+        let asked = dir.join("asked");
+        for _ in 0..400 {
+            if asked.exists() || refresh.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Codex runs already: the other tests that set PATH need not wait for it.
+        std::env::set_var("PATH", before);
+        drop(guard);
+        let got = refresh.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            got.map(|v| v["tokens"]["refresh_token"].clone()),
+            Ok(json!("r2"))
+        );
+    }
+
+    /// A login that cannot be read at this moment is not a login that is gone.
+    #[test]
+    fn a_workspace_that_cannot_be_read_now_stays_for_the_next_poll() {
+        let dir = scratch();
+        let job = json!({"lease": "lease-u", "subscription": "sub-1", "revision": 2,
+                         "value": login("sk-ant-oat01-old-synthetic", "r1").to_string()});
+        let work = work_path(&dir, &job).unwrap();
+        // A folder in the file's place: any read of it fails, and it is not missing.
+        std::fs::create_dir_all(work.join("job.json")).unwrap();
+        recover(&dir);
+        assert!(work.exists(), "the job could not be read");
+        std::fs::remove_dir(work.join("job.json")).unwrap();
+        keep(&work.join("job.json"), &job.to_string()).unwrap();
+        let creds = work.join(".claude/.credentials.json");
+        std::fs::create_dir_all(&creds).unwrap();
+        recover(&dir);
+        assert!(work.exists(), "the login could not be read");
+        std::fs::remove_dir(&creds).unwrap();
+        keep(
+            &creds,
+            &login("sk-ant-oat01-new-synthetic", "r2").to_string(),
+        )
+        .unwrap();
+        recover(&dir);
+        let sent = std::fs::read_to_string(pending_path(&dir, &job).unwrap()).unwrap();
+        assert!(!work.exists() && sent.contains("new-synthetic"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A proxy's 403, or this computer's own sign-in refused, says nothing about the lease: the login is sent again.
+    #[tokio::test]
+    async fn a_refusal_that_is_not_about_the_lease_keeps_the_login() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let answers = [
+                ("403 Forbidden", "<html>blocked</html>".to_string()),
+                (
+                    "401 Unauthorized",
+                    json!({"error": {"code": "unauthorized", "detail": "Sign in"}}).to_string(),
+                ),
+                (
+                    "404 Not Found",
+                    json!({"error": {"code": "not_found", "detail": "That plan has no managed login"}}).to_string(),
+                ),
+            ];
+            for ((status, body), sock) in answers.into_iter().zip(listener.incoming()) {
+                let mut sock = sock.unwrap();
+                let _ = sock.read(&mut [0u8; 65536]);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": format!("http://127.0.0.1:{port}"), "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = crate::config::Config::load(&path).unwrap();
+        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Runner::new(
+            config,
+            client,
+            crate::state::State::open(&dir.join("state")).unwrap(),
+        );
+        let logins = dir.join("claude-logins");
+        let pending = pending_path(
+            &logins,
+            &json!({"subscription": "sub-403", "lease": "lease-1"}),
+        )
+        .unwrap();
+        let value = login("sk-ant-oat01-new-synthetic", "r2").to_string();
+        keep(
+            &pending,
+            &json!({"lease": "lease-1", "revision": 2, "state": "succeeded", "value": value})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(!flush(&runner, &logins).await.unwrap());
+        assert!(pending.exists(), "the proxy refused it");
+        assert!(!flush(&runner, &logins).await.unwrap());
+        assert!(pending.exists(), "this computer's own sign-in was refused");
+        assert!(flush(&runner, &logins).await.unwrap());
+        assert!(!pending.exists(), "the server answered about the plan");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
