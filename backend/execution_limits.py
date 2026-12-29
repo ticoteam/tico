@@ -128,7 +128,12 @@ def ran_another_model(c: Any, settings: Any, attempt: Any):
     now = E.providers.bot_choice(
         c, settings, cast(Any, follow)(c, attempt["bot_id"], json.loads(row[0]) if row and row[0] else {})
     )
-    handed = c.execute("SELECT handed_runtime,handed_model FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
+    # A whole attempts row already says what the claim handed out; only a caller's shorter one is read again.
+    handed = (
+        attempt
+        if {"handed_runtime", "handed_model"} <= set(attempt.keys())
+        else c.execute("SELECT handed_runtime,handed_model FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
+    )
     if not handed or handed["handed_runtime"] is None:
         return E.model_changed_since(c, attempt["bot_id"], attempt["created_at"])
     return (handed["handed_runtime"], handed["handed_model"]) != tuple(now)

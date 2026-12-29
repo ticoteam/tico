@@ -114,6 +114,11 @@ REVIEW_TITLE = "Rule review"  # a review task's title when its rule has no text
 REVIEW_TITLE_RULE = "Held by: {rule}"
 REVIEW_TITLE_MAX = 200
 CACHE_DAYS = 7
+# A completion's check that found its reply goes to nobody, so no model was asked. Falsy, as no verdict is; the write
+# knows it by its being empty, and refuses a reply that has come to be for someone since (`check_again`).
+UNADDRESSED: dict[str, Any] = {}
+PRUNE_EVERY_S = 3600  # how often one process takes expired verdicts out of the cache, beside one of its writes
+PRUNE_ROWS = 1000  # the most one write takes out: with more to go, the next write goes on
 HOLD_LIST_MAX = 50
 # One hold's text as its readers get it: past this many characters it is cut (`text_cut`); Send anyway sends it whole.
 HOLD_TEXT_CHARS = 20_000
@@ -392,7 +397,7 @@ GATE_COMPANY = "company"
 RULES_CALL = B.DECIDE_RULES
 DRAFT_CALL = B.DECIDE_DRAFT
 # What a call answers when it asked nothing (`_ask`'s busy and breaker, a spend cap refused before the provider): a
-# reserved call it never made goes back (`release_gate`).
+# reserved call it never made goes back (`_settle`).
 UNASKED = ("busy", "breaker", "budget", "spend_cap", "unconfigured")
 # The longest output a gate reads whole.
 MAX_CHARS = J.MAX_STATE_CHARS // 2
@@ -480,17 +485,6 @@ def reserve_gate(store, author, calls):
 def reserve_rules(store, is_person, calls):
     """Reserve `calls` non-gate Decide calls (`decide.rules`), people and bots on separate scopes, all or none."""
     return _reserve(store, {_rules_scope(is_person): RULES_CALL}, calls, RULES_CALL)
-
-
-def release_gate(store, ids):
-    """Give back reserved calls a check never made (`UNASKED`)."""
-    if not ids:
-        return
-    from . import limits
-
-    with store.transaction() as c:
-        for action_id in ids:
-            limits.release_action(c, action_id)
 
 
 def _questions(qset, rules):
@@ -630,10 +624,15 @@ def _place_now(c, place, author, recipients):
     return place or None
 
 
+def check_again():
+    """The refusal of a write whose check no longer covers it: its sender sends it again, and it is checked anew."""
+    return Problem("rule_check", CHECK_FAILED, 503, retryable=True)
+
+
 def _judged(store, engine, qset, level, operation, batch, questions, state, draft, is_person, seconds=None, gate=False):
     """One call of a check, on one batch of its rules: (the ids of the rules it found broken, or None; the error code;
-    the `judge.call` event's id, or None when nothing was asked). `seconds`: what is left of the check's deadline.
-    `gate`: a bot's enforcing check (`gates`), on its own slots and its own `decide.gate` room."""
+    the `judge.call` event's detail for `_settle` to write, or None when nothing was asked). `seconds`: what is left of
+    the check's deadline. `gate`: a bot's enforcing check (`gates`), on its own slots and its own `decide.gate` room."""
     result, error = _ask(calls_for(store, gate), engine, state, questions, qset["label"], level, seconds)
     if error in ("busy", "breaker", "budget"):
         return None, error, None  # nothing was asked: no judge.call row
@@ -663,9 +662,52 @@ def _judged(store, engine, qset, level, operation, batch, questions, state, draf
         detail["error"] = error or "shape"
     else:
         detail["broken"] = len(broken)
+    return broken, (None if broken is not None else error or "shape"), detail
+
+
+_PRUNED = weakref.WeakKeyDictionary()  # store -> when its cache is next due a prune
+
+
+def _prune(c, store, now):
+    """Take verdicts past CACHE_DAYS out of the cache, now and then: no check reads one that old, so when they go
+    changes no answer, and most writes pay nothing for it."""
+    at = monotonic()
+    with _CALLS_LOCK:
+        if at < _PRUNED.get(store, at):
+            return
+        _PRUNED[store] = at + PRUNE_EVERY_S
+    gone = c.execute(
+        "DELETE FROM org_rule_verdicts WHERE digest IN "
+        "(SELECT digest FROM org_rule_verdicts WHERE created_at<? ORDER BY created_at LIMIT ?)",
+        (H.shift(now, days=-CACHE_DAYS), PRUNE_ROWS),
+    ).rowcount
+    if gone >= PRUNE_ROWS:
+        with _CALLS_LOCK:
+            _PRUNED.pop(store, None)
+
+
+def _settle(store, asked, unasked, verdict=None):
+    """What a check leaves once the judge has answered, in one transaction: a `judge.call` event for each call made
+    (`asked`, their details in order), the reserved calls it never made given back (`unasked`) and its complete
+    `verdict` cached, as (digest, the rules it broke). Returns the first event's id, or None."""
+    if not (asked or unasked or verdict):
+        return None
+    from . import limits
+
     with store.transaction() as c:
-        call = H.event(c, H.TICO_ACTOR, "judge.call", qset["label"], detail)
-    return broken, (None if broken is not None else error or "shape"), call["id"]
+        calls = [H.event(c, H.TICO_ACTOR, "judge.call", detail["label"], detail)["id"] for detail in asked]
+        for action_id in unasked:
+            limits.release_action(c, action_id)
+        call = calls[0] if calls else None
+        if verdict:
+            key, broken = verdict
+            now = H.now()
+            c.execute(
+                "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
+                (key, json.dumps(broken), call, now),
+            )
+            _prune(c, store, now)
+    return call
 
 
 def check_as(
@@ -820,7 +862,10 @@ def prepare_as(
             "obj": obj or "",
             "task_gate": task_gate,
         }
-        hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
+        hit = c.execute(
+            "SELECT broken, call_id FROM org_rule_verdicts WHERE digest=? AND created_at>=?",
+            (key, H.shift(H.now(), days=-CACHE_DAYS)),
+        ).fetchone()
         if hit:
             broken, unchecked = _cached(hit[0])
             return _decided(
@@ -900,6 +945,7 @@ def _asked(store, engine, verdict, batches, *, qset, level, gate, is_person, tru
     author, operation, draft = verdict["author"], verdict["operation"], verdict["draft"]
     rules, key, task_gate = verdict["rules"], verdict["digest"], verdict["task_gate"]
     pending, unasked = [], []  # reserved calls not yet made, and those a call gave back unasked (`reserve_gate`)
+    asked = []  # the `judge.call` details of the calls made, all written once the last has answered (`_settle`)
     try:
         reserved = reserve_gate(store, author, len(batches)) if gate else reserve_rules(store, is_person, len(batches))
         if not isinstance(reserved, list):
@@ -913,7 +959,7 @@ def _asked(store, engine, verdict, batches, *, qset, level, gate, is_person, tru
                 if not asked:
                     unasked.append(done)
 
-        broken, failed, errors, calls = [], [], [], []
+        broken, failed, errors = [], [], []
         # A task check or a Warn-only check has one deadline across all batches. Batches beyond it are unchecked
         # (`timeout`), asking nothing.
         until = monotonic() + deadline(level) if task_gate or all(r["if_broken"] == "warn" for r in rules) else None
@@ -924,18 +970,28 @@ def _asked(store, engine, verdict, batches, *, qset, level, gate, is_person, tru
                 errors.append("timeout")
                 spent(False)
                 continue
-            found, error, call = _judged(
+            found, error, detail = _judged(
                 store, engine, qset, level, operation, batch, questions, state, draft, is_person, left, gate
             )
             spent(error not in UNASKED)
-            calls += [call] if call else []
+            asked += [detail] if detail else []
             if found is None:
                 failed += [r["id"] for r in batch]
                 errors.append(error)
             else:
                 broken += found
-        release_gate(store, unasked)
-        call = calls[0] if calls else None
+        # A truncated verdict must never be reused as a check of the full text, nor a partial one as a whole check: the
+        # next try asks again. A complete verdict is cached as a plain list of the rules it broke.
+        complete = None if failed or truncated else (key, broken)
+        try:
+            call = _settle(store, asked, unasked, complete)
+        except sqlite3.Error:
+            if complete is None:
+                raise
+            # The cache only saves a later call: without it the calls are still recorded, and the verdict the judge gave
+            # stands, so a refusal or a hold is never lost to it.
+            LOG.exception("A rule check's verdict could not be cached")
+            call = _settle(store, asked, unasked)
         if failed and task_gate:
             # One transient failure must never downgrade a different failure in another batch.
             errors.sort(key=lambda error: error in TASK_GATE_WARN)
@@ -943,7 +999,7 @@ def _asked(store, engine, verdict, batches, *, qset, level, gate, is_person, tru
             return {**verdict, "outcome": "unchecked", "error": errors[0], "call": call}
         if failed:
             # Some calls answered and some did not (the judge out part-way): what was found holds or warns, and the
-            # rules not judged are recorded unchecked. Not cached: the next try asks again.
+            # rules not judged are recorded unchecked.
             return {
                 **verdict,
                 "broken": broken,
@@ -952,30 +1008,16 @@ def _asked(store, engine, verdict, batches, *, qset, level, gate, is_person, tru
                 "error": errors[0],
                 "unchecked_rules": failed,
             }
-        # A truncated verdict must never be reused as a check of the full text.
-        if truncated:
-            return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
-        # A complete verdict is cached as a plain list of the rules it broke. A cache write failure leaves the
-        # verdict the judge gave, so a refusal or a hold is never lost to it.
-        try:
-            with store.transaction() as c:
-                c.execute(
-                    "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
-                    (key, json.dumps(broken), call, H.now()),
-                )
-                c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
-        except sqlite3.Error:
-            LOG.exception("A rule check's verdict could not be cached")
         return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
         # malformed answer, the breaker). Anything else is a fault here: the write fails, never goes unchecked, and
-        # the reserved calls it did not make go back.
+        # the calls it made are recorded and the reserved ones it did not make go back.
         LOG.exception("Rule check failed")
         try:
-            release_gate(store, [*pending, *unasked])
+            _settle(store, asked, [*pending, *unasked])
         except Exception:  # the 503 below is the answer; a hit left over only ages out of its day
-            LOG.exception("Releasing reserved rule-check calls failed")
+            LOG.exception("Recording a failed rule check's calls failed")
         raise Problem("rule_check", CHECK_FAILED, 503, retryable=True) from exc
 
 

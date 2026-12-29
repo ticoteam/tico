@@ -1633,14 +1633,17 @@ def _checked(request: Request, aid: str, body: M.Completion, deps: Injected):
 
 def _complete(request: Request, aid: str, body: M.Completion, deps: Injected, arrived, checked):
     from . import automations  # the turn's end acts for the turn (automations.for_attempt)
-    from .performance import note_timings
+    from .performance import ServerClock, note_timings
 
     body, rc, rule_check_ms = checked or (scrub_attempt(aid, body), None, 0)
 
     def finish(c):
+        clock = ServerClock(rule_check_ms, arrived)  # made here: a write tried again starts from an unused one
         with automations.for_attempt(c, aid):
-            done = request.app.state.execution.complete(c, request.state.identity, aid, body, rule_check=rc)
-        if body.timings is not None:
+            done = request.app.state.execution.complete(
+                c, request.state.identity, aid, body, rule_check=rc, clock=clock
+            )
+        if body.timings is not None and not clock.noted:
             note_timings(c, aid, rule_check_ms, arrived)
         return done
 
@@ -1658,9 +1661,24 @@ def _complete(request: Request, aid: str, body: M.Completion, deps: Injected, ar
     return result
 
 
+def _posts_to_nobody(c, aid, actor, msg, target, task) -> bool:
+    """Whether `Execution.complete` posts a reply to `target` nowhere: Tico and the bot itself read no reply, except a
+    check the bot was handed on its own task (check_models), whose review is posted in its room. The check handed out is
+    read here and forgotten only by the completion."""
+    if target not in (H.TICO_ACTOR, actor):
+        return False
+    if target != actor or not task or msg["sender_id"] != H.TICO_ACTOR:
+        return True
+    from .repositories import metadata
+
+    check = metadata(c, "check-attempt:" + aid)
+    return not (check and check.get("task_id") == task["id"])
+
+
 def completion_rule_check(request, deps, aid, body):
     """The org rule check of a turn's reply, before the completion's write (backend/org_rule_check.py): the reply
-    as the completion would post it, to whom it would post it. None when there is nothing to check."""
+    as the completion would post it, to whom it would post it. None when there is nothing to check, and
+    `org_rule_check.UNADDRESSED`, with no model asked, when the completion posts this reply to nobody."""
     if not _may_check(request, body):
         return None
     from .execution import reply_source, reply_target, split_runner_notices, work_task_id
@@ -1673,7 +1691,7 @@ def completion_rule_check(request, deps, aid, body):
         # Only a turn the write may still take from this computer. It posts a reply without a check as it is, so what is
         # left out here must be what it refuses: another computer's turn, a revoked computer, a turn already ended.
         row = c.execute(
-            "SELECT a.bot_id, j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "SELECT a.bot_id, a.purpose, a.state, a.lease_until, j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
             "JOIN runners r ON r.id=a.runner_id WHERE a.id=? AND a.runner_id=? AND r.revoked_at IS NULL "
             "AND a.state IN ('leased','running','expired')",
             (aid, request.state.identity.runner_id),
@@ -1700,7 +1718,18 @@ def completion_rule_check(request, deps, aid, body):
         )
         if not (msg["kind"] in ("say", "ask", "steer") or task or assistant_follow_up):
             return None
-        target = (conv or {}).get("owner_id") or H.TICO_ACTOR if assistant_follow_up else reply_target(msg, conv, task)
+        # Whom `Execution.complete` addresses, by its own order: a task's wake first, then the Assistant's follow-up.
+        if assistant_follow_up and not task:
+            target = (conv or {}).get("owner_id") or H.TICO_ACTOR
+        else:
+            target = reply_target(msg, conv, task)
+        # A late result keeps its check whoever it is for: the verdict decides whether its text stays on the run
+        # (Execution.forget_late_reply). A lapsed lease no sweep has caught yet is late too: the completion lapses it.
+        late = row["state"] == "expired" or row["lease_until"] <= H.now()
+        if not late and (
+            row["purpose"] == "keep warm" or _posts_to_nobody(c, aid, "bot:" + row["bot_id"], msg, target, task)
+        ):
+            return org_rule_check.UNADDRESSED
     bot = Identity("bot:" + row["bot_id"], "bot", attempt_id=aid)
     text, _ = split_runner_notices(body.text)
     with flight.part("rule_check"):

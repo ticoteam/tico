@@ -948,17 +948,21 @@ def _bind_only_if(flow: Any, before: Any, actor: Any) -> Any:
     return {**flow, "trigger": {**flow["trigger"], "only_if": bound}}
 
 
-def turn_done(c: Any, attempt: Any, outcome: Any, text: Any):
+def turn_done(c: Any, attempt: Any, outcome: Any, text: Any, msg: Any = None):
     """A bot's turn ended (after `H.turn_finish` priced it). The run that started it (its notice carries
     `automation_run`) is charged its cost, which counts toward the spend cap, and a run waiting on it takes its answer
-    and is queued. A run being worked now finds the answer when it is saved."""
+    and is queued. A run being worked now finds the answer when it is saved. `msg`: the message that started the turn
+    when the caller has read it, deleted or not; a deleted one names no run, as when it is read here."""
     AU = _AU()
-    job = (
-        c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()
-        if attempt["job_id"]
-        else None
-    )
-    msg = AU.H.message(c, job["message_id"]) if job and job["message_id"] else None
+    if msg is None:
+        job = (
+            c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()
+            if attempt["job_id"]
+            else None
+        )
+        msg = AU.H.message(c, job["message_id"]) if job and job["message_id"] else None
+    elif msg.get("deleted_at") is not None:
+        msg = None
     refs = (msg or cast("dict[Any, Any]", {})).get("refs") or cast("dict[Any, Any]", {})
     rid = refs.get("automation_run")
     run = c.execute("SELECT * FROM automation_runs WHERE id=?", (rid,)).fetchone() if rid else None
