@@ -2093,15 +2093,22 @@ impl Runner {
                         format!("{reply}\n\n{line}")
                     };
                 }
-                if tree.committed {
+                if tree.committed || tree.held {
                     committed_secret = true;
-                    let line = "not pushed: a commit made this turn contains a secret";
+                    let whose = if tree.committed {
+                        "a commit made this turn"
+                    } else {
+                        "an earlier commit"
+                    };
+                    let line = format!("not pushed: {whose} contains a secret");
                     reply = if reply.is_empty() {
-                        line.into()
+                        line
                     } else {
                         format!("{reply}\n\n{line}")
                     };
-                    log(&format!("Tico runner: {bot}: a commit made this turn contains a granted secret; it was not pushed"));
+                    log(&format!(
+                        "Tico runner: {bot}: {whose} contains a secret; nothing was pushed"
+                    ));
                 }
             }
         }
