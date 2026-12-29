@@ -145,6 +145,9 @@ pub fn bearer(token: &str) -> Result<String, ApiError> {
     Ok(token.to_string())
 }
 
+/// The code of a refusal that names none: it did not come from the hub's own code.
+pub const UNNAMED: &str = "http_error";
+
 /// `{"error": {...}}` from a refusal, else the Cloudflare problem-detail `title`, else "HTTP N".
 pub fn error_from(status: u16, body: &[u8], key: &str) -> ApiError {
     let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -182,7 +185,7 @@ pub fn error_from(status: u16, body: &[u8], key: &str) -> ApiError {
     let code = error
         .get("code")
         .and_then(|c| c.as_str())
-        .unwrap_or("http_error");
+        .unwrap_or(UNNAMED);
     let retryable = status == 429 || (500..600).contains(&status);
     let mut e = ApiError::new(code, detail, status, retryable);
     e.operation_id = Some(key.to_string());

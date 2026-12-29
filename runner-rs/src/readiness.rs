@@ -1509,6 +1509,17 @@ pub const AGENT_INSTRUCTIONS_MAX: usize = 100;
 /// The bytes the Mail map may take of a heartbeat: it is sent whole on every beat, so the rest of the body keeps room.
 pub const MAIL_INSTRUCTIONS_BYTES: usize = 600_000;
 
+/// The largest instruction file the hub is sent.
+const INSTRUCTIONS_BYTES: u64 = 100_000;
+
+/// A bot's instruction file for the hub, or None when it cannot be read as the plain file it was a moment ago. The bot
+/// can swap the name for a link at any moment, and following one would send the hub a file only the runner may read;
+/// the next heartbeat looks again.
+fn instructions_text(path: &Path) -> Option<String> {
+    let bytes = crate::regular_file::read(path, INSTRUCTIONS_BYTES).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// What one `"bot": "content"` entry adds to a JSON object, escaping included.
 fn entry_bytes(bot: &str, content: &str) -> usize {
     let encoded = |s: &str| serde_json::to_vec(s).map_or(0, |b| b.len());
@@ -1540,9 +1551,10 @@ pub fn mail_agent_instructions(config: &Config, assignments: &[Value]) -> Map<St
             .filter(|m| m.is_file())
         {
             None => String::new(),
-            Some(m) if m.len() <= 100_000 => {
-                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned()
-            }
+            Some(m) if m.len() <= INSTRUCTIONS_BYTES => match instructions_text(&path) {
+                Some(text) => text,
+                None => continue,
+            },
             Some(_) => {
                 crate::util::log(&format!(
                     "Tico runner: {bot}: AGENTS.md is too large to show in Mail"
@@ -1593,7 +1605,7 @@ pub fn changed_agent_instructions(
             .filter(|m| m.is_file());
         let version = match &meta {
             None => None,
-            Some(m) if m.len() > 100_000 => continue,
+            Some(m) if m.len() > INSTRUCTIONS_BYTES => continue,
             Some(m) => {
                 use std::os::unix::fs::MetadataExt;
                 Some((
@@ -1610,9 +1622,10 @@ pub fn changed_agent_instructions(
         }
         let content = match meta {
             None => String::new(),
-            Some(_) => {
-                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned()
-            }
+            Some(_) => match instructions_text(&path) {
+                Some(text) => text,
+                None => continue,
+            },
         };
         let size = entry_bytes(&bot, &content);
         if bytes + size > budget {
@@ -2064,6 +2077,45 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(config.projects_dir());
         let _ = std::fs::remove_dir_all(small.projects_dir());
+    }
+
+    /// A bot that keeps swapping its AGENTS.md for a link never has the runner send the hub what the link points to.
+    #[test]
+    fn instructions_swapped_for_a_link_during_a_heartbeat_are_never_followed() {
+        use std::sync::atomic::AtomicBool;
+        let (config, assignments) = hosted(1, 10);
+        let root = config.projects_dir();
+        let name = local_path(&config, "bot000").join("AGENTS.md");
+        std::fs::write(root.join("private"), "only the runner may read this").unwrap();
+        let stop = AtomicBool::new(false);
+        let followed = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let next = root.join("next");
+                while !stop.load(Ordering::Relaxed) {
+                    std::fs::write(&next, "# A").unwrap();
+                    std::fs::rename(&next, &name).unwrap();
+                    std::os::unix::fs::symlink(root.join("private"), &next).unwrap();
+                    std::fs::rename(&next, &name).unwrap();
+                }
+            });
+            let private = json!("only the runner may read this");
+            let mut followed = (false, false);
+            for _ in 0..20_000 {
+                let (sent, _, _) = changed_agent_instructions(
+                    &config,
+                    &assignments,
+                    &Default::default(),
+                    usize::MAX,
+                );
+                followed.0 |= sent.get("bot000") == Some(&private);
+                let mail = mail_agent_instructions(&config, &assignments);
+                followed.1 |= mail.get("bot000") == Some(&private);
+            }
+            stop.store(true, Ordering::Relaxed);
+            followed
+        });
+        assert_eq!(followed, (false, false));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A config whose projects folder holds a checkout (an AGENT.md) for each bot.

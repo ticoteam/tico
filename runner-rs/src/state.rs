@@ -996,7 +996,27 @@ mod tests {
             state.append("a1", "delta", &json!({"text": n})).unwrap();
         }
         assert_eq!(synced(&state), 2, "FULL");
+        // Notes the setting each ack is stored under.
+        state
+            .with(|c| {
+                c.execute_batch(
+                    "PRAGMA trusted_schema=ON; CREATE TABLE stored_under(synchronous); \
+                     CREATE TRIGGER note_ack AFTER UPDATE OF ack ON attempts BEGIN \
+                     INSERT INTO stored_under SELECT synchronous FROM pragma_synchronous; END;",
+                )
+            })
+            .unwrap();
         state.ack("a1", 2).unwrap();
+        let under = state
+            .with(|c| {
+                c.query_row(
+                    "SELECT group_concat(synchronous) FROM stored_under",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(under, "1", "an ack is stored under NORMAL, with no fsync");
         assert_eq!(synced(&state), 2, "FULL after an ack");
         // The store refuses the next one: what it held stays, and so does the setting.
         state

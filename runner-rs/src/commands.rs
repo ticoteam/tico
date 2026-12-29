@@ -2,8 +2,7 @@
 //! readiness without running a turn. Exit codes as Python's: 2 for a usage refusal, 1 for a failed request or a
 //! bot that is not ready.
 
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
@@ -24,7 +23,7 @@ fn failed(message: String) -> Refusal {
 }
 
 /// `enroll --url --code-file --label --projects [--environment]`: POST runners/enroll with the one-time code,
-/// then write the registration 0600, never over an existing one (O_EXCL). Returns what Python prints: runner_id,
+/// then write the registration 0600, whole or not at all, never over an existing one. Returns what Python prints: runner_id,
 /// config, operator.
 pub async fn enroll(
     config_path: &Path,
@@ -34,11 +33,15 @@ pub async fn enroll(
     projects: &Path,
     environment: &str,
 ) -> Result<Value, Refusal> {
-    if config_path.exists() {
-        return Err(usage(
-            "This machine is already configured; use a distinct --config to enroll another runner",
-        ));
-    }
+    let fresh = || {
+        if config_path.exists() {
+            return Err(usage(
+                "This machine is already configured; use a distinct --config to enroll another runner",
+            ));
+        }
+        Ok(())
+    };
+    fresh()?;
     let code = std::fs::read_to_string(code_file)
         .map_err(|e| failed(format!("cannot read {}: {e}", code_file.display())))
         .and_then(|t| {
@@ -73,20 +76,12 @@ pub async fn enroll(
             .create(dir)
             .map_err(|e| failed(format!("cannot create {}: {e}", dir.display())))?;
     }
-    let text = serde_json::to_string_pretty(&Value::Object(data.clone())).unwrap_or_default();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(config_path)
-        .map_err(|e| failed(format!("cannot write {}: {e}", config_path.display())))?;
-    file.write_all(text.as_bytes())
-        .map_err(|e| failed(format!("cannot write {}: {e}", config_path.display())))?;
-    drop(file);
     let config = Config {
         path: config_path.to_path_buf(),
         data,
     };
+    fresh()?; // another enrollment may have finished while this one asked
+    config.save().map_err(failed)?;
     Ok(
         json!({"runner_id": config.data.get("runner_id").cloned().unwrap_or(Value::Null), "config": config_path.to_string_lossy(), "operator": config.data.get("operator").cloned().unwrap_or(Value::Null)}),
     )
@@ -365,6 +360,56 @@ mod tests {
             1,
             "no second enrollment request"
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A disk that fills up part way leaves no half registration, which the next try would take for a whole one.
+    #[test]
+    fn an_enrollment_cut_short_by_a_full_disk_leaves_no_registration() {
+        const CHILD: &str = "TICO_TEST_ENROLL_FULL";
+        if std::env::var_os(CHILD).is_none() {
+            // A process of its own: the limit below is on every file the process writes.
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::tests::an_enrollment_cut_short_by_a_full_disk_leaves_no_registration",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let dir = scratch();
+        std::fs::write(dir.join("code.json"), r#"{"code": "abc"}"#).unwrap();
+        let config = dir.join("conf/runner.json");
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let answer = json!({"runner_id": "r9", "token": "t", "operator": "u1"});
+            let (url, _) = hub(vec![("runners/enroll", answer)]).await;
+            // SAFETY: plain calls on a limit and a signal of this process alone; a write past the limit then fails
+            // as one to a full disk does, after the bytes that fit.
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let mut limit = std::mem::zeroed::<libc::rlimit>();
+                libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+                limit.rlim_cur = 20;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+            let code = dir.join("code.json");
+            let cut = enroll(&config, &url, &code, "Mac", &dir, "").await;
+            assert!(cut.unwrap_err().1.starts_with("cannot write"));
+        });
+        let left: Vec<_> = std::fs::read_dir(dir.join("conf"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 

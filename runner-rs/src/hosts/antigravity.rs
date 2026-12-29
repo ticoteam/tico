@@ -93,6 +93,8 @@ const SESSION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 90
 /// How long a prompt may go with nothing from agy while no tool it started is still running, before the turn fails
 /// and its process goes (T3 Code's promptInactivityTimeout).
 const PROMPT_SILENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 * 60 });
+/// How long the output of an agy that has exited is still read when a program it left running holds the pipe open.
+const HELD_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 /// How a prompt agy went silent on fails (`silent`).
 const SILENT: &str = "Antigravity sent nothing for";
 /// The session updates that are the prompt's progress (T3 Code's ACP_PROMPT_ACTIVITY_UPDATES): metadata is not.
@@ -1385,6 +1387,8 @@ type Stdin = Arc<acp::Input<ChildStdin>>;
 struct Io {
     stdin: Stdin,
     stdout: acp::Reader<ChildStdout>,
+    /// Once agy has exited, when its output is given up (HELD_OUTPUT_GRACE).
+    until: Option<tokio::time::Instant>,
     /// The last request id used: a steer (`AntigravityHost::steer`) takes the next one too.
     next: Arc<AtomicI64>,
 }
@@ -2597,6 +2601,7 @@ impl AntigravityHost {
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
                 stdout: acp::Reader::new(stdout),
+                until: None,
                 next: Arc::new(AtomicI64::new(0)),
             },
             stderr,
@@ -3377,9 +3382,12 @@ impl AntigravityHost {
                 return Ok(Next::Woken);
             }
             // Reading a line is cancel safe: one cut short by the stop or the time is read whole by the next read.
+            let until = c.agent.io.until;
+            let at = by.into_iter().chain(until).min();
+            let exited = super::exit(c.agent.proc.exited.clone());
             let line = async {
-                match by {
-                    Some(by) => tokio::time::timeout_at(by, c.agent.io.stdout.next())
+                match at {
+                    Some(at) => tokio::time::timeout_at(at, c.agent.io.stdout.next())
                         .await
                         .ok(),
                     None => Some(c.agent.io.stdout.next().await),
@@ -3387,8 +3395,15 @@ impl AntigravityHost {
             };
             let next = tokio::select! {
                 _ = &mut wake => continue,
+                // What agy wrote is still read, but the end of its output is not waited for: a program it left in a
+                // session of its own may hold it open for as long as it runs.
+                _ = exited, if until.is_none() => {
+                    c.agent.io.until = Some(tokio::time::Instant::now() + HELD_OUTPUT_GRACE);
+                    continue;
+                }
                 next = line => match next {
                     Some(next) => next,
+                    None if until.is_some_and(|at| at <= tokio::time::Instant::now()) => return Err(None),
                     None => return Ok(Next::Late),
                 },
             };
@@ -4402,6 +4417,13 @@ for line in sys.stdin:
                 if env("LATE_ASK"):
                     ask()
             threading.Thread(target=late, daemon=True).start()
+        elif text == "leave":
+            # agy dies with a command running, and a program in a session of its own still holds agy's output.
+            command("cmd4")
+            chunk("almost done")
+            left = subprocess.Popen(["sleep", "30"], start_new_session=True, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            open(log + ".left", "w").write(str(left.pid))
+            os._exit(3)
         elif text == "crossing":
             chunk("early")
             crossing = (i, {"stopReason": "end_turn", "usage": usage})
@@ -7347,6 +7369,28 @@ for line in sys.stdin:
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "pinned by its command");
         pool.prune(true).await;
         assert!(gone(pid).await);
+    }
+
+    #[tokio::test]
+    async fn an_agy_that_exits_fails_its_turn_though_a_program_it_left_running_holds_its_output() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "leave", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let left: i32 = rig.read(".left").trim().parse().unwrap();
+        // SAFETY: a plain signal to the program this test's own agy started.
+        let held = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
+        assert!(held, "the program it left had already ended");
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| e.to_string().contains("almost done")),
+            "what agy wrote before it exited is kept: {events:?}"
+        );
     }
 
     #[tokio::test]

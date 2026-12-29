@@ -2465,6 +2465,23 @@ pub(crate) fn scratch(
     }
 }
 
+/// Git's listing of every file in the index with its state, which `hides_files` reads.
+pub(crate) const INDEX_STATES: &[&str] = &["ls-files", "-v", "-z"];
+
+/// Whether `listing` (INDEX_STATES in the checkout at `tree`) names a file on disk whose edits `git status` leaves out:
+/// one marked assume-unchanged (a lower-case state) or skip-worktree (`S`). `git worktree remove` takes such a checkout
+/// for clean and deletes the edits. A marked file that is not on disk is one a sparse checkout left out.
+pub(crate) fn hides_files(tree: &Path, listing: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    listing.split(|byte| *byte == 0).any(|entry| match entry {
+        [state, b' ', name @ ..] if state.is_ascii_lowercase() || *state == b'S' => !tree
+            .join(std::ffi::OsStr::from_bytes(name))
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        _ => false,
+    })
+}
+
 /// After a finished task's worktree is removed, what its bot built beside it in `tasks/<task-short>/` goes too:
 /// rebuildable caches anywhere in the folder, and extra git worktrees with nothing unsaved or unpushed. Logs,
 /// notes and anything else stay, and a checkout that is dirty, ahead of origin or holds ignored files outside
@@ -2506,7 +2523,10 @@ pub async fn clear_task_scratch(workspace: &Path, removed: &str, env: &Env) {
         }
         let clean = git(&tree, env, &["status", "--porcelain"], true)
             .await
-            .is_ok_and(|o| o.stdout.trim().is_empty());
+            .is_ok_and(|o| o.stdout.trim().is_empty())
+            && git(&tree, env, INDEX_STATES, true)
+                .await
+                .is_ok_and(|o| !hides_files(&tree, &o.raw));
         let ignored = git(
             &tree,
             env,
@@ -3021,6 +3041,12 @@ where
             ));
         }
         git(&base, env, &["worktree", "prune", "--expire", "now"], true).await?;
+        // Whoever marked them meant them to stay out of Git, so they are kept here and never saved to a branch.
+        if hides_files(&path, &git(&path, env, INDEX_STATES, true).await?.raw) {
+            return Err(WtErr::msg(
+                "kept: files marked assume-unchanged or skip-worktree, whose edits Git does not show",
+            ));
+        }
         clear_merge(
             &path,
             &own(row, "id"),
@@ -3576,8 +3602,11 @@ fn keep_ignored(workspace: &Path, path: &Path, names: &[PathBuf]) -> Result<Path
     let target = kept_slot(workspace, path)?;
     for name in names {
         let from = path.join(name);
-        if from.symlink_metadata().is_err() {
-            continue;
+        match from.symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // It may be there all the same, and would go with the tree.
+            Err(e) => return Err(format!("could not keep ignored files: {e}")),
         }
         let to = target.join(name);
         if let Some(folder) = to.parent() {
@@ -4734,6 +4763,39 @@ mod tests {
         );
         assert!(path.join("notes.md").exists());
         std::fs::remove_file(path.join("notes.md")).unwrap();
+        // Nor does it show an edit to a file its index marks to be left alone.
+        for (mark, unmark) in [
+            ("--skip-worktree", "--no-skip-worktree"),
+            ("--assume-unchanged", "--no-assume-unchanged"),
+        ] {
+            sh(&path, &["update-index", mark, "file"]);
+            std::fs::write(path.join("file"), "local edit\n").unwrap();
+            assert_eq!(sh(&path, &["status", "--porcelain"]), "", "{mark}");
+            for row in [&released, &row] {
+                let kept = act(
+                    &workspace,
+                    &mut row.clone(),
+                    "remove",
+                    &test_env(),
+                    &[],
+                    || async { true },
+                )
+                .await
+                .map_err(|e| e.text());
+                assert!(
+                    kept.as_ref()
+                        .is_err_and(|e| e.starts_with("kept: files marked")),
+                    "{mark}: {kept:?}"
+                );
+            }
+            let text = std::fs::read_to_string(path.join("file")).unwrap();
+            assert_eq!(text, "local edit\n", "{mark}");
+            sh(&path, &["update-index", unmark, "file"]);
+            sh(&path, &["checkout", "--", "file"]);
+        }
+        // A file a sparse checkout left out is marked too, and holds nothing.
+        sh(&path, &["update-index", "--skip-worktree", "file"]);
+        std::fs::remove_file(path.join("file")).unwrap();
         let state = act(&workspace, &mut row, "remove", &test_env(), &[], || async {
             true
         })
@@ -4741,6 +4803,29 @@ mod tests {
         .unwrap();
         assert_eq!(state, "removed");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_ignored_file_that_cannot_be_looked_at_keeps_the_tree_and_one_already_gone_does_not() {
+        let root =
+            std::env::temp_dir().join(format!("tico-ignored-{}", uuid::Uuid::new_v4().simple()));
+        let folder = Folder(root);
+        let path = folder.0.join("tasks/12345678/org__product");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("notes.md"), "mine\n").unwrap();
+        // Any failure but "not found": a link to itself fails for every user, where a closed folder opens for root.
+        std::os::unix::fs::symlink("loop", path.join("loop")).unwrap();
+        let keep = |names: &[&str]| {
+            let names: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+            keep_ignored(&folder.0, &path, &names)
+        };
+        let refused = keep(&["loop/notes.md"]);
+        assert!(refused.is_err(), "{refused:?}");
+        let kept = keep(&["gone.md", "notes.md"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(kept.join("notes.md")).unwrap(),
+            "mine\n"
+        );
     }
 
     #[tokio::test]

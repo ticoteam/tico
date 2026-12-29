@@ -71,6 +71,8 @@ pub struct Runner {
     pub(crate) psi_hold: Mutex<bool>,
     /// One push or history publish at a time on this computer.
     pub push_lock: tokio::sync::Mutex<()>,
+    /// Held while a plan's leased sign-in refresh runs here (claude_login.rs): ending it part way loses the login.
+    pub(crate) plan_refresh: tokio::sync::Mutex<()>,
     pub sign_in: crate::signin::SignIn,
     /// The last history-publish failure per bot, so it is logged when it changes.
     pub publish_notes: Mutex<HashMap<String, String>>,
@@ -271,6 +273,7 @@ impl Runner {
             memory_hold: Mutex::new(false),
             psi_hold: Mutex::new(false),
             push_lock: tokio::sync::Mutex::new(()),
+            plan_refresh: tokio::sync::Mutex::new(()),
             sign_in: crate::signin::SignIn::new(&projects_dir),
             publish_notes: Mutex::new(HashMap::new()),
             fetching: Arc::default(),
@@ -1635,7 +1638,10 @@ impl Runner {
 
     /// Whether no bot turn, unanswered claim, or background pool prompt is active.
     fn is_idle(&self, workers_empty: bool) -> bool {
-        workers_empty && !self.has_unanswered_claim() && !crate::pool_prompt::busy()
+        workers_empty
+            && !self.has_unanswered_claim()
+            && !crate::pool_prompt::busy()
+            && self.plan_refresh.try_lock().is_ok()
     }
 
     /// What keeps a sandbox that sleeps when idle awake. `asked`: the hub answered this tick and the last claim found
@@ -3085,6 +3091,16 @@ print(json.dumps({{
             runner.loop_exit(t0, true, true, false, &mut idle_exit),
             LoopExit::Continue
         );
+
+        // A restart waits for a plan's sign-in refresh, whose single-use token may be spent already.
+        let refreshing = runner.plan_refresh.lock().await;
+        *runner.restart.lock().unwrap() = Some(t0);
+        assert_eq!(
+            runner.loop_exit(t0, true, true, false, &mut disabled_idle),
+            LoopExit::Continue
+        );
+        *runner.restart.lock().unwrap() = None;
+        drop(refreshing);
 
         assert!(crate::pool_prompt::trigger(&runner));
         let (gate_sock, _) = tokio::time::timeout(Duration::from_secs(5), gate_listener.accept())

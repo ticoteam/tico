@@ -96,7 +96,13 @@ pub fn credential_warnings(bot: &str) -> Vec<String> {
 
 /// The `gh` and `git` prefixes a bot's `.claude/settings.json` denies, sorted (service.py claude_denies).
 pub fn claude_denies(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path.join(".claude/settings.json")) else {
+    // Only a plain file, wherever a link leads: a pipe in its place would hold the heartbeat, and with it every bot on
+    // this computer, for a writer that never comes.
+    let Ok(text) = path
+        .join(".claude/settings.json")
+        .canonicalize()
+        .and_then(|file| crate::regular_file::text(file, crate::regular_file::CONTENT))
+    else {
         return vec![];
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -962,6 +968,19 @@ echo $$ > "$0.pid"
                 .starts_with(crate::temp_names::BROWSER_PROBE));
             assert!(!path.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn a_pipe_in_place_of_the_settings_does_not_hold_the_heartbeat() {
+        let name =
+            "readiness_extra::tests::a_pipe_in_place_of_the_settings_does_not_hold_the_heartbeat";
+        if !crate::regular_file::in_child(name).await {
+            return;
+        }
+        let root = crate::gittests::Tmp::new();
+        std::fs::create_dir(root.0.join(".claude")).unwrap();
+        crate::regular_file::fifo(&root.0.join(".claude/settings.json"));
+        assert!(claude_denies(&root.0).is_empty());
     }
 
     #[test]
