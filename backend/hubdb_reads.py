@@ -85,8 +85,14 @@ BOT_SQL = "SELECT * FROM bots WHERE id=?"
 def bot(conn: Any, bot_id: Any):
     """The bot with this id: an actor's id, or a foreign key's value. Never a slug: a person's or a client's input
     goes through resolve_bot, which accepts either."""
+    from . import row_clock
+
     H = _H()
-    return H._one(conn, H.BOT_SQL, (H.actor_id(bot_id),))
+    ident = H.actor_id(bot_id)
+    if getattr(conn, "row_cache", None) is None:
+        return H._one(conn, H.BOT_SQL, (ident,))
+    row = row_clock.bot(conn, ident)
+    return dict(row) if row is not None else None
 
 
 def resolve_bot(conn: Any, ref: Any):
@@ -123,17 +129,9 @@ def bots(conn: Any, state: Any = None):
 
 def _bot_rows(conn: Any) -> Any:
     """Every bot's shared row, never to be changed."""
-    H = _H()
-    from .read_cache import cache, prime, rows  # pyright: ignore[reportUnknownVariableType]
-    from .row_clock import BOTS
+    from . import read_cache, row_clock
 
-    found = cast(Any, rows)(conn, BOTS)
-    values = cast(Any, cache)(conn)
-    if values is not None and ("bots primed",) not in values:
-        # Every bot, once a snapshot: each bot() lookup that follows reads none.
-        cast(Any, prime)(conn, H.BOT_SQL, {(row["id"],): row for row in found})
-        values[("bots primed",)] = True
-    return found
+    return cast(Any, read_cache.rows)(conn, row_clock.BOTS)
 
 
 def bot_roster(conn: Any) -> list[dict[str, Any]]:

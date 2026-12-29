@@ -115,7 +115,7 @@ def shared(c, key, build):
     from . import read_cache
 
     writing = row_clock._written(c)
-    values = None if writing else read_cache.cache(c)
+    values = read_cache.cache(c)
     snap_key = ("roster_clock_val", key)
     if values is not None and snap_key in values:
         return values[snap_key]
@@ -141,8 +141,8 @@ def shared(c, key, build):
         c.commit()
     if not writing:
         _publish(store, key, clock, found)
-        if values is not None:
-            values[snap_key] = found
+    if values is not None:
+        values[snap_key] = found
     return found
 
 
@@ -170,8 +170,15 @@ def configs(c, *, populate=True):
         if hit is not None and hit[0] == clock:
             return hit[1]
         if row_hit is not None and row_hit[0] == clock:
-            built = MappingProxyType({row["bot"]: row["config"] for row in row_hit[1]})
-            # Built only from rows already shared at this count, so a writer shares it too: its next lookup finds it.
+            # Reuse the committed rows at this clock. A writer keeps the derived index in its own snapshot.
+            def index():
+                return MappingProxyType({row["bot"]: row["config"] for row in row_hit[1]})
+
+            if writing:
+                from . import read_cache
+
+                return read_cache.value(c, ("roster_clock_val", CONFIGS), index, shared=True)
+            built = index()
             _publish(store, CONFIGS, clock, built)
             return built
         return None

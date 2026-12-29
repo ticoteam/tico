@@ -30,7 +30,7 @@ from .runs import LIVE as LIVE_RUN_STATES
 from . import personal_tokens, profiles, rooms, team_rules, turns, wake_presets
 from . import run_triggers
 
-from . import read_cache, roster_clock
+from . import read_cache, roster_clock, row_clock
 from .store import (
     H,
     P,
@@ -293,14 +293,7 @@ def team_services(c, who, auth):
 
 
 def roster(c: Any, shared: Any = False):
-    return read_cache.value(c, ("roster",), lambda: _roster(c), shared)
-
-
-def _roster(c):
-    row = read_cache.metadata(c, "people")
-    if row:
-        return P.load(json.loads(row[0]))
-    return P.load({"people": H.humans(c)})
+    return row_clock.roster(c, shared=shared)
 
 
 def entries(c, github_owner="", shared=False):

@@ -27,7 +27,7 @@ from . import hubdb as H
 from . import models as M
 from . import people as P
 from . import read_cache
-from . import roster_clock
+from . import roster_clock, row_clock
 from . import task_caps
 from .store import Problem, encode
 from .slugs import slugify
@@ -68,8 +68,7 @@ GENERAL_TEAM = (
 
 
 def _roster(c):
-    row = c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()
-    return P.load(json.loads(row[0]) if row else {"people": H.humans(c)})
+    return row_clock.roster(c)
 
 
 def names(c):

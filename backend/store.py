@@ -829,17 +829,11 @@ def _pooled(base):
             self.read_cache.clear()
 
     def execute(self, statement, *args, **kwargs):
-        # Explicit transaction control starts a new snapshot even without row changes (`ROLLBACK;` too).
-        if (statement.lstrip().split(None, 1) or [""])[0].rstrip(";").upper() in (
-            "BEGIN",
-            "COMMIT",
-            "END",
-            "ROLLBACK",
-            "SAVEPOINT",
-            "RELEASE",
-            "CREATE",
-            "ALTER",
-            "DROP",
+        # Nested savepoints and releases keep the snapshot. An outer SAVEPOINT can start a new one immediately
+        # after RELEASE, before read_cache sees autocommit. ROLLBACK TO undoes rows without moving total_changes.
+        op = (statement.lstrip().split(None, 1) or [""])[0].rstrip(";").upper()
+        if op in ("BEGIN", "COMMIT", "END", "ROLLBACK", "CREATE", "ALTER", "DROP") or (
+            op == "SAVEPOINT" and not self.in_transaction
         ):
             clear(self)
         return base.execute(self, statement, *args, **kwargs)

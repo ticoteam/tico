@@ -33,6 +33,7 @@ Unversioned and idempotent (`ensure`), like backend/rule_due.py.
 """
 
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from datetime import timedelta
 from typing import Literal
@@ -638,58 +639,53 @@ def _hits(scope, key):
     return bool(set(key["chain"]) & set(scope.get("groups", ())))
 
 
+ACTIVE_SQL = "SELECT * FROM org_rules WHERE status='active' ORDER BY created_at, id"
+
+
+def _build_active(c, statement):
+    rows = tuple(c.execute(statement))
+    # Compare the stored JSON exactly as the indexed existence checks do, including legacy encodings.
+    terms = frozenset(row["where_terms"] for row in rows) - {TASK_FOR_PERSON_ONLY}
+    return tuple(_row(row) for row in rows), terms
+
+
+def _active_data(c):
+    return row_clock.active_rules(c, ACTIVE_SQL, _build_active)
+
+
 def _active(c):
-    return [_row(r) for r in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY created_at, id")]
+    return [deepcopy(row) for row in _active_data(c)[0]]
 
 
 def any_active(c, ask=False):
-    """Whether any rule is in force: one indexed row, read before anything else on every bot write (most writes meet no
-    rule, and an install with none never builds the roster for them). A rule met only by a bot's question to a person
-    (`asks_only`) counts only for one (`ask`); a server-owned task-creation rule (`TASK_FOR_PERSON_ONLY`) is never
-    matched by ordinary org_rule_check holds."""
-    return (
-        c.execute(
-            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms != ? AND (? OR where_terms != ?) LIMIT 1",
-            (TASK_FOR_PERSON_ONLY, int(ask), ASKS_ONLY),
-        ).fetchone()
-        is not None
-    )
+    """Task creation has its own gate. An ask-only rule applies only to a bot's question to a person."""
+    terms = _active_data(c)[1]
+    return bool(terms) if ask else any(term != ASKS_ONLY for term in terms)
 
 
 def any_where(c):
     """Whether a rule in force names a place (`where`): a write's place is read only then."""
-    return (
-        c.execute(
-            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms NOT IN ('[]', ?) LIMIT 1",
-            (TASK_FOR_PERSON_ONLY,),
-        ).fetchone()
-        is not None
-    )
+    return any(term != "[]" for term in _active_data(c)[1])
 
 
 def task_creation_rules(c, author, recipient):
     """Active internal/company task-creation rules (`kind:task_for_person`) matching `author` (bot) and `recipient`
     (human) for the dedicated server-owned task-creation gate (backend/task_creation_rule.py)."""
-    if (
-        c.execute(
-            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms LIKE ? LIMIT 1",
-            (f'%"{TASK_FOR_PERSON}"%',),
-        ).fetchone()
-        is None
-    ):
+    rows = _active_data(c)[0]
+    if not any(TASK_FOR_PERSON in (row.get("where") or ()) for row in rows):
         return []
     ctx = _ctx(c)
     author_key = who_key(c, author, ctx)
     recipient_key = who_key(c, recipient, ctx)
     out = []
-    for row in _active(c):
+    for row in rows:
         if row["toward_scope"] or TASK_FOR_PERSON not in (row.get("where") or ()):
             continue
         if not _hits(row["who"], author_key):
             continue
         if _has(row["with"]) and not _hits(row["with"], recipient_key):
             continue
-        out.append(row)
+        out.append(deepcopy(row))
     return out
 
 
@@ -703,7 +699,7 @@ def matching(c, author, recipients=(), place=None):
     author_key = who_key(c, author, ctx)
     keys = None
     out = []
-    for row in _active(c):
+    for row in _active_data(c)[0]:
         # A structured rule (toward_scope) is checked in code by backend/entities/rules.py; the judge never reads it.
         if row["toward_scope"] or TASK_FOR_PERSON in (row.get("where") or ()):
             continue
@@ -713,7 +709,7 @@ def matching(c, author, recipients=(), place=None):
             keys = [who_key(c, r, ctx) for r in recipients] if keys is None else keys
             if not any(_hits(row["with"], k) for k in keys):
                 continue
-        out.append(row)
+        out.append(deepcopy(row))
     return out
 
 
