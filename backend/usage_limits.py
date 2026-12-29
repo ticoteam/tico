@@ -295,8 +295,9 @@ def save_pool(c, scope, caps, actor):
     save_caps(c, ("pool", scope), caps, actor)
 
 
-def groups(c, default=None):
-    """The org groups ({id: {name, parent, ...}}) and {bot: [its group, that group's parent, ...]}."""
+def groups(c, default=None, shared=False):
+    """The org groups ({id: {name, parent, ...}}) and {bot: [its group, that group's parent, ...]}. `shared`: the
+    groups are the roster's own, which refuse a change, for a caller that only reads them; any other gets a copy."""
     memo = default.memo if isinstance(default, Default) else {}
     if "groups" not in memo:
         from . import people as P
@@ -306,8 +307,13 @@ def groups(c, default=None):
         chains = {
             row["bot"]: P.group_chain(row["team"], roster) if row["team"] else [] for row in read_cache.configs(c)
         }
-        memo["groups"] = (deepcopy(roster.get("org_groups") or {}), chains)
-    return memo["groups"]
+        memo["groups"] = (roster.get("org_groups") or {}, chains)
+    named, chains = memo["groups"]
+    if shared:
+        return named, chains
+    if "groups_copy" not in memo:
+        memo["groups_copy"] = deepcopy(named)
+    return memo["groups_copy"], chains
 
 
 def scopes_of(c, bot, default=None):
@@ -315,7 +321,7 @@ def scopes_of(c, bot, default=None):
     found = pools(c, default)
     if not found:
         return []
-    _, chains = groups(c, default)
+    _, chains = groups(c, default, shared=True)
     return [scope for scope in ["group:" + g for g in chains.get(bot, [])] + [COMPANY] if scope in found]
 
 
@@ -324,7 +330,7 @@ def members(c, scope, default=None):
     memo = default.memo if isinstance(default, Default) else {}
     key = ("members", scope)
     if key not in memo:
-        _, chains = groups(c, default)
+        _, chains = groups(c, default, shared=True)
         gid = scope.split(":", 1)[1] if scope != COMPANY else None
         memo[key] = (
             frozenset(chains) if gid is None else frozenset(bot for bot, chain in chains.items() if gid in chain)
@@ -336,7 +342,7 @@ def label(c, scope, default=None):
     """How a pool is named to a person: "the team" or "the <name> group"."""
     if scope == COMPANY:
         return "the team"
-    named, _ = groups(c, default)
+    named, _ = groups(c, default, shared=True)
     gid = scope.split(":", 1)[1]
     return f"the {(named.get(gid) or {}).get('name') or gid} group"
 

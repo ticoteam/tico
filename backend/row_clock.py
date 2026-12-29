@@ -3,7 +3,8 @@
 once per request), the task ids and room-to-task map (ReadIndex, once per SQL request and per task list), every bot's
 row (H.bots, `last_turn_at` included, so a finished turn moves it), and the Rules Owner's page copies
 (counsel.page_copies, once per ReadIndex and per tag check). The people roster, active rules and budget nodes
-each have their own counter.
+each have their own counter. So does what makes a queued notice obsolete, of which only "none" is kept
+(obsolete_notices).
 
 Each is stored rows, never a permission result: each request still decides what its caller may read from them. The
 counters move only for the columns these reads name, so a task's status or an unrelated metadata row bumps nothing.
@@ -34,6 +35,19 @@ _IN_ACCESS = "IN ('owner','access','rules')"
 TASK_IDS = "SELECT id FROM tasks"
 ROOM_TASKS = "SELECT id,task_id FROM conversations INDEXED BY conversations_id_task"
 
+_read_cache_module: Any = None
+
+
+def _read_cache() -> Any:
+    """backend.read_cache, which imports this module at its top, so it is imported here on the first call. A read asks
+    for it once a row: an import statement there would count references on objects every request thread shares."""
+    global _read_cache_module
+    if _read_cache_module is None:
+        from . import read_cache
+
+        _read_cache_module = read_cache
+    return _read_cache_module
+
 
 class Cache:
     """{name: (clock, rows)} for one Store, replaced when its database file is replaced. `building` holds the read in
@@ -56,7 +70,7 @@ def ensure(c):
     c.execute(
         "INSERT OR IGNORE INTO row_clock "
         "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0),('bot_owners',0),"
-        "('people',0),('org_rules',0),('budget_nodes',0)"
+        "('people',0),('org_rules',0),('budget_nodes',0),('obsolete_notices',0)"
     )
     bump = "UPDATE row_clock SET value=value+1 WHERE name='%s'"
     triggers = (
@@ -115,6 +129,7 @@ def ensure(c):
     triggers += _bot_owners_triggers(bump % "bot_owners")
     triggers += _copies_triggers(bump % "copies")
     triggers += _page_identities_triggers(bump % "page_identities")
+    triggers += _obsolete_notices_triggers(bump % "obsolete_notices")
     existing = {
         row[0]: row[1]
         for row in c.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'row_clock_%'")
@@ -213,6 +228,68 @@ def _page_identities_triggers(action):
     return tuple(found)
 
 
+def _obsolete_notices_triggers(action):
+    """Every write that can make execution.obsolete_notices_sql find a notice it did not find before. A write that can
+    only take one away moves nothing: a deleted assignment, message, task or snooze, a job that leaves the queue. Nor
+    does a lease renewal, which every live run makes several times a minute.
+
+    A message's room and a job's message exist before it (foreign keys), so an inserted room or message has no queued
+    job yet. A task can be named by a notice, or snoozed, before its own row is there: neither is a foreign key. An
+    INSERT OR REPLACE fires no DELETE trigger, so job_recovery's insert counts too: it can take the place of the
+    decision that kept a notice queued (quarantine_stops.requeue)."""
+
+    def changed(*columns):
+        return "(" + " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns) + ")"
+
+    queued = "NEW.state='queued' AND coalesce(NEW.held,0)=0"
+    ended = "NEW.status IN ('done','closed')"
+    found = (
+        ("jobs_insert", f"AFTER INSERT ON jobs WHEN {queued}"),
+        ("jobs_update", f"AFTER UPDATE OF id,message_id,bot_id,state,held,attempt_id ON jobs WHEN {queued}"),
+        ("assignments_insert", "AFTER INSERT ON assignments"),
+        (
+            "assignments_update",
+            f"AFTER UPDATE OF bot,runner_id ON assignments WHEN {changed('bot', 'runner_id')}",
+        ),
+        (
+            "messages_update",
+            "AFTER UPDATE OF id,conversation_id,sender_id,recipient_id,kind,body,refs ON messages "
+            "WHEN NEW.kind='notice'",
+        ),
+        ("conversations_update", f"AFTER UPDATE OF id,task_id ON conversations WHEN {changed('id', 'task_id')}"),
+        (
+            "tasks_insert",
+            f"AFTER INSERT ON tasks WHEN {ended} "
+            "OR EXISTS (SELECT 1 FROM snoozes WHERE task_id=NEW.id AND ended_at IS NULL)",
+        ),
+        (
+            "tasks_update",
+            "AFTER UPDATE OF id,status,pipeline_id,owner_id ON tasks "
+            f"WHEN {changed('id', 'status', 'pipeline_id', 'owner_id')}",
+        ),
+        ("snoozes_insert", "AFTER INSERT ON snoozes WHEN NEW.ended_at IS NULL"),
+        ("snoozes_update", "AFTER UPDATE OF task_id,until_at,ended_at ON snoozes WHEN NEW.ended_at IS NULL"),
+        ("task_links_insert", "AFTER INSERT ON task_links WHEN NEW.kind='pr'"),
+        ("task_links_delete", "AFTER DELETE ON task_links WHEN OLD.kind='pr'"),
+        (
+            "task_links_update",
+            "AFTER UPDATE OF task_id,kind,state,detail ON task_links "
+            f"WHEN (OLD.kind='pr' OR NEW.kind='pr') AND {changed('task_id', 'kind', 'state', 'detail')}",
+        ),
+        # An attempt only ever keeps a notice (its filing turn is live, or it yielded), so a new one adds none.
+        ("attempts_delete", "AFTER DELETE ON attempts"),
+        (
+            "attempts_update",
+            "AFTER UPDATE OF id,state,started_at,result ON attempts "
+            f"WHEN {changed('id', 'state', 'started_at', 'result')}",
+        ),
+        ("job_recovery_insert", "AFTER INSERT ON job_recovery"),
+        ("job_recovery_delete", "AFTER DELETE ON job_recovery"),
+        ("job_recovery_update", "AFTER UPDATE OF job_id,attempt_id,decision ON job_recovery"),
+    )
+    return tuple((f"row_clock_obsolete_{name}", when, action) for name, when in found)
+
+
 def _bot_owners_triggers(action):
     """What teammate_access.levels_many reads of bot_config: each bot's owner_id and bot_owners."""
     cols = ("bot", "owner_id", "bot_owners")
@@ -267,9 +344,7 @@ def counters(c, values):
 def _clock(c, name):
     """The counter `name` as this snapshot sees it; outside one it reads `name` alone, as the count can move between
     two reads. KeyError or TypeError: no such counter (not made yet)."""
-    from . import read_cache
-
-    values = read_cache.cache(c)
+    values = _read_cache().cache(c)
     if values is None:
         return c.execute("SELECT value FROM row_clock WHERE name=?", (name,)).fetchone()[0]
     return counters(c, values)[name]
@@ -283,9 +358,7 @@ def _shared(c, name, statement, build, writer_reads=False):
     cache = getattr(c, "row_cache", None)
     if cache is None:
         return build(c, statement)
-    from . import read_cache
-
-    values = read_cache.cache(c)
+    values = _read_cache().cache(c)
     snap_key = ("row_clock_val", name)
     if values is not None and snap_key in values:
         return values[snap_key]
@@ -408,9 +481,7 @@ BOT_MISS = object()
 
 def bot(c: Any, bot_id: str) -> sqlite3.Row | None | object:
     """Probe an existing index only. None means the bot is absent, BOT_MISS calls for a primary-key lookup."""
-    from . import read_cache
-
-    values = read_cache.cache(c)
+    values = _read_cache().cache(c)
     key = ("row_clock_val", "bots")
     if values is not None and key in values:
         return values[key][1].get(bot_id)
@@ -470,18 +541,16 @@ def _freeze(value):
 
 
 def load_roster(c):
-    from . import hubdb, people, read_cache
+    from . import hubdb, people
 
-    row = read_cache.metadata(c, "people")
+    row = _read_cache().metadata(c, "people")
     return people.load(json.loads(row[0]) if row else {"people": hubdb.humans(c)})
 
 
 def roster(c, shared=False, *, build=load_roster):
     if getattr(c, "row_cache", None) is None:
         # SQL inventory reads have a snapshot cache but no Store cache. Reuse the roster across their privacy checks.
-        from . import read_cache
-
-        found = read_cache.value(c, ("row_clock_val", "people"), lambda: _freeze(build(c)), shared=True)
+        found = _read_cache().value(c, ("row_clock_val", "people"), lambda: _freeze(build(c)), shared=True)
     else:
         found = _shared(c, "people", "people", lambda conn, _statement: _freeze(build(conn)), writer_reads=True)
     return found if shared else deepcopy(found)
@@ -512,3 +581,34 @@ def bot_owners(c):
         lambda conn, statement: MappingProxyType({r["bot"]: r for r in conn.execute(statement)}),
         writer_reads=True,
     )
+
+
+def obsolete_notices(c, runner_id, now, look):
+    """Whether this computer has an obsolete notice queued at `now`: `look()`, unless it was already seen to have none
+    at this count. Only "none" is kept. Of what execution.obsolete_notices_sql reads, the time alone moves without a
+    write, and it is read once: a snooze that runs past `now` makes a notice obsolete. A snooze that runs past a later
+    time runs past an earlier one too, so none at one time is none at every later time until the count moves. An
+    earlier time is looked at again."""
+    name = "obsolete_notices"
+    cache = getattr(c, "row_cache", None)
+    if cache is None or _written(c) or not c.in_transaction:
+        return look()  # the count and the rows are one state only in a snapshot of committed rows
+    try:
+        clock = _clock(c, name)
+    except (sqlite3.OperationalError, TypeError, KeyError):
+        return look()
+    with cache.lock:
+        hit = cache.values.get(name)
+        since = hit[1].get(runner_id) if hit is not None and hit[0] == clock else None
+    if since is not None and now >= since:
+        return False
+    if look():
+        return True
+    with cache.lock:
+        hit = cache.values.get(name)
+        # The counters only go up: a slow look at an older count never replaces a newer one's entry.
+        if hit is None or hit[0] < clock:
+            hit = cache.values[name] = (clock, {})
+        if hit[0] == clock:
+            hit[1][runner_id] = min(now, hit[1].get(runner_id, now))
+    return False

@@ -9,6 +9,10 @@ the code reaches execution's names through `_E()` at call time, so a test that p
 
 from typing import Any, cast
 
+from . import row_clock
+
+CLOCK: Any = row_clock
+
 # What execution.Execution binds as its methods.
 __all__ = [
     "candidate",
@@ -534,7 +538,14 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
         and c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone() is not None
     ):
         return None
-    if c.execute("SELECT 1 " + E.obsolete_notices_sql(c) + " LIMIT 1", (who.runner_id, E.H.TICO_ACTOR, now)).fetchone():
+
+    def obsolete() -> bool:
+        found = c.execute(
+            "SELECT 1 " + E.obsolete_notices_sql(c) + " LIMIT 1", (who.runner_id, E.H.TICO_ACTOR, now)
+        ).fetchone()
+        return found is not None
+
+    if CLOCK.obsolete_notices(c, who.runner_id, now, obsolete):
         return None
     company = E.org_turns.admission(c)
     if E.org_turns.needs_observation(c, company):
