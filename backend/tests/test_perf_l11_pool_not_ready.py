@@ -247,7 +247,10 @@ def holding_a_worktree(cloud, c, here):  # noqa: F811
 
 
 def on_its_own_machine(cloud, c, here):  # noqa: F811
-    CM.save(c, "ops", mode="cloud", placement="own")
+    c.execute(
+        "INSERT INTO cloud_machines(bot,mode,placement,runner_id,updated_at) VALUES('ops','cloud','own',?,?)",
+        (here["runner_id"], H.now()),
+    )
 
 
 @pytest.mark.parametrize(
