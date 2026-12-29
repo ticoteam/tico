@@ -288,14 +288,14 @@ def history(request: Request, bot: str, deps: Injected, since: str | None = None
         list[BotTurn],
         description="Looks at the bot's newest 200 runs with a record and its newest 200 failed runs without one, and "
         "leaves out each whose conversation, message or task the caller may not read, so a short or empty list does "
-        "not mean the bot has no other runs. An unknown bot answers an empty list.",
+        "not mean the bot has no other runs.",
         parameters={
             "bot": "The bot's id or slug",
             "since": "Only runs since then: an ISO date/time, or a duration such as 7d, 24h or 30m",
         },
         responses={
             "403": error("forbidden: the caller can see the bot but not read it; identity: a runner's token"),
-            "404": error("not_found: a bot the caller may not see"),
+            "404": error("not_found: no such bot, or one the caller may not see"),
             "422": error("date: since is not an ISO date/time or a duration"),
         },
     ),
@@ -307,7 +307,10 @@ def turns(request: Request, bot: str, deps: Injected, since: str | None = None):
     auth.domain(who)
     # A snapshot, so the page's messages and runs are read together and stay cached for each check.
     with store.read_transaction() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        known = H.resolve_bot(c, bot)
+        if not known:  # the same answer as a bot hidden from the caller, so neither tells them it exists
+            raise Problem("not_found", "Bot not found", 404)
+        bot = known["id"]
         auth.require_read(c, who, bot)
         since_at = views.since_time(since)
         found = list(H.turns(c, bot, since=since_at))

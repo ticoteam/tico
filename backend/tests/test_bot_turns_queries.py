@@ -185,3 +185,23 @@ def test_the_turns_list_refuses_a_caller_without_read_as_the_contract_says(api):
     refused(404, "not_found")
     responses = served(api, T.headers())["paths"]["/api/v2/bots/{bot}/turns"]["get"]["responses"]
     assert {"401", "403", "404", "422"} <= set(responses)
+
+
+def test_an_unknown_bot_and_a_hidden_one_get_the_same_answer(api):
+    """A caller cannot tell a bot hidden from them from a slug nobody uses: status, code and message all match, by slug
+    or id, and with a bad `since` too. The owner gets the same 404 for the unknown slug."""
+    as_member(api, "ben@acme.example")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={}, read={}, write={})
+        hidden = H.resolve_bot(c, "ops")["id"]
+
+    def refused(path, token="ben-test"):
+        error = get(api, path, token=token, expected=404)["error"]
+        assert error["code"] == "not_found"
+        return error
+
+    for query in ("", "?since=not-a-window"):
+        unknown = refused(f"bots/no-such-bot/turns{query}")
+        assert refused(f"bots/ops/turns{query}") == unknown
+        assert refused(f"bots/{hidden}/turns{query}") == unknown
+    refused("bots/no-such-bot/turns", token="ana-test")
