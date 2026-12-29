@@ -7088,7 +7088,11 @@ fn granted_turn(granted: bool, dies: bool) -> Value {
     let credentials = if granted { vec![credential] } else { vec![] };
     let answer = json!({ "credentials": credentials });
     grants().lock().unwrap().insert(token.clone(), answer);
-    let attempt = json!({"token": token, "credential_vault": true});
+    let mut attempt = json!({"token": token, "credential_vault": true});
+    if dies {
+        // Marks are told apart by the runs under way in this process, those of other tests too.
+        attempt["id"] = json!(format!("a-dies-{}", uuid::Uuid::new_v4().simple()));
+    }
     json!({"session": "task", "dies": dies, "attempt": attempt})
 }
 
@@ -7128,6 +7132,37 @@ async fn later_turns_hold_it(place: Value, checkout: &str) {
         };
         let said = text_of(&last["text"]);
         assert!(said.contains(expected), "{later:?}: {said}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Work with no secret in it waits for no more than the next turn that is granted what the one cut off was.
+#[tokio::test]
+async fn a_note_committed_before_the_runner_died_goes_out_with_the_next_turn_that_can_check_it() {
+    let place = json!({"lane": "main"});
+    let sent = |dir: &Path| {
+        let files = ["ls-tree", "-r", "--name-only", "main"];
+        repo_git(&dir.join("remote.git"), &files).contains("memory/note-0.md")
+    };
+    let (_, dir) = turns_after_a_death(place.clone(), "Innocent\n", &[]).await;
+    push_at_start(&dir).await;
+    assert!(!sent(&dir), "nobody has checked it");
+    std::fs::remove_dir_all(dir).unwrap();
+    for (later, goes) in [
+        (&[false][..], false),
+        (&[true][..], true),
+        (&[false, true][..], true),
+    ] {
+        let (completions, dir) = turns_after_a_death(place.clone(), "Innocent\n", later).await;
+        assert_eq!(sent(&dir), goes, "{later:?}");
+        let said = text_of(&completions.last().unwrap()["text"]);
+        assert_eq!(said.contains("not pushed"), !goes, "{later:?}: {said}");
+        let left = std::fs::read_dir(dir.join("projects/bot-ops/.git")).unwrap();
+        let marks = left.flatten().filter(|file| {
+            let name = file.file_name().to_string_lossy().to_string();
+            name.starts_with("tico-unchecked-")
+        });
+        assert_eq!(marks.count(), usize::from(!goes), "{later:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

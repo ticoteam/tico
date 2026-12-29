@@ -1863,7 +1863,7 @@ pub fn backup_due(
 async fn held_back(
     path: &Path,
     rev: &str,
-    known: Vec<Arc<crate::redact::Redactor>>,
+    known: Vec<(String, Arc<crate::redact::Redactor>)>,
 ) -> Option<&'static str> {
     let (path, rev) = (path.to_path_buf(), rev.to_string());
     crate::util::off_worker(move || crate::redact::held_back(&path, &rev, &known)).await
@@ -3114,7 +3114,7 @@ where
         // Everything below that saves this checkout pushes its commits.
         if dirty || current == wip || unpushed(&path, env, &against).await? > 0 {
             let mut all = crate::redact::running();
-            all.extend(known.clone());
+            all.extend(known.clone().map(|r| ("cleanup".to_string(), r)));
             if let Some(why) = held_back(&path, "HEAD", all).await {
                 return Err(WtErr::msg(format!("kept: {why}")));
             }

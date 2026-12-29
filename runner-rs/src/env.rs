@@ -228,6 +228,8 @@ fn is_executable(p: &Path) -> bool {
 #[derive(Default)]
 pub struct Vault {
     pub values: Vec<String>,
+    /// The hub's ids of the secrets among them that a later turn may be granted again.
+    pub granted: BTreeSet<String>,
     pub names: BTreeSet<String>,
     pub files: Vec<PathBuf>,
     file_vars: BTreeMap<String, usize>,
@@ -613,6 +615,11 @@ async fn environment_from(
             .iter()
             .filter(|i| !is_setting(i))
             .map(|i| text_of(&i["value"]))
+            .collect();
+        vault.granted = items
+            .iter()
+            .filter(|i| !is_setting(i) && !crate::tool_relay::attempt_token(&text_of(&i["value"])))
+            .map(|i| text_of(&i["id"]))
             .collect();
         let usable: Vec<&Value> = items
             .iter()

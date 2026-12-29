@@ -23,11 +23,12 @@ use crate::util::{log, mark, text_of, truthy};
 use super::after::Owed;
 use super::start::{allocates_at_spawn, cold_sign_in, CLAUDE_COLD_START_HOLD_S};
 use super::{
-    adopted_key, capacity_continue, clear_epoch, count, drop_session, first_turn_key, keep_session,
-    mask, postable, replacement_prompt, reply_parent, scrub_changes, scrub_reply, served,
-    serves_session, session_key, source_continue, start_refusal, stateless_chat, thread_updates,
-    tools_settled, unstopped, uses_turn_user, voice, Beside, Drove, Fail, Flags, Fresh, Meter,
-    CHECKOUT_TIMEOUT, CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
+    adopted_key, capacity_continue, clear_epoch, commits_checked, count, drop_session,
+    first_turn_key, keep_session, mask, postable, replacement_prompt, reply_parent, scrub_changes,
+    scrub_reply, served, serves_session, session_key, source_continue, start_refusal,
+    stateless_chat, thread_updates, tools_settled, unstopped, uses_turn_user, voice, Beside, Drove,
+    Fail, Flags, Fresh, Meter, CHECKOUT_TIMEOUT, CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL,
+    VOICE_INTERRUPT_WAIT,
 };
 
 #[cfg(test)]
@@ -159,7 +160,9 @@ impl Runner {
         let mut redactor: Option<Arc<Redactor>> = None;
         let mut voice_scope = None;
         let mut capture: Option<Arc<crate::capture::Capture>> = None;
-        let mut started_at = String::new();
+        // Each checkout the turn was given and the commit it started from there, its own first.
+        let mut started_at: Vec<(PathBuf, String)> = vec![];
+        let _listed = redact::Listed(aid.clone());
         let mut segments: Vec<Segment> = vec![];
         let mut carried: BTreeMap<String, Value> = BTreeMap::new();
         // Steers their host has not recorded yet, kept here so no way a drive ends loses them (`settle_steers`).
@@ -499,10 +502,16 @@ impl Runner {
                 Ok(false) => {}
                 Err(e) => log(&format!("Tico runner: {bot}: could not bring its instruction file up to date: {e}")),
             }
-            if redactor.is_some() {
+            if !relationship {
                 // git off the async threads: it can take a moment on a large checkout.
-                let path = execution_path.clone();
-                started_at = tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default();
+                let mut roots = vec![execution_path.clone()];
+                roots.extend(p.add_dirs.iter().map(PathBuf::from));
+                let (run, granted) = (aid.clone(), vault.granted.clone());
+                started_at = crate::util::off_worker(move || {
+                    let since = |root: PathBuf| (root.clone(), redact::mark(&root, &run, &granted));
+                    roots.into_iter().map(since).collect()
+                })
+                .await;
             }
             let mut cleared = false;
             self.state.fence_session(&bot, &conv, session_fence)?;
@@ -2051,7 +2060,10 @@ impl Runner {
             if host.is_some() && !relationship {
                 #[cfg(test)]
                 tests::dies_unchecked();
-                let tree = scrub_changes(r, &execution_path, &started_at).await;
+                let since = started_at.first().map_or("", |(_, since)| since.as_str());
+                let tree = scrub_changes(r, &execution_path, since).await;
+                let marked = std::mem::take(&mut started_at);
+                let unchecked = commits_checked(r, &aid, &vault.granted, marked, tree.looked).await;
                 mark("scrubbed", &aid);
                 let mut stamps: Vec<(String, String)> = vec![];
                 let mut reasons: BTreeMap<String, &str> = BTreeMap::new();
@@ -2095,22 +2107,22 @@ impl Runner {
                         format!("{reply}\n\n{line}")
                     };
                 }
-                if tree.committed || tree.held {
+                if tree.committed || tree.held || unchecked {
                     committed_secret = true;
-                    let whose = if tree.committed {
-                        "a commit made this turn"
+                    let why = if tree.committed {
+                        "a commit made this turn contains a secret"
+                    } else if tree.held {
+                        "an earlier commit contains a secret"
                     } else {
-                        "an earlier commit"
+                        "what a turn that was cut off committed is not checked for secrets yet"
                     };
-                    let line = format!("not pushed: {whose} contains a secret");
+                    let line = format!("not pushed: {why}");
                     reply = if reply.is_empty() {
                         line
                     } else {
                         format!("{reply}\n\n{line}")
                     };
-                    log(&format!(
-                        "Tico runner: {bot}: {whose} contains a secret; nothing was pushed"
-                    ));
+                    log(&format!("Tico runner: {bot}: {why}; nothing was pushed"));
                 }
             }
         }

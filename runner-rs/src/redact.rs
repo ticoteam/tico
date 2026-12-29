@@ -845,10 +845,10 @@ impl Redactor {
     /// report binary or oversized ones, and whether a commit made since `since`, or an older unpushed one, carries one.
     pub fn scrub_tree(&self, root: &Path, since: &str) -> Tree {
         let mut result = Tree::default();
+        (result.held, result.looked) = self.look(root, since);
         if !root.join(".git").exists() {
             return result;
         }
-        result.held = self.holds_unpushed(root, since);
         if self.is_empty() {
             return result;
         }
@@ -888,16 +888,19 @@ impl Redactor {
         result
     }
 
-    /// Whether a commit that would go out with the next push holds a secret. One this turn knows is remembered: the next
-    /// push may be made by a turn that was not given it, or by none.
-    fn holds_unpushed(&self, root: &Path, since: &str) -> bool {
+    /// Whether a commit that would go out with the next push holds a secret, and whether that could be told. One this
+    /// turn knows is remembered: the next push may be made by a turn that was not given it, or by none.
+    pub(crate) fn look(&self, root: &Path, since: &str) -> (bool, bool) {
         let held = held(root);
-        if self.is_empty() && held.is_empty() {
-            return false;
+        let cut_off: Vec<Mark> = marks(root).into_iter().filter(Mark::cut_off).collect();
+        if !root.join(".git").exists() || (self.is_empty() && held.is_empty() && cut_off.is_empty())
+        {
+            return (false, true);
         }
         // A repository with no remote yet would be read from its first commit at the end of every turn.
         let whole = since.is_empty()
             || !held.is_empty()
+            || cut_off.iter().any(|mark| mark.since != since)
             || git(root, &["for-each-ref", "--count=1", "refs/remotes"])
                 .is_some_and(|refs| !refs.is_empty());
         let range = if whole {
@@ -905,34 +908,180 @@ impl Redactor {
         } else {
             format!("{since}..HEAD")
         };
+        let Some(changes) = unpushed(root, &range) else {
+            return (false, false);
+        };
         let mut found = false;
+        let mut looked = true;
         let mut fresh = String::new();
-        for change in unpushed(root, &range).unwrap_or_default() {
+        for change in changes {
             let id = change_id(&change);
             if held.contains(&id) {
                 found = true;
-            } else if self.adds(&change) {
+            } else if self.adds(&change) || (!cut_off.is_empty() && adds_run_token(&change)) {
                 found = true;
                 fresh += &format!("{id}\n");
             }
         }
         if !fresh.is_empty() {
             if let Err(e) = hold(root, &fresh) {
+                looked = false;
                 crate::util::log(&format!(
                     "Tico runner: could not remember a commit that holds a secret ({e})"
                 ));
             }
         }
-        found
+        (found, looked)
     }
 
     /// Whether a commit's change (`unpushed`) puts a secret in. One that only takes out what is already on the remote is
     /// free to go.
     fn adds(&self, change: &[u8]) -> bool {
-        let lines = change.split_inclusive(|&b| b == b'\n');
-        let added: Vec<&[u8]> = lines.filter(|line| !line.starts_with(b"-")).collect();
-        self.holds(&added.concat())
+        self.holds(&added(change))
     }
+}
+
+/// A commit's change (`unpushed`) without the lines it takes out.
+fn added(change: &[u8]) -> Vec<u8> {
+    let lines = change.split_inclusive(|&b| b == b'\n');
+    let added: Vec<&[u8]> = lines.filter(|line| !line.starts_with(b"-")).collect();
+    added.concat()
+}
+
+/// Whether a change puts in what looks like a token made for one run or refreshed since: GitHub's, a plan's sign-in. A
+/// later turn is given others, so those of a turn that was cut off are known by their shape alone.
+fn adds_run_token(change: &[u8]) -> bool {
+    static SHAPE: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    SHAPE
+        .get_or_init(|| {
+            regex::bytes::Regex::new(
+                r"\bgh[su]_[A-Za-z0-9._-]{16,}|\bsk-ant-o[ar]t\d\d-[A-Za-z0-9_-]{16,}|\bya29\.[A-Za-z0-9._-]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+            )
+            .expect("run token shape")
+        })
+        .is_match(&added(change))
+}
+
+/// Beside HELD, one file for each turn in each checkout: written before its harness starts, and dropped once what it
+/// committed was looked through. One left behind is of a turn cut off before that. It names the credentials that turn
+/// was granted by the hub's ids, never a value: only a turn granted them too can tell what the commits hold.
+const UNCHECKED: &str = "tico-unchecked-";
+
+struct Mark {
+    file: PathBuf,
+    run: String,
+    since: String,
+    granted: BTreeSet<String>,
+}
+
+impl Mark {
+    fn cut_off(&self) -> bool {
+        !active()
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(run, _)| *run == self.run)
+    }
+
+    /// The commits of `rev` made since and on no remote. None when git cannot say.
+    fn commits(&self, root: &Path, rev: &str) -> Option<Vec<Vec<u8>>> {
+        if self.since.is_empty() {
+            return unpushed(root, rev);
+        }
+        unpushed(root, &format!("{}..{rev}", self.since))
+    }
+}
+
+/// How the names of the marks for the checkout at `root` begin. They are in the repository's own git directory, so they
+/// are still there when a task's worktree went and was made again.
+fn marks_at(root: &Path) -> Option<(PathBuf, String)> {
+    let git = crate::gitlocks::checkout_metadata(root)?.pop()?;
+    let path = root.canonicalize().ok()?;
+    let id = change_id(path.as_os_str().as_encoded_bytes());
+    Some((git, format!("{UNCHECKED}{}-", &id[..16])))
+}
+
+fn marks(root: &Path) -> Vec<Mark> {
+    let Some((git, name)) = marks_at(root) else {
+        return vec![];
+    };
+    let Ok(files) = std::fs::read_dir(git) else {
+        return vec![];
+    };
+    files
+        .flatten()
+        .filter(|file| file.file_name().to_string_lossy().starts_with(&name))
+        .map(|file| {
+            // One that was cut short itself says nothing: it counts for every unpushed commit.
+            let said = crate::regular_file::text(file.path(), crate::regular_file::CONTENT)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or_default();
+            let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            Mark {
+                file: file.path(),
+                run: text(&said["run"]),
+                since: text(&said["since"]),
+                granted: said["granted"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(text)
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// Mark what turn `run` commits at `root` from now on as unchecked, on disk before this returns. The commit it starts
+/// from. A mark of a turn that was cut off goes when that turn left nothing.
+pub fn mark(root: &Path, run: &str, granted: &BTreeSet<String>) -> String {
+    let since = head(root);
+    for old in marks(root).iter().filter(|mark| mark.cut_off()) {
+        let clean = git(root, &["status", "--porcelain"]).is_some_and(|said| said.is_empty());
+        if clean
+            && old
+                .commits(root, "HEAD")
+                .is_some_and(|made| made.is_empty())
+        {
+            let _ = std::fs::remove_file(&old.file);
+        }
+    }
+    if let Some((git, name)) = marks_at(root) {
+        let said = serde_json::json!({"run": run, "since": since, "granted": granted});
+        let file = git.join(format!("{name}{}", uuid::Uuid::new_v4().simple()));
+        let written = std::fs::File::create_new(file).and_then(|mut file| {
+            file.write_all(said.to_string().as_bytes())?;
+            file.sync_all()?;
+            std::fs::File::open(&git)?.sync_all()
+        });
+        if let Err(e) = written {
+            crate::util::log(&format!(
+                "Tico runner: could not mark a turn's commits as unchecked ({e})"
+            ));
+        }
+    }
+    since
+}
+
+/// Turn `run` looked through the unpushed commits at `root` (`Redactor::look`): drop its mark, and those of turns that
+/// were cut off and granted nothing it was not. Whether commits stay that nobody has checked.
+pub fn checked(root: &Path, run: &str, granted: &BTreeSet<String>) -> bool {
+    for mark in marks(root) {
+        if mark.run == run || (mark.cut_off() && mark.granted.is_subset(granted)) {
+            let _ = std::fs::remove_file(&mark.file);
+        }
+    }
+    unchecked(root, "HEAD", &[])
+}
+
+/// Whether `rev` has commits to push that a turn made and nobody has checked. `known` turns still run and are looked at
+/// by what they know.
+fn unchecked(root: &Path, rev: &str, known: &[(String, Arc<Redactor>)]) -> bool {
+    marks(root)
+        .iter()
+        .filter(|mark| !known.iter().any(|(run, _)| *run == mark.run))
+        .any(|mark| mark.commits(root, rev).is_none_or(|made| !made.is_empty()))
 }
 
 /// In a repository's git directory, for all its worktrees: the changes (`change_id`) of commits found to hold a secret.
@@ -960,7 +1109,8 @@ fn hold(root: &Path, ids: &str) -> io::Result<()> {
     if file.metadata()?.nlink() != 1 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    file.write_all(ids.as_bytes())
+    file.write_all(ids.as_bytes())?;
+    file.sync_all()
 }
 
 /// What each commit of `range` that is on no remote's branch changed: only the lines it took out or put in, so that a
@@ -1000,10 +1150,17 @@ fn change_id(change: &[u8]) -> String {
 }
 
 /// Why the commits of `rev` that no remote has must stay on this computer: one was found to hold a secret, or holds one
-/// that `known` hides.
-pub fn held_back(root: &Path, rev: &str, known: &[Arc<Redactor>]) -> Option<&'static str> {
+/// that a turn in `known` hides, or nobody has looked through them since a turn made them.
+pub fn held_back(
+    root: &Path,
+    rev: &str,
+    known: &[(String, Arc<Redactor>)],
+) -> Option<&'static str> {
+    if unchecked(root, rev, known) {
+        return Some("what a turn committed is not checked for secrets yet");
+    }
     let held = held(root);
-    if held.is_empty() && known.iter().all(|r| r.is_empty()) {
+    if held.is_empty() && known.iter().all(|(_, r)| r.is_empty()) {
         return None;
     }
     let Some(changes) = unpushed(root, rev) else {
@@ -1011,7 +1168,7 @@ pub fn held_back(root: &Path, rev: &str, known: &[Arc<Redactor>]) -> Option<&'st
     };
     changes
         .iter()
-        .any(|c| held.contains(&change_id(c)) || known.iter().any(|r| r.adds(c)))
+        .any(|c| held.contains(&change_id(c)) || known.iter().any(|(_, r)| r.adds(c)))
         .then_some("an unpushed commit holds a secret")
 }
 
@@ -1265,6 +1422,8 @@ pub struct Tree {
     pub committed: bool,
     /// A commit that is still to be pushed holds one, whichever turn made it.
     pub held: bool,
+    /// Its unpushed commits could be looked through.
+    pub looked: bool,
 }
 
 /// Credentials that can turn up in git's or the hub's words whoever's they are: a URL's user part, GitHub's
@@ -1529,7 +1688,7 @@ pub fn hide_everywhere(value: &str, code: bool) {
         list.drain(..extra);
     }
     let one = [value.to_string()];
-    for r in running() {
+    for (_, r) in running() {
         if code {
             r.add_codes(&one);
         } else {
@@ -1544,7 +1703,7 @@ pub fn hide_plan(plan: &str, secrets: &[String]) {
     for secret in secrets {
         hide_everywhere(secret, false);
     }
-    for r in running() {
+    for (_, r) in running() {
         if r.plans.lock().unwrap().contains(plan) {
             r.add_login(secrets);
         }
@@ -1552,11 +1711,17 @@ pub fn hide_plan(plan: &str, secrets: &[String]) {
 }
 
 /// Every running turn's redactor.
-pub(crate) fn running() -> Vec<Arc<Redactor>> {
-    active()
-        .lock()
-        .map(|l| l.iter().map(|(_, r)| r.clone()).collect())
-        .unwrap_or_default()
+pub(crate) fn running() -> Vec<(String, Arc<Redactor>)> {
+    active().lock().map(|l| l.clone()).unwrap_or_default()
+}
+
+/// `release`s a turn however it ends, a panic too.
+pub struct Listed(pub String);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        release(&self.0);
+    }
 }
 
 /// A log line with every running turn's secrets taken out.
@@ -1570,7 +1735,7 @@ fn scrub_every(line: &str, known: &[&Redactor]) -> String {
     let mut hits: Vec<(&Redactor, String)> = known
         .iter()
         .copied()
-        .chain(turns.iter().map(|r| &**r))
+        .chain(turns.iter().map(|(_, r)| &**r))
         .filter_map(|r| match r.scrub_text(line) {
             Cow::Owned(masked) => Some((r, masked)),
             Cow::Borrowed(_) => None,
@@ -2035,7 +2200,10 @@ mod tests {
         sh("echo key=granted-secret-value > key.txt && git add . && git commit -qm leak");
         let leak = head(&root);
         assert!(!other.scrub_tree(&root, &leak).held, "nobody has seen it");
-        let mid_turn = [Arc::new(Redactor::new(&["granted-secret-value".into()]))];
+        let mid_turn = [(
+            "a-running".to_string(),
+            Arc::new(Redactor::new(&["granted-secret-value".into()])),
+        )];
         assert!(held_back(&root, "HEAD", &mid_turn).is_some());
         let tree = knows.scrub_tree(&root, &leak);
         assert!(tree.held && !tree.committed, "an earlier turn made it");
@@ -2052,6 +2220,56 @@ mod tests {
         assert!(!knows.scrub_tree(&root, &since).held);
         assert_eq!(held_back(&root, "HEAD", &[]), None);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// A repository with no remote yet is looked through from where the turn that was cut off began. That turn's own
+    /// short-lived token is known by its shape, and a turn that left nothing holds nothing back.
+    #[test]
+    fn a_turn_cut_off_in_a_repository_with_no_remote_is_looked_through_by_the_next() {
+        let root = std::env::temp_dir().join(format!("tico-cut-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |cmd: &str| {
+            let done = Command::new("sh")
+                .args(["-ec", cmd])
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_NAME"), "t")))
+                .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_EMAIL"), "t@t")))
+                .status();
+            assert!(done.unwrap().success(), "{cmd}");
+        };
+        sh("git init -q -b main && echo a > a.txt && git add . && git commit -qm a");
+        let granted = BTreeSet::from(["cred-acme".to_string()]);
+        let knows = Redactor::new(&["granted-secret-value".into()]);
+        let nothing = Redactor::new(&[]);
+        let next = |turn: &Redactor, granted: &BTreeSet<String>| {
+            let since = mark(&root, "a-next", granted);
+            let tree = turn.scrub_tree(&root, &since);
+            assert!(tree.looked);
+            (tree.held, checked(&root, "a-next", granted))
+        };
+        mark(&root, "a-idle", &granted);
+        assert_eq!(held_back(&root, "HEAD", &[]), None, "it left nothing");
+        assert_eq!(next(&nothing, &BTreeSet::new()), (false, false));
+        assert!(marks(&root).is_empty());
+
+        mark(&root, "a-cut-off", &granted);
+        sh("echo key=granted-secret-value > key.txt && git add . && git commit -qm key");
+        assert_eq!(next(&nothing, &BTreeSet::new()), (false, true));
+        assert!(held_back(&root, "HEAD", &[]).is_some());
+        assert_eq!(next(&knows, &granted), (true, false));
+        assert!(held_back(&root, "HEAD", &[]).is_some());
+        sh("echo none > key.txt && git commit -qa --amend --no-edit");
+        assert_eq!(held_back(&root, "HEAD", &[]), None);
+
+        mark(&root, "a-cut-off-too", &BTreeSet::new());
+        let token = format!("ghs_{}", "synthetic".repeat(3));
+        sh(&format!(
+            "echo {token} > token.txt && git add . && git commit -qm token"
+        ));
+        assert_eq!(next(&nothing, &BTreeSet::new()), (true, false));
+        assert!(held_back(&root, "HEAD", &[]).is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A UTF-16 file with no byte order mark whose first NUL comes after git's 8000-byte binary window (text in a script
