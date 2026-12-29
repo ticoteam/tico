@@ -244,6 +244,47 @@ def test_a_new_value_or_variant_of_a_tagged_answer_is_an_addition(gate):
 
 
 @pytest.mark.parametrize(
+    ("was", "now", "lost"),
+    [
+        ({"enum": [True]}, {"enum": [False]}, "no longer answers true"),  # PersonalTokenRevoked.revoked
+        ({"const": True}, {"const": False}, "no longer answers true"),
+        ({"enum": [True]}, {"enum": [1]}, "was boolean, is integer"),
+        ({"enum": [0]}, {"enum": [False]}, "was integer, is boolean"),
+        ({"enum": ["open", "done"]}, {"enum": ["open"]}, 'no longer answers "done"'),
+        ({"enum": ["open", "done"]}, {"enum": ["open", "shut"]}, 'no longer answers "done"'),
+        ({"enum": [True]}, {"enum": [False, True]}, None),
+        ({"enum": [True]}, {"type": "boolean"}, None),
+        ({"enum": [1]}, {"enum": [1.0, 2]}, None),
+        ({"type": ["string", "null"], "enum": ["open", None]}, {"type": "string", "enum": ["open"]}, None),
+        ({"enum": ["open", "done"]}, {"oneOf": [{"enum": ["open"]}, {"enum": ["done"]}]}, None),
+    ],
+)
+def test_an_answer_keeps_every_value_it_listed(gate, was, now, lost):
+    def revoked(value):
+        thing = {"type": "object", "required": ["revoked"], "properties": {"revoked": value}}
+        return edited(lambda _, schemas: schemas.update(Thing=thing))
+
+    code, out = gate(revoked(now), revoked(was))
+    assert code == (1 if lost else 0), out
+    if lost:
+        assert "200 answer revoked: " + lost in out
+
+
+def test_one_answer_can_become_several_that_keep_its_values(gate):
+    def one_of(*variants):
+        return edited(lambda _, schemas: schemas.update(Thing={"oneOf": [*variants]}))
+
+    a, b, c = (tagged("kind", kind) for kind in "abc")
+    either = copy.deepcopy(a)
+    either["properties"]["kind"] = {"enum": ["a", "b"]}
+    assert gate(one_of(a, b), one_of(either))[0] == 0
+    assert gate(one_of(a, c), one_of(a))[0] == 0
+    for new, old in (((c,), a), ((b, c), a), ((a, c), either)):
+        code, out = gate(one_of(*new), one_of(old))
+        assert code == 1 and "kind: no longer answers" in out
+
+
+@pytest.mark.parametrize(
     ("keyword", "was", "now"),
     [
         ("pattern", "^(all|pages|files)$", "^(pages|files)$"),

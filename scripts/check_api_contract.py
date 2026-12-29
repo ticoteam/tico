@@ -9,8 +9,8 @@ The API is `backend.openapi_v2.generate()`, compared with the `openapi-v2.json` 
 (scripts/release_baselines.py). Before the first release there is nothing to compare, and the check says so.
 
 What a client relies on may not go: an operation and its successful answers (a 200 that becomes a 410 is gone), a field
-of an answer and that it is always there, a request that worked. A new field, a new optional parameter, a new operation
-and a new value of an answer's enum are additions.
+of an answer and that it is always there, a value an answer's enum lists, a request that worked. A new field, a new
+optional parameter, a new operation and a new value of an answer's enum are additions.
 
 An operation leaves by deprecation, in three steps:
 
@@ -104,7 +104,8 @@ class Schemas:
         own = {key: value for key, value in schema.items() if key not in COMBINED}
         if not groups or any(key not in NOTES and not key.startswith("x-") for key in own):
             kinds = own.get("type")
-            groups.append([{**own, "type": k} for k in kinds] if isinstance(kinds, list) else [own])
+            each = [{**own, "type": k} for k in kinds] if isinstance(kinds, list) else [own]
+            groups.append([schema for schema in map(of_its_type, each) if schema is not None])
         found = groups[0]
         for group in groups[1:]:
             pairs = [self.conjoin(a, b, document) for a in found for b in group]
@@ -121,7 +122,8 @@ class Schemas:
             found["type"] = "integer"
         if values(a) is not None and values(b) is not None:
             found.pop("const", None)
-            found["enum"] = [v for v in values(a) if v in values(b)]
+            both = literals(b)
+            found["enum"] = [v for v in values(a) if literal(v) in both]
             if not found["enum"]:
                 return None
         if "properties" in a or "properties" in b:
@@ -146,7 +148,7 @@ class Schemas:
         for key in ("pattern", "not"):
             if key in a and key in b:
                 found[key] = Every([*every(a, key), *every(b, key)])
-        return found
+        return of_its_type(found)
 
     def both(self, schemas, document):
         """One schema for a value that must match all of `schemas`. The same parts always give the same object, so a
@@ -194,6 +196,11 @@ class Schemas:
                     pair = (writer, reader) if side == "request" else (reader, writer)
                     self.known[key] = self.pair(*pair, side)
                 tries.append(self.known[key])
+            if side == "response":
+                tries = [
+                    [p for p in problems if not (isinstance(p[1], Lost) and self.answered(p[0], reader, writers))]
+                    for reader, problems in zip(readers, tries, strict=True)
+                ]
             if not tries:
                 found.append(("", "no value is allowed any more"))
             elif all(tries):
@@ -202,7 +209,24 @@ class Schemas:
                 found += self.misread(writer, readers, tries)
         if side == "response":
             found += self.renamed(writers, readers)
-        return found
+        return list(dict.fromkeys(found))
+
+    def answered(self, name, reader, writers):
+        """Whether the variants still sent for `reader` have, between them, every value it lists: of its property `name`,
+        or its own when `name` is empty. One may have some and another the rest, and a new variant beside them all adds
+        its own."""
+
+        def listed(schema, document):
+            return self.tags(schema, document).get(name) if name else literals(schema)
+
+        left, tags = listed(reader, self.old), self.tags(reader, self.old)
+        if left is None:
+            return False  # a problem further down, already settled where it was found
+        for writer in writers:
+            if may_be(writer, reader, self.tags(writer, self.new), tags):
+                sent = listed(writer, self.new)
+                left = set() if sent is None else left - sent
+        return not left
 
     def tags(self, schema, document):
         """{property: the values it can have, as JSON} for the properties that list them (`redacted: false`): what a
@@ -211,12 +235,12 @@ class Schemas:
         for name, value in schema.get("properties", {}).items():
             known = set()
             for option in self.variants(value, document):
-                listed = values(option)
+                listed = literals(option)
                 if listed is None:
-                    listed = {"boolean": [False, True], "null": [None]}.get(kind(option))
+                    listed = {"boolean": {"false", "true"}, "null": {"null"}}.get(kind(option))
                 if listed is None:
                     break
-                known.update(json.dumps(v) for v in listed)
+                known |= listed
             else:
                 found[name] = known
         return found
@@ -241,8 +265,8 @@ class Schemas:
     def renamed(self, writers, readers):
         """The variants of an answer whose tag no longer has any value a client knows while another took their place. A
         variant that only stops being sent is no problem."""
-        if len(readers) < 2:
-            return []
+        if len(readers) < 2 and len(writers) < 2:
+            return []  # pair() has compared the two
         known = [(reader, self.tags(reader, self.old)) for reader in readers]
         sent = [(writer, self.tags(writer, self.new)) for writer in writers]
         if all(any(may_be(w, r, new, old) for r, old in known) for w, new in sent):
@@ -261,7 +285,7 @@ class Schemas:
         writer, reader = (was, now) if side == "request" else (now, was)
         if reader is not None and writer != reader and not (writer == "integer" and reader == "number"):
             return [("", "was %s, is %s" % (was or "any value", now or "any value"))]
-        found = []
+        found: list[tuple[str, str]] = []
         if side == "request":
             found += narrower(old, new)
             for key in ("pattern", "not"):
@@ -273,6 +297,10 @@ class Schemas:
                 for part in sorted(has - had):
                     was = " and ".join(sorted(had)) or "none"
                     found.append(("", "%s is %s, was %s" % (key, part, was)))
+        elif values(old) is not None and values(new) is not None:
+            gone = sorted(literals(old) - literals(new))
+            if gone:
+                found.append(("", Lost("no longer answers %s" % ", ".join(gone))))
         if "properties" in old or "properties" in new or "object" in (was, now):
             found += self.objects(old, new, side)
         if "array" in (was, now):
@@ -315,6 +343,36 @@ def values(schema):
     return [schema["const"]] if "const" in schema else schema.get("enum")
 
 
+class Lost(str):
+    """The problem of an answer that no longer has a value its schema listed. compare() drops it when another variant
+    still has the value."""
+
+
+def literal(value):
+    """A JSON value as text, equal when JSON Schema has the values equal: `true` is not 1, and 1.0 is 1."""
+    if isinstance(value, list):
+        return "[%s]" % ", ".join(map(literal, value))
+    if isinstance(value, dict):
+        return "{%s}" % ", ".join("%s: %s" % (json.dumps(key), literal(value[key])) for key in sorted(value))
+    return json.dumps(int(value) if isinstance(value, float) and value.is_integer() else value)
+
+
+def literals(schema):
+    """values() as literal() writes them."""
+    listed = values(schema)
+    return None if listed is None else {literal(value) for value in listed}
+
+
+def of_its_type(schema):
+    """`schema` with only the listed values its type allows (`null` is none of a string's); None when that leaves none."""
+    if "type" not in schema or values(schema) is None:
+        return schema
+    found = {key: value for key, value in schema.items() if key != "const"}
+    kinds = ("integer", "number") if schema["type"] in ("integer", "number") else (schema["type"],)
+    found["enum"] = [value for value in values(schema) if kind({"const": value}) in kinds]
+    return found if found["enum"] else None
+
+
 def may_be(writer, reader, tags, known):
     """Whether an answer of the variant `writer` can be one of `reader`, by their types and tags."""
     return kind(writer) == kind(reader) and all(tags[name] & known[name] for name in tags.keys() & known.keys())
@@ -329,8 +387,9 @@ def kind(schema):
     """The one type a schema without options allows, or None for any."""
     if "type" in schema:
         return schema["type"]
+    names = {bool: "boolean", int: "integer", float: "number", str: "string", type(None): "null", list: "array"}
     kinds = {
-        {bool: "boolean", int: "integer", float: "number", str: "string", type(None): "null"}.get(type(v), "object")
+        "integer" if isinstance(v, float) and v.is_integer() else names.get(type(v), "object")
         for v in values(schema) or ()
     }
     return kinds.pop() if len(kinds) == 1 else None
@@ -341,7 +400,7 @@ def narrower(old, new):
     found = []
     was, now = values(old), values(new)
     if now is not None:
-        gone = None if was is None else [v for v in was if v not in now]
+        gone = None if was is None else [v for v in was if literal(v) not in literals(new)]
         if gone is None or gone:
             found.append(("", "takes only %s" % json.dumps(now) if gone is None else "no longer takes %s" % gone))
     if was is None and now is None:

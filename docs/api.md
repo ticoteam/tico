@@ -156,9 +156,9 @@ An operation leaves v2 only after at least 60 days' notice:
 An operation marked `deprecated` without a last day still works, has no end planned and sends no `Sunset`.
 
 `python3 scripts/check_api_contract.py` holds each pull request to this. It compares the spec with the latest release's
-`openapi-v2.json` and refuses a removed operation, answer or field, a newly required parameter or field, and a type or
-limit that no longer takes what it took. It refuses any new or changed `pattern` or `not` on a request, without working
-out whether the new one takes more. On a route, set `deprecated=True` and
+`openapi-v2.json` and refuses a removed operation, answer, field or value of an answer's enum, a newly required
+parameter or field, and a type or limit that no longer takes what it took. It refuses any new or changed `pattern` or
+`not` on a request, without working out whether the new one takes more. On a route, set `deprecated=True` and
 `**api_v2(..., openapi_extra={DEPRECATED_AT: "2027-04-01", SUNSET: "2027-06-30"})` (`backend/api_contract.py`).
 
 ## History
