@@ -52,7 +52,7 @@ One branch belongs to one worktree. A second bot on the task works on the pull r
 
 Closing a task, or archiving its bot, removes the task's worktrees, even while a pull request is still open: its branch is already on GitHub. Unsaved changes and unpushed commits are first saved to `wip/<task-short>-<link-short>`, and an open pull request's branch gets no new commit. The computer waits only for turns on that task, or on its subtasks; another turn of the same bot, or of another bot, does not hold it. A turn still holds its bot's checkout while it runs, so cleanup of that bot's trees waits for the turn to end. A turn renews its lease while waiting for maintenance. Cleanup checks again just before removal that the task is still closed and that no turn runs on it. If the task reopens first, it switches back to the task branch with the saved work. It never moves the task branch backwards or replaces separate history. Cleanup saves changed files in a commit on the snapshot branch and pushes it before removal. A closed task's tree saves its unpushed commits to the snapshot branch too, without recreating deleted pull request branches, and a detached one does the same. A released tree of an open task is kept while it has unsaved or unpushed work. A commit whose patch origin already has on the task branch, HEAD's upstream or the default branch (the pre-rebase copy of a commit rebased and pushed elsewhere, or merged) is not unpushed work; a merge commit always is. The default branch is never pushed by cleanup.
 
-Cleanup keeps the folder if saving or pushing fails. It also keeps trees containing likely secret files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `*.p12`), changed files larger than 20 MB, possible secrets in changed or untracked files, including that bot's most recent granted credential values, ignored files outside common build folders, or files marked assume-unchanged or skip-worktree, whose edits Git does not show. Skipped files are listed in the link's detail. Ignored files in `node_modules`, `.venv`, `venv`, `dist`, `build`, `target`, `.next`, `__pycache__`, `.cache` and `coverage` may be removed with the tree. The secret check runs before switching branches or staging, so a refusal leaves HEAD, the index and files unchanged. A changed or untracked file whose name is not valid UTF-8 also keeps the tree: nothing is saved, committed or pushed, and the reason says so. Python caches (including `*.pyc` and `*.egg-info`), `.DS_Store`, `.idea`, `.vscode`, `.tox`, `.gradle` and `.terraform/providers` caches may also be removed. Health reports the reason a tree was kept.
+Cleanup keeps the folder if saving or pushing fails. It also keeps trees containing likely secret files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `*.p12`), changed files larger than 20 MB, possible secrets in changed or untracked files, including that bot's most recent granted credential values, ignored files outside common build folders, or files marked assume-unchanged or skip-worktree, whose edits Git does not show. Skipped files are listed in the link's detail. Ignored files in `node_modules`, `.venv`, `venv`, `dist`, `build`, `target`, `.next`, `__pycache__`, `.cache` and `coverage` may be removed with the tree. The secret check runs before switching branches or staging, so a refusal leaves HEAD, the index and files unchanged. A changed or untracked file whose name is not valid UTF-8 also keeps the tree: nothing is saved, committed or pushed, and the reason says so. Python caches (including `*.pyc` and `*.egg-info`), `.DS_Store`, `.idea`, `.vscode`, `.tox`, `.gradle` and `.terraform/providers` caches may also be removed, and so may what other build tools, test runs and linters write again, such as `.vite`, `.nuxt`, `playwright-report`, `test-results`, `.coverage` and `.eslintcache` (`build_file` in `runner-rs/src/worktrees.rs` has the list). In `.vercel`, `.netlify` and `.expo` a file named like a secret (`.env.local`) keeps the tree, and in `.yarn` only the cache and install state count. Health reports the reason a tree was kept.
 
 A checkout left on a computer its bot was moved away from (the old computer is still live) is saved there and removed: commits go to the task branch, uncommitted files to its `wip/` branch, and ignored files outside build folders are moved, never pushed, to `.left-behind/` in the same task folder on that computer. If the save fails the checkout stays, and Health names the task and the error. Its cleanup tries start again when the bot moves and when that computer's runner is updated. An open task the bot still owns then gets its checkout back on the bot's new computer.
 
@@ -82,11 +82,15 @@ a move while offline and files still fresh at migration get another look. Each c
 on which bots live there, skips bots still assigned, leased or running there, and takes the oldest first, 10 folders at
 a time; the next full heartbeat goes on with the rest. A stopped computer is never woken for a clean-up.
 
-In a Git checkout up to two folders below `bot-*.data` or `emp-*.data` in the workspace, only Git-ignored
-`node_modules` and `.next` folders with npm lockfiles and install or build markers qualify. They must have
-been untouched for 24 hours. The checkout must be clean and published. Active files, detected shared links,
-hard links and protected files keep the folder. The checkout itself goes only as step 2 below says.
-Reinstall dependencies or rebuild the site when needed. The cleanup report calls this `migrated_cache`.
+In Git checkouts under `bot-*.data` or `emp-*.data` in the workspace, looked for up to four folders down, these
+folders qualify: `node_modules` beside a `package.json`, whichever package manager filled it; `.next` with its build
+markers; Cargo's `target` and `.pytest_cache` with a valid `CACHEDIR.TAG`; and `.venv` or `venv` with a `pyvenv.cfg`.
+They must have been untouched for 24 hours, and Git must ignore everything in them: one tracked, changed or untracked
+file keeps the folder. The rest of the checkout does not have to be clean or published, since nothing else in it is
+touched: unsaved work, notes, `.env` files and an abandoned Git lock stay as they are. Active files, detected shared
+links, hard links, a `.env*` file directly in the folder and protected files keep the folder. The checkout itself goes
+only as step 2 below says. Reinstall dependencies or rebuild when needed. The cleanup report calls this
+`migrated_cache`.
 
 When free space on the workspace volume drops below 15% of the volume or 10 GB, whichever is larger (at most a quarter
 of the volume and at most 40 GB), the computer cleans up by itself, at most once every 30 minutes, without asking
@@ -98,7 +102,7 @@ anyone. It removes only what nothing can still need, in this order, and stops on
 2. On Linux: what bots that no longer live on the computer left, untouched for 24 hours, oldest first: their session
    worktrees, 10 at a time, with commits and unsaved files kept in the bot's repository there as at the session limit
    ([Sessions](sessions.md#many-tasks-at-once)); their data folders (`bot-*.data`, `emp-*.data`); and the
-   `node_modules` and `.next` folders above. A data folder with Git checkouts in it goes when Git shows that origin has
+   generated folders above. A data folder with Git checkouts in it goes when Git shows that origin has
    everything in each of them. Otherwise the published checkouts go and the rest stays. A checkout stays when it has a
    change, an ignored file outside build folders, a stash, a commit on any local branch or tag that origin lacks, a Git
    step or lock in progress, or no origin outside the folder, and it keeps any checkout inside it. A bare repository
@@ -121,7 +125,8 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    `tico-merge-attributes-`, `tico-personal-`, `tico-plan-models-`, `tico-plan-usage-`, `tico-screen-`,
    `tico-sudoers.`, `tico-trust-`, `tico-browser-probe-`, `tico-turn-chrome-` and `tico-turn-screen-`.
    At startup the Linux runner removes its own abandoned browser probe and turn directories when no process holds them.
-   Each sweep logs the five largest blocked temp entries by basename, byte count and cause.
+   Each sweep logs the five largest blocked temp entries by basename, byte count and cause, and for a credential name
+   the file in the entry that has it, never what it holds.
 5. On Linux: package caches in the home folder that no process holds anything under, largest first, each removed
    whole: `.cache/pip`, `.cache/uv`, `.cache/pypoetry/cache`, `.npm/_cacache`, `.cache/yarn`,
    `.yarn/berry/cache`, `.local/share/pnpm/store`, `.cache/node-gyp`, Cargo's `registry/cache`, `registry/src` and
@@ -146,7 +151,9 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    is on its `tico-session/<task>` branch with no Git step or lock in progress. A finished task's with nothing unsaved
    goes with its branch. Any other leaves its branch, and its unsaved files but build output under
    `refs/tico/session-wip/<task>`, in the bot's repository on that computer, and the next turn on the task puts them
-   back. This pass keeps sessions without a reported last turn and open tasks without an owner.
+   back. In the Docker image, files there that only the runner's own user or one lent to a turn can read are handed to
+   the bot user first. Any other user's private file keeps the checkout, as a Git repository inside it does; a closed
+   folder does not when Git ignores all of it as build output. This pass keeps sessions without a reported last turn and open tasks without an owner.
 
 A runner that starts with less than 8 MB free for its state does steps 4 and 5 first, until that much is free, as it
 cannot open its state on a full disk. While less than 4 MB is free there the computer takes no new work: turns wait in
@@ -163,7 +170,7 @@ named like a credential, key or browser database (`Cookies`, `Login Data`, `Loca
 or key (`*token*`, `id_*`, `*.pem`, `*.key`) keeps the tree too, except where it is a package's own file (in
 `site-packages`, a package under `node_modules`, a crate under Cargo's `registry/src` or uv's unpacked archives, as
 `tokenize.js` and certifi's `cacert.pem` are) or a package archive or build output (`.whl`, `.crate`, `.tgz`, `.tar.gz`,
-`.zip`, `.rlib`, `.rmeta`, `.d`).
+`.zip`, `.rlib`, `.rmeta`, `.d`, `.o`, `.so`, `.a`, `.wasm`, `.node`, `.pyc`, `.pyo`, `.d.ts`, `.js.map`).
 
 In a package cache or a rebuildable folder, a package's own file named like a sign-in (`credentials.py`, `auth.json`)
 does not keep the tree when its SHA-256 matches the one its package lists for it: a Python wheel's `RECORD` or a crate's
@@ -171,14 +178,18 @@ does not keep the tree when its SHA-256 matches the one its package lists for it
 files), keeps it. Browser databases, SSH key names and `.credentials.json` always do.
 
 In temp entries, the package exception checks for an npm manifest with the installed package name or a Python wheel
-file list that includes the path. Browser databases such as `Cookies`, `Login Data` and `Local State` keep the entry
+file list that includes the path. A file in an unpacked Rust crate counts when its SHA-256 matches the crate's
+`.cargo-checksum.json`, and a bundler's source or built file in `node_modules/.cache` or `node_modules/.vite` by its
+ending (the list below). Browser databases such as `Cookies`, `Login Data` and `Local State` keep the entry
 even within an installed package. The exception is a disposable `playwright_chromiumdev_profile-*` or
 `puppeteer_dev_chrome_profile-*` directly in the temp folder. Its ordinary Chromium databases under `Default`
-and its `Local State` file can go with the profile after the same age, ownership and open-file checks.
+or `Profile <number>` and its `Local State` file can go with the profile after the same age, ownership and open-file checks.
 Other credentials and links into protected locations still keep the profile.
 A checkout can hold token-like names such as `src/token.ts` and `credentials*`
-source, documentation and build files ending in `.py`, `.pyc`, `.ts`, `.rs`, `.md` or `.py.json`. A source
-directory named `credentials` keeps the checkout if it contains files outside those types. Sign-in files
+source, documentation and build files, by their ending: `.py`, `.pyc`, `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`,
+`.js.map`, `.rs`, `.go`, `.java`, `.rb`, `.sh`, `.css`, `.html`, `.svelte`, `.vue`, `.swift`, `.c`, `.h`, `.cpp`,
+`.proto`, `.sql`, `.md` or `.py.json`. Data and configuration (`.json`, `.yaml`, `.toml`, `.env`, `.txt`) is never among
+them. A source directory named `credentials` keeps the checkout if it contains files outside those types. Sign-in files
 such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` outside verified
 packages keep the whole temp entry. A loose `/tmp/api-token.txt` or `/tmp/priv.pem` stays.
 

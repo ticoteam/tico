@@ -797,14 +797,16 @@ mod sticky {
 
     /// `readable` where Git runs as the bot user `id`. What a lent turn user (turn_users.rs) left private in the
     /// checkout becomes the bot's, as when its lease ends: a harness kept idle keeps its lease, so its turn's files
-    /// can still be that user's here.
-    pub(super) fn readable(root: &Path, id: (u32, u32)) -> io::Result<()> {
+    /// can still be that user's here. So does what this supervisor itself wrote there.
+    pub(super) fn readable(root: &Path, id: (u32, u32)) -> io::Result<Vec<PathBuf>> {
         let (parent, name) = crate::isolation::pinned_parent(root)
             .ok_or_else(|| io::Error::other("cannot pin the session's folder"))?;
         let dir = directory(&File::from(parent), &name)?;
         let info = dir.metadata()?;
         share(&dir, &info, Path::new("."), id)?;
-        readable_in(&dir, info.dev(), Path::new(""), id, 256)
+        let mut closed = vec![];
+        readable_in(&dir, info.dev(), Path::new(""), id, 256, &mut closed)?;
+        Ok(closed)
     }
 
     fn readable_in(
@@ -813,6 +815,7 @@ mod sticky {
         at_name: &Path,
         id: (u32, u32),
         depth: usize,
+        closed: &mut Vec<PathBuf>,
     ) -> io::Result<()> {
         use std::os::unix::ffi::OsStrExt;
         if depth == 0 {
@@ -829,8 +832,15 @@ mod sticky {
                 if info.dev() != dev {
                     return Err(io::Error::other(format!("{} is a mount", name.display())));
                 }
-                share(&child, &info, &name, id)?;
-                readable_in(&child, dev, &name, id, depth - 1)?;
+                match share(&child, &info, &name, id) {
+                    // Only its name says it is build output, so the caller asks Git about it.
+                    Err(_) if name.to_str().is_some_and(crate::worktrees::build_file) => {
+                        closed.push(name);
+                        continue;
+                    }
+                    shared => shared?,
+                }
+                readable_in(&child, dev, &name, id, depth - 1, closed)?;
             } else if kind.is_file() && !may_read(&entry.metadata()?, id) {
                 let flags = libc::O_RDONLY | libc::O_NONBLOCK;
                 let file = crate::isolation::open_at(dir.as_raw_fd(), &pin, flags)
@@ -846,8 +856,8 @@ mod sticky {
         Ok(())
     }
 
-    /// Give the bot user this pinned entry when it cannot read it and a turn's own user left it. One with another
-    /// name, of any other user, or closed to its own owner stays as it is: an error that names it.
+    /// Give the bot user this pinned entry when it cannot read it and a turn's own user or this supervisor left it.
+    /// One with another name, of any other user, or closed to its own owner stays as it is: an error that names it.
     fn share(
         entry: &File,
         info: &std::fs::Metadata,
@@ -857,7 +867,9 @@ mod sticky {
         if may_read(info, id) {
             return Ok(());
         }
-        let ours = crate::disk_clean::lent_to_turns(info.uid())
+        // SAFETY: the call has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let ours = (info.uid() == me || crate::disk_clean::lent_to_turns(info.uid()))
             && (info.is_dir() || (info.is_file() && info.nlink() == 1))
             && may_read(info, (info.uid(), info.gid()));
         if !ours {
@@ -979,8 +991,8 @@ pub(super) fn park_session(main: &Path, path: &Path) -> io::Result<PathBuf> {
 
 /// Whether Git can read everything the snapshot of `root` must hold. It stops at a file it cannot open, but only warns
 /// about a folder it cannot list and goes on: that folder's files would be missing from the snapshot, and then go with
-/// the checkout.
-fn readable(root: &Path) -> io::Result<()> {
+/// the checkout. The folders closed to Git that are named like build output are answered, for `only_build_output`.
+fn readable(root: &Path) -> io::Result<Vec<PathBuf>> {
     #[cfg(target_os = "linux")]
     if let Some(id) = crate::isolation::identity() {
         return sticky::readable(root, id);
@@ -998,7 +1010,7 @@ fn readable(root: &Path) -> io::Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(vec![])
 }
 
 async fn checked_git(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Result<Out, Fault> {
@@ -1010,9 +1022,25 @@ async fn checked_git(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Res
     }
 }
 
+/// Whether Git ignores all of this folder and tracks nothing in it, so that no snapshot would hold any of it. Git can
+/// tell without listing the folder.
+async fn only_build_output(path: &Path, env: &Env, folder: &Path) -> Result<bool, Fault> {
+    let Some(name) = folder.to_str() else {
+        return Ok(false);
+    };
+    let only = format!(":(literal){name}");
+    let tracked = checked_git(path, env, &["ls-files", "-z", "--", &only], 60).await?;
+    let ignored = g(path, env, &["check-ignore", "-q", "--", name], 15).await?;
+    Ok(tracked.raw.is_empty() && ignored.ok())
+}
+
+/// Why a checkout with another repository inside it stays: a snapshot holds none of that repository's work.
+const NESTED: &str = "nested_repository";
+
 /// Make a stash-shaped commit without cleaning the checkout, changing its index, or touching
 /// the shared stash list. Use a disposable index for untracked files and ignored drafts.
-async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<String, Fault> {
+/// Empty when nothing is unsaved; None when it holds another repository (NESTED).
+async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<Option<String>, Fault> {
     let env = crate::safegit::committing_environment(turn);
     // `stash create` fails without a word when files differ from the index only in their stat, as after a change of
     // owner. What the refresh itself cannot do, the next command reports.
@@ -1048,7 +1076,7 @@ async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<String, Fa
                 continue;
             }
             if name.ends_with(b"/") {
-                return Err(Fault::Io("session contains a nested repository".into()));
+                return Ok(None);
             }
             list.extend_from_slice(name);
             list.push(0);
@@ -1056,7 +1084,7 @@ async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<String, Fa
     }
     let tracked = tracked.stdout.trim();
     if list.is_empty() {
-        return Ok(tracked.into());
+        return Ok(Some(tracked.into()));
     }
 
     let scratch = admin.join(format!("tico-evict-{}", uuid::Uuid::new_v4().simple()));
@@ -1142,20 +1170,30 @@ async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<String, Fa
         60,
     )
     .await?;
-    Ok(stash.stdout.trim().into())
+    Ok(Some(stash.stdout.trim().into()))
 }
 
+/// Pin what is unsaved in the checkout to the task's eviction ref. None once nothing is only in the checkout, else why
+/// its work cannot be kept that way.
 pub(super) async fn save_session_wip(
     path: &Path,
     admin: &Path,
     task: &str,
     env: &Env,
-) -> Result<(), Fault> {
+) -> Result<Option<&'static str>, Fault> {
     let root = path.to_path_buf();
-    crate::util::off_worker(move || readable(&root))
+    let closed = crate::util::off_worker(move || readable(&root))
         .await
         .map_err(|e| Fault::Io(e.to_string()))?;
-    let snapshot = session_wip(path, admin, env).await?;
+    for folder in closed {
+        if !only_build_output(path, env, &folder).await? {
+            let why = "is closed to the bot and not all ignored, so it cannot be saved";
+            return Err(Fault::Io(format!("{} {why}", folder.display())));
+        }
+    }
+    let Some(snapshot) = session_wip(path, admin, env).await? else {
+        return Ok(Some(NESTED));
+    };
     if !snapshot.is_empty() {
         checked_git(path, env, &["update-ref", EVICTING, &snapshot], 15).await?;
         checked_git(
@@ -1166,7 +1204,7 @@ pub(super) async fn save_session_wip(
         )
         .await?;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// A parked checkout is disposable once the snapshot is pinned and its directory identity agrees
@@ -1282,10 +1320,13 @@ async fn remove_at_cap(
     if admin.parent() != Some(common.join("worktrees").as_path()) {
         return Ok(Some("other_repository"));
     }
-    if ["locked", "index.lock"]
-        .iter()
-        .any(|name| admin.join(name).exists())
-    {
+    let locks = [
+        admin.join("locked"),
+        admin.join("index.lock"),
+        common.join("index.lock"),
+        common.join("packed-refs.lock"),
+    ];
+    if locks.iter().any(|lock| lock.symlink_metadata().is_ok()) {
         return Ok(Some("git_lock"));
     }
     if [
@@ -1305,6 +1346,9 @@ async fn remove_at_cap(
     if parking_record(main, path).symlink_metadata().is_ok() {
         return Ok(Some("parked_marker"));
     }
+    // An earlier supervisor turn may have left refs, objects or this worktree's own index the bot user cannot write.
+    // The checkout's files are not handed over here: another user's private ones must keep it (`sticky::share`).
+    crate::util::off_worker(move || crate::isolation::adopt(&[common])).await;
     let branch = g(path, env, &["symbolic-ref", "-q", "HEAD"], 15).await?;
     if !branch.ok() || branch.stdout.trim() != format!("refs/heads/{BRANCH}{task}") {
         return Ok(Some("detached_or_other_branch"));
@@ -1330,7 +1374,9 @@ async fn remove_at_cap(
         // The snapshot is a stash, which would leave their edits behind.
         return Ok(Some("hidden_edits"));
     }
-    save_session_wip(path, &admin, task, env).await?;
+    if let Some(reason) = save_session_wip(path, &admin, task, env).await? {
+        return Ok(Some(reason));
+    }
     if let Err(e) = park_session(main, path) {
         restore_evicted(path, task, env).await?;
         return Err(Fault::Io(e.to_string()));
@@ -4797,6 +4843,35 @@ mod tests {
         assert_eq!(sh(&ops, &["show", &saved]), "work");
     }
 
+    fn exclude(ops: &Path, patterns: &str) {
+        std::fs::write(ops.join(".git/info/exclude"), patterns).unwrap();
+    }
+
+    /// A folder with a file in it that only its owner can list.
+    #[cfg(target_os = "linux")]
+    fn closed_folder(at: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(at).unwrap();
+        std::fs::write(at.join("made"), "work").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_closed_folder_is_build_output_only_when_git_ignores_it_and_tracks_nothing_in_it() {
+        let tmp = Tmp::new();
+        let (_, ops) = bot_checkout(&tmp.0);
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        exclude(&ops, "build/\nout/\n");
+        for folder in ["build", "out", "dist"] {
+            std::fs::create_dir(ops.join(folder)).unwrap();
+            std::fs::write(ops.join(folder).join("work"), "work").unwrap();
+        }
+        sh(&ops, &["add", "-f", "out/work"]);
+        let only = |folder: &'static str| only_build_output(&ops, &env, Path::new(folder));
+        assert!(only("build").await.unwrap());
+        assert!(!only("out").await.unwrap(), "tracked");
+        assert!(!only("dist").await.unwrap(), "not ignored");
+    }
+
     /// Run by hand on Linux as user 10002 with the Docker supervisor's capabilities (TICO_BOT_USER_PROOF): only then
     /// does Git run as another user than the one the files belong to.
     #[cfg(target_os = "linux")]
@@ -4823,9 +4898,12 @@ mod tests {
             ("other", 10004, 0o600),
             ("supervisor", 10002, 0o600),
             ("linked", 10100, 0o600),
+            ("linked-supervisor", 10002, 0o600),
             ("plain", bot, 0o644),
         ];
         private_work(&projects, &ops, &cases.map(|(task, ..)| task));
+        private_work(&projects, &ops, &["output", "hidden"]);
+        exclude(&ops, "build/\n");
         give(&projects, bot, gid);
         give(&tmp.0.join("bot-ops.git"), bot, gid);
         let path = |task: &str| path_for(&projects, "ops", task);
@@ -4839,9 +4917,9 @@ mod tests {
                     std::fs::set_permissions(&work, std::fs::Permissions::from_mode(mode))
                 })
                 .unwrap();
-            if task == "linked" {
+            if task.starts_with("linked") {
                 lchown(&work, Some(10002), None).unwrap();
-                std::fs::hard_link(&work, tmp.0.join("alias")).unwrap();
+                std::fs::hard_link(&work, tmp.0.join(format!("alias-{task}"))).unwrap();
             }
             lchown(&work, Some(uid), None).unwrap();
         }
@@ -4863,8 +4941,16 @@ mod tests {
         assert!(!read_as_bot.status.success());
         for (task, uid, mode) in cases {
             let work = path(task).join(".private-acme/build.py");
+            if task == "plain" {
+                // What a turn of the supervisor's own leaves the bot's Git unable to write.
+                for part in ["refs", "objects"] {
+                    give(&ops.join(".git").join(part), 10002, gid);
+                    let mode = std::fs::Permissions::from_mode(0o755);
+                    std::fs::set_permissions(ops.join(".git").join(part), mode).unwrap();
+                }
+            }
             let left = evict_at_limit(&ops, &path(task), task, &env).await;
-            if ["lent", "plain"].contains(&task) {
+            if ["lent", "supervisor", "plain"].contains(&task) {
                 assert_eq!(left, Ok(()), "{task}");
                 assert!(!path(task).exists());
                 let saved = format!("{}^3:.private-acme/build.py", eviction_ref(task));
@@ -4886,6 +4972,23 @@ mod tests {
             assert!(why.starts_with(&named), "{why}");
             println!("kept: {why}");
         }
+        // Another user's closed folder: an ignored build folder is no work, any other one may be.
+        for (task, folder) in [("output", "build"), ("hidden", "dist")] {
+            let closed = path(task).join(folder);
+            closed_folder(&closed);
+            give(&closed, 10004, 10004);
+            let left = evict_at_limit(&ops, &path(task), task, &env).await;
+            if task == "output" {
+                assert_eq!(left, Ok(()));
+                assert!(!path(task).exists());
+            } else {
+                assert_eq!(left, Err(REMOVE_FAILED));
+                let info = closed.symlink_metadata().unwrap();
+                assert_eq!((info.uid(), info.mode() & 0o777), (10004, 0o700));
+                assert_eq!(git(&["for-each-ref", &eviction_ref(task)]), "");
+            }
+            println!("{task}: {left:?}");
+        }
     }
 
     #[tokio::test]
@@ -4899,6 +5002,8 @@ mod tests {
         let kept = || evict_at_limit(&ops, &path, "t1", &env);
         for (file, text, reason) in [
             (admin.join("index.lock"), "", "git_lock"),
+            (ops.join(".git/index.lock"), "", "git_lock"),
+            (ops.join(".git/packed-refs.lock"), "", "git_lock"),
             (admin.join("MERGE_HEAD"), "", "git_step"),
             (parking_record(&ops, &path), "", "parked_marker"),
         ] {
@@ -4920,6 +5025,17 @@ mod tests {
             &path,
             &["update-index", "--no-assume-unchanged", "AGENT.md"],
         );
+        let inner = path.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        sh(&inner, &["init", "-q"]);
+        std::fs::write(inner.join("draft"), "work").unwrap();
+        assert_eq!(kept().await, Err("nested_repository"));
+        assert_eq!(
+            std::fs::read_to_string(inner.join("draft")).unwrap(),
+            "work"
+        );
+        assert_eq!(sh(&ops, &["for-each-ref", "refs/tico"]), "");
+        std::fs::remove_dir_all(&inner).unwrap();
         let saved = eviction_ref("t1");
         sh(&ops, &["update-ref", &saved, "HEAD"]);
         assert_eq!(kept().await, Err("existing_wip_ref"));
