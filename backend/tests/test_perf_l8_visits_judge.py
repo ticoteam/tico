@@ -117,6 +117,23 @@ def test_waits_skip_terminal_visits_without_hiding_them_from_task_views(company,
         assert not any(" visits " in sql or " snoozes " in sql for sql in seen), seen
 
 
+def test_displayed_waits_batch_current_terminal_visits_for_briefs(company, tasks):
+    active, asleep, done, closed, legacy = tasks
+    with company.read() as c:
+        current = {tid: E.task(c, tid)["visit"] for tid in (done, closed)}
+    with company.read_transaction() as c, traced(c) as seen:
+        waits = W.waiting_on_many(c, tasks, shown=True)
+        assert not any(waits[tid] for tid in (done, closed, legacy))
+        visits, snoozes = batches(seen)
+        assert all(tid in visits for tid in (active, asleep, done, closed)) and legacy not in visits
+        assert all(tid not in snoozes for tid in (done, closed, legacy))
+        seen.clear()
+        for tid, expected in current.items():
+            visit = read_cache.one_dict(c, "SELECT * FROM visits WHERE task_id=? AND left_at IS NULL", (tid,))
+            assert visit == expected and visit["left_at"] is None
+        assert seen == []
+
+
 @pytest.mark.parametrize("slim", [False, True])
 def test_non_engine_rows_prime_misses_and_terminal_task_views_keep_their_visit(company, tasks, slim):
     _, _, done, closed, legacy = tasks

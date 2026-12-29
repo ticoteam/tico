@@ -925,6 +925,8 @@ def _prime_parts(
     ids: list[str],
     stored: list[Any],
     no_waits: set[str] | None = None,
+    *,
+    include_ended_visits: bool = False,
 ) -> list[Any]:
     """Prime the current visit, snooze, stage and pipeline for each engine task the caller needs."""
     engine: list[Any] = []
@@ -941,14 +943,17 @@ def _prime_parts(
         if not row or not row["pipeline_id"]:
             no_visit[(task_id,)] = None
         elif no_waits is None:
-            # Done and Closed have a current visit of their own. Only a waits-only read can skip it.
             engine.append(row)
     if no_visit:
         read_cache.prime(conn, _TASK_READS[1][0], no_visit)
     if no_snooze:
         read_cache.prime(conn, _TASK_READS[2][0], no_snooze)
+    # Done and Closed still have a current visit. A displayed brief needs its stage_since even though it
+    # has no waits. The misses above keep non-engine visits and ended snoozes out of both batches.
+    if engine or include_ended_visits:
+        wanted = ids if include_ended_visits else [str(r["id"]) for r in engine]
+        _prime_reads(conn, values, wanted, _TASK_READS[1:])
     if engine:
-        _prime_reads(conn, values, [str(r["id"]) for r in engine], _TASK_READS[1:])
         E.prime_parts(conn, (r["stage_id"] for r in engine), (r["pipeline_id"] for r in engine))
     return engine
 
@@ -978,12 +983,14 @@ def prime(
     slim: bool = False,
     reviews: bool = False,
     no_waits: set[str] | None = None,
+    include_ended_visits: bool = False,
 ) -> dict[str, Row]:
     """Read many tasks as `task_engine.task()` and `task_requirements.standings` read each one, a few statements in
     all, for the reads of each task that follow in this snapshot: a list of waits costs what one task's does. Gives
     the tasks it read, by id (none where nothing is kept for the snapshot). `slim=True` reads only SLIM_TASK_COLUMNS
     for unread tasks and reuses any already-primed full or slim row. `reviews`: task_requirements._prime_pages.
-    With `no_waits`, return only open engine tasks and put the other ids in that set."""
+    With `no_waits`, return only open engine tasks and put the other ids in that set.
+    `include_ended_visits` also primes the current visits of ended tasks for task_reads.brief."""
     import sqlite3
 
     values = read_cache.cache(conn)
@@ -1012,7 +1019,7 @@ def prime(
     else:
         _prime_reads(conn, values, ids, _TASK_READS[:1])
         stored = [read_cache.one(conn, full_sql, (task_id,)) for task_id in ids]
-    engine = _prime_parts(conn, values, ids, stored, no_waits)
+    engine = _prime_parts(conn, values, ids, stored, no_waits, include_ended_visits=include_ended_visits)
     rows = [row for row in (_engine_task(conn, r) for r in engine) if row]
     # What follows reads for each task only once a snapshot: Needs you primes the whole list, then its briefs and the
     # reader's views prime parts of it again. The set lives in the read cache, so a write drops it with the rest.
@@ -1083,7 +1090,7 @@ def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str], shown: 
     """`waiting_on` for each task of a list, by task id. `shown`: see `of`."""
     ids = list(task_ids)
     no_waits: set[str] = set()
-    read = prime(conn, ids, slim=True, no_waits=no_waits)
+    read = prime(conn, ids, slim=True, no_waits=no_waits, include_ended_visits=shown)
     seen = _seen(conn)  # "can this bot run", once for the whole list
     if shown and len(ids) > 1:
         task_wakes.prime_shown(conn, {task_id: row for task_id, row in read.items() if row})
