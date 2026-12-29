@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import judge, read_cache, task_engine as E, waiting_on as W
+from backend import judge, limits, read_cache, task_engine as E, waiting_on as W
 from backend.tests.helpers import engine as X, statement_scope
-from backend.tests.helpers.api import headers, post
+from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.judge import QUESTIONS, events, fake
 from backend.tests.helpers.judge_spend import spend
 
@@ -59,15 +59,8 @@ def batches(sql):
         s
         for s in sql
         if "json_each" in s
-        and any(
-            part in s
-            for part in (
-                "FROM visits WHERE task_id",
-                "FROM snoozes WHERE task_id",
-                "JOIN visits v INDEXED",
-                "JOIN snoozes s INDEXED",
-            )
-        )
+        and (" visits " in s or " snoozes " in s)
+        and s.startswith(("SELECT * ", "SELECT v.* ", "SELECT s.* "))
     ]
 
 
@@ -110,6 +103,7 @@ def test_waits_skip_terminal_visits_without_hiding_them_from_task_views(company,
     with company.read_transaction() as c, traced(c) as seen:
         assert W.waiting_on_many(c, tasks) == expected
         queries = batches(seen)
+        print("mixed waits", len(queries), "batches for", len(tasks), "tasks")
         assert len(queries) == 2
         for sql in queries:
             assert active in sql and asleep in sql and all(tid not in sql for tid in (done, closed, legacy))
@@ -120,6 +114,7 @@ def test_waits_skip_terminal_visits_without_hiding_them_from_task_views(company,
             assert E.task(c, tid)["visit"]["left_at"] is None
     with company.read_transaction() as c, traced(c) as seen:
         assert W.waiting_on_many(c, (done, closed, legacy)) == {done: [], closed: [], legacy: []}
+        print("ended and non-engine waits", len(batches(seen)), "batches")
         assert not any(" visits " in sql or " snoozes " in sql for sql in seen), seen
 
 
@@ -154,9 +149,15 @@ def test_new_spend_reads_only_the_covering_cost_index(planned):
     c = planned
     # The planner sees the same statistics for the cold and incremental sums.
     for sql in (judge.MONTH_SPEND_SQL, judge.NEW_SPEND_SQL):
-        steps = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, (None,) * sql.count("?"))]
+        args = (DEC,) + (1,) * (sql.count("?") - 1)
+        steps = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args)]
         print("spend", steps)
         assert steps == ["SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)"]
+        # SQLite opens a deferred table cursor for an expression index. All values must come from the index.
+        root = c.execute("SELECT rootpage FROM sqlite_schema WHERE name='events'").fetchone()[0]
+        ops = list(c.execute("EXPLAIN " + sql, args))
+        table = {r[2] for r in ops if r[1] == "OpenRead" and r[3] == root}
+        assert not any(r[1] in ("Column", "Rowid", "SeekRowid", "FinishSeek") and r[2] in table for r in ops)
 
 
 def test_only_committed_spend_advances_the_cached_row(company, monkeypatch):
@@ -231,9 +232,21 @@ def test_decision_admission_counts_once_under_the_meter_and_refuses_even_free_at
     body = {"state": {"team": "Acme"}, "questions": QUESTIONS}
     with statement_scope.measuring(reads):
         post(api, "decisions", body)
+    print("decision spend reads with meter lock", reads)
     assert reads == [True]
-    spend(api, 8)
+    with store.read() as c:
+        remaining = 8 - original(c)
+    spend(api, remaining)
     model.free = True
+    result = api.post("/api/v2/decisions", json=body, headers=headers())
+    assert result.status_code == 429 and result.json()["error"]["code"] == "spend_cap"
+    assert get(api, "decisions")["used_today"] == 1
+    # A full actor allowance, invalid question or missing provider cannot mask the team's spend cap.
+    monkeypatch.setitem(limits.CEILINGS, judge.DECIDE_CALL, {"day": 1})
+    for questions in (QUESTIONS, {"bad": {}}):
+        result = api.post("/api/v2/decisions", json={**body, "questions": questions}, headers=headers())
+        assert result.status_code == 429 and result.json()["error"]["code"] == "spend_cap"
+    api.app.state.judge = None
     result = api.post("/api/v2/decisions", json=body, headers=headers())
     assert result.status_code == 429 and result.json()["error"]["code"] == "spend_cap"
     assert len(model.calls) == len(events(api, X.ANA)) == 1
