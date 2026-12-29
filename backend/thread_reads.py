@@ -455,38 +455,103 @@ def _many_deliveries(c: Any, v: Any):
     return v._many_deliveries
 
 
-def _subtree_unread_sql(c: Any, v: Any, root_ids: Any, *, senders: bool = False):
-    """(SQL, args) for unread candidates in these roots' open subtrees. The human half seeks messages_thread_human from
-    each thread's mark. The bot half reaches the reader's delivered bot posts one of two ways. Most readers have a few
-    hundred deliveries at most, and it walks them all. A reader with thousands (MANY_DELIVERIES) would pay for all of
-    them on every chunk of roots, so for them it seeks each unread thread's messages past its mark (messages_thread_seq)
-    and probes each one's delivery to this reader. Either way the thread is the message's own, never the delivery's copy
-    of it, and plain bot history is not scanned to discover it is not unread. A delivery is unique per (message,
-    recipient), and the halves are disjoint, so UNION ALL counts each once. `senders` adds each message's sender_id and
-    created_at, from the row the read already holds."""
-    T = _T()
-    mark, subtree = T._subtree_mark(c, v), T._SUBTREE.format(me=":me")
-    args = {"me": v.actor, **{f"root{i}": root for i, root in enumerate(root_ids)}}
-    marks = ",".join(f":root{i}" for i in range(len(root_ids)))
-    columns = (
+def _unread_columns(senders: bool):
+    """The columns of an unread candidate, from its thread `s` and message `m`."""
+    return (
         "SELECT s.root_id AS root, s.id AS thread, s.last_unread_seq, m.id, m.seq, "
         "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain " + (", m.sender_id, m.created_at " if senders else "")
     )
-    where = f"s.root_id IN ({marks}) AND {T._SUBTREE_OPEN} AND s.last_unread_seq>{mark} AND m.seq>{mark}"
-    delivered = f"m.sender_id NOT LIKE 'human:%' AND {where} AND {T.unread_message_sql(me=':me', delivery='d')}"
-    bots = (
-        f"FROM {subtree}CROSS JOIN messages m INDEXED BY messages_thread_seq ON m.conversation_id=s.id "
-        f"CROSS JOIN message_deliveries d ON d.message_id=m.id AND d.recipient=:me WHERE {delivered}"
-        if T._many_deliveries(c, v)
-        else "FROM message_deliveries d INDEXED BY message_deliveries_recipient CROSS JOIN messages m ON "
-        f"m.id=d.message_id CROSS JOIN {subtree}WHERE s.id=m.conversation_id AND d.recipient=:me AND {delivered}"
-    )
+
+
+def _human_unread_sql(where: str, *, senders: bool = False):
+    """SQL: the unread candidates people wrote in the threads `where` names."""
+    T = _T()
     return (
-        columns + f"FROM {subtree}CROSS JOIN messages m INDEXED BY messages_thread_human ON "
-        f"m.conversation_id=s.id WHERE {where} AND m.sender_id LIKE 'human:%' "
-        f"AND {T.unread_message_sql(me=':me')} UNION ALL " + columns + bots,
-        args,
+        f"{_unread_columns(senders)}FROM {T._SUBTREE.format(me=':me')}CROSS JOIN messages m "
+        f"INDEXED BY messages_thread_human ON m.conversation_id=s.id WHERE {where} AND m.sender_id LIKE 'human:%' "
+        f"AND {T.unread_message_sql(me=':me')}"
     )
+
+
+def _walked_unread_sql(where: str, *, senders: bool = False):
+    """SQL: the unread candidates anyone else wrote in the threads `where` names, from every delivery to the reader."""
+    T = _T()
+    return (
+        f"{_unread_columns(senders)}FROM message_deliveries d INDEXED BY message_deliveries_recipient CROSS JOIN "
+        f"messages m ON m.id=d.message_id CROSS JOIN {T._SUBTREE.format(me=':me')}WHERE s.id=m.conversation_id "
+        f"AND d.recipient=:me AND m.sender_id NOT LIKE 'human:%' AND {where} "
+        f"AND {T.unread_message_sql(me=':me', delivery='d')}"
+    )
+
+
+def _unread_where(c: Any, v: Any, roots: str):
+    """SQL: an open thread `s` of `roots` (SQL over it) with something past the reader's mark, and a message `m` there."""
+    T = _T()
+    mark = T._subtree_mark(c, v)
+    return f"{roots} AND {T._SUBTREE_OPEN} AND s.last_unread_seq>{mark} AND m.seq>{mark}"
+
+
+def _root_args(v: Any, root_ids: Any):
+    """(SQL naming these roots, its args), with the reader as `:me`."""
+    args = {"me": v.actor, **{f"root{i}": root for i, root in enumerate(root_ids)}}
+    return f"s.root_id IN ({','.join(f':root{i}' for i in range(len(root_ids)))})", args
+
+
+def _subtree_unread_sql(c: Any, v: Any, root_ids: Any, *, senders: bool = False):
+    """(SQL, args) for unread candidates in these roots' open subtrees. The human half seeks messages_thread_human from
+    each thread's mark. The bot half reaches the reader's delivered bot posts one of two ways. Most readers have a few
+    hundred deliveries at most, and it walks them all (`unread_candidates` keeps that walk for the snapshot). A reader
+    with thousands (MANY_DELIVERIES) would pay for all of them on every chunk of roots, so for them it seeks each unread
+    thread's messages past its mark (messages_thread_seq, which holds their ids) and probes each one's delivery to this
+    reader. Either way the thread is the message's own, never the delivery's copy of it, which a move leaves stale. A
+    delivery is unique per (message, recipient), and the halves are disjoint, so UNION ALL counts each once. `senders`
+    adds each message's sender_id and created_at, from the row the read already holds."""
+    T = _T()
+    roots, args = _root_args(v, root_ids)
+    where = _unread_where(c, v, roots)
+    if T._many_deliveries(c, v):
+        # The CASE names the delivery, so SQLite asks what the message itself says only once one is found: a busy
+        # thread's thousands of undelivered posts then cost two index entries each, and none of their rows is read.
+        bots = (
+            f"{_unread_columns(senders)}FROM {T._SUBTREE.format(me=':me')}CROSS JOIN messages m INDEXED BY "
+            "messages_thread_seq ON m.conversation_id=s.id CROSS JOIN message_deliveries d INDEXED BY "
+            f"message_deliveries_recipient ON d.message_id=m.id AND d.recipient=:me WHERE {where} "
+            "AND CASE WHEN d.message_id=m.id THEN (m.sender_id NOT LIKE 'human:%' "
+            f"AND {T.unread_message_sql(me=':me', delivery='d')}) END"
+        )
+    else:
+        bots = _walked_unread_sql(where, senders=senders)
+    return f"{_human_unread_sql(where, senders=senders)} UNION ALL {bots}", args
+
+
+def _delivered_unread(c: Any, v: Any):
+    """{root id: its unread candidates that no person wrote, as `_unread_columns` with their senders}, for every root."""
+    out = cast("dict[Any, list[Any]]", {})
+    sql = _walked_unread_sql(_unread_where(c, v, "s.root_id IS NOT NULL"), senders=True)
+    for row in c.execute(sql, {"me": v.actor}):
+        out.setdefault(row[0], []).append(tuple(row))
+    return out
+
+
+def unread_candidates(c: Any, v: Any, root_ids: Any, *, senders: bool = False, page: bool = False):
+    """`_subtree_unread_sql`'s rows for these roots, as (SQL, args). A list asks for them a chunk of roots at a time, and
+    a reader with few deliveries has every one of theirs walked for each chunk, so here that walk is made once a snapshot
+    and each chunk takes its own roots' rows from it. A `page` asks for all its roots at once, most often the only ask of
+    its snapshot, so the first one stays one statement unless the walk is already kept."""
+    T = _T()
+    values = read_cache.cache(c)
+    key, asked = ("thread_reads.delivered_unread", v.actor), ("thread_reads.delivered_asked", v.actor)
+    first = values is not None and page and key not in values and asked not in values
+    if values is None or first or T._many_deliveries(c, v):
+        if values is not None:
+            values[asked] = True
+        return T._subtree_unread_sql(c, v, root_ids, **({"senders": True} if senders else {}))
+    found = read_cache.value(c, key, lambda: _delivered_unread(c, v), shared=True)
+    roots, args = _root_args(v, root_ids)
+    args["delivered"] = json.dumps([row for root in dict.fromkeys(root_ids) for row in found.get(root, ())])
+    columns = ",".join(f"json_extract(value,'$[{i}]')" for i in range(8 if senders else 6))
+    human = _human_unread_sql(_unread_where(c, v, roots), senders=senders)
+    return f"{human} UNION ALL SELECT {columns} FROM json_each(:delivered)", args
 
 
 def subtree_summaries(c: Any, v: Any, root_ids: Any):
@@ -498,8 +563,9 @@ def subtree_summaries(c: Any, v: Any, root_ids: Any):
     v = T.viewer(None, v)
     out, newest, oldest = cast("dict[Any, Any]", {}), cast("dict[Any, Any]", {}), cast("dict[Any, Any]", {})
     subtree, mark = T._SUBTREE.format(me=":me"), T._subtree_mark(c, v)
-    for part in H.chunks(list(dict.fromkeys(root_ids))):
-        unread_sql, args = T._subtree_unread_sql(c, v, part)
+    parts = H.chunks(list(dict.fromkeys(root_ids)))
+    for part in parts:
+        unread_sql, args = unread_candidates(c, v, part, page=len(parts) == 1)
         marks = ",".join(f":root{i}" for i in range(len(part)))
         # One pass holds both counters and unread, including threads with no unread. Candidates come from the human
         # index and this reader's deliveries, never through the company's plain bot history.

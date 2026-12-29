@@ -17,7 +17,7 @@ import itertools
 import json
 import logging
 
-from . import flight, read_cache, task_privacy, thread_views
+from . import flight, read_cache, task_privacy, thread_reads, thread_views
 from . import threads as T
 from .store import H, Problem
 
@@ -751,7 +751,7 @@ def _mentioned(c, v, seen, known=(), settled=None):
     return set(_first_readable(c, v, _by_root(rows), seen))
 
 
-# Two reads of `unread` (thread_reads._subtree_unread_sql), in the same columns so one statement can hold both: what
+# Two reads of `unread` (thread_reads.unread_candidates), in the same columns so one statement can hold both: what
 # each sub-thread holds, and (of `senders` rows) each root's newest RAISER_TRIES of a person's and of anyone else's.
 UNREAD_THREADS = (
     "SELECT root, thread, plain, n, oldest, NULL AS id, NULL AS sender_id, NULL AS created_at FROM ("
@@ -783,26 +783,40 @@ def kept_raisers(c, v, keep=False):
     return values.setdefault(key, {}) if keep else values.get(key)
 
 
-def _unread_groups(c, v, roots):
+def maybe_unread(c, v, *, read=False):
+    """threads.maybe_unread_roots, as the walk read it (`read`) and kept it for the snapshot: no other root has an unread
+    candidate for the reader, as each is in an open thread whose `last_unread_seq` is past their mark. The menu's DMs
+    ask it after the walk."""
+    values, key = read_cache.cache(c), ("rail.maybe_unread", v.actor)
+    if not read and values is not None and key in values:
+        return values[key]
+    found = frozenset(T.maybe_unread_roots(c, v))
+    if values is not None:
+        values[key] = found
+    return found
+
+
+def _unread_groups(c, v, roots, also=()):
     """({root id: new messages the reader surely may read}, {root id: {thread id: messages that can hide}}, {thread id:
     the oldest message in it that can hide}) for these roots' open subtrees: subtree_summaries' unread, through the
     thread check for each sub-thread (at most CATCH_UP_THREADS a root). A plain message counts here in SQL; a restricted
-    one, or any in a migrated Home, can hide and waits for the per-message check (`_hidden_window`)."""
+    one, or any in a migrated Home, can hide and waits for the per-message check (`_hidden_window`). `also` names roots
+    not counted here whose raisers are kept (`kept_raisers`) from the same read; with nothing to count, none is made."""
     legacy = T._legacy_homes(c)
-    groups, raisers = [], kept_raisers(c, v)
-    for part in H.chunks(list(roots)):
+    groups, raisers, counted = [], kept_raisers(c, v), set(roots)
+    for part in H.chunks([*roots, *(also if raisers is not None and counted else ())]):
         if raisers is None:
-            unread_sql, args = T._subtree_unread_sql(c, v, part)
+            unread_sql, args = thread_reads.unread_candidates(c, v, part)
             sql = f"WITH unread AS ({unread_sql}) {UNREAD_THREADS}"
         else:
-            unread_sql, args = T._subtree_unread_sql(c, v, part, senders=True)
+            unread_sql, args = thread_reads.unread_candidates(c, v, part, senders=True)
             sql = f"WITH unread AS MATERIALIZED ({unread_sql}) {UNREAD_THREADS} UNION ALL {UNREAD_RAISERS}"
             raisers.update({root: [] for root in part})  # a root with nothing unread is answered too
         args |= {"legacy": json.dumps(sorted(legacy)), "cap": CATCH_UP_THREADS, "tries": RAISER_TRIES}
         for r in c.execute(sql, args):
             if r["n"] is None:
                 raisers[r["root"]].append(raiser_row(r))
-            else:
+            elif r["root"] in counted:
                 groups.append(r)
     found, _ = T.read_threads(c, v, [g["thread"] for g in groups if g["thread"] != g["root"]])
     if found:
@@ -830,7 +844,7 @@ def _hidden_window(c, v, hidden, low, high, most, oldest):
     first = (low, high) == (0, 1)
     places = sorted((root, oldest[t]) for root, ts in hidden.items() for t in ts)[:most] if first else []
     for part in [] if first else H.chunks(list(hidden)):
-        unread_sql, args = T._subtree_unread_sql(c, v, part)
+        unread_sql, args = thread_reads.unread_candidates(c, v, part)
         wanted = [t for r in part for t in hidden[r]]
         places += [
             (r["root"], r["id"])
@@ -878,15 +892,15 @@ def _after_round(waiting, low, rows, found=()):
     return out, got
 
 
-def _readable_new(c, v, roots, left, later=0):
+def _readable_new(c, v, roots, left, later=0, also=()):
     """{root id: (new messages the reader may read, at least; whether that is every one)} for Catch up's walk, which
     only asks whether a root has one. A root with a plain new message has it; any other is checked a message at a time,
     oldest first, in rounds of 1, 4, 16, ... places a sub-thread, every root having its turn before any has more, until
     one passes or every message that can hide has been checked. `left` ([checks left]) is the walk's budget,
     CATCH_UP_HIDDEN over all its batches, and `later` the roots a later batch could still bring: past a root's first check
     one check each is kept for them, so every root of the walk gets its first check before any root gets more. A root still unproved when the budget runs out is left
-    out and recorded (`catch_up_unchecked`, in the flight recorder's events)."""
-    sure, hidden, oldest = _unread_groups(c, v, roots)
+    out and recorded (`catch_up_unchecked`, in the flight recorder's events). `also`, as `_unread_groups`."""
+    sure, hidden, oldest = _unread_groups(c, v, roots, also) if also else _unread_groups(c, v, roots)
     out = {r: (n, r not in hidden) for r, n in sure.items()}
     waiting = {r: dict(t) for r, t in hidden.items() if not sure.get(r)}
     found, low, size = set(), 0, 1
@@ -943,14 +957,15 @@ def _count_exact(c, v, items):
         it["new_count"] = n or 1
 
 
-def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_finished_tasks=True):
+def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_finished_tasks=True, raised=frozenset()):
     """Catch up's items in order, read a batch at a time: the roots that mention the reader first, then the rest, each
     newest activity first. With `include_held` False a root held for the reader's review is an item only for what else
     is in it (the Inbox lists the held write in its Tasks lane). At most CATCH_UP_SCAN roots are looked at in all: a page's cursor carries how many came
     before it, so a later page goes on from there and pages, `count` and `catch_up_ids` agree. Each phase's roots are
     ordered once, up to what is left of CATCH_UP_SCAN, then read whole and checked a batch at a time. Each item is
     {"row", "rank", "activity", "mention", "new_count", "unread", "attention", "scanned"}. A root `settled` names (as
-    `_flags` takes it) is not looked at, so it takes none of the CATCH_UP_SCAN places either."""
+    `_flags` takes it) is not looked at, so it takes none of the CATCH_UP_SCAN places either. `raised` names the roots
+    whose raisers the caller asks for next (`kept_raisers`): those the walk does not count are read beside those it does."""
     mentions, held, homes = flags
     if not include_held:
         held = set()
@@ -961,7 +976,7 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_fin
     # to the page that shows it (`_count_exact`), so the badge's walk never counts it. A history-only root counts none.
     uncounted = (set(mentions) | held) - set(history)
     audience = _audience()
-    maybe_new_ids = sorted(set(flagged) | set(T.maybe_unread_roots(c, v)))
+    maybe_new_ids = sorted(set(flagged) | maybe_unread(c, v, read=True))
     if not maybe_new_ids:
         return
     to_viewer_ids = thread_views.to_viewer_ids(c, v)
@@ -1007,6 +1022,7 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_fin
         return
     scanned = int(after[3]) if after else 0
     left = [CATCH_UP_HIDDEN]
+    uncounted_raised = []  # roots of `raised` the last batch did not count, until a batch that reads some takes them
     for rank, phase in ((0, is_mention), (1, f"NOT {is_mention}")):
         if after and int(after[0]) > rank:
             continue
@@ -1040,7 +1056,11 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_fin
             bot_homes = {r["id"] for r in found if r and _is_bot_home(r, v)}
             later = max(0, CATCH_UP_SCAN - scanned - len(found))  # roots a later batch could still bring
             skip = uncounted.union(history, bot_homes)
-            counts = _readable_new(c, v, [i for i in readable if i not in skip], left, later)
+            # No root of the first phase is counted, and the caller asks about a page of both phases at once: the roots
+            # of a batch that reads nothing wait for the next one's read.
+            asked, counted = [i for i in readable if i in skip and i in raised], [i for i in readable if i not in skip]
+            counts = _readable_new(c, v, counted, left, later, [*uncounted_raised, *asked])
+            uncounted_raised = [] if counted else asked
             for r in found:
                 scanned += 1
                 position = [int(r["activity"] or 0), r["id"]]
@@ -1148,10 +1168,12 @@ def human_dm_asks(c, v):
     """[{id, with}]: the reader's open DMs (audience personal) that they follow, muted or not, whose first other member
     as `dm_with` lists them is a person and whose subtree has something unread for them, at most CATCH_UP_SHOWN, by id.
     The menu's Dot on that DM and on that teammate (web asksOf), read with Catch up's count so the menu never reads the
-    ranked thread list for it. One read of the followed roots, their members and their subtree counts."""
+    ranked thread list for it. One read of the followed roots, their members and their subtree counts, and only of the
+    DMs that may hold something unread (`maybe_unread`): with none, no row, member or count is read."""
     v = _viewer(v)
     if not v.is_person:
         return []
+    maybe = maybe_unread(c, v)
     ids = [
         r[0]
         for r in c.execute(
@@ -1160,7 +1182,10 @@ def human_dm_asks(c, v):
             "AND COALESCE(cv.audience,'participants')='personal' ORDER BY cv.id",
             (v.actor,),
         )
+        if r[0] in maybe
     ]
+    if not ids:
+        return []
     rows, _ = T.read_threads(c, v, ids)
     roots = [
         rows[i] for i in ids if i in rows and T.audience_of(rows[i]) == "personal" and T.thread_readable(c, v, rows[i])
