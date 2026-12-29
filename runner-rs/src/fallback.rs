@@ -685,7 +685,7 @@ impl Runner {
         profile: Option<&crate::profiles::Profile>,
         bot: &str,
     ) -> bool {
-        if crate::harness_tools::shared().is_some_and(|t| t.lock().unwrap().chosen_off(runtime)) {
+        if crate::harness_tools::chosen_off(runtime) {
             return false; // the owner's "off" here holds even while a copy on PATH still answers
         }
         let mut row = self

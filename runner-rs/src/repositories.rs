@@ -887,7 +887,7 @@ impl Repositories {
             let result: Result<(), Fail> = async {
                 let path = self.path(&name)?;
                 let row = self.row(&name);
-                if row["adopted"] == true && path.exists() {
+                if (row["adopted"] == true || was_adopted(&path)) && path.exists() {
                     // A clone a person made is theirs: Tico stops looking after it and leaves it where it is.
                     let marker = path.join(".git").join("tico-managed");
                     if marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
@@ -1232,6 +1232,11 @@ impl Repositories {
             }
             self.update_row(name, |r| {
                 r.insert("managed".into(), json!(true));
+                r.insert("adopted".into(), json!(true));
+            });
+        } else if exists && was_adopted(&path) {
+            // Taken over by a task's worktree (`worktree_base`), which keeps no row.
+            self.update_row(name, |r| {
                 r.insert("adopted".into(), json!(true));
             });
         }
@@ -2474,10 +2479,17 @@ pub async fn worktree_base(
     {
         repo.insert("default_branch".into(), json!(followed));
     }
+    // A clone found here without Tico's mark is a person's own. It is marked as theirs, so that Tico never deletes it.
+    let mut theirs = false;
     if path.exists() {
         if !real_dir(&path.join(".git")) {
             return Err("Base clone folder is not a Git repository".into());
         }
+        theirs = path
+            .join(".git")
+            .join("tico-managed")
+            .symlink_metadata()
+            .is_err();
         let current = g(
             s(&["config", "--get", "remote.origin.url"]),
             env.clone(),
@@ -2733,7 +2745,7 @@ pub async fn worktree_base(
             "Could not refresh origin; using the base clone (age unknown)"
         ));
     }
-    mark_managed(&path, Some(&name), false)?;
+    mark_managed(&path, Some(&name), theirs)?;
     // A normal git push then updates the task branch's tracking ref, rather than comparing it to main.
     if !g(
         s(&[
@@ -3258,6 +3270,15 @@ pub async fn base_kept(path: &Path) -> Result<Option<String>, String> {
         .ok_or("Could not inspect base clone changes; repair without deleting local work")?;
     if !status.stdout.trim().is_empty() {
         return Ok(Some("kept: uncommitted or untracked files".into()));
+    }
+    let flagged = g(crate::worktrees::INDEX_STATES, 30)
+        .await
+        .ok_or("Could not inspect base clone changes; repair without deleting local work")?;
+    if crate::worktrees::hides_files(path, &flagged.raw) {
+        return Ok(Some(
+            "kept: files marked assume-unchanged or skip-worktree, whose edits Git does not show"
+                .into(),
+        ));
     }
     let branches = g(
         &[
@@ -4048,6 +4069,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_base_clone_holding_edits_git_status_leaves_out_is_kept() {
+        let f = RepoFixture::new().await;
+        assert_eq!(base_kept(&f.base).await.unwrap(), None);
+        sh(
+            &f.base,
+            &["update-index", "--assume-unchanged", "CLAUDE.md"],
+        );
+        std::fs::write(f.base.join("CLAUDE.md"), "edited\n").unwrap();
+        assert_eq!(sh(&f.base, &["status", "--porcelain"]), "");
+        let kept = base_kept(&f.base).await.unwrap().unwrap_or_default();
+        assert!(kept.starts_with("kept: files marked"), "{kept}");
+    }
+
+    #[tokio::test]
     async fn malformed_adopted_base_config_keeps_the_original_instead_of_a_local_mirror_origin() {
         let f = RepoFixture::new().await;
         sh(
@@ -4681,6 +4716,55 @@ mod tests {
             .unwrap();
         assert_eq!((path, branch.as_str()), (base.clone(), "main"));
         assert_eq!(sh(&base, &["rev-parse", "refs/remotes/origin/main"]), head);
+    }
+
+    /// A person's clone that a task's worktree was made from is still theirs when the repository leaves the list.
+    #[tokio::test]
+    async fn a_persons_clone_a_worktree_used_is_never_deleted() {
+        let f = RepoFixture::new().await;
+        let manager = Arc::new(f.manager());
+        let base = manager.path("acme/web").ok().unwrap();
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        sh(
+            &f.root,
+            &[
+                "clone",
+                "-q",
+                f.remote.to_str().unwrap(),
+                base.to_str().unwrap(),
+            ],
+        );
+        for (key, value) in [
+            (
+                "remote.origin.url",
+                "https://github.com/Acme/Web.git".to_string(),
+            ),
+            // Fetched from here, so the test asks nothing of the network.
+            ("remote.tico-mirror.url", file_uri(&f.remote)),
+        ] {
+            sh(&base, &["config", key, &value]);
+        }
+        std::fs::write(base.join(".git/info/exclude"), ".env\n").unwrap();
+        std::fs::write(base.join(".env"), "KEY=synthetic\n").unwrap();
+        let mut repo = json!({"full_name": "Acme/Web", "default_branch": "main"})
+            .as_object()
+            .unwrap()
+            .clone();
+        worktree_base(&f.root.join("workspace"), &mut repo, &f.env)
+            .await
+            .unwrap();
+        assert!(was_adopted(&base));
+        // Off the server's list for longer than a clone of Tico's own is kept.
+        manager.rows.lock().unwrap().insert(
+            "acme/web".into(),
+            json!({"full_name": "Acme/Web", "state": "cloned", "managed": true, "left_at": 1.0}),
+        );
+        manager.clone().sync(Map::new(), None, epoch_s()).await;
+        assert_eq!(manager.row("acme/web")["state"], "removed");
+        assert_eq!(
+            std::fs::read_to_string(base.join(".env")).unwrap(),
+            "KEY=synthetic\n"
+        );
     }
 
     #[tokio::test]
