@@ -382,10 +382,8 @@ def stamp_attempt(c, attempt_id, runner_id, phase, snapshot=None):
 
     An absent or stale sample stays unknown. Snapshot history outlives the 48-hour rolling sample window.
     """
-    if not on(c, runner_id):
-        value = None
-    elif snapshot is not None:
-        value = snapshot.model_dump()
+    if snapshot is not None:
+        value = snapshot.model_dump() if on(c, runner_id) else None
     else:
         latest = load_status(c, runner_id)["latest_sample"]
         value = (
@@ -395,7 +393,9 @@ def stamp_attempt(c, attempt_id, runner_id, phase, snapshot=None):
         )
     column = {"start": "at_start", "end": "at_end"}[phase]
     if value is None:
-        c.execute(f"UPDATE attempt_load_snapshots SET {column}=NULL WHERE attempt_id=?", (attempt_id,))
+        # Only the leased-to-running transition stamps a start. An end can replace an earlier reading.
+        if phase == "end":
+            c.execute("UPDATE attempt_load_snapshots SET at_end=NULL WHERE attempt_id=?", (attempt_id,))
         return
     c.execute(
         f"INSERT INTO attempt_load_snapshots(attempt_id,{column}) VALUES(?,?) "

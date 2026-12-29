@@ -213,9 +213,9 @@ def _source_outages_due(c, settings=None):
     if c.execute(login_holds.OPEN_SQL + " LIMIT 1").fetchone():
         return True
     now_ts = H.parse_ts(H.now()).timestamp()
-    for (runner_id,) in c.execute("SELECT id FROM runners WHERE revoked_at IS NULL").fetchall():
-        if performance.load_status(c, runner_id, now=now_ts)["overloaded"]:
-            return True
+    runner_ids = [r[0] for r in c.execute("SELECT id FROM runners WHERE revoked_at IS NULL")]
+    if runner_ids and any(s["overloaded"] for s in performance.load_statuses(c, runner_ids, now=now_ts).values()):
+        return True
     for (raw,) in c.execute(
         "SELECT value FROM registry_metadata WHERE key LIKE ?", (source_outages.PREFIX + "%",)
     ).fetchall():
