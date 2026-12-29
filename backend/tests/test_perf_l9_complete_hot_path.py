@@ -3,11 +3,10 @@ about a reply that goes to nobody, a check of a reply that goes to someone write
 completion writes a run's end without reading back what it already holds."""
 
 import json
-import time
 
 import pytest
 
-from backend import hubdb_messages, hubdb_schedules, performance, task_text_keys
+from backend import execution, hubdb_messages, hubdb_schedules, performance, task_text_keys
 from backend import org_rule_check as K
 from backend.auth import Identity
 from backend.entities import rules as DR
@@ -16,7 +15,6 @@ from backend.tests.helpers.api import assign, claim, expire, get, headers, post,
 from backend.tests.helpers.check_models import NEON, parent_turn, start
 from backend.tests.helpers.claim_statements import traced
 from backend.tests.helpers.org_rule_check import color_rule, events, ruled, sql  # noqa: F401 - ruled is a fixture
-from backend.tests.test_perf_w24b_complete_writergate import inside_complete
 
 SECRET = "Acme's favorite color is teal."
 PLAIN = "The page is ready."
@@ -55,6 +53,11 @@ def begun(api, machine, attempt):
 
 def run_row(api, attempt):
     return sql(api, "SELECT * FROM attempts WHERE id=?", (attempt["id"],))[0]
+
+
+def claimed_at(api, attempt):
+    """When the server handed the run out, in epoch seconds, as a runner reports its own clock."""
+    return H.parse_ts(run_row(api, attempt)["created_at"]).timestamp()
 
 
 def said_by_ops(api):
@@ -312,20 +315,28 @@ def test_whether_a_structured_rule_is_in_force_reads_one_row_and_no_rule_body(ru
 
 
 def test_a_completion_writes_its_runs_end_in_few_statements(ruled, monkeypatch):  # noqa: F811 - the fixture
-    """Counts at the base commit, for the same turn: see the pull request."""
+    """The ceilings leave room for a few statements more, and none for a run's end written in parts again."""
     api, _ = ruled
     machine, _, attempt = setup_attempt(api)
     color_rule(api)
     begun(api, machine, attempt)
-    timings = {"claimed_at": time.time() - 5, "phases": {"claimed": 0, "claude_result": 4000}}
+    timings = {"claimed_at": claimed_at(api, attempt) - 5, "phases": {"claimed": 0, "claude_result": 4000}}
     with traced(api) as seen:
-        ran = inside_complete(api, monkeypatch, seen)
+        ran, whole_write = [], execution.Execution.complete
+
+        def cut(self, *args, **kwargs):
+            first = len(seen)
+            done = whole_write(self, *args, **kwargs)
+            ran.extend(seen[first:])
+            return done
+
+        monkeypatch.setattr(execution.Execution, "complete", cut)
         complete(api, machine, attempt, usage=USAGE, timings=timings, session={"kind": "resumed", "why": "compacted"})
     whole, ran = alone(seen), alone(ran)
     updates = [s for s in whole if s.startswith("UPDATE attempts")]
     counts = {"complete": len(ran), "request": len(whole), "updates": len(updates), "transactions": writes(seen)}
-    print("\nL9 counts", counts)
     assert counts["updates"] <= 4 and counts["transactions"] <= 3, counts
+    assert counts["complete"] <= 116 and counts["request"] <= 194, counts
     assert not [s for s in ran if s.startswith("SELECT message_id,slot FROM jobs")]
     row = run_row(api, attempt)
     assert row["state"] == "completed" and row["settled_at"] and row["summary"]
@@ -346,7 +357,7 @@ def test_timings_come_from_the_message_an_attempt_names_and_a_late_filed_result_
     machine, _, attempt = setup_attempt(api)
     begun(api, machine, attempt)
     row = run_row(api, attempt)
-    clock = performance.ServerClock(7, time.time())
+    clock = performance.ServerClock(7, claimed_at(api, attempt))
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE attempts SET result=? WHERE id=?", ('{"timings":{"claimed_at":1.0}}', attempt["id"]))
         job = c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0]
@@ -426,7 +437,7 @@ def test_a_resent_completion_answers_from_its_receipt(ruled):  # noqa: F811 - th
     machine, _, attempt = setup_attempt(api)
     color_rule(api)
     begun(api, machine, attempt)
-    timings = {"claimed_at": time.time() - 1, "phases": {"claimed": 0}}
+    timings = {"claimed_at": claimed_at(api, attempt) - 1, "phases": {"claimed": 0}}
     first = complete(api, machine, attempt, key="again", timings=timings)
     kept = get(api, "bots/ops/turns")[0]
     assert complete(api, machine, attempt, key="again", timings=timings) == first
