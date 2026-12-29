@@ -223,9 +223,9 @@ def next_patch(tag):
     return "v%d.%d.%d" % (major, minor, patch + 1)
 
 
-# The release line main is on: the train cuts patches of it only. Main's first release of a new line (v0.7.0) is tagged
-# by hand; until then the train cuts nothing, so a new line's main never ships as a patch of the old one.
-LINE = (0, 7)
+# The release line main is on: defined in the leaf release_baselines module so contract checks can read it without
+# importing release_train (and transitively pr_checks).
+from scripts.release_baselines import LINE
 
 
 def off_line(newest):

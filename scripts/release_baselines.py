@@ -32,7 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.release_train import LINE  # the release line main is on
+# The release line main is on: the train cuts patches of it only. Main's first release of a new line (v0.7.0) is tagged
+# by hand; until then the train cuts nothing, so a new line's main never ships as a patch of the old one.
+LINE = (0, 7)
 
 REPO = "ticoteam/tico"
 API_ASSET = "openapi-v2.json"
