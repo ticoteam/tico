@@ -234,7 +234,9 @@ def filers(c, ids):
     for start in range(0, len(ids), 500):
         part = ids[start : start + 500]
         for row in c.execute(
-            "SELECT target, actor, detail FROM events WHERE action='task.create' AND target IN (%s)"
+            "SELECT target, actor, detail FROM events WHERE action='task.create' AND target IN (%s) "
+            "AND (json_extract(CASE WHEN json_valid(detail) THEN detail END, '$.via') IS NOT NULL "
+            "OR (actor = 'keeper' AND json_extract(CASE WHEN json_valid(detail) THEN detail END, '$.source') IS NOT NULL))"
             % ",".join("?" * len(part)),
             part,
         ):
