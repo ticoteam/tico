@@ -1145,7 +1145,7 @@ pub struct Harnesses {
     needed: HashSet<String>, // what this computer's bots run on: always installed
     default: HashSet<String>, // a computer with no bots: the company default, unless the owner turned it off
     pub loaded: bool, // the bots' runtimes have been read once; until then nothing is removed
-    choices: BTreeMap<String, bool>, // the owner's on/off per harness for this computer; empty from an older server
+    choices: Choices, // the owner's on/off per harness for this computer; empty from an older server
     requests: Vec<Job>,
     job: Option<(Job, Slot)>,
     staged: BTreeMap<String, Job>,
@@ -1204,7 +1204,7 @@ impl Harnesses {
             needed: HashSet::new(),
             default: HashSet::new(),
             loaded: false,
-            choices: BTreeMap::new(),
+            choices: Default::default(),
             requests: vec![],
             job: None,
             staged: BTreeMap::new(),
@@ -1365,7 +1365,7 @@ impl Harnesses {
 
     /// The owner's on/off per harness for this computer (`{id: bool}`), as the server keeps it.
     pub fn choose(&mut self, choices: &Map<String, Value>) -> HashSet<String> {
-        self.choices = choices
+        *self.choices.lock().unwrap() = choices
             .iter()
             .filter(|(k, _)| self.manifests.contains_key(*k))
             .map(|(k, v)| (k.clone(), crate::util::truthy(Some(v))))
@@ -1374,17 +1374,18 @@ impl Harnesses {
     }
 
     fn rewant(&mut self) -> HashSet<String> {
+        let choices = self.choices.lock().unwrap().clone();
         let default = self
             .default
             .iter()
-            .filter(|id| self.choices.get(*id) != Some(&false));
+            .filter(|id| choices.get(*id) != Some(&false));
         self.wanted = self
             .needed
             .iter()
             .chain(default)
             .cloned()
             .chain(
-                self.choices
+                choices
                     .iter()
                     .filter(|(_, on)| **on)
                     .map(|(k, _)| k.clone()),
@@ -1393,17 +1394,12 @@ impl Harnesses {
         self.wanted.clone()
     }
 
-    /// The owner turned `runtime`'s harness off on this computer, whatever is still on PATH (a default fallback
-    /// never goes there).
-    pub fn chosen_off(&self, runtime: &str) -> bool {
-        self.harness_for_runtime(runtime)
-            .is_some_and(|m| self.choices.get(&m.id) == Some(&false))
-    }
-
     /// Off on this computer: the owner said so and none of its bots runs on it. Never before the bots have been
     /// read: a saved "off" must not remove what a bot needs while the server is still being asked.
     fn turned_off(&self, id: &str) -> bool {
-        self.loaded && self.choices.get(id) == Some(&false) && !self.needed.contains(id)
+        self.loaded
+            && self.choices.lock().unwrap().get(id) == Some(&false)
+            && !self.needed.contains(id)
     }
 
     /// The bot problem while this runner installs the runtime's harness ("Codex is installing"), else None.
@@ -2492,6 +2488,7 @@ pub fn init_at(config: &Config, state_path: PathBuf) -> Arc<Mutex<Harnesses>> {
                 h.own();
             }
             expose_path(&h.bin_dir(), h.owned);
+            let _ = CHOICES.set(h.choices.clone());
             Arc::new(Mutex::new(h))
         })
         .clone()
@@ -2499,6 +2496,22 @@ pub fn init_at(config: &Config, state_path: PathBuf) -> Arc<Mutex<Harnesses>> {
 
 pub fn shared() -> Option<Arc<Mutex<Harnesses>>> {
     SHARED.get().cloned()
+}
+
+/// The owner's on/off per harness for this computer. Its own lock, so a turn asking about it never waits for the
+/// installer, which holds its lock over version checks that can take a minute each.
+type Choices = Arc<Mutex<BTreeMap<String, bool>>>;
+static CHOICES: OnceLock<Choices> = OnceLock::new();
+
+/// The owner turned `runtime`'s harness off on this computer, whatever is still on PATH (a default fallback never goes
+/// there).
+pub fn chosen_off(runtime: &str) -> bool {
+    CHOICES.get().is_some_and(|c| off(c, runtime))
+}
+
+fn off(choices: &Choices, runtime: &str) -> bool {
+    let harness = manifests().values().find(|m| m.host == runtime);
+    harness.is_some_and(|m| choices.lock().unwrap().get(&m.id) == Some(&false))
 }
 
 /// Put the tools bin last on this process's PATH, or first on a machine Tico owns. Everything that finds a harness
@@ -2604,7 +2617,9 @@ impl Relay {
             // The owner's on/off per harness here. A server from before the setting sends none: the computer
             // then installs what its bots run on and keeps what it already has.
             if let Some(choices) = reply["choices"].as_object() {
-                h.lock().unwrap().choose(choices);
+                let (h2, choices) = (h.clone(), choices.clone());
+                let _ =
+                    tokio::task::spawn_blocking(move || h2.lock().unwrap().choose(&choices)).await;
             }
             for row in reply["actions"].as_array().cloned().unwrap_or_default() {
                 let id = text_of(&row["id"]);
@@ -3777,6 +3792,9 @@ mod tests {
         ));
         let mut h = Harnesses::new(dir.join("tools"), dir.join("harnesses.json"), built_in());
         h.choose(json!({"antigravity": false}).as_object().unwrap());
+        // Asked through a handle of its own, which needs no hold on the installer.
+        let choices = h.choices.clone();
+        assert!(off(&choices, "antigravity") && !off(&choices, "codex"));
         let mut rows = vec![
             json!({"config": {"runtime": "claude", "fallback": {"harness": "codex", "model": "gpt-6.1-sol"},
                                              "task_model": {"runtime": "antigravity", "harness": "antigravity", "model": "gemini-4-neon"}}}),

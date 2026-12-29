@@ -291,7 +291,12 @@ pub fn poll(runner: &Arc<Runner>) {
                             crate::gateway_relay::runs_gateway(),
                         );
                         let runtimes: Vec<String> = runtimes.into_iter().collect();
-                        tools.lock().unwrap().want(&runtimes, &default);
+                        // The lock may be held over a slow version check: waited for off the async workers.
+                        let wanted = tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            wanted.lock().unwrap().want(&runtimes, &default)
+                        })
+                        .await;
                         harness.rows = shared.then_some(rows);
                     }
                 }
