@@ -26,6 +26,10 @@ pub const RUNNER_VERSION: &str = "0.5.4";
 /// The release this binary was built for: build.rs stamps TICO_VERSION ("dev" for a source build). Used where the
 /// runner reports what it is: the startup log, `--release`, and panic reports.
 pub const RUNNER_RELEASE: &str = env!("TICO_RUNNER_RELEASE");
+/// The folders of the state directory that hold only the token files kept processes read (crate::warm), pi's and the
+/// other harnesses'.
+pub const PI_TOKENS: &str = "pi";
+pub const KEPT_TOKENS: &str = "kept";
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
@@ -303,11 +307,11 @@ impl Runner {
             restart_refused: AtomicBool::new(false),
             shutdown: Mutex::new(None),
             pi: Arc::new(crate::hosts::pi::Pool::new(
-                state.directory.join("pi"),
+                state.directory.join(PI_TOKENS),
                 capacity.max(8),
             )),
             keeper: Arc::new(crate::keeper::Keeper::new(
-                state.directory.join("kept"),
+                state.directory.join(KEPT_TOKENS),
                 capacity.max(8),
             )),
             state,

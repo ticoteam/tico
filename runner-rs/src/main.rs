@@ -618,6 +618,10 @@ async fn start(command: Command, config: config::Config) -> i32 {
     let state = state::State::open(&state_dir).unwrap_or_else(|e| fail(&e));
     // No turn runs yet: a company subscription's sign-in file left from one that was cut off goes.
     model_subscriptions::sweep(&state_dir);
+    // Nor is any process kept: the attempt tokens a killed runner's processes read go.
+    for tokens in [runner::PI_TOKENS, runner::KEPT_TOKENS] {
+        warm::sweep(&state_dir.join(tokens));
+    }
     login::sweep_plan_sides(&state_dir);
     // No agy runs yet (runner.lock): the runtime a killed one unpacked goes.
     hosts::antigravity::clear_scratch();
