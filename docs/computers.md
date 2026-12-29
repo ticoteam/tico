@@ -726,7 +726,8 @@ runner answers `Update <computer> to sign out from here`.
   Only then does it move the new login files in, keeping the old ones until it has checked the login again; if moving
   a file or that check fails, the old files go back. Canceling before that point, failing or running out of time leaves
   the old account working, and the side folder is removed (kept, and named in the message, only if the old files could
-  not be put back). Runs that start afterwards use the new account. The account and usage readings of the old account
+  not be put back). A runner stopped part way undoes the switch when it starts again: the old files go back and the side
+  folder is removed. Runs that start afterwards use the new account. The account and usage readings of the old account
   are cleared.
 - A **computer's own login** stays signed out until someone signs in again. An agent with **Paid by** set uses
   its selected provider for new turns on that tool.

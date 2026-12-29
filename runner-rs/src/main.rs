@@ -619,6 +619,7 @@ async fn start(command: Command, config: config::Config) -> i32 {
     // No turn runs yet: a company subscription's sign-in file left from one that was cut off goes.
     model_subscriptions::sweep(&state_dir);
     login::sweep_plan_sides(&state_dir);
+    login::end_switches(&state_dir);
     // No agy runs yet (runner.lock): the runtime a killed one unpacked goes.
     hosts::antigravity::clear_scratch();
     gateway_relay::sweep(&config.projects_dir());
