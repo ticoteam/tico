@@ -1,6 +1,9 @@
 //! Masks the text a harness sends in pieces. A secret split between two of them is in neither, so what may be the
 //! start of one waits for the piece after it: usually nothing, so the text a person reads is not held up. What waits
-//! is only in memory, and is written however the turn ends, a cancelled one included (`Drop`).
+//! is only in memory, and is written however the turn ends, a cancelled one included (`Drop`). Only a runner that is
+//! killed loses it: at most three characters, since a longer start of a secret is written as a mask when it is cut off.
+//! Saving it as it comes would add a write to the streaming path for that, and the provider's own record of the text
+//! cannot be masked after a restart, which loses the turn's redactor.
 
 use std::sync::Arc;
 
