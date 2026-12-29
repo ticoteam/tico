@@ -74,7 +74,7 @@ async fn renew_loop(client: Client, aid: String, flags: Arc<Flags>, every: Durat
                     flags.stop();
                 }
             }
-            Err(e) if !e.retryable => {
+            Err(e) if e.refused() => {
                 flags.lose();
                 return;
             }
@@ -182,5 +182,39 @@ mod tests {
         });
         assert!(flags.lost.load(Ordering::SeqCst));
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_answer_that_is_not_the_hubs_does_not_cost_a_running_turn_its_lease() {
+        // A proxy's page in front of a restarting hub, then the hub itself.
+        let (url, seen) = hub(vec![
+            (200, "<html>Back in a moment</html>"),
+            (200, r#"{"lease_until":"x","lease_seconds":90}"#),
+        ]);
+        let client = Client::new(&url, "runner-token", 5, 0).unwrap();
+        let flags = flags();
+        let before = *flags.deadline.lock().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let renewer = spawn(
+                &client,
+                "a4".into(),
+                flags.clone(),
+                Duration::from_millis(20),
+            );
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while *flags.deadline.lock().unwrap() == before {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the lease was not renewed after the page");
+            renewer.abort();
+        });
+        assert!(!flags.lost.load(Ordering::SeqCst));
+        assert!(seen.lock().unwrap().len() >= 2);
     }
 }

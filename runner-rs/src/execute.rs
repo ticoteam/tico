@@ -30,6 +30,7 @@ mod start;
 mod stream;
 mod turn;
 mod voice;
+use conversation::postable;
 pub use conversation::{
     adopted_key, clear_epoch, first_turn_key, input_text, reply_parent, scrub_reply, session_key,
     stateless_chat,
@@ -387,6 +388,24 @@ impl Flags {
     pub(crate) fn lose(&self) {
         self.lost.store(true, Ordering::SeqCst);
         self.ended.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A turn's lease renewals and uploads. Dropping it ends them, at the turn's end or as a panic unwinds the turn: a lease
+/// renewed after that would hold its work from every computer. A second panic during an unwind ends the runner, so
+/// nothing here may panic.
+struct Beside {
+    flags: Arc<Flags>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        self.flags.done.store(true, Ordering::SeqCst);
+        self.flags.done_notify.notify_waiters();
+        for task in &self.tasks {
+            task.abort();
+        }
     }
 }
 
@@ -1013,7 +1032,7 @@ impl Runner {
             values.push(token.to_string());
             Arc::new(Redactor::new(&values))
         });
-        let masked = redact::scrub_credentials(&scrub.scrub_text(&e.text), &[]);
+        let masked = redact::scrub_credentials_with(&e.text, &[&*scrub]);
         let cause: String = masked.chars().take(300).collect();
         let detail = if cause.is_empty() {
             String::new()

@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::Notify;
 
+use crate::client::ApiError;
 use crate::execute::{count, Drove, Fail, Flags, Meter};
 use crate::goals;
 use crate::hosts::{self, Host};
@@ -329,7 +330,7 @@ impl Runner {
                             // harness found gone further down this pass is waited on, not given up (Dev 242 R1 delta).
                             d.flags.lose();
                             salvage.get_or_insert_with(|| Instant::now() + SALVAGE);
-                        } else if e.api.as_ref().is_none_or(|a| !a.retryable) {
+                        } else if e.api.as_ref().is_none_or(ApiError::refused) {
                             return Err(e);
                         }
                     }
@@ -591,7 +592,8 @@ impl Runner {
                         let status = text_of(&event["status"]);
                         if (status == "met" || status == "paused") && !clearing {
                             // Waiting on others is done for now: paused, so a person can resume it.
-                            let note = text_of(&event["note"]);
+                            // Masked before it is cut to length: half a secret is not one the masker knows.
+                            let note = scrub(&text_of(&event["note"]));
                             let waiting = goals::waiting_on(&[&reply, &note]);
                             if !waiting.is_empty() {
                                 event["status"] = json!("paused");
@@ -1075,6 +1077,8 @@ pub(crate) mod tests {
     thread_local! {
         /// The wait before a first overload retry (`overload_wait`): next to none unless a test needs it to last.
         pub(super) static OVERLOAD_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_millis(1)) };
+        /// The masker of the turns `drive_rejected` and what is built on it drive; none unless a test sets one.
+        static MASKER: std::cell::RefCell<Option<Arc<Redactor>>> = const { std::cell::RefCell::new(None) };
     }
 
     /// A hub that has let this attempt's lease go: renewals, inputs and goal reads are refused as stale, while
@@ -1331,6 +1335,7 @@ pub(crate) mod tests {
     ) {
         runner.state.record(&json!({"id": "acme-late"})).unwrap();
         let wake = Notify::new();
+        let masker = MASKER.with(|m| m.borrow().clone());
         let d = Drive {
             limit_name: "max_run_minutes (60 minutes)",
             aid: "acme-late",
@@ -1340,7 +1345,7 @@ pub(crate) mod tests {
             limit: Instant::now() + within.max(Duration::from_secs(60)),
             flags: f,
             wake: &wake,
-            redactor: None,
+            redactor: masker.as_ref(),
             runtime,
             bot: "acme",
             session: thread,
@@ -2360,6 +2365,42 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_secret_where_a_goals_long_wait_is_cut_leaves_no_part_of_it() {
+        let (url, _) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        let secret = "granted-secret-of-acme";
+        MASKER.with(|m| {
+            *m.borrow_mut() = Some(Arc::new(Redactor::new(&[secret.to_string()])));
+        });
+        // 290 characters, then the secret: the wait keeps 300.
+        let note = format!("Waiting on: {}{secret} from Ana", "a deploy. ".repeat(29));
+        tx.send(json!({"kind": "goal", "thread_id": "th-w", "status": "paused", "note": note, "objective": "Finish it"})).unwrap();
+        for ev in answer_events("th-w", "turn-1") {
+            tx.send(ev).unwrap();
+        }
+        let (drove, _, _) = drive_with(
+            &runner,
+            &host,
+            &mut rx,
+            &flags(true),
+            "th-w",
+            "claude",
+            Some(acme_goal()),
+            BTreeMap::new(),
+        )
+        .await;
+        assert!(drove.is_ok());
+        let rows = stored_rows(&runner, "acme-late");
+        let (_, _, goal) = rows.iter().find(|(_, kind, _)| kind == "goal").unwrap();
+        let kept = text_of(&goal["note"]);
+        assert_eq!(goal["status"], "paused");
+        assert!(kept.ends_with("a deploy. •••• from "), "{kept}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// Goal continuations that reach the no-progress cap, then the turn's answer.
     fn stuck_goal_events(thread: &str) -> Vec<Value> {
         let mut events: Vec<Value> = (0..goals::MAX_GOAL_TRIES)
@@ -2654,15 +2695,18 @@ pub(crate) mod tests {
     /// A person's message steered into a running Codex turn, then Stop: it counts as delivered only once Codex records
     /// it (a userMessage item with the id sent as clientUserMessageId), so one the Stop dropped (`unread`) is not
     /// acknowledged and stays carried, which the result reports undelivered (T3 Code 7ad756c5ca). `ends`: the turn
-    /// ends on its own right after the steer, and no one presses Stop.
+    /// ends on its own right after the steer, and no one presses Stop. `acks`: the hub answers an acknowledgement.
     async fn steered_into_codex(
         unread: bool,
         ends: bool,
+        acks: bool,
     ) -> (Drove, BTreeMap<String, Value>, Vec<String>, Vec<Value>) {
         let message = json!({"id": "m-9", "body": "Also add Q3.", "from_actor": "human:ana"});
         let (url, seen) = hub_answering(move |path, body| {
             if path.ends_with("/inputs") {
                 ("200 OK", json!({"messages": [message.clone()]}))
+            } else if !acks && path.ends_with("/ack") {
+                ("503 Service Unavailable", json!({}))
             } else {
                 events_taken(body)
             }
@@ -2729,7 +2773,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_follow_up_a_stop_drops_before_codex_records_it_is_not_counted_delivered() {
-        let (drove, left, seen, steers) = steered_into_codex(true, false).await;
+        let (drove, left, seen, steers) = steered_into_codex(true, false, true).await;
         assert_eq!(drove.outcome, "interrupted");
         assert_eq!(steers.len(), 1, "steered once: {steers:?}");
         assert!(
@@ -2746,7 +2790,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_follow_up_codex_records_is_acknowledged_once() {
-        let (drove, left, seen, steers) = steered_into_codex(false, false).await;
+        let (drove, left, seen, steers) = steered_into_codex(false, false, true).await;
         assert_eq!(drove.outcome, "interrupted");
         assert_eq!(
             steers.len(),
@@ -2765,7 +2809,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_follow_up_codex_dropped_as_its_turn_ended_is_carried_into_the_next_turn() {
-        let (drove, left, seen, calls) = steered_into_codex(true, true).await;
+        let (drove, left, seen, calls) = steered_into_codex(true, true, true).await;
         assert_eq!(
             calls
                 .iter()
@@ -2789,6 +2833,21 @@ pub(crate) mod tests {
             "acknowledged once the carried turn took it: {seen:?}"
         );
         assert!(left.is_empty(), "nothing left carried: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_carried_follow_up_not_yet_acknowledged_runs_once() {
+        let (drove, left, _, calls) = steered_into_codex(true, true, false).await;
+        assert_eq!(
+            drove.outcome, "completed",
+            "the carried turn ran to its end"
+        );
+        let turns = calls.iter().filter(|c| c["method"] == "turn/start").count();
+        assert_eq!(turns, 1, "{calls:?}");
+        assert!(
+            left.is_empty(),
+            "reported undelivered, the hub would run it again: {left:?}"
+        );
     }
 
     /// The outbox rows of `aid` in seq order, as (seq, kind, payload).
