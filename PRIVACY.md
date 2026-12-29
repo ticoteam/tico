@@ -207,9 +207,9 @@ public IPv4 address, to suggest what your domain should point at. The request ca
 ipify, which Tico does not run, sees the address it comes from. You confirm or change the suggestion. A `--dry-run` or a
 Cloudflare tunnel makes no such request. The code is `_public_ip` in `setup/wizard.py`.
 
-## The setup page on tico.team
+## The setup page on tico.dev
 
-[tico.team/setup](https://tico.team/setup) (served from tico.dev) helps you plan your AI team before you install anything. It runs in your
+[tico.dev/guided](https://tico.dev/guided) (and the fallback [tico.dev/setup](https://tico.dev/setup)) helps you plan your AI team before you install anything. It runs in your
 browser and calls Tico HQ at `https://updates.tico.team/v1/onboarding`. No install is involved, and nothing here comes
 from or goes to a Tico server you run.
 
@@ -327,12 +327,12 @@ suggest a name and description; the pages are not kept) and `POST /v1/onboarding
 plan and your message, sent through OpenRouter to a model as above). HQ keeps none of what you write, only the counts
 described under the setup page, which hold no message text.
 
-## Ask Tico, the chat on tico.team
+## Ask Tico, the chat on tico.dev
 
-**Ask Tico** is the chat panel on tico.team's pages (not on /setup). It answers questions about Tico and suggests one
-way to use it: Tico Open Core, Tico Services or Fully managed. It runs in your browser and calls Tico HQ at
+**Ask Tico** is the chat panel on tico.dev's pages (not on /setup). It answers questions about Tico and suggests one
+way to use it: self-hosted Tico (Apache 2.0), Tico Services or Fully managed. It runs in your browser and calls Tico HQ at
 `https://updates.tico.team/v1/sdr`. No install is involved. It has no tools: it cannot look anything up about you, act
-for you or reach a Tico server you run. Only `https://tico.team` may call these routes from a page.
+for you or reach a Tico server you run. Only `https://tico.dev` (and the legacy `https://tico.team`) may call these routes from a page.
 
 ### What is sent, and to whom
 

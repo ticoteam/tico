@@ -13,6 +13,7 @@ An agent working in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the
 
 ## Getting started
 
+- [About Tico](about.md): high-level project overview — a company harness focused on GTM and business operations, used in production across 7 companies ($100M+ revenue), plus optional full implementation services.
 - [Install Tico](install.md): install the server locally or for a team, add computers, get a first result, operate and back it up.
 - [Install Tico with an agent](install-with-an-agent.md): the same install for an AI agent doing it from a shell, with checks.
 - [Try Tico in a minute](demo.md): demo mode with a made-up company, Acme Lights.
@@ -110,7 +111,7 @@ An agent working in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the
 - [The Tico API](api.md): the HTTP API v2 the web app uses, its tags and conventions.
 - [The `tico` CLI](cli.md): the command set bots and people run, with exit codes.
 - [Work a company from a terminal](terminal.md): driving Tico from a shell.
-- [Build your own frontend](custom-frontend.md): a portal or internal tool on top of Tico.
+- [Build your own frontend](custom-frontend.md): build a portal or internal tool on top of Tico, starting from [`examples/custom-frontend/`](../examples/custom-frontend/) (`tico-client.js`/`.d.ts` and `AGENTS.md`).
 - [Service keys](service-keys.md): another system putting work in front of a person or bot.
 - [Availability endpoints](availability.md): reading free time and booking a meeting.
 - [Live Meetings API](live-meetings-api.md): the wire contract for live meetings.
@@ -133,5 +134,11 @@ An agent working in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the
 - [Status and state columns](status-and-state.md): every stored status column and its transitions.
 - [Guarded SQL views](dev/hub-sql.md): the internal guarded SQL views.
 - [Formal verification](dev/formal-verification.md): the TLA+ models and how to read a failure.
-- [Physical mail](dev/physical-mail.md): unreleased; Tico Gateway's mailboxes are not on sale yet.
+- [Physical mail](dev/physical-mail.md): physical mail scanning and inbox routing architecture.
+- [Pipelines v3 spec](dev/pipelines-v3.md): pipeline engine design (plus [build](dev/pipelines-v3-build.md) and [cutover](dev/pipelines-v3-cutover.md)).
+- [Threads contract](dev/threads-contract.md): thread, DM, sub-thread and mention semantics.
+- [Calendar contract](dev/calendar-contract.md): calendar and meeting source contracts.
+- [Meet calls contract](dev/meet-calls-contract.md): call signaling and room lifecycle.
+- [Hosted operations](dev/hosted-operations.md): operating hosted cells and upgrades.
+- [Rules plan](dev/rules-plan.md): team rules and evaluation design.
 - [Contributing](../CONTRIBUTING.md): how to work on Tico.
