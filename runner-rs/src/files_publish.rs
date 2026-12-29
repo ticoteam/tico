@@ -502,19 +502,25 @@ pub fn scan(
             }
         };
         // ":t": the upload carries its content time (a key from before it named the same bytes without one).
-        let key = format!(
+        let mut key = format!(
             "file:{bot}:{}:{}:t",
             &sha256_hex(rel.as_bytes())[..16],
             &digest[..32]
         );
-        let known = state.with(|c| {
+        let fresh = state.with(|c| {
             // Accepted now: a later refusal of this file is news again.
             c.execute("DELETE FROM file_refused WHERE bot=?1 AND rel=?2", params![bot, rel])?;
             let same = c.query_row("SELECT 1 FROM file_published p JOIN file_dated d ON d.bot=p.bot AND d.rel=p.rel WHERE p.bot=?1 AND p.rel=?2 AND p.digest=?3", params![bot, rel, digest], |_| Ok(())).optional()?;
-            let queued_already = c.query_row("SELECT 1 FROM file_outbox WHERE key=?1", [&key], |_| Ok(())).optional()?;
-            Ok(same.is_some() || queued_already.is_some())
+            // Every time these bytes were queued at this path (`;` follows `:`): still waiting or refused by the hub,
+            // they are not queued again. Sent before another version, or given up on, they go under a key of their
+            // own: the hub answers a key it has seen with its old answer and changes nothing.
+            let (settled, before): (bool, bool) = c.query_row("SELECT coalesce(max(phase IN ('pending','failed')),0), count(*)>0 FROM file_outbox WHERE key>=?1 AND key<?1||';'", [&key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(if same.is_some() || settled { None } else { Some(before) })
         })?;
-        if !known {
+        if let Some(before) = fresh {
+            if before {
+                key = format!("{key}:{}", uuid::Uuid::new_v4().simple());
+            }
             let modified = content_time(root, &rel);
             found.push(Found {
                 rel,
@@ -781,7 +787,7 @@ async fn upload(state: &State, client: &Client, row: &Row) -> usize {
         }
         Ok(data) => data,
         Err(why) => {
-            mark(state, row, "failed", &why, None);
+            mark(state, row, "unsent", &why, None);
             return 0;
         }
     };
@@ -808,7 +814,9 @@ async fn upload(state: &State, client: &Client, row: &Row) -> usize {
                 "Tico runner: {}: could not publish {} ({why}); it shows as not synced",
                 row.bot, row.rel
             ));
-            mark(state, row, "failed", &why, Some(tries));
+            // Only a refusal is final: a hub that could not be reached may take the file after a later turn.
+            let phase = if e.retryable { "unsent" } else { "failed" };
+            mark(state, row, phase, &why, Some(tries));
             report_not_synced(client, row).await;
             0
         }
@@ -1258,6 +1266,52 @@ mod tests {
             })
             .unwrap();
         assert_eq!(phase, "failed");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_earlier_version_goes_again_and_only_a_refusal_is_final() {
+        let dir = checkout();
+        let state = State::open(&dir.join("state")).unwrap();
+        let queue = || {
+            prepare(&state, "ops", "a", &dir, &json!({}), false, &[])
+                .unwrap()
+                .0
+        };
+        let (url, seen) = hub(vec![200, 200, 200]).await;
+        let client = Client::new(&url, "t", 5, 0).unwrap();
+        for text in ["# A", "# B", "# A"] {
+            std::fs::write(dir.join("reports/a.md"), text).unwrap();
+            assert_eq!(queue(), 1, "{text}");
+            assert_eq!(queue(), 0, "{text} waits already");
+            assert_eq!(drain(&state, &client).await, 1, "{text}");
+            assert_eq!(queue(), 0, "{text} is what the hub holds");
+        }
+        let keys: HashSet<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| {
+                r.lines()
+                    .find(|l| l.to_lowercase().starts_with("idempotency-key:"))
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+
+        // Out of tries while the hub was down: the next turn queues it again. Refused by the hub: it stays refused.
+        std::fs::write(dir.join("reports/a.md"), "# C").unwrap();
+        assert_eq!(queue(), 1);
+        state
+            .with(|c| c.execute("UPDATE file_outbox SET tries=?1", [GIVE_UP_AFTER - 1]))
+            .unwrap();
+        // (an upload is tried twice before it counts as one failure)
+        for (answers, again) in [(vec![503, 503, 200], 1), (vec![413, 200], 0)] {
+            let (url, _) = hub(answers.clone()).await;
+            let client = Client::new(&url, "t", 5, 0).unwrap();
+            assert_eq!(drain(&state, &client).await, 0);
+            assert_eq!(queue(), again, "{answers:?}");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 
