@@ -16,7 +16,8 @@ from backend import hubdb as H
 from backend import inbox as I
 from backend import thread_rail
 from backend import threads
-from backend.tests.helpers.api import get, post, put
+from backend.tests.helpers.api import get, headers, post, put
+from backend.tests.helpers.asking_bot import asking_bot  # noqa: F401
 from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_seed import members_thread
@@ -1183,3 +1184,95 @@ def test_assignment_yields_to_a_visible_approval_and_returns_after_withdrawal(ap
         H.task_withdraw_ask(c, ANA, asked["requirement_id"], "No longer needed")
     [assigned] = inbox(api)["items"]
     assert assigned["task_id"] == task["id"] and assigned["kind"] == "task"
+
+
+def test_an_assigned_task_snoozes_and_archives_until_it_is_given_again(api):
+    task = post(api, "tasks", {"title": "Plan launch", "owner": "ben"})
+    ref = f"assignment:{task['id']}"
+
+    def section(name="main"):
+        return [i["item_ref"] for i in get(api, f"inbox?section={name}", token="ben-test")["items"]]
+
+    def mark(**body):
+        [version] = [
+            i["item_version"]
+            for name in ("main", "snoozed")
+            for i in get(api, f"inbox?section={name}", token="ben-test")["items"]
+            if i["item_ref"] == ref
+        ] or [None]
+        return put(api, "inbox/marks", {"item_ref": ref, "expected_version": version, **body}, token="ben-test")
+
+    def say(text):
+        with api.app.state.store.transaction() as c:
+            threads.post(c, ANA, H.task(c, task["id"])["conversation_id"], text)
+
+    say("@ben Confirm the date")
+    assert section() == [ref]
+    mark(state="snoozed", until=H.shift(H.now(), days=1))
+    assert section() == [] and section("snoozed") == [ref]  # its thread goes with it
+    assert get(api, "inbox/count", token="ben-test")["main"] == 0
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE inbox_marks SET until=? WHERE item_ref=?", (H.shift(H.now(), days=-1), ref))
+    assert section() == [ref] and section("snoozed") == []
+
+    mark(state="done")
+    assert section() == [] and section("snoozed") == []
+    with api.app.state.store.read() as c:
+        row = H.task(c, task["id"])
+        assert (row["status"], row["assignee_id"]) == ("open", BEN)
+    put(api, "inbox/marks", {"item_ref": ref, "clear_state": True}, token="ben-test")  # Undo
+    assert section() == [ref]
+
+    mark(state="done")
+    say("@ben The venue changed")
+    [found] = section()
+    assert found.startswith("thread:")  # the new message, not the task
+    post(api, f"tasks/{task['id']}/owner", {"owner": "cara", "why": "Cara has the dates"})
+    post(api, f"tasks/{task['id']}/owner", {"owner": "ben", "why": "Ben again"})
+    assert section() == [ref]
+    mark(state="done")
+    post(api, f"tasks/{task['id']}/done", {"note": "Friday"}, token="ben-test")
+    post(api, f"tasks/{task['id']}/move", {"to": "reopen", "why": "Friday unavailable"})
+    assert section() == [ref]
+
+
+def test_a_snoozed_approval_keeps_its_assignment_out_too(api):
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, ANA, "Review proposal", "Details.", BEN, lint=False)
+        H.task_ask(c, ANA, task["id"], BEN, "OK this?", kind="ok", seen_version=task["version"])
+    [card] = inbox(api, lane="tasks")["items"]
+    until = H.shift(H.now(), days=1)
+    body = {"item_ref": card["item_ref"], "state": "snoozed", "until": until, "expected_version": card["item_version"]}
+    put(api, "inbox/marks", body, token="ben-test")
+    assert inbox(api, lane="tasks")["items"] == []
+
+
+def test_an_agents_blocking_subtask_is_the_persons_and_a_reply_leaves_it_in_their_inbox(asking_bot):  # noqa: F811
+    api, _model, token = asking_bot
+
+    def file(**body):
+        r = api.post("/api/v2/tasks", json={"body": "x", **body}, headers=headers(token))
+        assert r.status_code == 200, r.text
+        return r.json()["task"]["id"]
+
+    def row(tid):
+        with api.app.state.store.read() as c:
+            return H.task(c, tid)
+
+    def assigned():
+        return [i["task_id"] for i in inbox(api)["items"] if i["kind"] == "task"]
+
+    parent = file(owner="bot:ops", title="Plan the launch")
+    child = file(owner="ben", title="Pick the launch date", parent=parent)
+    task = row(child)
+    assert task["owner_id"] == task["assignee_id"] == BEN
+    assert assigned() == [child] and len(inbox(api)["items"]) == 1
+    post(api, f"threads/{task['conversation_id']}/messages", {"text": "I'll tell you tomorrow"}, token="ben-test")
+    with api.app.state.store.read() as c:  # the reply still reaches the agent that asked
+        assert c.execute(
+            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE m.sender_id=? AND m.recipient_id='bot:ops'",
+            (BEN,),
+        ).fetchone()
+    assert assigned() == [child]
+    post(api, f"tasks/{child}/done", {"note": "Friday"}, token="ben-test")
+    assert assigned() == []

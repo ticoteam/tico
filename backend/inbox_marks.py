@@ -11,8 +11,8 @@ Only the person, for themselves, or their own Assistant acting for them (`person
 the signed-in principal alone. The item's lane is the server's (`lane_of`: the item is looked up where it lives, never
 read off its ref), and it must be one the person may read now, checked inside the write. A state is set only on the
 version the caller saw (`expected_version`, 409 when it moved). Done is for a thread alone (an open @ there stays open
-until the person replies, so Done is how it leaves); a task's ask is answered, never Done, and mail is read or archived
-in Gmail, so both refuse it (422). A thread's Mark read is one write: `read_marks` reads each of its threads up to the
+until the person replies, so Done is how it leaves) and for a task assigned to them (below); a task's ask is answered,
+never Done, and mail is read or archived in Gmail, so both refuse it (422). A thread's Mark read is one write: `read_marks` reads each of its threads up to the
 message the person was shown, with its Done in the same transaction, so a 409 leaves both undone and a reply that came
 after stays unread.
 
@@ -26,6 +26,10 @@ A row without a task snoozes the same way, keyed on its Needs-you id (`<kind>:<i
 key proposal and a Confirm card (TASKLESS). It holds only while the row is the same occurrence (`occurrence`: when it
 was asked, and what it asks), so a request asked again or a new card is never hidden; one settled, expired or now someone else's is not listed, snoozed or not, so clearing the snooze
 brings nothing of it back. A pin on the same row stays when the snooze ends.
+
+A task assigned to the person (`assignment:<task>`) snoozes and archives (`done`) too. The task stays open and theirs;
+only their Inbox leaves it out, until the snooze ends or, archived, until the task is given to them again or reopened
+(`assignment_moved`). What its thread says after the mark still reaches them.
 
 Nobody else's list changes, and the task does not: its bot is not told, not woken and not held, and the whole-task
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. No one reads or changes another person's marks, and a bot
@@ -79,6 +83,7 @@ SNOOZABLE = ("ask", *TASKLESS)
 # The kinds of Needs-you id that are an Inbox item's ref as they are (`ref_of`): the rows without a task.
 OWN_REFS = TASKLESS
 ASK_REF = "ask:"  # an ask on a task: `ask:<visit>:<requirement>`
+ASSIGNMENT_REF = "assignment:"  # a task assigned to the person: `assignment:<task>`
 
 
 def ref_of(ask_id: str) -> str:
@@ -236,7 +241,7 @@ def next_end(c: Any, who: Any) -> str | None:
 
 GONE_DAYS = 30
 LANES = ("tasks", "threads", "mail")
-NO_DONE = "Done is for a thread: answer a task's ask, and read or archive mail"
+NO_DONE = "Done is for a thread or a task assigned to you: answer a task's ask, and read or archive mail"
 CONFLICT = "state sets a state and clear_state clears it: give one of them"
 
 
@@ -324,6 +329,18 @@ def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinn
     return current
 
 
+def assignment_moved(c: Any, task_id: str, fields: dict[str, Any]) -> None:
+    """The task's assignee or status is written (task_engine._write): marks on an assignment that ended go, so one given
+    to the person again, or reopened, is back in their Inbox."""
+    if fields.get("status", "open") != "open":
+        c.execute("DELETE FROM inbox_marks WHERE item_ref=?", (ASSIGNMENT_REF + task_id,))
+    elif "assignee_id" in fields:
+        c.execute(
+            "DELETE FROM inbox_marks WHERE item_ref=? AND person_id IS NOT ?",
+            (ASSIGNMENT_REF + task_id, fields["assignee_id"]),
+        )
+
+
 class ReadTo(Contract):
     thread_id: str = Field(min_length=1, max_length=200)
     seq: int = Field(ge=0)
@@ -352,7 +369,8 @@ def put(c, auth, who, body, mail_version=None):
     ref = body.item_ref.strip()
     lane, version = lane_of(c, auth, who, ref)
     setting = body.state is not None
-    if setting and body.state == "done" and lane != "threads":
+    assignment = ref.startswith(ASSIGNMENT_REF)
+    if setting and body.state == "done" and lane != "threads" and not assignment:
         raise Problem("done", NO_DONE, 422)
     if lane == "mail":
         # Any mark on mail, a pin or a clear too, is on a thread still unread in the person's inbox, read live (`inbox_mark`).
@@ -368,7 +386,7 @@ def put(c, auth, who, body, mail_version=None):
     by = by_of(who)
     if body.read_marks:
         _read_to(c, auth, who, lane, ref, body.read_marks)
-    if lane == "tasks" and body.state == "snoozed":
+    if lane == "tasks" and body.state == "snoozed" and not assignment:
         # A Needs-you ask's snooze, with Needs you's own checks (only an ask that waits on them, the kinds they snooze).
         found = _ask(c, auth, who, ask_id_of(ref))
         if found["kind"] not in SNOOZABLE:
@@ -511,7 +529,7 @@ router = api_routing.router()
     **api_v2(
         "Inbox",
         "markInboxItem",
-        "Mark one item of your own Inbox (`item_ref`): `state` snoozed (until `until`) or done (a thread only), held at "
+        "Mark one item of your own Inbox (`item_ref`): `state` snoozed (until `until`) or done (a thread, or a task assigned to you), held at "
         "the version you saw (`expected_version`, 409 when it moved), `clear_state` to bring it back, `pinned` to keep "
         "it in your main list. Only you, or your own Assistant",
         answers.InboxMarkResult,

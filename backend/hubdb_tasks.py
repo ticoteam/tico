@@ -1737,13 +1737,11 @@ def task_create(
     readers: Any = (),
     readers_check: Any = None,
     unassigned: Any = False,
-    asks: Any = None,
     instructions: Any = None,
     entity_id: Any = "",
     acceptance: Any = "[]",
 ) -> Any:
-    """Rule 5. Anyone may open a task for any active owner; a human owner's General task is linted (rule 7), and so is
-    a bot's own task that asks a person (`asks`: the person its question is for, backend/person_asks.py).
+    """Rule 5. Anyone may open a task for any active owner; a human owner's General task is linted (rule 7).
 
     The task is made and put into the first stage of its pipeline in one step (`task_engine.enter`): `pipeline` is a
     pipeline's id, General when none is given. `owner` is who the task is given to (its assignee); the stage says who
@@ -1891,8 +1889,7 @@ def task_create(
     general = pipeline_id == H.GENERAL_PIPELINE
     if not title:
         H.refuse(conn, actor, "lint", "give it a title that says what you are asking for")
-    asked = target if H.is_human(target) else asks if H.is_human(asks) else None
-    if H.is_bot(actor) and asked and lint and general:
+    if H.is_bot(actor) and H.is_human(target) and lint and general:
         # The card leads with the ask. Check its size and contents before the org rule judges readability.
         refused = H.plain_ask_refusal(H.person_ask_of_body(body, title))
         if refused:

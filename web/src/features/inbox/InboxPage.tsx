@@ -28,7 +28,7 @@ import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
 import { Sources } from './Sources';
-import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
+import { answeredHere, archiveTask, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
 /** The next page is read once the card shown is this close to the last one loaded. */
@@ -421,9 +421,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         } else {
           return;
         }
-      } else if ((k === 'e' || k === 'E') && item.lane !== 'tasks') {
+      } else if ((k === 'e' || k === 'E') && (item.lane !== 'tasks' || (item.kind === 'task' && sec === 'main'))) {
         if (e.repeat) return;
-        markRead(t, item, k === 'E' && item.lane === 'mail');
+        if (item.kind === 'task') void archiveTask(t, item);
+        else markRead(t, item, k === 'E' && item.lane === 'mail');
       } else if (k === 's' && (item.lane !== 'tasks' || item.snoozable)) {
         if (e.repeat) return;
         void snooze(t, item, snoozeTimes()[1]!.until);

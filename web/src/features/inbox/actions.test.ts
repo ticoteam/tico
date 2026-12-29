@@ -82,6 +82,9 @@ describe('inbox action guide & swipe specs', () => {
     expect(swipeSpec(thread)).toMatchObject({ left: { action: 'mark_read' }, right: { action: 'snooze' } });
     expect(swipeSpec(taskAsk)).toMatchObject({ left: { action: 'skip' }, right: { action: 'snooze' } });
     expect(swipeSpec(taskAsk, 'main', false)).toMatchObject({ left: null, right: { action: 'snooze' } });
+    const assigned: InboxItem = { ...taskAsk, item_ref: 'assignment:tk1', kind: 'task', requirement_id: undefined };
+    expect(swipeSpec(assigned)).toMatchObject({ left: { action: 'archive_task' }, right: { action: 'snooze' } });
+    expect(cardActionGuide(assigned).rows.map((r) => r.label)).toEqual(['Archive', 'Snooze', 'Open task']);
     expect(swipeSpec(taskHold)).toMatchObject({ left: { action: 'skip' }, right: null });
     expect(swipeSpec(mail, 'snoozed')).toMatchObject({ left: { action: 'skip' }, right: { action: 'unsnooze' } });
   });

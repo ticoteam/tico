@@ -113,6 +113,27 @@ export function cardActionGuide(
   const inline = inlineOf(item);
   const rows: ActionGuideRow[] = [];
 
+  if (item.kind === 'task') {
+    return {
+      title: 'Task actions',
+      rows: [
+        {
+          icon: 'archive',
+          label: 'Archive',
+          gesture: 'Swipe left',
+          body: 'Takes this task out of your Inbox. It stays open and assigned to you, and new messages on it still reach you.',
+        },
+        {
+          icon: 'clock',
+          label: 'Snooze',
+          gesture: 'Swipe right',
+          body: 'Hides this task from your Inbox until the time you pick (tomorrow morning on swipe). Does not change the task.',
+        },
+        { icon: 'arrow', label: 'Open task', body: 'Opens the task to review or work on it.' },
+      ],
+    };
+  }
+
   if (item.snoozable) {
     rows.push({
       icon: 'clock',
@@ -175,20 +196,18 @@ export function cardActionGuide(
   } else {
     rows.push({
       icon: 'arrow',
-      label: item.kind === 'hold' ? 'Review' : item.kind === 'task' ? 'Open task' : 'Answer',
+      label: item.kind === 'hold' ? 'Review' : 'Answer',
       body:
         item.kind === 'hold'
           ? 'Opens where this held write is reviewed. Held writes cannot be snoozed.'
-          : item.kind === 'task'
-            ? 'Opens the task to review or work on it. Cannot be snoozed.'
-            : 'Opens where this wait is answered.',
+          : 'Opens where this wait is answered.',
     });
   }
 
   return { title: 'Task actions', rows };
 }
 
-export type SwipeActionKind = 'archive_mail' | 'mark_read' | 'skip' | 'snooze' | 'unsnooze' | 'take_back';
+export type SwipeActionKind = 'archive_mail' | 'archive_task' | 'mark_read' | 'skip' | 'snooze' | 'unsnooze' | 'take_back';
 
 export interface CardSwipeSide {
   label: string;
@@ -225,6 +244,12 @@ export function swipeSpec(item: InboxItem, section: 'main' | 'snoozed' | 'passed
   if (item.lane === 'threads') {
     return {
       left: { label: 'Mark read', icon: 'check', action: 'mark_read', tone: 'clear' },
+      right: { label: 'Snooze', icon: 'clock', action: 'snooze', tone: 'defer' },
+    };
+  }
+  if (item.kind === 'task') {
+    return {
+      left: { label: 'Archive', icon: 'archive', action: 'archive_task', tone: 'clear' },
       right: { label: 'Snooze', icon: 'clock', action: 'snooze', tone: 'defer' },
     };
   }

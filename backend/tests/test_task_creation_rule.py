@@ -15,7 +15,7 @@ import pytest
 from backend import limits
 from backend import org_rule_check as ORC
 from backend import org_rules as OR
-from backend import person_asks
+from backend import person_asks, run_asks
 from backend import task_creation_rule as TCR
 from backend.store import H
 from backend.tests.helpers.task_creation_rule import PlainDecide
@@ -129,7 +129,8 @@ def test_refused_bot_task_returns_422_ask_refused_with_zero_task_question_or_hol
         assert limits.count(c, "company", TCR.DECIDE_ACTION, 3600) == 1
 
 
-def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(api, time_machine):
+def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(api, time_machine, monkeypatch):
+    monkeypatch.setattr(run_asks, "CAP", 100)  # the hourly limit across runs, not one run's (test_run_asks.py)
     time_machine.move_to(datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc), tick=False)
     model = PlainDecide(noul=0.05)
     api.app.state.judge = model
@@ -387,7 +388,8 @@ def test_normal_company_block_rule_still_holds_independently_of_task_creation_ru
     assert sent.status_code == 422 and sent.json()["error"]["code"] == "ask_refused", sent.text
 
 
-def test_task_creation_rule_validation_and_zero_decide_cost_when_quota_full(api):
+def test_task_creation_rule_validation_and_zero_decide_cost_when_quota_full(api, monkeypatch):
+    monkeypatch.setattr(run_asks, "CAP", 100)  # the hourly limit across runs, not one run's (test_run_asks.py)
     # Validation: > 500 chars, mixed where, escalate, and exact_check are refused on kind:task_for_person.
     base = {"kind": "internal", "who": {"all_bots": True}, "where": [OR.TASK_FOR_PERSON], "if_broken": "block"}
     assert api.post("/api/v2/rules", json={**base, "text": "x" * 501}, headers=headers("ana-test")).status_code == 422

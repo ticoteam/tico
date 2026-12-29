@@ -430,7 +430,8 @@ def _pipeline_mode(pipeline_id: Any, source_modes: dict[str, str]) -> str:
 
 def _assignments(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     """Assignments belong in Inbox independently of stage ownership, source settings and Needs you.
-    Use the live task so reassignment, completion and reopening require no notification state."""
+    Use the live task so reassignment, completion and reopening require no notification state. The person may snooze or
+    archive one for themselves; that ends with the assignment (inbox_marks.assignment_moved)."""
     visible = auth.task_sql(c, who)
     rows = c.execute(
         "SELECT t.*, s.name AS stage_name, p.name AS pipeline_name FROM ("
@@ -441,7 +442,7 @@ def _assignments(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     )
     return [
         {
-            "item_ref": f"assignment:{row['id']}",
+            "item_ref": f"{inbox_marks.ASSIGNMENT_REF}{row['id']}",
             "lane": "tasks",
             "kind": "task",
             "task_id": row["id"],
@@ -453,7 +454,7 @@ def _assignments(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
             "pipeline_id": row["pipeline_id"],
             "pipeline_name": row["pipeline_name"],
             "stage_name": row["stage_name"],
-            "snoozable": False,
+            "snoozable": True,
             "_tasks": [row["id"]],
             "_assignment": True,
             "_rank_version": str(row["version"]),
@@ -809,10 +810,20 @@ def build(
             version = "needs"
             until = cd.get("snoozed_until")
             kept = mark.kept if mark is not None else None
+            archived = False
+            if cd.get("_assignment") and mark is not None and mark.state:
+                # An assignment's snooze or archive is the Inbox's own mark: nothing in Needs you holds it.
+                archived = mark.state == "done"
+                woken = rank_._moment(mark.until or "")
+                until = mark.until if mark.state == "snoozed" and woken is not None and woken > now else None
+                if archived or until:
+                    cd["_aside_at"] = str(held[ref].get("state_at") or "")
+                if until:
+                    cd["snoozed_until"] = until
             mark = rank_.Mark(
-                "snoozed" if until else None,
+                "done" if archived else "snoozed" if until else None,
                 until,
-                "needs" if until else None,
+                "needs" if until or archived else None,
                 bool(mark and mark.pinned),
                 passed=is_passed,
                 kept="needs" if kept is not None and kept == task_version(c, cd) else None,
@@ -828,6 +839,7 @@ def build(
             needs_owner=bool(cd.get("needs_owner")),
             open_mention=bool(cd.get("mention")),
             person_waits=bool(cd.get("_person") or cd.get("_assignment")),
+            assignment=bool(cd.get("_assignment")),
             mine_last=bool(cd.get("_mine_last")),
             own_sender=bool(cd.get("_own_sender")),
         )
@@ -1059,12 +1071,16 @@ def _visible(
     `lane='threads'` unchanged)."""
     rows = built.ranked if rows is None else rows
     # Keep an actionable approval or other main task card in place of a second row for the
-    # assignment. A hidden or snoozed approval must never take the assignment out with it.
+    # assignment, and a snoozed one: the task they put off does not come straight back. A hidden approval must never
+    # take the assignment out with it.
     if lane in ("all", "tasks"):
         represented = {
             cd["task_id"]
             for cd, r in rows
-            if cd["lane"] == "tasks" and cd.get("task_id") and not cd.get("_assignment") and r.section == "main"
+            if cd["lane"] == "tasks"
+            and cd.get("task_id")
+            and not cd.get("_assignment")
+            and r.section in ("main", "snoozed")
         }
         if represented:
             rows = [
@@ -1077,7 +1093,10 @@ def _visible(
     task_in_main = {
         str(cd["task_id"]) for cd, r in rows if r.section == "main" and cd["lane"] == "tasks" and cd.get("task_id")
     }
-    if not task_in_main:
+    # A task the person snoozed or archived takes what its thread already said with it; a newer message brings the thread
+    # back, never the task.
+    aside = {str(cd["task_id"]): cd["_aside_at"] for cd, _r in rows if cd.get("_aside_at")}
+    if not task_in_main and not aside:
         return rows
     return [
         (cd, r)
@@ -1085,7 +1104,10 @@ def _visible(
         if not (
             r.section == "main"
             and cd["lane"] == "threads"
-            and str(cd.get("task_id") or "") in task_in_main
+            and (
+                str(cd.get("task_id") or "") in task_in_main
+                or str(cd.get("created_at") or "") <= aside.get(str(cd.get("task_id") or ""), "")
+            )
             and not built.pins.get(cd["item_ref"])
         )
     ]

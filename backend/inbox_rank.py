@@ -64,6 +64,7 @@ class Item:
     needs_owner: bool = False  # mail an automation left for its owner
     open_mention: bool = False  # a thread with an open @ of the person: only such a thread can be Done
     person_waits: bool = False  # a person's open @ of the reader, or a DM a person wrote that the reader has not read
+    assignment: bool = False  # a task assigned to the person: they may archive it (Done), and no rule hides it
     mine_last: bool = False  # a thread whose newest message the person wrote (backend/inbox_threads.py `_mine_last`)
     own_sender: bool = False  # mail whose newest message is from the person or a company inbox (inbox_mail.own_senders)
     p_needs_me: float | None = None
@@ -180,7 +181,7 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
         until = _moment(mark.until or "")
         if mark.state == "snoozed" and current and until is not None and until > now:
             return "snoozed"
-        if mark.state == "done" and current and item.lane == "threads":
+        if mark.state == "done" and current and (item.lane == "threads" or item.assignment):
             return "done"
         if mark.passed:
             return "passed"

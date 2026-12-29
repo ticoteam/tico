@@ -603,7 +603,7 @@ all pipelines ([Needs you](tasks.md#needs-you)); you answer it in the Inbox, and
 waits there, hidden at zero.
 The **Inbox** (`/inbox`, `GET /api/v2/inbox`) reads the same asks (its Tasks lane), beside the threads with an open @
 of you (Threads) and your own mailbox's unread mail (Mail, read live from Gmail as headers and never stored), as one
-feed of cards. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread, a pin), each held on the
+feed of cards. It stores only your marks (`inbox_marks`: a snooze, a Done on a thread or an assigned task, a pin), each held on the
 version you saw, so a new message or a new ask brings the item back; a snooze there is the Needs-you snooze. Your Inbox
 Rules (your own words, kept with the text they replaced) are read by Decide against each of the first 150 items of the
 whole main list, whichever lane you look at, when you open the Inbox: how much it matters, whether it needs you, and

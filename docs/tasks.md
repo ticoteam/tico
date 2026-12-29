@@ -325,9 +325,10 @@ in. A task they own with nothing asked of them is in Tasks, not Needs you, and s
 take no further. An @ is not on Needs you, a bot's question included: it is in the Inbox's Threads until they reply. No chat, email or push goes to a person about a task.
 
 So whatever needs a person to act asks them, and only bots write questions, never Tico. A bot that files a task for a
-person (`tico task create --owner <person>`) files its own task, with the title as its question to them; Tico's own
+person (`tico task create --owner <person>`) assigns it to them and asks them the title as its question. Tico's own
 notices to a person (an automation on hold, legal mail, a held webhook, a rule that asks for a person, a stopped bot)
-are the person's task with Agent Ops' question on it. The question goes when the task moves on.
+are the person's task with Agent Ops' question on it. A reply reaches the bot and answers the question; the task stays
+assigned, and in their Inbox, until it is done or reassigned.
 
 `GET /api/v2/needs-you` returns the list, one row per task: a task with more than one wait on the person (two OKs,
 say) is one row with each wait in `children`, each keeping its own id. With `?count=true`, `count` is the number of
@@ -337,7 +338,9 @@ the count and any open Needs you lists at that deadline and at least every five 
 The **Inbox** (`/inbox`) includes every open task and subtask assigned to you, even when someone else works the
 current stage or the pipeline source is off. Inbox rules rank assignments alongside other items but cannot hide them.
 A pending approval on the same task can stand in for its assignment card. After you resolve it, the task stays in
-your Inbox while it remains open and assigned to you.
+your Inbox while it remains open and assigned to you. You can snooze an assigned task until a time you pick, or archive
+it: it stays open and yours on its board, and returns to your Inbox if it is given to you again or reopened. A new
+message on its thread still reaches you.
 
 The Inbox also shows Needs you, threads and mail. The next page loads as you near the end (a page that fails says
 **Couldn't load more · Retry**). The head says where you are (**‹ 1 of N ›**); **Sources** lists what feeds it (Tasks &

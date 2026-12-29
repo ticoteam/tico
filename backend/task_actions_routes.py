@@ -341,15 +341,6 @@ def core(
         except check_models.CheckModelError as exc:
             raise Problem(exc.code, str(exc), 409 if exc.code == "runner_not_ready" else 422) from exc
 
-    def reads_bot(c, person, bot):
-        """Whether `person` may read `bot`'s activity, so a task the bot holds is one they can open (auth.task_row)."""
-        try:
-            them = auth.identity_for_actor(c, person)
-        except Problem:
-            return False
-        level = auth.bot_accesses(c, them, [H.actor_id(bot)]).get(H.actor_id(bot))
-        return not level or bool(level["read"])
-
     def task_create(
         c,
         who,
@@ -595,11 +586,8 @@ def core(
             raise Problem("privacy", "The acting bot must be a current participant of the private task", 403)
         if reach_to and private:  # a company-visible hand-off brings nobody into the private task above it
             H.task_reach(c, who.actor, parent, owner)
-        # A bot's task for a person is the bot's own task with its question to them (backend/person_asks.py): Needs you
-        # holds only what is asked of a person, so a plain task handed to them would reach no list they are told of.
-        # Routed work is the person's own task, not a bot's question to them.
-        # The bot holds it when the person may read its work; else the task stays the person's, with the bot's question.
-        holder = who.actor if asks_person and reads_bot(c, owner, who.actor) else owner
+        # A task for a person is theirs whoever files it, so it stays in their Inbox until it is done or reassigned. A
+        # bot also asks them on its chat (backend/person_asks.py), so their reply reaches the bot.
         # Decided private (a sensitive default included): a refusal while filing it keeps none of its words.
         with H.private_write(private):
             row = H.task_create(
@@ -607,7 +595,7 @@ def core(
                 who.actor,
                 body.title,
                 body.body,
-                holder,
+                owner,
                 body.due,
                 parent_id,
                 requester_actor=requester_actor,
@@ -618,7 +606,7 @@ def core(
                 public_summary=body.public_summary,
                 public_warning=public_warning,
                 private=private,
-                conversation_id=rooms.task_conversation_id(c, auth, holder, who.actor),
+                conversation_id=rooms.task_conversation_id(c, auth, owner, who.actor),
                 lane=body.lane,
                 labels=body.labels,
                 top=body.top,
@@ -635,7 +623,6 @@ def core(
                 readers_check=lambda task_id, added: privacy.require_readers(c, who, task_id, added, shared=parent_id),
                 unassigned=unassigned,
                 wake_refs=wake_refs,
-                asks=owner if asks_person and holder != owner else None,
                 entity_id=entity_id,
                 acceptance=encode(body.acceptance_criteria),
             )

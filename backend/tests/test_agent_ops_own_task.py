@@ -91,8 +91,8 @@ def test_agent_ops_files_a_subtask_for_a_person_on_its_own_task(api, agent_ops):
     with api.app.state.store.read() as c:
         made = H.task(c, filed.json()["task"]["id"])
         # Agent Ops' own ask: it grants nothing, and it is not recorded as Ana's or Ops' request. A bot's task for a person
-        # stays the bot's, with its question to her: its comment that @mentions her (backend/person_asks.py).
-        assert (made["owner_id"], made["requester_id"]) == ("bot:botops", "bot:botops")
+        # is hers, with the bot's question to her: its comment that @mentions her (backend/person_asks.py).
+        assert (made["owner_id"], made["requester_id"]) == ("human:ana", "bot:botops")
         assert TR.parent_of(c, made["id"]) == task["id"]
         assert person_asks.open_on_task(c, made["id"])
 
