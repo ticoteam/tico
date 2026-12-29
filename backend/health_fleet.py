@@ -710,7 +710,9 @@ def _waiting(
     claim has no reason to hold is "slow", a Tico bug, and only once the job the claim would take is old: an old held job
     beside a young free one is neither. Work assigned to a computer in `skip` (Check health's stuck updates) is left out."""
     HE = _HE()
+    from . import agent_subscriptions, providers
     from .execution import prime_claimables, queued_reasons
+    from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     cutoff = HE.H.shift(HE.H.now(), minutes=-HE.QUEUE_MINUTES)
     person_cutoff = HE.H.shift(HE.H.now(), minutes=-HE.PERSON_QUEUE_MINUTES)
@@ -744,7 +746,8 @@ def _waiting(
         queued = {bot: v for bot, v in queued.items() if assigned.get(bot, ("",))[0] not in skip}
     # A starter bot still waiting for its first setup holds its work on purpose: not slow (`unfinished_setup` warns
     # once the hold is old).
-    parked = {r["bot"] for r in HE.read_cache.configs(c) if r["onboarding_state"] == "needs_setup"}
+    configs = {r["bot"]: r for r in HE.read_cache.configs(c)}
+    parked = {bot for bot, r in configs.items() if r["onboarding_state"] == "needs_setup"}
     # A bot in the middle of a turn has its next message waiting behind it: busy, not stuck (partial index).
     from . import org_turns
 
@@ -795,6 +798,20 @@ def _waiting(
     # keep claiming for a while. Every heartbeat names the restart until it happens.
     restarting = {r["id"] for r in live_runners if r["restart_since"] is not None}
 
+    def plan_signs_in(slug: Any, document: Any, report: Any) -> bool:
+        """Whether a plan signs in each turn on the bot's own tool, so that only its checkout, its settings or a tool
+        its computer lacks can make it not ready there. A plan for another tool does not: the claim asks the computer
+        for this one's sign-in (agent_subscriptions.for_runner)."""
+        if report.get("repository_present") is not True or report.get("configuration_valid") is not True:
+            return False
+        picks = agent_subscriptions.loaded_picks(c, slug, loads)
+        if slug not in configs or not picks:
+            return False
+        config = cast(Any, follow)(c, slug, HE.H._json(configs[slug]["config"], {}) or {}, configs.get)
+        record = loads.record if loads is not None else cast(Any, providers).load(c, settings)
+        runtime = cast(Any, providers).bot_choice(c, settings, config, record)[0]
+        return runtime in picks and bool(((document.get("runtimes") or {}).get(runtime) or {}).get("installed"))
+
     def report_for(slug: Any, where: Any) -> Any:
         if not where:
             return cast("dict[Any, Any]", {})
@@ -803,13 +820,15 @@ def _waiting(
         report = (document.get("bots") or cast("dict[Any, Any]", {})).get(slug)
         if not isinstance(report, dict):
             return cast("dict[Any, Any]", {})
-        # A sign-in the Tico AI Gateway covers does not hold the turn (the claim's rule, models_preset.waiting): the
-        # report reads ready, so an old queue is named with the claim's own reason below, not "login required".
-        return (
-            HE.models_preset.as_served(c, slug, document, report, settings)
-            if cast(Any, report).get("ready") is False
-            else cast(Any, report)
-        )
+        # A sign-in the Tico AI Gateway or the bot's Paid by covers does not hold the turn (the claim's rule,
+        # models_preset.waiting and execution_claims.job_refusal): the report reads ready, so an old queue is named with
+        # the claim's own reason below, not "login required".
+        row = cast(Any, report)
+        if row.get("ready") is False:
+            row = HE.models_preset.as_served(c, slug, document, row, settings)
+        if row.get("ready") is False and plan_signs_in(slug, document, row):
+            return {**row, "ready": True, "problems": []}
+        return row
 
     holding: dict[Any, Any] = {}
 
