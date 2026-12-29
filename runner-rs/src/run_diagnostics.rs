@@ -19,7 +19,7 @@ pub(crate) fn safe(text: &str, scrub: &Redactor) -> String {
     let shapes = SHAPES.get_or_init(|| regex::Regex::new(r"(?i)(?:bearer|basic)\s+\S+|\b(?:sk|pk|xai|gsk|ghp|github_pat)[-_][\w-]{6,}|\b[A-Za-z0-9_+=-]{32,}\b|(?:password|token|api[_ -]?key|secret)\s*[:=]\s*\S+").unwrap());
     shapes
         .replace_all(
-            &redact::scrub_credentials(&scrub.scrub_text(text), &[]),
+            &redact::scrub_credentials_with(text, &[scrub]),
             "[redacted]",
         )
         .into_owned()

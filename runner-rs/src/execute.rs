@@ -1013,7 +1013,7 @@ impl Runner {
             values.push(token.to_string());
             Arc::new(Redactor::new(&values))
         });
-        let masked = redact::scrub_credentials(&scrub.scrub_text(&e.text), &[]);
+        let masked = redact::scrub_credentials_with(&e.text, &[&*scrub]);
         let cause: String = masked.chars().take(300).collect();
         let detail = if cause.is_empty() {
             String::new()

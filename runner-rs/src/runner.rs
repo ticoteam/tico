@@ -399,10 +399,8 @@ impl Runner {
                 }
                 if ev["kind"] == "diagnostic" && ev.get("stderr_tail").is_some() {
                     let text = crate::util::text_of(&ev["stderr_tail"]);
-                    let text = redactor
-                        .as_ref()
-                        .map_or(text.clone(), |r| r.scrub_text(&text).into_owned());
-                    let text = crate::redact::scrub_credentials(&text, &[]);
+                    let own = redactor.as_deref();
+                    let text = crate::redact::scrub_credentials_with(&text, own.as_slice());
                     let id = aid.clone();
                     let _ = state.off(move |s| s.stderr(&id, &text)).await;
                 } else if ev["kind"] == "diagnostic" && ev["failed_tool"].is_object() {

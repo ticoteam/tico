@@ -1086,7 +1086,12 @@ fn mask_in_place(v: &mut Value, m: &Masks) {
 /// `text` with `secrets`, every running turn's secrets and anything shaped like a credential masked
 /// (redact.py scrub_credentials). Always on the whole text: a token cut in half no longer looks like one.
 pub fn scrub_credentials(text: &str, secrets: &[String]) -> String {
-    let mut out = scrub_log(&Redactor::new(secrets).scrub_text(text));
+    scrub_credentials_with(text, &[&Redactor::new(secrets)])
+}
+
+/// `scrub_credentials`, for secrets that `known` maskers hold already.
+pub fn scrub_credentials_with(text: &str, known: &[&Redactor]) -> String {
+    let mut out = scrub_every(text, known);
     for (pattern, replacement) in credential_shapes() {
         out = pattern.replace_all(&out, *replacement).into_owned();
     }
@@ -1296,18 +1301,25 @@ fn running() -> Vec<Arc<Redactor>> {
 
 /// A log line with every running turn's secrets taken out.
 pub fn scrub_log(line: &str) -> String {
+    scrub_every(line, &[])
+}
+
+/// `line` with what `known` maskers and every running turn's hide taken out.
+fn scrub_every(line: &str, known: &[&Redactor]) -> String {
     let turns = running();
-    let mut hits: Vec<(&Redactor, String)> = turns
+    let mut hits: Vec<(&Redactor, String)> = known
         .iter()
+        .copied()
+        .chain(turns.iter().map(|r| &**r))
         .filter_map(|r| match r.scrub_text(line) {
-            Cow::Owned(masked) => Some((&**r, masked)),
+            Cow::Owned(masked) => Some((r, masked)),
             Cow::Borrowed(_) => None,
         })
         .collect();
     let Some((_, first)) = hits.first() else {
         return line.to_string();
     };
-    // Turns that mask it alike leave nothing of each other's. Otherwise one's value may begin another's: every turn's
+    // Maskers that mask it alike leave nothing of each other's. Otherwise one's value may begin another's: all their
     // values are matched at once (`Redactor::merged`).
     if hits.iter().all(|(_, masked)| masked == first) {
         return hits.swap_remove(0).1;
@@ -2003,6 +2015,23 @@ mod tests {
         release("a-short-value-turn");
         release("a-long-value-turn");
         assert_eq!(line, "push with •••• and •••• failed");
+    }
+
+    #[test]
+    fn a_callers_own_secret_that_begins_a_running_turns_leaves_none_of_it() {
+        let own = "own-token-shared-start";
+        let long = format!("{own}-and-a-private-rest");
+        register(
+            "a-turn-behind-an-own-token",
+            Arc::new(Redactor::new(&[long.clone()])),
+        );
+        let said = format!("push with {long} and {own} failed");
+        let shown = [
+            scrub_credentials(&said, &[own.to_string()]),
+            crate::run_diagnostics::safe(&said, &Redactor::new(&[own.to_string()])),
+        ];
+        release("a-turn-behind-an-own-token");
+        assert_eq!(shown, ["push with •••• and •••• failed"; 2]);
     }
 
     #[test]
