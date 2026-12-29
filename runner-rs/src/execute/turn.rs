@@ -2,7 +2,7 @@
 //! and settles what it did.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use crate::redact::{self, Redactor};
 use crate::runner::{describe, Runner};
 use crate::util::{log, mark, text_of, truthy};
 
+use super::after::Owed;
 use super::start::{allocates_at_spawn, cold_sign_in, CLAUDE_COLD_START_HOLD_S};
 use super::{
     adopted_key, capacity_continue, clear_epoch, count, drop_session, first_turn_key, keep_session,
@@ -1973,6 +1974,7 @@ impl Runner {
                     Default::default()
                 };
                 let back = pi.release(kept, &owner, held).await;
+                self.leftovers(&aid, pi.take_reports()).await;
                 vault.turn_user = vault.turn_user.take().or(back.user);
                 vault.relay = vault.relay.take().or(back.relay);
             }
@@ -2334,15 +2336,54 @@ impl Runner {
                 completion.insert("outcome".into(), json!("interrupted"));
             }
         }
-        let settled: Result<(), String> = async {
+        // The steps after the result has gone, saved with it: a runner that stops first does them when it is back.
+        let done = drove.outcome == "completed" && burst_checkout.is_none();
+        let memory_pass = crate::continuity::memory_pass(&attempt["config"]);
+        let mut owed = Owed::default();
+        if done {
+            owed.cursor = thread
+                .clone()
+                .map(|th| (th, text_of(&attempt["message"]["id"])));
+            owed.checkout = place
+                .as_ref()
+                .filter(|_| host.is_some())
+                .and_then(|p| p.left(&skipped));
+        }
+        if let Some(left) = &mut owed.checkout {
+            // A Burst turn's checkout went above; a nightly memory tidy pass was discarded there and never pushes
+            // (criterion 24); a commit that holds a secret stays here.
+            left.push = burst_repository.is_none() && !memory_pass && !committed_secret;
+            left.pushed = burst_pushed;
+        }
+        // On the heap: these steps would make every turn's future, and the stack it is started from, that much larger.
+        let settled: Result<(), String> = Box::pin(async {
             let id = aid.clone();
             if payer_returned {
                 return self.state.off(move |s| s.phase(&id, "historical")).await;
             }
-            let completion = self.state.off(move |s| s.finish(&id, &completion)).await?;
-            mark("saved", &aid);
+            let (unsaved, owes) = (completion, owed.saved());
+            let mut completion = None;
             let mut tries = 0;
-            let sent: Result<(), ApiError> = loop {
+            let (sent, result) = loop {
+                if completion.is_none() {
+                    let (id, unsaved, owes) = (id.clone(), unsaved.clone(), owes.clone());
+                    match self.state.off(move |s| s.finish(&id, &unsaved, owes.as_deref())).await {
+                        Ok(saved) => {
+                            mark("saved", &aid);
+                            completion = Some(saved);
+                        }
+                        Err(e) => log(&format!("Tico runner: {bot}: could not save the result for {aid} ({e}); sending it unsaved")),
+                    }
+                }
+                let kept = completion.is_some();
+                let result = match &completion {
+                    Some(saved) => saved.clone(),
+                    None => {
+                        // A disk too full to write is still read, and the hub is the one that has to have the result.
+                        let (id, unsaved) = (id.clone(), unsaved.clone());
+                        self.state.off(move |s| s.unsaved(&id, &unsaved)).await?
+                    }
+                };
                 let sent: Result<(), ApiError> = async {
                     self.flush(&aid).await?;
                     mark("flushed", &aid);
@@ -2352,62 +2393,50 @@ impl Runner {
                             log(&format!("Tico runner: {bot}: the stream capture for {aid} was not kept ({})", describe(&e)));
                         }
                     }
-                    self.complete(&aid, &completion).await?;
+                    self.complete(&aid, &result).await?;
                     Ok(())
                 }
                 .await;
-                // Recovery sends a saved result but does none of the steps below, so a completed turn waits here for a
-                // hub that is restarting: its commits, its files and its place in the room depend on them.
+                // Recovery sends a saved result and then does the steps below, but only on its next pass: a completed
+                // turn waits here for a hub that is restarting, so the turn after it starts from its commits. A result
+                // that could not be saved is nowhere else.
                 let again = match &sent {
-                    Err(e) if drove.outcome == "completed" => self.settle_again(&aid, &bot, e, &mut tries).await,
+                    Err(e) if drove.outcome == "completed" || !kept => self.settle_again(&aid, &bot, e, &mut tries).await,
                     _ => false,
                 };
                 if !again {
-                    break sent;
+                    break (sent, result);
                 }
             };
             match sent {
                 Ok(()) => {
-                    if drove.outcome == "completed" && burst_checkout.is_none() {
-                        // The next turn on this thread forwards only what the room said after this.
-                        if let Some(th) = &thread {
-                            let (th, message) = (th.clone(), text_of(&attempt["message"]["id"]));
-                            self.state.off(move |s| s.cursor(&th, Some(&message))).await?;
-                        }
+                    if let Some((th, message)) = owed.cursor.clone() {
+                        self.state.off(move |s| s.cursor(&th, Some(&message))).await?;
                     }
                     let id = aid.clone();
                     self.state.off(move |s| s.phase(&id, "synced")).await?;
-                    if let Some(p) = place.as_ref().filter(|p| drove.outcome == "completed" && host.is_some() && !p.disposable && burst_checkout.is_none()) {
-                        if burst_repository.is_none() && !committed_secret && p.session_path.is_none() && !crate::continuity::memory_pass(&attempt["config"]) {
-                            self.publish(&bot, &execution_path, &env).await;
-                        }
+                    #[cfg(test)]
+                    if tests::dies_owing() {
+                        return Ok(());
+                    }
+                    if let (Some(p), Some(left)) = (&place, &owed.checkout) {
                         let closed = p.session_path.is_some() && self.task_closed(&attempt).await;
-                        // A nightly memory tidy pass was discarded above and never pushes (criterion 24).
-                        let pushed = if burst_repository.is_some() {
-                            burst_pushed
-                        } else if crate::continuity::memory_pass(&attempt["config"]) {
-                            false
-                        } else {
-                            self.finish_place(p, &attempt, &env, &skipped, committed_secret).await
-                        };
-                        let relative: Vec<String> = skipped
-                            .iter()
-                            .map(|f| Path::new(f).strip_prefix(&execution_path).map_or_else(|_| f.clone(), |r| r.display().to_string()))
-                            .collect();
-                        // Its reports and artifacts as Tico files.
-                        crate::files_publish::after_turn(&self.state, &self.client, &attempt, &execution_path, pushed, &relative).await;
+                        self.send_checkout(left, &attempt, &env).await;
                         if closed {
                             self.drop_place(p, &env).await;
                         }
                     }
+                    let id = aid.clone();
+                    let _ = self.state.off(move |s| s.paid(&id)).await; // done again after a restart otherwise
                     Ok(())
                 }
-                Err(e) if e.refused() => {
+                // A hub that does not know this computer has said nothing about the result: recovery offers it again.
+                Err(e) if e.refused() && e.status != 401 => {
                     // This computer holds the only copy of the result until the cloud takes it: say so out loud.
                     log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this computer only", drove.outcome, describe(&e)));
                     if drove.outcome == "completed" {
                         let mut tries = 0;
-                        while let Err(unsaid) = self.say_refused(&aid, &completion, &e).await {
+                        while let Err(unsaid) = self.say_refused(&aid, &result, &e).await {
                             if !self.settle_again(&aid, &bot, &unsaid, &mut tries).await {
                                 return Err(describe(&unsaid)); // recovery offers the result, and says this, again
                             }
@@ -2419,7 +2448,7 @@ impl Runner {
                 }
                 Err(e) => Err(describe(&e)),
             }
-        }
+        })
         .await;
         if let Some(s) = &self.socket {
             s.unregister(&token);

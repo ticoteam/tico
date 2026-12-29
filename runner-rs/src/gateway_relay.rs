@@ -1931,7 +1931,7 @@ git -C "$1" config credential.helper "!touch $4-credential"; git -C "$1" config 
             "{}",
             String::from_utf8_lossy(&planted_site.stderr)
         );
-        // The turn's GitHub helper, as gitcred::apply sets it before turn_git, must still answer afterwards.
+        // The turn's GitHub helper, as gitcred::apply_granted sets it before turn_git, must still answer afterwards.
         crate::gitcred::git_environment(
             &mut settings.env,
             "SYNTHETIC-GH-TOKEN",

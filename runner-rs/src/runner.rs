@@ -26,6 +26,10 @@ pub const RUNNER_VERSION: &str = "0.5.4";
 /// The release this binary was built for: build.rs stamps TICO_VERSION ("dev" for a source build). Used where the
 /// runner reports what it is: the startup log, `--release`, and panic reports.
 pub const RUNNER_RELEASE: &str = env!("TICO_RUNNER_RELEASE");
+/// The folders of the state directory that hold only the token files kept processes read (crate::warm), pi's and the
+/// other harnesses'.
+pub const PI_TOKENS: &str = "pi";
+pub const KEPT_TOKENS: &str = "kept";
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
@@ -107,6 +111,8 @@ pub struct Runner {
     /// One upload at a time per attempt. The lock holds the highest seq the server acknowledged to this process,
     /// which can be ahead of the stored ack while that is being written (`Bounds::ack_unlocked`).
     flush_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<i64>>>>,
+    /// Held by the one pass that does what finished turns still owe (`pay_owed`).
+    pub(crate) paying: tokio::sync::Mutex<()>,
     /// Attempts whose first streamed text has reached the server (one timing mark each).
     pub first_posted: Mutex<HashSet<String>>,
     /// Voice call attempts: their text goes up as it is written, never paced (speech waits on it).
@@ -292,6 +298,7 @@ impl Runner {
             credential_source: AtomicBool::new(false),
             accounts: AtomicBool::new(false),
             flush_locks: Mutex::new(HashMap::new()),
+            paying: tokio::sync::Mutex::new(()),
             first_posted: Mutex::new(HashSet::new()),
             unpaced: Mutex::new(HashSet::new()),
             upload_load: crate::upload_pace::Load::default(),
@@ -306,11 +313,11 @@ impl Runner {
             restart_refused: AtomicBool::new(false),
             shutdown: Mutex::new(None),
             pi: Arc::new(crate::hosts::pi::Pool::new(
-                state.directory.join("pi"),
+                state.directory.join(PI_TOKENS),
                 capacity.max(8),
             )),
             keeper: Arc::new(crate::keeper::Keeper::new(
-                state.directory.join("kept"),
+                state.directory.join(KEPT_TOKENS),
                 capacity.max(8),
             )),
             state,
@@ -641,7 +648,7 @@ impl Runner {
             .post(&format!("attempts/{aid}/complete"), &refused, Some(&key))
             .await
         {
-            Err(unsaid) if !unsaid.refused() => Err(unsaid),
+            Err(unsaid) if !unsaid.refused() || unsaid.status == 401 => Err(unsaid),
             _ => Ok(()),
         }
     }
@@ -694,6 +701,9 @@ impl Runner {
                     }
                 }
                 sent?;
+                self.move_owed_cursor(&row.id)
+                    .await
+                    .map_err(|e| ApiError::new("state", e, 0, false))?;
                 let id = row.id.clone();
                 self.state
                     .off(move |s| s.phase(&id, "synced"))
@@ -813,6 +823,9 @@ impl Runner {
         // A hub that refuses this computer's heartbeat still takes its saved results. One that is down takes neither.
         if !checked_in.as_ref().is_err_and(is_hub_down) {
             self.recover_output().await;
+            // Pushes take their time, and this pass is the heartbeat's.
+            let me = self.clone();
+            tokio::spawn(async move { me.pay_owed().await });
         }
         checked_in
     }
@@ -1779,6 +1792,8 @@ impl Runner {
         let names = self.names().await;
         let _ = names;
         self.recover_output().await;
+        let me = self.clone();
+        tokio::spawn(async move { me.pay_owed().await });
         tokio::spawn(self.clone().push_backlog());
         tokio::spawn(self.events.clone().run(self.client.clone()));
         tokio::spawn(crate::browser_exit::model_link_loop(self.client.clone()));
@@ -2377,7 +2392,7 @@ pub(crate) mod tests {
         let done = json!({"outcome": "completed", "text": "Done."});
         runner
             .state
-            .finish("a1", done.as_object().unwrap())
+            .finish("a1", done.as_object().unwrap(), None)
             .unwrap();
         let checked_in = runner.maintain(false, true).await;
         assert!(checked_in.is_err(), "the heartbeat was refused");
