@@ -12,7 +12,18 @@ from typing import Any, cast
 import pytest
 
 from backend import automations as AU
-from backend import agents, bot_rows, dream, org_rule_check, read_deps, run_view, task_merge, task_models, turns
+from backend import (
+    agents,
+    bot_rows,
+    dream,
+    org_rule_check,
+    read_cache,
+    read_deps,
+    run_view,
+    task_merge,
+    task_models,
+    turns,
+)
 from backend import bot_settings as BS
 from backend import task_privacy as privacy
 from backend.auth import Identity
@@ -750,19 +761,24 @@ def test_statuses_and_task_flow_from_one_read_show_what_two_reads_show(api):
             assert both.task_flow == flow.task_flow
 
 
-def test_the_list_shows_a_synced_bot_as_its_own_page_does_with_no_read_of_its_config(api):
-    for grok_id, name in (("grok-fresh", "Fresh"), ("grok-stale", "Stale")):
-        post(api, "grokbot/sync", {"bots": [{"grok_id": grok_id, "name": name}], "source": "Acme"}, token="ana-test")
+def test_the_list_shows_a_synced_bot_as_its_own_page_does_with_no_read_of_its_config(api, monkeypatch):
+    bots = [{"grok_id": "grok-" + name, "name": name} for name in ("Fresh", "Stale")]
+    synced = post(api, "grokbot/sync", {"bots": bots, "source": "Acme"}, token="ana-test")["bots"]
+    fresh, stale = (bot["slug"] for bot in synced)
     with api.app.state.store.transaction() as c:
-        ids = {name: H.resolve_bot(c, "grok-" + name)["id"] for name in ("fresh", "stale")}
-        config = BS.read(c, ids["stale"])
-        BS.write(c, ids["stale"], {**config, "grok": {**config["grok"], "last_sync": AT}})
-    rows, seen = listed(api)
-    assert {name: rows["grok-" + name]["online"] for name in ids} == {"fresh": True, "stale": False}
-    for name, bid in ids.items():
-        row, page = rows["grok-" + name], get(api, "bots/" + bid)
+        ids = {slug: H.resolve_bot(c, slug)["id"] for slug in (fresh, stale)}
+        config = BS.read(c, ids[stale])
+        BS.write(c, ids[stale], {**config, "grok": {**config["grok"], "last_sync": AT}})
+    asked, one = [], read_cache.one  # not the statements run: the shared roster answers this one without any
+    with monkeypatch.context() as patch:
+        patch.setattr(read_cache, "one", lambda c, sql, args=(): asked.append((sql, *args)) or one(c, sql, args))
+        rows = listed(api)[0]
+    assert not [sql for sql, *args in asked if sql == agents.CONFIG_SQL and args[0] in ids.values()]
+    assert (rows[fresh]["online"], rows[stale]["online"]) == (True, False)
+    assert (rows[fresh]["agent"]["profile"], rows[stale]["agent"]["profile"]) == ("Fresh", "Stale")
+    for slug, bid in ids.items():
+        page = get(api, "bots/" + slug)
         with api.app.state.store.read_transaction() as c:
             alone = agents.presence(c, bid)
-        assert row["agent"] == page["agent"] == alone["agent"] and row["agent"]["profile"] == name.title()
-        assert row["online"] == page["online"] == alone["online"]
-        assert agents.CONFIG_SQL.replace("?", f"'{bid}'") not in seen, "the list has read the config already"
+        for field in ("agent", "online"):
+            assert rows[slug][field] == page[field] == alone[field]
