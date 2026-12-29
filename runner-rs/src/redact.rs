@@ -1114,13 +1114,15 @@ fn hold(root: &Path, ids: &str) -> io::Result<()> {
 }
 
 /// What each commit of `range` that is on no remote's branch changed: only the lines it took out or put in, so that a
-/// rebase leaves it the same. A wip/ copy is a backup, not published work. None when git cannot say.
+/// rebase leaves it the same. Of a merge, only the lines none of its parents has: what it brings in is in their own
+/// commits. A wip/ copy is a backup, not published work. None when git cannot say.
 fn unpushed(root: &Path, range: &str) -> Option<Vec<Vec<u8>>> {
     let log = git(
         root,
         &[
             "log",
             "-p",
+            "--cc",
             "-U0",
             "--no-ext-diff",
             "--no-textconv",
@@ -1132,11 +1134,24 @@ fn unpushed(root: &Path, range: &str) -> Option<Vec<Vec<u8>>> {
         ],
     )?;
     let mut changes: Vec<Vec<u8>> = vec![];
+    // A line of a merge's hunk begins with a sign for each parent, and its "@@@" with one more than there are parents.
+    let mut parents = 0;
     for line in log.split_inclusive(|&b| b == b'\n') {
         if line.starts_with(b"commit ") {
             changes.push(vec![]);
-        } else if let Some(change) = changes.last_mut() {
-            if !line.starts_with(b"index ") && !line.starts_with(b"@@ ") {
+            parents = 0;
+            continue;
+        }
+        if line.starts_with(b"@@") {
+            parents = line.iter().take_while(|&&b| b == b'@').count() - 1;
+            continue;
+        }
+        if line.starts_with(b"diff ") {
+            parents = 0;
+        }
+        let brought = parents > 1 && !line.iter().take(parents).all(|&b| b == b'+');
+        if let Some(change) = changes.last_mut() {
+            if !line.starts_with(b"index ") && !brought {
                 change.extend_from_slice(line);
             }
         }
@@ -2219,6 +2234,49 @@ mod tests {
         sh("echo key=elsewhere > key.txt && git commit -qa --amend --no-edit");
         assert!(!knows.scrub_tree(&root, &since).held);
         assert_eq!(held_back(&root, "HEAD", &[]), None);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// A secret put in while a merge was resolved is in no other commit. One that the merge brought from the remote, on
+    /// lines both sides changed too, holds nothing back.
+    #[test]
+    fn a_secret_is_held_when_a_merge_put_it_in_and_not_when_the_remote_had_it() {
+        let top =
+            std::env::temp_dir().join(format!("tico-merge-{}", uuid::Uuid::new_v4().simple()));
+        let root = top.join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |cmd: &str| {
+            let done = Command::new("sh")
+                .args(["-ec", cmd])
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_NAME"), "t")))
+                .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_EMAIL"), "t@t")))
+                .status();
+            assert!(done.unwrap().success(), "{cmd}");
+        };
+        sh("git init -q --bare -b main ../origin.git && git init -q -b main && git remote add origin ../origin.git");
+        sh("printf 'a\\nb\\nc\\n' > a.txt && git add . && git commit -qm a && git push -q -u origin main");
+        sh("printf 'a\\nkey=granted-secret-value\\nc\\n' > a.txt && git commit -qam theirs && git push -q");
+        let since = head(&root);
+        sh("git reset -q --hard HEAD~1 && printf 'a\\nours\\nc\\n' > a.txt && git commit -qam ours");
+        sh("git merge -q origin/main || printf 'a\\nours\\nkey=granted-secret-value\\nc\\n' > a.txt");
+        sh("git commit -qam merge && git rev-parse -q --verify HEAD^2");
+        let knows = Redactor::new(&["granted-secret-value".into()]);
+        assert!(!knows.scrub_tree(&root, &since).held);
+        assert_eq!(held_back(&root, "HEAD", &[]), None);
+
+        sh("printf 'a\\nours\\nkey=granted-secret-value\\nagain=granted-secret-value\\nc\\n' > a.txt");
+        sh("git commit -qa --amend --no-edit");
+        assert!(knows.scrub_tree(&root, &since).held);
+        assert!(held_back(&root, "HEAD", &[]).is_some());
+
+        // A commit found before the merge is known again after it.
+        sh("git reset -q --hard HEAD^1 && echo key=granted-secret-value > key.txt && git add . && git commit -qm leak");
+        assert!(knows.scrub_tree(&root, &since).held);
+        sh("git merge -q origin/main || printf 'a\\nboth\\nc\\n' > a.txt");
+        sh("git commit -qam merge");
+        assert!(held_back(&root, "HEAD", &[]).is_some());
         let _ = std::fs::remove_dir_all(&top);
     }
 
