@@ -1013,6 +1013,9 @@ async fn checked_git(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Res
 /// the shared stash list. Use a disposable index for untracked files and ignored drafts.
 async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<String, Fault> {
     let env = crate::safegit::committing_environment(turn);
+    // `stash create` fails without a word when files differ from the index only in their stat, as after a change of
+    // owner. What the refresh itself cannot do, the next command reports.
+    g(path, &env, &["update-index", "-q", "--refresh"], 300).await?;
     let tracked = checked_git(path, &env, &["stash", "create"], 300).await?;
     let untracked = checked_git(
         path,
@@ -4737,6 +4740,23 @@ mod tests {
         assert_eq!(gone, Ok(()));
         assert!(!path("plain").exists());
         let saved = format!("{}^3:.private-acme/build.py", eviction_ref("plain"));
+        assert_eq!(sh(&ops, &["show", &saved]), "work");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_whose_files_changed_only_in_their_stat_goes_at_the_first_try() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        private_work(&projects, &ops, &["t1"]);
+        let path = path_for(&projects, "ops", "t1");
+        let tracked = std::fs::File::options()
+            .append(true)
+            .open(path.join("AGENT.md"))
+            .unwrap();
+        tracked.set_modified(std::time::UNIX_EPOCH).unwrap();
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        assert_eq!(evict_at_limit(&ops, &path, "t1", &env).await, Ok(()));
+        let saved = format!("{}^3:.private-acme/build.py", eviction_ref("t1"));
         assert_eq!(sh(&ops, &["show", &saved]), "work");
     }
 
