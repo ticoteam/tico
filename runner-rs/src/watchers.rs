@@ -464,22 +464,21 @@ async fn run_program(
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     drop(cmd); // the parent's copies of the pipe's write end close here, so the read ends when the program does
     let pid = child.id().map(|p| p as i32);
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let output = kept.clone();
     let reader = tokio::spawn(async move {
         let mut file = tokio::fs::File::from_std(std::fs::File::from(read_fd));
-        let mut kept = Vec::new();
         let mut block = vec![0u8; 65536];
         loop {
             match file.read(&mut block).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if kept.len() < OUTPUT_CAP {
-                        let take = n.min(OUTPUT_CAP - kept.len());
-                        kept.extend_from_slice(&block[..take]);
-                    }
+                    let mut kept = kept.lock().unwrap();
+                    let take = n.min(OUTPUT_CAP - kept.len());
+                    kept.extend_from_slice(&block[..take]);
                 }
             }
         }
-        kept
     });
     let (code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(status) => (
@@ -504,10 +503,10 @@ async fn run_program(
             (-9, true)
         }
     };
-    let output = match tokio::time::timeout(Duration::from_secs(5), reader).await {
-        Ok(Ok(kept)) => kept,
-        _ => vec![],
-    };
+    // A program it left running may hold the pipe open: what was said by now is the output, never nothing, or the
+    // events it printed would be lost while its state says they were reported.
+    let _ = tokio::time::timeout(Duration::from_secs(5), reader).await;
+    let output = std::mem::take(&mut *output.lock().unwrap());
     Ok((code, timed_out, output))
 }
 
@@ -1077,6 +1076,40 @@ mod tests {
         assert!(
             begun.elapsed() < Duration::from_secs(8),
             "the background child did not keep the pipe open"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn output_is_kept_when_a_program_left_running_holds_the_pipe() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-watch-held-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env: Env = [("PATH".to_string(), "/bin:/usr/bin".to_string())]
+            .into_iter()
+            .collect();
+        // The child it leaves ends on its own, after the wait for the pipe.
+        let argv: Vec<String> = [
+            "/bin/sh",
+            "-c",
+            "echo 'tico-event {\"op\": \"task\", \"key\": \"hq:1\", \"title\": \"New\"}'; sleep 8 &",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let begun = Instant::now();
+        let (code, timed_out, output) = run_program(&argv, &dir, &env, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!((code, timed_out), (0, false));
+        assert!(
+            begun.elapsed() >= Duration::from_secs(5),
+            "the child did not hold the pipe"
+        );
+        let (found, _) = events(&String::from_utf8_lossy(&output));
+        assert_eq!(
+            found,
+            vec![json!({"op": "task", "key": "hq:1", "title": "New"})]
         );
         std::fs::remove_dir_all(dir).ok();
     }
