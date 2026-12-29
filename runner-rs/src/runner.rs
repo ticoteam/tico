@@ -2037,9 +2037,10 @@ impl Runner {
                     if !draining || !self.has_unanswered_claim() {
                         break;
                     }
-                } else if !self.may_claim(places.len(), limit) || !clock.claim_due(&self.events) {
-                    break;
-                } else if self.holds_for_disk(self.free_disk()) && !self.has_unanswered_claim() {
+                } else if !self.may_claim(places.len(), limit)
+                    || !clock.claim_due(&self.events)
+                    || (self.holds_for_disk(self.free_disk()) && !self.has_unanswered_claim())
+                {
                     break;
                 }
                 if replay_only || places.len() < limit {
