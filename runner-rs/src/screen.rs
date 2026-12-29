@@ -314,6 +314,7 @@ fn turn_displays_enabled_from(env: Option<&str>) -> bool {
 /// An isolated Xvfb display + window manager owned by one active turn (held in `env::Vault`).
 /// Dropping it terminates the display, closes any viewer bridged to it, and removes its private temp directories.
 pub struct TurnDisplay {
+    state: &'static Shared,
     n: u32,
     display: String,
     _dir: PrivateDir,
@@ -330,20 +331,24 @@ impl TurnDisplay {
     pub fn profile_dir(&self) -> Option<&Path> {
         self.profile_dir.as_ref().map(|p| p.path.as_path())
     }
+
+    /// Stop advertising this display and close existing viewers before queuing process cleanup.
+    pub(crate) fn disconnect(&self) {
+        if let Some(active) = self.state.turns.lock().unwrap().remove(&self.display) {
+            let _ = active.alive.send(false);
+        }
+    }
 }
 
 impl Drop for TurnDisplay {
     fn drop(&mut self) {
-        let s = shared();
-        if let Some(active) = s.turns.lock().unwrap().remove(&self.display) {
-            let _ = active.alive.send(false);
-        }
-        s.reserved.lock().unwrap().remove(&self.n);
+        self.disconnect();
         for child in [self.wm.take(), self.xvfb.take()].into_iter().flatten() {
             let mut child = child;
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.state.reserved.lock().unwrap().remove(&self.n);
     }
 }
 
@@ -527,6 +532,7 @@ async fn acquire_turn_display_in(bot: &str, root: &Path, wait: Duration) -> Opti
         },
     );
     Some(TurnDisplay {
+        state: shared(),
         n,
         display,
         _dir: dir,
@@ -1869,5 +1875,61 @@ mod tests {
         assert!(!dir_a.exists());
         drop(b);
         assert!(s.turns.lock().unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn turn_cleanup_queues_the_display_and_model_home_before_returning_the_uid() {
+        use std::future::{poll_fn, Future};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = crate::gittests::Tmp::new();
+            let mut vault = crate::env::Vault::default();
+            let mut env = crate::env::Env::from([("HOME".into(), root.0.display().to_string())]);
+            vault.model_exit = Some(crate::model_exit::Local::test_handle());
+            vault.model_exit_environment(&root.0, &mut env).unwrap();
+            vault.model_exit.take().unwrap().stop().await;
+            let home = PathBuf::from(&env["CLAUDE_CONFIG_DIR"]);
+            let profile = private_dir_with(crate::temp_names::TURN_CHROME).unwrap();
+            let chrome = profile.path.clone();
+            vault.turn_display = Some(TurnDisplay {
+                state: shared(),
+                n: 121,
+                display: ":121".into(),
+                _dir: private_dir_with(crate::temp_names::TURN_SCREEN).unwrap(),
+                profile_dir: Some(profile),
+                xvfb: None,
+                wm: None,
+            });
+            let pool = crate::turn_users::TestPool::new();
+            vault.turn_user = Some(pool.lease());
+            let paths = [home, chrome];
+            let check = paths.clone();
+            let (swept, observed) = tokio::sync::oneshot::channel();
+            pool.before_clean(move || {
+                let gone = check.iter().all(|p| !p.exists());
+                swept.send((std::thread::current().id(), gone)).unwrap();
+            });
+
+            // Occupy the only blocking thread. Nothing may be removed on the first poll.
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                std::thread::current().id()
+            });
+            let mut finish = std::pin::pin!(vault.finish_turn(root.0.clone(), "att", None));
+            let first = poll_fn(|cx| std::task::Poll::Ready(finish.as_mut().poll(cx))).await;
+            assert!(first.is_pending());
+            assert!(paths.iter().all(|p| p.exists()));
+            assert!(!pool.returned());
+            release.send(()).unwrap();
+            finish.await;
+            assert_eq!(observed.await.unwrap(), (blocker.await.unwrap(), true));
+            assert!(pool.returned());
+        });
     }
 }
