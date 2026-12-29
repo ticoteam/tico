@@ -2655,15 +2655,18 @@ pub(crate) mod tests {
     /// A person's message steered into a running Codex turn, then Stop: it counts as delivered only once Codex records
     /// it (a userMessage item with the id sent as clientUserMessageId), so one the Stop dropped (`unread`) is not
     /// acknowledged and stays carried, which the result reports undelivered (T3 Code 7ad756c5ca). `ends`: the turn
-    /// ends on its own right after the steer, and no one presses Stop.
+    /// ends on its own right after the steer, and no one presses Stop. `acks`: the hub answers an acknowledgement.
     async fn steered_into_codex(
         unread: bool,
         ends: bool,
+        acks: bool,
     ) -> (Drove, BTreeMap<String, Value>, Vec<String>, Vec<Value>) {
         let message = json!({"id": "m-9", "body": "Also add Q3.", "from_actor": "human:ana"});
         let (url, seen) = hub_answering(move |path, body| {
             if path.ends_with("/inputs") {
                 ("200 OK", json!({"messages": [message.clone()]}))
+            } else if !acks && path.ends_with("/ack") {
+                ("503 Service Unavailable", json!({}))
             } else {
                 events_taken(body)
             }
@@ -2730,7 +2733,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_follow_up_a_stop_drops_before_codex_records_it_is_not_counted_delivered() {
-        let (drove, left, seen, steers) = steered_into_codex(true, false).await;
+        let (drove, left, seen, steers) = steered_into_codex(true, false, true).await;
         assert_eq!(drove.outcome, "interrupted");
         assert_eq!(steers.len(), 1, "steered once: {steers:?}");
         assert!(
@@ -2747,7 +2750,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_follow_up_codex_records_is_acknowledged_once() {
-        let (drove, left, seen, steers) = steered_into_codex(false, false).await;
+        let (drove, left, seen, steers) = steered_into_codex(false, false, true).await;
         assert_eq!(drove.outcome, "interrupted");
         assert_eq!(
             steers.len(),
@@ -2766,7 +2769,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_follow_up_codex_dropped_as_its_turn_ended_is_carried_into_the_next_turn() {
-        let (drove, left, seen, calls) = steered_into_codex(true, true).await;
+        let (drove, left, seen, calls) = steered_into_codex(true, true, true).await;
         assert_eq!(
             calls
                 .iter()
@@ -2790,6 +2793,21 @@ pub(crate) mod tests {
             "acknowledged once the carried turn took it: {seen:?}"
         );
         assert!(left.is_empty(), "nothing left carried: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_carried_follow_up_not_yet_acknowledged_runs_once() {
+        let (drove, left, _, calls) = steered_into_codex(true, true, false).await;
+        assert_eq!(
+            drove.outcome, "completed",
+            "the carried turn ran to its end"
+        );
+        let turns = calls.iter().filter(|c| c["method"] == "turn/start").count();
+        assert_eq!(turns, 1, "{calls:?}");
+        assert!(
+            left.is_empty(),
+            "reported undelivered, the hub would run it again: {left:?}"
+        );
     }
 
     /// The outbox rows of `aid` in seq order, as (seq, kind, payload).
