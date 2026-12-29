@@ -22,6 +22,7 @@ use crate::redact::{self, Redactor};
 use crate::runner::Runner;
 use crate::util::{log, text_of, truthy};
 
+mod after;
 mod conversation;
 mod history;
 mod launch;

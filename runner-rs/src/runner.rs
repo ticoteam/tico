@@ -109,6 +109,8 @@ pub struct Runner {
     /// One upload at a time per attempt. The lock holds the highest seq the server acknowledged to this process,
     /// which can be ahead of the stored ack while that is being written (`Bounds::ack_unlocked`).
     flush_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<i64>>>>,
+    /// Held by the one pass that does what finished turns still owe (`pay_owed`).
+    pub(crate) paying: tokio::sync::Mutex<()>,
     /// Attempts whose first streamed text has reached the server (one timing mark each).
     pub first_posted: Mutex<HashSet<String>>,
     /// Voice call attempts: their text goes up as it is written, never paced (speech waits on it).
@@ -293,6 +295,7 @@ impl Runner {
             credential_source: AtomicBool::new(false),
             accounts: AtomicBool::new(false),
             flush_locks: Mutex::new(HashMap::new()),
+            paying: tokio::sync::Mutex::new(()),
             first_posted: Mutex::new(HashSet::new()),
             unpaced: Mutex::new(HashSet::new()),
             upload_load: crate::upload_pace::Load::default(),
@@ -642,7 +645,7 @@ impl Runner {
             .post(&format!("attempts/{aid}/complete"), &refused, Some(&key))
             .await
         {
-            Err(unsaid) if !unsaid.refused() => Err(unsaid),
+            Err(unsaid) if !unsaid.refused() || unsaid.status == 401 => Err(unsaid),
             _ => Ok(()),
         }
     }
@@ -695,6 +698,9 @@ impl Runner {
                     }
                 }
                 sent?;
+                self.move_owed_cursor(&row.id)
+                    .await
+                    .map_err(|e| ApiError::new("state", e, 0, false))?;
                 let id = row.id.clone();
                 self.state
                     .off(move |s| s.phase(&id, "synced"))
@@ -814,6 +820,9 @@ impl Runner {
         // A hub that refuses this computer's heartbeat still takes its saved results. One that is down takes neither.
         if !checked_in.as_ref().is_err_and(is_hub_down) {
             self.recover_output().await;
+            // Pushes take their time, and this pass is the heartbeat's.
+            let me = self.clone();
+            tokio::spawn(async move { me.pay_owed().await });
         }
         checked_in
     }
@@ -1777,6 +1786,8 @@ impl Runner {
         let names = self.names().await;
         let _ = names;
         self.recover_output().await;
+        let me = self.clone();
+        tokio::spawn(async move { me.pay_owed().await });
         tokio::spawn(self.clone().push_backlog());
         tokio::spawn(self.events.clone().run(self.client.clone()));
         tokio::spawn(crate::browser_exit::model_link_loop(self.client.clone()));
