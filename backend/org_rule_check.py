@@ -115,7 +115,7 @@ REVIEW_TITLE_RULE = "Held by: {rule}"
 REVIEW_TITLE_MAX = 200
 CACHE_DAYS = 7
 # A completion's check that found its reply goes to nobody, so no model was asked. Falsy, as no verdict is; the write
-# knows it by identity, and refuses a reply that has come to be for someone since (`check_again`).
+# knows it by its being empty, and refuses a reply that has come to be for someone since (`check_again`).
 UNADDRESSED: dict[str, Any] = {}
 PRUNE_EVERY_S = 3600  # how often one process takes expired verdicts out of the cache, beside one of its writes
 PRUNE_ROWS = 1000  # the most one write takes out: with more to go, the next write goes on

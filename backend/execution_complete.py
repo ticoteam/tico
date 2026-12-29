@@ -301,6 +301,13 @@ def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, 
     )
 
 
+def check_again() -> Exception:
+    """The refusal of a completion its rule check no longer covers. Only a run that was checked loads the module."""
+    from . import org_rule_check
+
+    return org_rule_check.check_again()
+
+
 def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_check: Any = None, clock: Any = None):  # pyright: ignore[reportUnknownParameterType] - returns dicts that hold a bare {}, no declared type
     """`rule_check`: the org rule check of the reply (backend/org_rule_check.py), made before this write, or its
     `UNADDRESSED` when it found the reply to be for nobody. `clock`: the server's part of the run's timings
@@ -318,9 +325,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if checkout:
         body = body.model_copy(update={"outcome": "interrupted"})
-    from . import counsel, org_rule_check
+    from . import counsel
 
-    unaddressed = rule_check is org_rule_check.UNADDRESSED
+    unaddressed = rule_check is not None and not rule_check  # org_rule_check.UNADDRESSED: no verdict is empty
     voice_closed = row["stop_requested_at"] and E.CH.calls().closed_attempt(c, aid)  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
     if voice_closed:
         from .models import Completion
@@ -450,7 +457,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         and not self.settles_late(c, who, row, body.model_copy(update={"outcome": "completed"}) if checkout else body)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.settles_late and attempt row
     ):
         if unaddressed:
-            raise org_rule_check.check_again()  # the lease lapsed since the check, and a late reply is filed only once checked
+            raise check_again()  # the lease lapsed since the check, and a late reply is filed only once checked
         held_late = self.forget_late_reply(c, row, rule_check)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped Execution.forget_late_reply and attempt row
         if held_late:
             body = body.model_copy(update={"text": held_late})
@@ -646,8 +653,10 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 # waits on the run until Done: held, the run keeps only the note, never the reply.
                 rule_gate = None
                 if unaddressed and not refused:
-                    raise org_rule_check.check_again()  # someone is to be answered now: the check found nobody
+                    raise check_again()  # someone is to be answered now: the check found nobody
                 if rule_check and not refused:
+                    from . import org_rule_check
+
                     checked = (
                         rule_check
                         if target in rule_check["recipients"]
