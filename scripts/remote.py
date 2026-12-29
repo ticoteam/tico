@@ -17,7 +17,8 @@ dispatched but ended without the command's result).
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
 (backend/ci_runs.py): when its ticket has used its build-time minutes, or today's CI share is used up, the run is not
 dispatched, one line says why, and the exit code is 3. A run that Tico cannot be asked about is refused too. Tico then
-starts the permitted run itself; where it cannot (an older server, or no GitHub App on this repository), `gh` does.
+starts the permitted run itself; where it cannot (an older server, or no GitHub App on this repository), `gh` does. Tico
+also cancels a builder's run that has to move to the CI pool, when today's CI share has room for it there.
 """
 
 import argparse
@@ -200,8 +201,23 @@ def find_run(run_id, deadline):
     fail(EX_NO_RESULT, f'dispatched, but "{title}" did not appear; see the Remote run workflow in Actions')
 
 
-def move_to_pool(run):
-    """Cancels a run GitHub has not started, when Tico's CI pool can take it. False leaves the run waiting."""
+def move_to_pool(run, run_id, environ=os.environ):
+    """Cancels a run GitHub has not started, when Tico's CI pool can take it. False leaves the run waiting. Tico cancels
+    a builder's: its own token may neither cancel a run nor read the pool's variable. While the pool is off, 8 vCPUs is
+    a RunsOn VM, so the run it starts next runs either way."""
+    if builder(environ):
+        body = {'remote_id': run_id, 'github_run_id': run['databaseId']}
+        try:
+            ask_tico('/api/v2/ci/runs/cancel', body, f'{run_id}-cancel', environ)
+            return True
+        except urllib.error.HTTPError as error:
+            code, detail = problem_of(error)
+            if not tico_cannot(error, code):
+                print(f'remote: still waiting for GitHub: {detail or error.code}', file=sys.stderr, flush=True)
+                return False
+        except (LookupError, urllib.error.URLError, OSError, ValueError) as error:
+            print(f'remote: still waiting for GitHub: {type(error).__name__} from Tico', file=sys.stderr, flush=True)
+            return False
 
     def ask(*args):
         return subprocess.run(['gh', *args], cwd=ROOT, capture_output=True, text=True, check=False)
@@ -224,7 +240,7 @@ def no_machine(run) -> NoReturn:
     )
 
 
-def wait(run, overflow=False):
+def wait(run, overflow=False, run_id=None):
     """The run's conclusion. With `overflow`, None when GitHub did not start it in START_LIMIT and it was cancelled."""
     last, ran = None, False
     started = _monotonic()
@@ -237,7 +253,7 @@ def wait(run, overflow=False):
         if view['status'] == 'completed':
             return view['conclusion']
         if overflow and view['status'] != 'in_progress' and _monotonic() - started >= START_LIMIT:
-            if move_to_pool(run):
+            if move_to_pool(run, run_id):
                 return None
             overflow = False
         ran = ran or view['status'] == 'in_progress'  # RunsOn starts a run again when it loses the machine
@@ -350,6 +366,20 @@ def ask_tico(path, body, key, environ):
         return json.loads(response.read() or b'{}')
 
 
+def problem_of(error):
+    """(code, detail) of Tico's refusal, or two empty strings when the answer is not Tico's."""
+    try:
+        problem = json.loads(error.read())['error']
+        return problem['code'], problem['detail']
+    except (OSError, ValueError, KeyError, TypeError):
+        return '', ''
+
+
+def tico_cannot(error, code):
+    """Whether this Tico starts and cancels no runs here, which leaves them to `gh`: an older one has no such route."""
+    return error.code in (404, 405) or code == 'ci_start_unavailable'
+
+
 def builder(environ):
     """Whether a Tico bot's turn started this run. One a person starts from a terminal has no hub credential."""
     return all(environ.get(name, '').strip() for name in ('HUB_API_URL', 'HUB_TOKEN', 'HUB_TASK_ID'))
@@ -389,12 +419,8 @@ def start(run_id, ref, line, setup, environ=os.environ):
     try:
         ask_tico('/api/v2/ci/runs', body, f'{run_id}-start', environ)
     except urllib.error.HTTPError as error:
-        try:
-            problem = json.loads(error.read())['error']
-            code, detail = problem['code'], problem['detail']
-        except (OSError, ValueError, KeyError, TypeError):
-            code = detail = ''
-        if error.code in (404, 405) or code == 'ci_start_unavailable':  # an older Tico has no such route
+        code, detail = problem_of(error)
+        if tico_cannot(error, code):
             return False
         known = error.code < 500 or code == 'ci_start_failed'
         fail(
@@ -446,7 +472,7 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_p
         dispatch(run_id, ref, line, setup, cpus, minutes)
     found = find_run(run_id, _monotonic() + 120)
     print(f'remote: {found["url"]}', file=sys.stderr, flush=True)
-    conclusion = wait(found, overflow=cpus == '4')
+    conclusion = wait(found, overflow=cpus == '4', run_id=run_id)
     if conclusion is None:
         print("remote: GitHub's runners are full; starting again on Tico's CI pool", file=sys.stderr, flush=True)
         return run(command, setup=setup, cpus='8', minutes=minutes, ref=ref, echo=echo, pre_push_head=pre_push_head)
