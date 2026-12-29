@@ -52,6 +52,7 @@ import json
 from . import read_cache
 from . import teammate_access
 from . import thread_rail as R
+from . import thread_reads
 from . import threads as T
 from .store import H
 
@@ -628,7 +629,7 @@ def _opened(c, ids):
 def _raisers(c, v, roots, opened, seen):
     """{root id: (the bot that alone raised it, when)} of `roots`. What raises a root is its open @s, replies and asks
     of the reader (`opened`: {root id: [(message id, sender, created_at)]}, each already checked) and the new messages
-    of its open subtree past the reader's mark (thread_reads._subtree_unread_sql), the newest of a person's and of
+    of its open subtree past the reader's mark (thread_reads.unread_candidates), the newest of a person's and of
     anyone else's (thread_rail.RAISER_TRIES of each), through the thread and per-message check (`seen`, as
     thread_rail._readable_rows) until one settles the root: never a message the reader already read, nor one they may
     not read. A bot alone raised it when none of those is a person's and the newest is that bot's; `when` is that
@@ -638,7 +639,7 @@ def _raisers(c, v, roots, opened, seen):
     kept = R.kept_raisers(c, v) or {}  # what the walk read of these roots beside its own count
     rows = [r for rid in need_sql for r in kept.get(rid, ())]
     for part in H.chunks([rid for rid in need_sql if rid not in kept]):
-        unread_sql, args = T._subtree_unread_sql(c, v, part, senders=True)
+        unread_sql, args = thread_reads.unread_candidates(c, v, part, senders=True)
         found_rows = c.execute(f"WITH unread AS ({unread_sql}) {R.UNREAD_RAISERS}", {**args, "tries": R.RAISER_TRIES})
         rows += [R.raiser_row(r) for r in found_rows]
     # Other people's first, then the rest, each newest first: one readable message of a person's settles its root, and
@@ -658,6 +659,27 @@ def _raisers(c, v, roots, opened, seen):
         if sender.startswith("bot:"):
             out[rid] = (sender, at)
     return out, people
+
+
+def _ask_raisers(c, me, flags, on_tasks, pinned):
+    """The roots the walk does not count (`flags`: its mentions and bots' Homes) whose unread `_raisers` will read: not
+    pinned, and with no open @, reply or ask by another person, which settles a root by itself. Read from the deliveries
+    this snapshot already holds, so outside one, where the walk keeps no raisers either, there is none."""
+    if read_cache.cache(c) is None:
+        return frozenset()
+    people = {
+        str(r["id"])
+        for rows in R.inbox_deliveries(c, me)
+        for r in rows
+        if H.is_human(str(r["sender_id"] or "")) and r["sender_id"] != me
+    }
+    mentions, _, homes = flags
+    return frozenset(
+        rid
+        for rid in {*mentions, *homes} - set(pinned)
+        if people.isdisjoint(mentions.get(rid) or ())
+        and not any(H.is_human(s) and s != me for _, s, _ in on_tasks.get(rid, ()))
+    )
 
 
 def _person_waits(row, opened, people, me):
@@ -1390,7 +1412,8 @@ def items(
         walk_settled = _walk_settler(c, settled, spared, modes, cutoff_dt)
     R.kept_raisers(c, v, keep=True)
     # The Inbox settler keeps pinned and post-finish mentions. Catch up's revival rule can drop those again.
-    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled, check_finished_tasks=False)
+    raised = _ask_raisers(c, me, flags, on_tasks, pinned)
+    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled, check_finished_tasks=False, raised=raised)
     recheck = {rid for rid, ats in unchecked.items() if len(on_tasks.get(rid, ())) < len(ats)}
 
     walked, channel_mentions, scanned, full = _walk_entries(
