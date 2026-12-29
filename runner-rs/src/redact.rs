@@ -188,6 +188,8 @@ fn values(secrets: &[String]) -> BTreeSet<String> {
         found.insert(value.to_string());
         found.extend(encoded_lines(value));
         if let Some((_, tail)) = value.split_once(':') {
+            // A tail that began with a space would make every text that ends in one wait (`settled`).
+            let tail = tail.trim();
             if !value.contains('\n') && worth(tail) {
                 found.insert(tail.to_string());
             }
@@ -2030,6 +2032,19 @@ mod tests {
         assert_eq!(settled("code 28"), "code ");
         assert_eq!(settled("code 287082"), "code ");
         assert_eq!(settled("code 287082."), "code 287082.");
+    }
+
+    #[test]
+    fn a_text_that_ends_in_a_space_never_waits() {
+        // A sign-in file is one of its turn's secrets, and what follows its first colon is hidden by itself.
+        let file =
+            r#"{"auth_mode": "chatgpt", "tokens": {"access_token": "synthetic-token-of-acme"}}"#;
+        let r = Redactor::new(&[file.into(), "acme: a-value-of-acme".into()]);
+        for text in ["The plan is ready. ", " "] {
+            assert_eq!(r.settled(text.as_bytes()), text.len(), "{text:?}");
+        }
+        assert_eq!(r.scrub_text("it is a-value-of-acme."), "it is ••••.");
+        assert_eq!(r.scrub_text(file), MASK);
     }
 
     #[test]
