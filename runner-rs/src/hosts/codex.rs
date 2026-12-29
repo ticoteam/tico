@@ -3334,7 +3334,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
     /// The server never tries a request again that is too large to send, and only the typed failure tells it so.
     #[test]
     fn a_request_too_large_is_a_failure_that_is_not_tried_again() {
@@ -3361,6 +3360,7 @@ pub(crate) mod tests {
         assert!(fields["class"].is_null(), "{fields}");
     }
 
+    /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
     /// Codex has already tried its own refresh. Only the structured refusal becomes a shared cooldown.
     #[tokio::test]
     async fn a_401_on_a_codex_login_of_its_own_is_a_rejected_sign_in() {

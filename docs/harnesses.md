@@ -160,20 +160,20 @@ stops it after 15 minutes unused, when the runner stops, or when its turn did no
 token file of its own (`tico-file:`), which holds the running attempt's token and is blanked between attempts. A turn
 that would start pi differently starts it again on the same session: a different model, a changed environment or granted
 secret (a new GitHub token too), a different agent folder (MCP servers, Compact at). A new effort is pi's
-`set_thinking_level`. Programs pi's commands leave running stay
-with a kept pi and are stopped with it (`turn_sweep.rs`), those in a session of their own included; a turn whose pi is
-stopped at its end names them in its diagnostics. A pi that exits fails its turn (`process_exit`); the next turn starts it again on the same
-session. A message sent while a turn runs is pi's `steer` (`steer`): pi writes it in after the turn's current tool
-calls, before its next model call. One steered in after the turn's last model call is sent as a new prompt within the
-same turn. One pi had not yet read when the turn ended is taken back out of its queue and waits for the next turn. A
-pi run as a leased turn user (a Tico model's turn on a Docker runner) is kept with that user and its Gateway relay, for
-the same bot's next turn in the same conversation, which takes them back before it would lease a user of its own. The
-relay keeps its URL and token and gets each attempt's key; between turns it refuses every call, and calls still open
-when the turn ends are cut off. The token file and granted credential files are readable by that user only, and the
-files sit at the same paths every attempt. A turn that finds every turn user busy stops the longest-idle kept pi and
-takes its user. A kept pi's relay is stopped and its user cleaned and returned when the pi goes (idle, eviction, a
-crash, a failed turn, the runner stopping); a pi started again for a changed start keeps both. A new GitHub token
-(the runner and the server hand out a new one about every 15 minutes) still restarts it.
+`set_thinking_level`. Programs pi's commands leave running stay with a kept pi and are stopped with it
+(`turn_sweep.rs`), those in a session of their own included; a turn whose pi is stopped at its end names them in its
+diagnostics. A pi that exits fails its turn (`process_exit`); the next turn starts it again on the same session. A
+message sent while a turn runs is pi's `steer` (`steer`): pi writes it in after the turn's current tool calls, before
+its next model call. One steered in after the turn's last model call is sent as a new prompt within the same turn. One
+pi had not yet read when the turn ended is taken back out of its queue and waits for the next turn. A pi run as a leased
+turn user (a Tico model's turn on a Docker runner) is kept with that user and its Gateway relay, for the same bot's next
+turn in the same conversation, which takes them back before it would lease a user of its own. The relay keeps its URL
+and token and gets each attempt's key; between turns it refuses every call, and calls still open when the turn ends are
+cut off. The token file and granted credential files are readable by that user only, and the files sit at the same paths
+every attempt. A turn that finds every turn user busy stops the longest-idle kept pi and takes its user. A kept pi's
+relay is stopped and its user cleaned and returned when the pi goes (idle, eviction, a crash, a failed turn, the runner
+stopping); a pi started again for a changed start keeps both. A new GitHub token (the runner and the server hand out a
+new one about every 15 minutes) still restarts it.
 
 A Codex thread's `codex app-server` is kept between its turns in the runner's session keeper (`keeper.rs`), one process
 per thread: after a turn that completed, or one a Stop or drain interrupted once Codex has ended it, the next message
