@@ -237,9 +237,10 @@ fn keep(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Send every refresh outcome still on disk. The server answers each lease once and the same way again after
-/// (backend/claude_login.py refresh_result), so any answer, kept or not, ends it; a network failure keeps it. A kept
-/// login's revision is now this computer's turns' too; one not kept leaves them to take the server's. Returns whether
-/// the server answered any.
+/// (backend/claude_login.py refresh_result), so any answer about the lease, kept or not, ends it. A network failure, a
+/// refusal that is not about it (a proxy's, an older server's, this computer's own sign-in) and a file that cannot be
+/// read now all leave it for the next poll: it may be the only copy of the plan's login. A kept login's revision is now
+/// this computer's turns' too; one not kept leaves them to take the server's. Returns whether the server answered any.
 async fn flush(runner: &Runner, dir: &Path) -> Result<bool, ApiError> {
     let mut answered = false;
     for sub in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -253,10 +254,10 @@ async fn flush(runner: &Runner, dir: &Path) -> Result<bool, ApiError> {
             if !(name.starts_with("pending-") && name.ends_with(".json")) || !safe(&sid) {
                 continue;
             }
-            let Some(body) = std::fs::read_to_string(entry.path())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            else {
+            let Ok(text) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(body) = serde_json::from_slice::<Value>(&text) else {
                 let _ = std::fs::remove_file(entry.path());
                 continue;
             };
@@ -275,6 +276,11 @@ async fn flush(runner: &Runner, dir: &Path) -> Result<bool, ApiError> {
                     let _ = std::fs::remove_file(entry.path());
                 }
                 Err(e) if !e.retryable && e.status != 0 && e.status != 429 && e.status < 500 => {
+                    let about_it =
+                        e.code != crate::client::UNNAMED && ![401, 403].contains(&e.status);
+                    if body["state"] == "succeeded" && !about_it {
+                        continue;
+                    }
                     answered = true;
                     acknowledged(&sid, &body, &json!({"stored": false}));
                     let _ = std::fs::remove_file(entry.path());
@@ -362,6 +368,9 @@ async fn refresh(dir: &Path, job: &Value) {
 /// Keep a refresh's outcome as `pending-<lease>.json`, and only then remove the lease's workspace (a crash in between
 /// leaves both: the pending file wins). A refreshed login goes into this computer's own turns at once.
 fn settle(work: &Path, pending: &Path, job: &Value, outcome: Result<Value, &'static str>) {
+    if outcome == Err(UNREAD) {
+        return; // the workspace stays: `recover` reads it on a later poll
+    }
     let sid = text_of(&job["subscription"]);
     let mut body = json!({"lease": job["lease"], "revision": job["revision"]});
     match &outcome {
@@ -394,6 +403,30 @@ fn settle(work: &Path, pending: &Path, job: &Value, outcome: Result<Value, &'sta
     let _ = std::fs::remove_dir_all(work);
 }
 
+/// A refresh's outcome when the login it left is there and could not be read now (too many open files, a disk error).
+const UNREAD: &str = "unread";
+
+/// A file a refresh left, None when there is none.
+fn left(path: &Path) -> Result<Option<String>, &'static str> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNREAD),
+    }
+}
+
+/// What `claude auth status` left in a refresh's workspace, judged with what it said (`refreshed`).
+fn claude_refreshed(
+    work: &Path,
+    old: &Value,
+    status: Option<&Value>,
+) -> Result<Value, &'static str> {
+    let config = work.join(".claude");
+    let creds = left(&config.join(".credentials.json"))?;
+    let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
+    refreshed(old, creds.as_deref(), settings.as_deref(), status)
+}
+
 /// Workspaces a stopped runner left: the outcome each holds is kept and sent like any other. A login rotated there is
 /// the only copy of the plan's login, so it is never thrown away unsent.
 fn recover(dir: &Path) {
@@ -408,9 +441,10 @@ fn recover(dir: &Path) {
                 continue;
             }
             let work = entry.path();
-            let job = std::fs::read_to_string(work.join("job.json"))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            let Ok(job) = left(&work.join("job.json")) else {
+                continue;
+            };
+            let job = job.and_then(|t| serde_json::from_str::<Value>(&t).ok());
             let Some((job, pending)) = job.and_then(|j| pending_path(dir, &j).map(|p| (j, p)))
             else {
                 let _ = std::fs::remove_dir_all(&work); // the job was never kept: nothing was refreshed
@@ -424,10 +458,7 @@ fn recover(dir: &Path) {
             let outcome = if job["provider"] == "codex" {
                 codex_refreshed(&work, &old, false)
             } else {
-                let config = work.join(".claude");
-                let creds = std::fs::read_to_string(config.join(".credentials.json")).ok();
-                let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
-                refreshed(&old, creds.as_deref(), settings.as_deref(), None)
+                claude_refreshed(&work, &old, None)
             };
             settle(&work, &pending, &job, outcome);
         }
@@ -497,12 +528,11 @@ async fn run_refresh(
         .ok()
         .and_then(|o| o.ok())
         .and_then(|o| serde_json::from_slice(&o.stdout).ok());
-    let creds = std::fs::read_to_string(config.join(".credentials.json")).ok();
-    let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
-    refreshed(old, creds.as_deref(), settings.as_deref(), status.as_ref())
+    claude_refreshed(work, old, status.as_ref())
 }
 
 fn codex_refreshed(work: &Path, old: &Value, signed_out: bool) -> Result<Value, &'static str> {
+    left(&work.join("auth.json"))?;
     let file = crate::model_subscriptions::read_codex_auth(&work.join("auth.json"));
     let Some(new) = file.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
         return Err(if signed_out { "rejected" } else { "failed" });
@@ -1665,6 +1695,96 @@ done
             got.map(|v| v["tokens"]["refresh_token"].clone()),
             Ok(json!("r2"))
         );
+    }
+
+    /// A login that cannot be read at this moment is not a login that is gone.
+    #[test]
+    fn a_workspace_that_cannot_be_read_now_stays_for_the_next_poll() {
+        let dir = scratch();
+        let job = json!({"lease": "lease-u", "subscription": "sub-1", "revision": 2,
+                         "value": login("sk-ant-oat01-old-synthetic", "r1").to_string()});
+        let work = work_path(&dir, &job).unwrap();
+        // A folder in the file's place: any read of it fails, and it is not missing.
+        std::fs::create_dir_all(work.join("job.json")).unwrap();
+        recover(&dir);
+        assert!(work.exists(), "the job could not be read");
+        std::fs::remove_dir(work.join("job.json")).unwrap();
+        keep(&work.join("job.json"), &job.to_string()).unwrap();
+        let creds = work.join(".claude/.credentials.json");
+        std::fs::create_dir_all(&creds).unwrap();
+        recover(&dir);
+        assert!(work.exists(), "the login could not be read");
+        std::fs::remove_dir(&creds).unwrap();
+        keep(
+            &creds,
+            &login("sk-ant-oat01-new-synthetic", "r2").to_string(),
+        )
+        .unwrap();
+        recover(&dir);
+        let sent = std::fs::read_to_string(pending_path(&dir, &job).unwrap()).unwrap();
+        assert!(!work.exists() && sent.contains("new-synthetic"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A proxy's 403, or this computer's own sign-in refused, says nothing about the lease: the login is sent again.
+    #[tokio::test]
+    async fn a_refusal_that_is_not_about_the_lease_keeps_the_login() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let answers = [
+                ("403 Forbidden", "<html>blocked</html>".to_string()),
+                (
+                    "401 Unauthorized",
+                    json!({"error": {"code": "unauthorized", "detail": "Sign in"}}).to_string(),
+                ),
+                (
+                    "404 Not Found",
+                    json!({"error": {"code": "not_found", "detail": "That plan has no managed login"}}).to_string(),
+                ),
+            ];
+            for ((status, body), sock) in answers.into_iter().zip(listener.incoming()) {
+                let mut sock = sock.unwrap();
+                let _ = sock.read(&mut [0u8; 65536]);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": format!("http://127.0.0.1:{port}"), "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = crate::config::Config::load(&path).unwrap();
+        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Runner::new(
+            config,
+            client,
+            crate::state::State::open(&dir.join("state")).unwrap(),
+        );
+        let logins = dir.join("claude-logins");
+        let pending = pending_path(
+            &logins,
+            &json!({"subscription": "sub-403", "lease": "lease-1"}),
+        )
+        .unwrap();
+        let value = login("sk-ant-oat01-new-synthetic", "r2").to_string();
+        keep(
+            &pending,
+            &json!({"lease": "lease-1", "revision": 2, "state": "succeeded", "value": value})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(!flush(&runner, &logins).await.unwrap());
+        assert!(pending.exists(), "the proxy refused it");
+        assert!(!flush(&runner, &logins).await.unwrap());
+        assert!(pending.exists(), "this computer's own sign-in was refused");
+        assert!(flush(&runner, &logins).await.unwrap());
+        assert!(!pending.exists(), "the server answered about the plan");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
