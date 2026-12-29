@@ -13,9 +13,12 @@ manager (the nudge in backend/stranded_resume.py). Release, PR, queue and other 
 dispatched without a permit is recorded as unpermitted and counted, not blocked.
 
 A bot's token cannot start a workflow, so Tico starts its permitted run (`ci_start`): remote-run.yml on main and nothing
-else, once per permit, at the size and time limit the permit was given, for a bot that may write to the repository. It
-cancels that run too while GitHub has no runner for it (`ci_cancel`), so remote.py can start it again on the CI pool. A
-start GitHub clearly refused and a cancelled run cost the ticket nothing.
+else, once per permit, at the size and time limit the permit was given, for a bot that may write to the repository. A
+start GitHub clearly refused costs the ticket nothing.
+
+A run GitHub has no runner for moves to the CI pool (`ci_move`). Its bigger replacement is reserved before anything is
+cancelled, and may start only once the first run is known to be cancelled. Until then the pair counts once, and the same
+ask can be repeated: each repeat reads where the move stands, so a lost answer never leaves the bot without a run.
 
 Today's share is the CI budget's amount in the window of today (Finance's in_window); no amount means no daily gate.
 Its spend is what posted to 6150 today plus the holds placed on it (source "ci") that have not posted yet.
@@ -58,6 +61,8 @@ SWEEP_SECONDS = 30.0  # a pass reads jobs no longer than this; the rest wait for
 SWEEP_FAILURES = 3  # after this many failed job reads GitHub is in trouble: the rest wait for the next pass
 WORKFLOW = "remote-run.yml"  # the one workflow Tico starts for a bot; it holds no secrets
 STARTED = "started by Tico"  # the reason of a permitted run Tico has started, so one permit starts one run
+MOVING = "moving from "  # the reason of a reserved run, with the id of the one it replaces: it may not start yet
+CANCEL_SENT = ", cancel sent"  # and GitHub was asked to cancel that one, so it may be gone
 WAITING = ("queued", "waiting", "pending", "requested")  # a run no runner has picked up yet
 REMOTE_TITLE = re.compile(r"Remote run ([0-9a-f]{12})")
 REMOTE_ID = re.compile(r"[0-9a-f]{12}")
@@ -94,11 +99,13 @@ class Start(Contract):
     setup: Literal["python", "browser", "rust", "all"]
 
 
-class Cancel(Contract):
-    """A started run that still waits for a runner: remote.py's id and GitHub's, which must name the same run."""
+class Move(Contract):
+    """A started run that still waits for a runner (remote.py's id and GitHub's, which must name the same run), and the id
+    of the run on the CI pool that replaces it."""
 
     remote_id: str
     github_run_id: int = Field(gt=0)
+    next_id: str
 
 
 class Extension(Contract):
@@ -193,11 +200,11 @@ def ticket_cap(c: sqlite3.Connection, task_id: str, minutes_per_ticket: int) -> 
 
 def ticket_used(c: sqlite3.Connection, task_id: str) -> int:
     """The VM-minutes a ticket's builder runs count: a run that has finished its real minutes, one still out its
-    requested minutes. Refused runs count nothing."""
+    requested minutes. Refused runs count nothing, and nor does a replacement while the run it replaces still counts."""
     row = c.execute(
         "SELECT COALESCE(SUM(CASE WHEN seen_at != '' THEN minutes ELSE requested_minutes END), 0) AS used "
-        "FROM ci_runs WHERE task_id=? AND kind='builder' AND status='permitted'",
-        (task_id,),
+        "FROM ci_runs WHERE task_id=? AND kind='builder' AND status='permitted' AND reason NOT LIKE ?",
+        (task_id, MOVING + "%"),
     ).fetchone()
     return int(row["used"])
 
@@ -322,10 +329,17 @@ def over_share(c: sqlite3.Connection, cents: int, at: str) -> int | None:
 
 
 def permit(
-    c: sqlite3.Connection, who: str, body: Permit, rate: float, minutes_per_ticket: int, at: str
+    c: sqlite3.Connection,
+    who: str,
+    body: Permit,
+    rate: float,
+    minutes_per_ticket: int,
+    at: str,
+    replaces: int = 0,
 ) -> dict[str, Any]:
     """Whether a builder's remote run may start. `allowed` with the ticket's cap, or a refusal with one line of why. The
-    run is recorded either way; an allowed run holds its estimate on the CI budget until its jobs post."""
+    run is recorded either way; an allowed run holds its estimate on the CI budget until its jobs post. `replaces`: the
+    minutes the ticket is already charged for the run this one takes over from."""
     if not REMOTE_ID.fullmatch(body.remote_id):
         raise Problem("validation", "remote_id is 12 lowercase hex characters", 422)
     if body.cpus not in CPUS:
@@ -344,7 +358,7 @@ def permit(
         return {"allowed": ok, "message": "" if ok else f"Remote run refused: {seen['reason']}."}
     reserve = cents_for(body.minutes, body.cpus, rate)
     cap = ticket_cap(c, body.task_id, minutes_per_ticket)
-    used = ticket_used(c, body.task_id)
+    used = ticket_used(c, body.task_id) - replaces
     if used >= cap:
         why = f"ticket {task['number'] or task['id']} has used its {cap} VM-minutes"
         return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
@@ -375,6 +389,8 @@ def claim(c: sqlite3.Connection, who: str, remote_id: str, at: str) -> tuple[int
     row = c.execute("SELECT * FROM ci_runs WHERE remote_id=? AND kind='builder'", (remote_id,)).fetchone()
     if row is None or row["bot"] != who or row["status"] != "permitted":
         raise Problem("ci_permit", "You have no permit for this run id", 409)
+    if row["reason"].startswith(MOVING):
+        raise Problem("ci_permit", "The run this one replaces is not known to be cancelled yet", 409)
     if row["reason"] == STARTED or row["seen_at"]:
         raise Problem("ci_permit", "This permit has already been used", 409)
     if row["created_at"] < _shift(at, hours=-RESERVE_HOURS):
@@ -396,15 +412,72 @@ def give_back(c: sqlite3.Connection, remote_id: str, at: str) -> None:
         area_hooks.finance().ci_release(c, str(row["hold_id"]), at)
 
 
-def movable(c: sqlite3.Connection, who: str, remote_id: str, rate: float, at: str) -> None:
-    """Refuse unless `remote_id` is the asker's own permitted run and the CI pool's machine that replaces it fits today's
-    share: a free run that would be refused there keeps its place in GitHub's queue."""
-    row = c.execute("SELECT * FROM ci_runs WHERE remote_id=? AND kind='builder'", (remote_id,)).fetchone()
-    if row is None or row["bot"] != who or row["status"] != "permitted" or row["seen_at"]:
+def reserve_move(
+    c: sqlite3.Connection, who: str, body: Move, rate: float, minutes_per_ticket: int, at: str
+) -> dict[str, Any]:
+    """Reserve the CI pool's machine that takes over the asker's own waiting run. A refusal undoes this whole write, so a
+    free run that has no room there keeps its place in GitHub's queue."""
+    run = c.execute("SELECT * FROM ci_runs WHERE remote_id=? AND kind='builder'", (body.remote_id,)).fetchone()
+    if (
+        run is None
+        or (run["bot"], run["status"], run["cpus"], run["seen_at"]) != (who, "permitted", CPUS[0], "")
+        or not run["requested_minutes"]
+    ):
         raise Problem("ci_permit", "You have no waiting run with this id", 409)
-    extra = cents_for(int(row["requested_minutes"]), CPUS[-1], rate) - int(row["reserve_cents"])
-    if over_share(c, extra, at) is not None:
-        raise Problem("ci_no_room", "Today's CI share has no room for this run on Tico's own machines", 409)
+    open_move = (MOVING + body.remote_id, MOVING + body.remote_id + CANCEL_SENT)
+    for row in c.execute("SELECT remote_id FROM ci_runs WHERE reason IN (?,?)", open_move):
+        if row["remote_id"] != body.next_id:
+            raise Problem("conflict", "This run is already moving under another id", 409)
+        return {"reserved": True}  # the same move, asked again under another key
+    if c.execute("SELECT 1 FROM ci_runs WHERE remote_id=?", (body.next_id,)).fetchone():
+        raise Problem("conflict", "The next run's id was already asked for", 409)
+    minutes = int(run["requested_minutes"])
+    ask = Permit(task_id=run["task_id"], remote_id=body.next_id, cpus=CPUS[-1], minutes=minutes)
+    answer = permit(c, who, ask, rate, minutes_per_ticket, at, replaces=minutes)
+    if not answer["allowed"]:
+        raise Problem("ci_no_room", answer["message"], 409)
+    c.execute("UPDATE ci_runs SET reason=? WHERE remote_id=?", (open_move[0], body.next_id))
+    return {"reserved": True}
+
+
+def moved(c: sqlite3.Connection, who: str, body: Move) -> bool:
+    """Whether the replacement may start. A move that was called off has no replacement any more: a definite no."""
+    row = c.execute("SELECT bot, reason FROM ci_runs WHERE remote_id=? AND kind='builder'", (body.next_id,)).fetchone()
+    if row is None or row["bot"] != who:
+        raise _stays()
+    return not row["reason"].startswith(MOVING)
+
+
+def mark_cancel(c: sqlite3.Connection, body: Move) -> bool:
+    """Record that GitHub is about to be asked to cancel the run: whether it may have been asked before."""
+    asked = MOVING + body.remote_id
+    first = c.execute(
+        "UPDATE ci_runs SET reason=? WHERE remote_id=? AND reason=?", (asked + CANCEL_SENT, body.next_id, asked)
+    )
+    return first.rowcount == 0
+
+
+def finish_move(c: sqlite3.Connection, body: Move, at: str) -> None:
+    """The first run is cancelled: it costs nothing, and the replacement counts and may start."""
+    done = c.execute(
+        "UPDATE ci_runs SET reason='' WHERE remote_id=? AND reason LIKE ?",
+        (body.next_id, MOVING + body.remote_id + "%"),
+    )
+    if done.rowcount:
+        give_back(c, body.remote_id, at)
+
+
+def drop_move(c: sqlite3.Connection, body: Move, at: str) -> None:
+    """The first run stays: free what was reserved to replace it."""
+    row = c.execute(
+        "SELECT id, hold_id FROM ci_runs WHERE remote_id=? AND reason LIKE ?",
+        (body.next_id, MOVING + body.remote_id + "%"),
+    ).fetchone()
+    if row is None:
+        return
+    if row["hold_id"]:
+        area_hooks.finance().ci_release(c, str(row["hold_id"]), at)
+    c.execute("DELETE FROM ci_runs WHERE id=?", (row["id"],))
 
 
 def may_write(c: sqlite3.Connection, settings: "Settings", github_app: "GitHubApp", who: Any, repo: str) -> bool:
@@ -426,6 +499,10 @@ def start_token(github_app: "GitHubApp", repo: str) -> str:
         raise _unavailable() from problem
 
 
+def _stays() -> Problem:
+    return Problem("ci_run_stays", "GitHub did not cancel this run, or it is no longer waiting for a runner", 409)
+
+
 def _unavailable() -> Problem:
     return Problem("ci_start_unavailable", "Tico cannot start this bot's test runs on this repository", 409)
 
@@ -442,20 +519,47 @@ def dispatch(github_app: "GitHubApp", repo: str, token: str, body: Start, cpus: 
     return int(response.status_code)
 
 
-def cancel_waiting(github_app: "GitHubApp", repo: str, token: str, body: Cancel) -> None:
-    """Cancel the run on GitHub, once GitHub says it is this very remote run and no runner has picked it up."""
-    path = f"/repos/{quote(repo, safe='/')}/actions/runs/{body.github_run_id}"
+Fate = Literal["waiting", "cancelled", "stays", "unsure"]
+
+
+def _run_call(github_app: "GitHubApp", method: str, repo: str, token: str, tail: str) -> Any:
+    """GitHub's answer about one workflow run; None when there is none, so what it did is not known."""
+    path = f"/repos/{quote(repo, safe='/')}/actions/runs/{tail}"
     headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
-    found = cast(Any, github_app)._call("GET", path, headers=headers)
-    run: dict[str, Any] = found.json() if found.status_code == 200 else {}
+    try:
+        return cast(Any, github_app)._call(method, path, headers=headers)
+    except Problem:
+        return None
+
+
+def fate(github_app: "GitHubApp", repo: str, token: str, body: Move, cancel_sent: bool) -> Fate:
+    """What became of the run being replaced, once GitHub says it is this very remote run. `cancel_sent`: Tico may have
+    cancelled it already, so a run that has started may still end that way."""
+    found = _run_call(github_app, "GET", repo, token, str(body.github_run_id))
+    if found is None or found.status_code != 200:
+        return "unsure"
+    run: dict[str, Any] = found.json()
     title = REMOTE_TITLE.fullmatch(str(run.get("display_title") or ""))
     if kind_of(run) != "remote" or title is None or title.group(1) != body.remote_id:
-        raise Problem("ci_run_unknown", "GitHub does not show this run as your test run", 409)
-    if run.get("status") not in WAITING:
-        raise Problem("ci_run_started", "This run is not waiting for a runner", 409)
-    response = cast(Any, github_app)._call("POST", path + "/cancel", headers=headers)
-    if response.status_code != 202:
-        raise Problem("ci_cancel_failed", f"GitHub did not cancel the run (HTTP {response.status_code})", 502)
+        return "stays"
+    if run.get("status") in WAITING:
+        return "waiting"
+    if not cancel_sent:
+        return "stays"
+    if run.get("status") != "completed":
+        return "unsure"
+    return "cancelled" if run.get("conclusion") == "cancelled" else "stays"
+
+
+def cancel(github_app: "GitHubApp", repo: str, token: str, body: Move, cancel_sent: bool) -> Fate:
+    """Cancel the waiting run. GitHub cannot cancel only a run that still waits: one a runner takes in this instant is
+    cancelled too, and starts again on the pool like any other. A clear no means it stays, unless an earlier ask may have
+    got through; a 409 says it is ending or has ended, which the next look tells apart."""
+    answer = _run_call(github_app, "POST", repo, token, f"{body.github_run_id}/cancel")
+    status = 0 if answer is None else int(answer.status_code)
+    if status == 202:
+        return "cancelled"
+    return "stays" if 400 <= status < 500 and status not in (408, 409) and not cancel_sent else "unsure"
 
 
 def extend(c: sqlite3.Connection, who: str, task_id: str, minutes_per_ticket: int, at: str) -> dict[str, Any]:
@@ -706,7 +810,7 @@ def ci_permit(request: Request, body: Permit, deps: Injected) -> Any:
 
 
 def _may_run(request: Request, deps: "Deps") -> tuple["GitHubApp", str]:
-    """The GitHub App and the repository, for a bot that may have Tico start or cancel its test runs there."""
+    """The GitHub App and the repository, for a bot that may have Tico start or move its test runs there."""
     who = request.state.identity
     cast(Any, deps.auth).domain(who)
     github_app = request.app.state.github_app
@@ -742,21 +846,39 @@ def ci_start(request: Request, body: Start, deps: Injected) -> Any:
     raise Problem("ci_start_failed", f"GitHub did not start the run (HTTP {status})", 502)
 
 
-@router.post("/api/v2/ci/runs/cancel")
-def ci_cancel(request: Request, body: Cancel, deps: Injected) -> Any:
-    """Cancel the asker's own test run that GitHub has no runner for, so scripts/remote.py can start it on the CI pool: a
-    bot's token cannot cancel a run."""
+@router.post("/api/v2/ci/runs/move")
+def ci_move(request: Request, body: Move, deps: Injected) -> Any:
+    """Move the asker's own test run that GitHub has no runner for to the CI pool: reserve its replacement, cancel it, and
+    let the replacement start (scripts/remote.py). `ci_move_unsure` means ask again: the run may be cancelled already."""
     who = request.state.identity
     github_app, repo = _may_run(request, deps)
-    with _read(deps.store) as c:
-        movable(c, who.actor, body.remote_id, _current_settings(deps.store).ci_rate_per_job_minute, _now())
-    cancel_waiting(github_app, repo, start_token(github_app, repo), body)
+    token = start_token(github_app, repo)
+    settings = _current_settings(deps.store)
 
     def work(c: sqlite3.Connection) -> dict[str, Any]:
-        give_back(c, body.remote_id, _now())
-        return {"cancelled": True}
+        rate, minutes = settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket
+        return reserve_move(c, who.actor, body, rate, minutes, _now())
 
-    return deps.mutate(request, body, work)
+    deps.mutate(request, body, work)
+    # From here on a repeated ask does the same as a first one: where the move stands is read, not remembered.
+    with _read(deps.store) as c:
+        if moved(c, who.actor, body):
+            return {"moved": True}
+        row = c.execute("SELECT reason FROM ci_runs WHERE remote_id=?", (body.next_id,)).fetchone()
+    found = fate(github_app, repo, token, body, row["reason"].endswith(CANCEL_SENT))
+    if found == "waiting":
+        with _write(deps.store) as c:
+            cancel_sent = mark_cancel(c, body)
+        found = cancel(github_app, repo, token, body, cancel_sent)
+    if found == "unsure":
+        raise Problem("ci_move_unsure", "GitHub has not said yet whether the run is cancelled; ask again", 503)
+    with _write(deps.store) as c:
+        if found == "cancelled":
+            finish_move(c, body, _now())
+        else:
+            drop_move(c, body, _now())
+        moved(c, who.actor, body)
+    return {"moved": True}
 
 
 @router.post("/api/v2/ci/extensions")

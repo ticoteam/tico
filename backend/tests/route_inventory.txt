@@ -244,7 +244,7 @@ POST /api/v2/chat/{bot}/new
 POST /api/v2/ci/extensions
 POST /api/v2/ci/permits
 POST /api/v2/ci/runs
-POST /api/v2/ci/runs/cancel
+POST /api/v2/ci/runs/move
 POST /api/v2/cloud-agents/{agent_id}/add
 POST /api/v2/cloud-agents/{agent_id}/request
 POST /api/v2/cloud-machines/cluster

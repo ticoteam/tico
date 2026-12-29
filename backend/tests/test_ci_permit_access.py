@@ -154,6 +154,7 @@ class GitHub:
     def __init__(self):
         self.accepted, self.status, self.sent, self.minted = True, 204, [], []
         self.run = {}  # the workflow run GitHub shows for any run id
+        self.then = lambda: None  # what else happens while GitHub takes a write
 
     def row(self, c):
         return {"org": "ticoteam"}
@@ -168,6 +169,7 @@ class GitHub:
         if method == "GET":
             return SimpleNamespace(status_code=200, json=lambda: self.run)
         self.sent.append((method, path, json))
+        self.then()
         if self.status is None:
             raise Problem("github_unreachable", "GitHub could not be reached", 502)
         return SimpleNamespace(status_code=self.status)
@@ -277,9 +279,9 @@ def used(api, task_id):
         return ci_runs.ticket_used(c, task_id)
 
 
-@pytest.mark.parametrize("status, charged", [(403, 0), (422, 0), (429, 0), (500, 10), (None, 10)])
+@pytest.mark.parametrize("status, charged", [(403, 0), (422, 0), (429, 0), (408, 10), (500, 10), (None, 10)])
 def test_only_a_clear_refusal_gives_the_ticket_its_minutes_back(api, github, status, charged):
-    """After a 5xx or no answer the run may have started, so it stays charged until the sweep prices it."""
+    """After a 5xx, a timeout or no answer the run may have started, so it stays charged until the sweep prices it."""
     row = ticket(api)
     token = run_on(api, row)["token"]
     github.status = status
@@ -298,71 +300,152 @@ def waiting(github, remote_id, **changed):
     github.run = {"id": 99, "path": path, "display_title": title, "status": "queued", **changed}
 
 
-def cancel(api, token, remote_id):
-    body = {"remote_id": remote_id, "github_run_id": 99}
-    return api.post("/api/v2/ci/runs/cancel", json=body, headers=headers(token))
-
-
-def test_a_bots_waiting_run_is_cancelled_and_its_minutes_come_back(api, github):
+def queued(api, github, minutes=10):
+    """A bot's started 4-CPU run that GitHub shows as queued: (ticket id, its token, the run's id, the next run's id)."""
     row = ticket(api)
     token = run_on(api, row)["token"]
-    remote_id = permitted(api, token, row["id"])
+    remote_id = permitted(api, token, row["id"], minutes=minutes)
     assert start(api, token, remote_id).status_code == 200
     waiting(github, remote_id)
     github.sent, github.status = [], 202
-    r = cancel(api, token, remote_id)
+    return row["id"], token, remote_id, f"{next(_ids):012x}"
+
+
+def move(api, token, remote_id, next_id, key=None):
+    body = {"remote_id": remote_id, "github_run_id": 99, "next_id": next_id}
+    return api.post("/api/v2/ci/runs/move", json=body, headers=key or headers(token))
+
+
+CANCEL = ("POST", "/repos/ticoteam/tico/actions/runs/99/cancel", None)
+
+
+def test_a_bots_waiting_run_moves_to_a_bigger_machine_for_the_same_minutes(api, github):
+    task_id, token, remote_id, next_id = queued(api, github)
+    r = move(api, token, remote_id, next_id)
     assert r.status_code == 200, r.text
     assert "server-token" not in r.text
-    assert github.sent == [("POST", "/repos/ticoteam/tico/actions/runs/99/cancel", None)]
-    assert used(api, row["id"]) == 0
+    assert github.sent == [CANCEL]
+    assert used(api, task_id) == 10  # the new run's; the cancelled one gave its own back
+    github.status = 204
+    assert start(api, token, next_id).status_code == 200
+    sent = github.sent[-1][2]["inputs"]
+    assert (sent["id"], sent["cpus"], sent["minutes"]) == (next_id, "8", "10")
 
 
-def test_a_bot_cancels_nothing_but_its_own_waiting_test_run(api, github):
-    row = ticket(api)
-    token = run_on(api, row)["token"]
+def test_the_bigger_machine_is_reserved_before_anything_is_cancelled(api, github):
+    task_id, token, remote_id, next_id = queued(api, github)
+    seen = []
+
+    def meanwhile():  # while GitHub cancels: the reservation holds, and it starts nothing yet
+        with api.app.state.store.read() as c:
+            seen.append(tuple(c.execute("SELECT status, cpus FROM ci_runs WHERE remote_id=?", (next_id,)).fetchone()))
+
+    github.then = meanwhile
+    assert move(api, token, remote_id, next_id).status_code == 200
+    assert seen == [("permitted", 8)]
+
+
+def test_a_move_with_no_room_cancels_nothing_and_leaves_no_trace(api, github, monkeypatch):
+    from backend.area_hooks import finance
+
+    task_id, token, remote_id, next_id = queued(api, github)
+    monkeypatch.setattr(type(finance()), "ci_day_share", lambda self, c, at: (object(), 1))
+    monkeypatch.setattr(type(finance()), "ci_book", lambda self, c: object())
+    monkeypatch.setattr(type(finance()), "ci_day_spent", lambda self, c, book, found, at: 1)
+    r = move(api, token, remote_id, next_id)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_no_room")
+    assert github.sent == []
+    assert builder_runs(api, task_id) == ["bot:ops"]  # no refused run is recorded: the first one still waits
+
+
+def test_a_ticket_at_its_cap_may_still_move_the_run_that_took_it_there(api, github, monkeypatch):
+    monkeypatch.setattr(api.app.state.store.settings, "ci_minutes_per_ticket", 10)
+    task_id, token, remote_id, next_id = queued(api, github)
+    assert move(api, token, remote_id, next_id).status_code == 200
+    assert used(api, task_id) == 10
+
+
+def test_a_bad_key_is_refused_before_anything_is_cancelled(api, github):
+    task_id, token, remote_id, next_id = queued(api, github)
+    no_key = {name: value for name, value in headers(token).items() if name.lower() != "idempotency-key"}
+    assert move(api, token, remote_id, next_id, no_key).status_code in (400, 422)
+    key = headers(token)
+    assert move(api, token, "0" * 12, next_id, key).status_code == 409  # no such run
+    assert github.sent == []
+
+
+@pytest.mark.parametrize("lost", ["answer", "github"])
+def test_a_retry_after_a_lost_answer_finishes_the_move_once(api, github, lost):
+    """The answer to the bot is lost after the cancel, or GitHub's answer to the cancel is: the run is cancelled either
+    way, and the same ask again hands over the reservation."""
+    task_id, token, remote_id, next_id = queued(api, github)
+    key = headers(token)
+    if lost == "github":
+        github.status = None
+        r = move(api, token, remote_id, next_id, key)
+        assert (r.status_code, r.json()["error"]["code"]) == (503, "ci_move_unsure")
+        assert start(api, token, next_id).status_code == 409  # not before the first run is known to be gone
+        assert used(api, task_id) == 10  # the pair counts once meanwhile
+    else:
+        assert move(api, token, remote_id, next_id, key).status_code == 200
+    waiting(github, remote_id, status="completed", conclusion="cancelled")
+    github.status = 202
+    r = move(api, token, remote_id, next_id, key)
+    assert r.status_code == 200, r.text
+    assert github.sent == [CANCEL]
+    assert used(api, task_id) == 10
+    github.status = 204
+    assert start(api, token, next_id).status_code == 200
+
+
+def test_a_cancel_that_may_be_under_way_is_not_taken_for_a_started_run(api, github):
+    task_id, token, remote_id, next_id = queued(api, github)
+    key = headers(token)
+    github.status = None
+    assert move(api, token, remote_id, next_id, key).status_code == 503
+    waiting(github, remote_id, status="in_progress")
+    assert move(api, token, remote_id, next_id, key).status_code == 503  # GitHub may still be cancelling it
+    waiting(github, remote_id, status="completed", conclusion="success")
+    assert move(api, token, remote_id, next_id, key).status_code == 409  # it ran after all: no second run
+    assert start(api, token, next_id).status_code == 409
+    assert used(api, task_id) == 10
+
+
+def test_a_bot_moves_nothing_but_its_own_waiting_test_run(api, github):
+    task_id, token, remote_id, _ = queued(api, github)
     other = run_on(api, ticket(api, owner="bot:cpo", title="Its own work"), bot="cpo")["token"]
-    remote_id = permitted(api, token, row["id"])
-    assert start(api, token, remote_id).status_code == 200
-    github.sent = []
-    waiting(github, remote_id)
-    assert cancel(api, other, remote_id).status_code == 409  # another bot's run
+    assert move(api, other, remote_id, f"{next(_ids):012x}").status_code == 409  # another bot's run
     for changed in (
         {"path": ".github/workflows/release.yml"},  # a release, named like the run
         {"display_title": "Remote run " + "0" * 12},  # someone else's test run
         {"status": "in_progress"},
-        {"status": "completed"},
+        {"status": "completed", "conclusion": "cancelled"},  # a person stopped it
     ):
         waiting(github, remote_id, **changed)
-        assert cancel(api, token, remote_id).status_code == 409, changed
+        next_id = f"{next(_ids):012x}"
+        assert move(api, token, remote_id, next_id).status_code == 409, changed
+        assert start(api, token, next_id).status_code == 409, changed
     waiting(github, remote_id)
     let(api, "read")
-    assert cancel(api, token, remote_id).status_code == 409  # it may no longer write to the repository
+    assert move(api, token, remote_id, f"{next(_ids):012x}").status_code == 409  # it may no longer write there
     assert github.sent == []
-    assert used(api, row["id"]) == 10
+    assert used(api, task_id) == 10
 
 
 def test_a_cancel_github_refuses_leaves_the_run_waiting_and_charged(api, github):
-    row = ticket(api)
-    token = run_on(api, row)["token"]
-    remote_id = permitted(api, token, row["id"])
-    assert start(api, token, remote_id).status_code == 200
-    waiting(github, remote_id)
-    github.status = 409
-    r = cancel(api, token, remote_id)
-    assert (r.status_code, r.json()["error"]["code"]) == (502, "ci_cancel_failed")
-    assert used(api, row["id"]) == 10
+    task_id, token, remote_id, next_id = queued(api, github)
+    github.status = 403
+    r = move(api, token, remote_id, next_id)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_run_stays")
+    assert start(api, token, next_id).status_code == 409
+    assert used(api, task_id) == 10
 
 
-def test_a_free_run_keeps_waiting_when_todays_share_has_no_room_for_the_pool(api, github, monkeypatch):
-    from backend import ci_runs
-
-    row = ticket(api)
-    token = run_on(api, row)["token"]
-    remote_id = permitted(api, token, row["id"])
-    assert start(api, token, remote_id).status_code == 200
-    waiting(github, remote_id)
-    github.sent = []
-    monkeypatch.setattr(ci_runs, "over_share", lambda c, cents, at: 100)
-    r = cancel(api, token, remote_id)
-    assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_no_room")
-    assert github.sent == []
+def test_one_run_moves_to_one_machine(api, github):
+    task_id, token, remote_id, next_id = queued(api, github)
+    github.status = None
+    assert move(api, token, remote_id, next_id).status_code == 503
+    assert move(api, token, remote_id, f"{next(_ids):012x}").status_code == 409  # a second one, while the first is open
+    github.status = 202
+    assert move(api, token, remote_id, next_id).status_code in (200, 409, 503)
+    assert len(builder_runs(api, task_id)) == 2
