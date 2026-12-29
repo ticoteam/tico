@@ -874,8 +874,8 @@ _TASK_READS = (
     ("SELECT * FROM tasks WHERE id=?", "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?))", "id"),
     (
         "SELECT * FROM visits WHERE task_id=? AND left_at IS NULL",
-        "SELECT v.* FROM json_each(?) j CROSS JOIN visits v INDEXED BY visits_open "
-        "ON v.task_id=j.value WHERE v.left_at IS NULL",
+        "SELECT v.* FROM json_each(?) j CROSS JOIN "
+        "(SELECT * FROM visits INDEXED BY visits_open WHERE left_at IS NULL) v ON v.task_id=j.value",
         "task_id",
     ),
     (

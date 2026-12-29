@@ -72,7 +72,7 @@ def test_each_requested_id_seeks_its_unique_visit_and_snooze(planned):
     with traced(c) as seen:
         W.prime(c, [tid])
     visits, snoozes = batches(seen)
-    for sql, alias, index in [(visits, "v", "visits_open"), (snoozes, "s", "snoozes_open")]:
+    for sql, alias, index in [(visits, "visits", "visits_open"), (snoozes, "s", "snoozes_open")]:
         steps = plan(c, sql)
         print(index, steps)
         assert len(steps) == 2 and steps[0].startswith("SCAN j")
