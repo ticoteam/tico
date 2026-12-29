@@ -8,8 +8,9 @@ import sqlite3
 import pytest
 
 from backend import events as E
+from backend import execution, quarantine_stops
 from backend import hubdb as H
-from backend.tests.helpers.api import assign, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import assign, post, ready, runner, setup_attempt  # noqa: F401
 from backend.tests.helpers.credential_sharing import JIRA, jira, local
 from backend.tests.helpers.events import live, topic  # noqa: F401
 
@@ -197,6 +198,45 @@ def test_an_importer_moved_tells_the_computers_it_left_and_joined_that_take_rela
     assert kinds(new, again) == []
     assert post(api, "meeting-importers/granola", {"enabled": False, "runner_id": new["runner_id"]}) == {"ok": True}
     assert kinds(new, again) == ["importers"] and kinds(new, same) == ["importers"]
+
+
+@pytest.mark.parametrize("cause", ["stop", "quarantine", "restart"])
+def test_a_stop_for_a_running_turn_asks_its_computer_to_renew_now_if_it_takes_the_hint(api, cause):
+    machine, _, attempt = setup_attempt(api)
+    idle = runner(api, label="Idle")
+    ready(api, idle, [], capabilities=[E.RENEW_HINTS])
+
+    def record(c):
+        if cause == "stop":
+            execution.request_stop(c, "human:ana", attempt["id"], "ops", {})
+        elif cause == "quarantine":
+            H.quarantine(c, "ops", "10 repeated refusals today")
+        else:
+            row = c.execute("SELECT * FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
+            quarantine_stops.restart(c, row, "The computer was restarted")
+
+    def hinted(computer, keep):
+        """The `renew` events a computer gets for the stop, which the computer's own request may have caused."""
+        with api.app.state.store.transaction() as c:
+            since = E.mark(c)
+            c.execute("SAVEPOINT stopping")
+            record(c)
+            E.claim(c, since, "runner:" + computer["runner_id"])
+            told = c.execute("SELECT subject_id,bot FROM changes WHERE seq>? AND kind='renew'", (since,)).fetchall()
+            if not keep:
+                c.execute("ROLLBACK TO stopping")
+        return [tuple(row) for row in told]
+
+    # A computer that did not say it takes the hint is told nothing: it would read every endpoint again.
+    assert hinted(machine, keep=False) == []
+    ready(api, machine, ["ops"], capabilities=[E.RENEW_HINTS])
+    start = newest(api)
+    assert hinted(machine, keep=True) == [(machine["runner_id"], "ops")]
+    [hint] = [data for _, data in told(api, machine, start)[0] if data["kind"] == "renew"]
+    assert hint == {"seq": hint["seq"], "kind": "renew", "bots": ["ops"]}
+    assert not any(data["kind"] == "renew" for _, data in told(api, idle, start)[0])
+    # The hint stops nothing: the answer to the renewal it asks for does.
+    assert post(api, f"attempts/{attempt['id']}/renew", {}, machine["token"])["stop"] is True
 
 
 def test_work_for_one_computer_rings_only_its_stream(api):

@@ -26,6 +26,9 @@ pub const VOICE_INPUTS: &str = "voice_inputs_v1";
 /// The server tells this computer when its meeting importers or the config its harness relay reads change, so those
 /// reads wait for the stream's word and a 5-minute backstop instead of a minute's clock (events.rs relays_pushed).
 pub const RELAY_HINTS: &str = "relay_hints_v1";
+/// The server says `renew` when a Stop waits for a turn here, which then renews at once (events.rs Renewals); without it
+/// the turn hears of the Stop on its next renewal.
+pub const RENEW_HINTS: &str = "renew_hints_v1";
 /// Reads a Claude plan's week on request (subscription_refresh.rs `read_claude_plan`; backend/subscription_refresh.py
 /// `request_plan_read`).
 const PLAN_USAGE: &str = "plan_usage_v1";
@@ -71,6 +74,7 @@ pub const CAPABILITIES: &[&str] = &[
     VOICE_SESSION_RESUME,
     VOICE_INPUTS,
     RELAY_HINTS,
+    RENEW_HINTS,
     crate::model_exit::CAPABILITY,
     // Antigravity plans: their Connect, install and turns (model_subscriptions.rs TURN_HOMES).
     crate::model_subscriptions::AGY_PLAN_CAPABILITY,
@@ -121,6 +125,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    RENEW_HINTS,
     "pool_prompt_v1",
     crate::job_probes::PLAIN,
     crate::jobs::CAPABILITY,
@@ -666,6 +671,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    RENEW_HINTS,
                     "pool_prompt_v1",
                     crate::jobs::CAPABILITY,
                     "inbox_rewrites_v2",
@@ -715,7 +721,7 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some("pool_prompt_v1")
+            Some(RENEW_HINTS)
         );
         let index_pp = CAPABILITIES
             .iter()
@@ -744,7 +750,7 @@ mod tests {
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
-            .filter(|c| *c != "pool_prompt_v1")
+            .filter(|c| ![RENEW_HINTS, "pool_prompt_v1"].contains(c))
             .collect();
         assert_eq!(
             refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),

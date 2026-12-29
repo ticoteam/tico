@@ -204,4 +204,9 @@ computer, as for a change of the providers). While the server takes the capabili
 within 55 seconds, the runner reads `GET config` (harness relay) and `GET runners/importers` (side jobs) on those hints
 and every 5 minutes; otherwise every minute, as before. A server that refuses the capability sends no `importers` hint.
 
+With `renew_hints_v1`, the server sends `renew` with the bot's id when a Stop is recorded on one of its turns, or when it
+or its work is quarantined, to each computer running a turn of that bot. The runner then renews those turns' leases at
+once and acts on the answers as on any renewal: the hint is never the order to stop. The renewal every 10 seconds covers
+a lost hint, a stream that is down and a server that refuses the capability.
+
 With `voice_inputs_v1`, the runner stream's `voice_inputs` hint carries only `attempt_id` and `call_id`, and goes only to the computer still holding that attempt. It is sent for a new turn and when the active turn is skipped (its deadline passed). The runner fetches inputs on hints and reconnects, with a 3-second backup poll; while the server refuses the capability, or the stream is down or quiet past 25 seconds, it keeps the 400 ms poll.

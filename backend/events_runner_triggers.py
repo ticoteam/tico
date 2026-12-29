@@ -25,6 +25,8 @@ __all__ = [
     "_bot_runner",
     "ALL_RUNNERS",
     "HINTED_RUNNERS",
+    "RENEW_HINTS",
+    "_RENEWING",
     "_VOICE_HOLDER",
     "_VOICE_HELD",
     "_QUEUE_VOICE_INPUTS",
@@ -57,6 +59,7 @@ RUNNER_KINDS = (
     "pushed",  # only to a computer that takes it (backend/github.py tell_pushed)
     "importers",  # only to a computer that takes relay hints (RELAY_HINTS; backend/modules/channels/calls/meeting_importers.py)
     "kept_sessions",  # only to a computer that reported one, so one that knows the kind (backend/kept_sessions.py)
+    "renew",  # only to a computer that takes it (RENEW_HINTS; events.py ask_renewals)
 )
 # A computer that advertises this capability is told when its meeting importers change (`importers`), and trusts the
 # `config` rows below to cover the company config its harness relay reads (the Gateway connection too:
@@ -99,6 +102,17 @@ ALL_RUNNERS = _ALL_RUNNERS
 HINTED_RUNNERS = (
     "SELECT id AS rid FROM runners_with_state WHERE id IN (?,?) AND revoked_at IS NULL "
     f"AND '{RELAY_HINTS}' IN (SELECT value FROM json_each(capabilities))"
+)
+
+# A computer that advertises this capability renews the leases of a bot's running turns at once when told `renew`, so a
+# Stop on one, which only the renewal's answer carries, reaches it before the renewal due every 10 seconds.
+RENEW_HINTS = "renew_hints_v1"
+# The computers running a turn of bot ?1 that take the hint. Any other keeps to its clock: it would read every endpoint
+# again for a kind it does not know.
+_RENEWING = (
+    "SELECT a.runner_id AS rid FROM attempts a JOIN runners_with_state r ON r.id=a.runner_id "
+    "WHERE a.bot_id=?1 AND a.state IN ('leased','running') AND r.revoked_at IS NULL "
+    f"AND '{RENEW_HINTS}' IN (SELECT value FROM json_each(r.capabilities))"
 )
 
 
