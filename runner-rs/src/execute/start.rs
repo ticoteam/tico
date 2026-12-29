@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::client::ApiError;
 use crate::env::{Env, Vault};
 use crate::runner::Runner;
 use crate::util::{log, mark, text_of};
@@ -28,6 +29,11 @@ const START_REFUSED: &str =
 /// How long a granted start place is kept without asking the hub again (`keep_start_place`). The hub holds it for
 /// start_reservation_seconds (180 s); a turn whose preparation took longer than this asks again, as before.
 pub(super) const KEEP_GRANT_FOR: Duration = Duration::from_secs(30);
+
+/// How long a waiting turn's asks may go unanswered (`ask_before_start`) before it fails as it would have at the first:
+/// longer than a hub's restart, and an end for a hub that renews the lease but fails this one request.
+const HUB_AWAY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
+const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
 /// Whether the turn holds a start place the hub granted it less than KEEP_GRANT_FOR ago and has not given back.
 fn grant_kept(flags: &Flags) -> bool {
@@ -188,6 +194,54 @@ impl Runner {
             .await
     }
 
+    /// Whether the turn may still start: no Stop, and its lease and this runner still hold.
+    fn may_start(&self, flags: &Flags) -> Result<(), Fail> {
+        unstopped(flags)?;
+        if flags.lost.load(Ordering::SeqCst)
+            || Instant::now() >= *flags.deadline.lock().unwrap()
+            || self.stop.load(Ordering::SeqCst)
+        {
+            return Err(Fail::runtime("Lease expired before the turn started"));
+        }
+        Ok(())
+    }
+
+    /// Ask the hub something the turn's start depends on, and ask again while it does not answer: a hub that is
+    /// restarting says nothing about this turn, whose lease outlives the restart. Every ask of `started` has the same
+    /// `key` and body, so a start the hub took without its answer arriving is answered again rather than refused.
+    /// Ends unanswered with the turn's own right to start, or after HUB_AWAY.
+    async fn ask_before_start(
+        &self,
+        flags: &Flags,
+        path: &str,
+        body: &Value,
+        key: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let since = Instant::now();
+        loop {
+            let answer = self.client.post(path, body, key).await;
+            match &answer {
+                Err(e)
+                    if e.retryable
+                        && since.elapsed() < HUB_AWAY
+                        && self.may_start(flags).is_ok() =>
+                {
+                    tokio::time::sleep(ASK_AGAIN).await;
+                }
+                _ => return answer,
+            }
+        }
+    }
+
+    /// Why a turn whose ask came to `e` does not start: a Stop or a lease that ended while the hub was away is the
+    /// reason itself, so no fallback is tried for it.
+    fn unstarted(&self, flags: &Flags, e: ApiError) -> Fail {
+        match self.may_start(flags) {
+            Err(why) if e.retryable => why,
+            _ => e.into(),
+        }
+    }
+
     async fn place_with_memory(
         &self,
         attempt: &Value,
@@ -200,13 +254,7 @@ impl Runner {
         const PSI_HOLD_AT: f64 = 10.0;
         const PSI_HOLD_CLEAR: f64 = 5.0;
         let aid = text_of(&attempt["id"]);
-        unstopped(flags)?;
-        if flags.lost.load(Ordering::SeqCst)
-            || Instant::now() >= *flags.deadline.lock().unwrap()
-            || self.stop.load(Ordering::SeqCst)
-        {
-            return Err(Fail::runtime("Lease expired before the turn started"));
-        }
+        self.may_start(flags)?;
         let linux_unallocated =
             platform == "linux" && !flags.harness_allocated.load(Ordering::SeqCst);
         let memory = memory.filter(|_| linux_unallocated);
@@ -274,16 +322,14 @@ impl Runner {
         }
         mark("start_asked", &aid);
         let asked = Instant::now();
-        let place = self
-            .client
-            .post(&format!("attempts/{aid}/start-place"), &body, None)
-            .await;
+        let path = format!("attempts/{aid}/start-place");
+        let place = self.ask_before_start(flags, &path, &body, None).await;
         let answer = match place.and_then(decode::<StartPlaceAnswer>) {
             Ok(answer) => answer,
             Err(e) => {
                 grant_gone(flags);
                 self.places.lock().unwrap().remove(&aid);
-                return Err(e.into());
+                return Err(self.unstarted(flags, e));
             }
         };
         if answer.stop == Some(true) {
@@ -319,8 +365,7 @@ impl Runner {
             format!("started:{aid}:{tries}")
         };
         match self
-            .client
-            .post(&format!("attempts/{aid}/started"), body, Some(&key))
+            .ask_before_start(flags, &format!("attempts/{aid}/started"), body, Some(&key))
             .await
         {
             Ok(_) => {
@@ -341,7 +386,7 @@ impl Runner {
                 self.drain.refused_burst_start(aid);
                 Err(self.drain_failure(aid, crate::drain::WAITING))
             }
-            Err(e) => Err(e.into()),
+            Err(e) => Err(self.unstarted(flags, e)),
         }
     }
 
@@ -371,9 +416,9 @@ impl Runner {
         if attempt.get("start_reservation_seconds").is_some() {
             let aid = text_of(&attempt["id"]);
             let path = format!("attempts/{aid}/start-place");
+            // The hub ends a granted place that is neither started nor given back, so it has to hear of the wait.
             match self
-                .client
-                .post(&path, &json!({"waiting": reason}), None)
+                .ask_before_start(flags, &path, &json!({"waiting": reason}), None)
                 .await
             {
                 // Older servers accept only the original closed list of wait reasons.
@@ -382,7 +427,7 @@ impl Runner {
                         .post(&path, &json!({"waiting": "pre-start requirements"}), None)
                         .await?;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(self.unstarted(flags, e)),
                 Ok(_) => {}
             }
             self.places.lock().unwrap().remove(&aid);

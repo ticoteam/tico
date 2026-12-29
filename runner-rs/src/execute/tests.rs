@@ -740,6 +740,47 @@ async fn planned_drain_resolves_the_in_flight_start_before_deciding_to_hand_back
 }
 
 #[tokio::test]
+async fn a_start_the_hub_did_not_answer_is_asked_again_as_the_same_request() {
+    let (url, seen) = crate::client::tests::serve(vec![
+        (503, "{}"),
+        (200, r#"{"reserved":true}"#),
+        (503, "{}"),
+        (503, "{}"),
+        (200, r#"{"started":true}"#),
+    ])
+    .await;
+    let (runner, dir) = lease_runner(&url, "start-unanswered");
+    runner.state.record(&json!({"id": "a1"})).unwrap();
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    runner.wait_start_place(&turn, &flags).await.unwrap();
+    assert!(runner
+        .acknowledge_start("a1", &flags, &json!({"thread_id": "t1"}), 0)
+        .await
+        .unwrap());
+    let asks: Vec<String> = seen.lock().unwrap()[2..].to_vec();
+    assert_eq!(asks.len(), 3);
+    for ask in &asks {
+        let head = ask.to_ascii_lowercase();
+        assert!(head.contains("idempotency-key: started:a1\r\n"), "{ask}");
+        assert!(ask.ends_with(r#"{"thread_id":"t1"}"#), "{ask}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_lease_that_ends_while_the_hub_is_away_ends_the_start_as_that() {
+    let (runner, dir) = lease_runner("http://127.0.0.1:1", "start-lease-ends");
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    *flags.deadline.lock().unwrap() = Instant::now() + Duration::from_millis(100);
+    let ended = runner.wait_start_place(&turn, &flags).await.unwrap_err();
+    assert!(ended.text.starts_with("Lease expired"), "{}", ended.text);
+    assert!(runner.places.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn acknowledged_unallocated_fallback_waits_only_on_local_memory() {
     let (url, seen) = crate::client::tests::serve(vec![
         (200, r#"{"reserved":true}"#),
@@ -6808,6 +6849,29 @@ async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
     assert_eq!(completion["outcome"], "completed");
     assert_eq!(pushed, "rewritten");
     assert_eq!(offers, 1);
+}
+
+/// A hub that is away as a turn starts is no failure of its model: the turn keeps the model it was given.
+#[tokio::test]
+async fn a_hub_restart_before_a_turn_starts_does_not_move_it_to_its_fallback() {
+    for route in ["/start-place", "/started"] {
+        HUB_AWAY.with(|away| *away.borrow_mut() = Some((route, 4)));
+        let (_threads, prompts, completions, _injected, seen, dir) = claude_rig_kept(
+            &[json!({"fallback": {"harness": "claude", "model": "synthetic-fallback"}})],
+            &[],
+            &[],
+            &[],
+            json!({"start_reservation_seconds": 180}),
+            |_| (),
+        )
+        .await;
+        assert_eq!(completions[0]["outcome"], "completed", "{route}");
+        assert_eq!(completions[0]["fallback"], Value::Null, "{route}");
+        assert_eq!(prompts.len(), 1, "{route}: {prompts:?}");
+        let asks = seen.iter().filter(|(_, p, _)| p.ends_with(route)).count();
+        assert!(asks >= 5, "{route}: asked {asks} times");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Recovery sends a saved result and nothing more, so the turn itself has to outwait a hub that restarts as it ends.
