@@ -2918,9 +2918,10 @@ class GitHubRefused(RuntimeError):
 ACTIONS_LISTED = 1000  # rows read of one of GitHub's Actions lists; a longer one is cut there
 
 
-def _whole(rows, total):
-    """Whether `rows` of one of GitHub's lists are all it has: as many as the `total_count` it gives."""
-    return total is not None and len({row.get("id") for row in rows}) >= total
+def _whole(rows, totals):
+    """Whether `rows` of one of GitHub's lists are all it has: as many as the `total_count` it gives, the same on each
+    page (`totals`). When it changes, the list moved between two pages, and a row can be on neither."""
+    return None not in totals and len(set(totals)) == 1 and len({row.get("id") for row in rows}) >= totals[0]
 
 
 def _actions_token(service, repo):
@@ -2942,7 +2943,7 @@ def _actions(service, repo, path, field, per_page, found, **params):
     token = _actions_token(service, repo)
     if token is None:
         return None
-    total = None
+    totals = []
     for page in range(1, ACTIONS_LISTED // per_page + 1):
         response = service._call(
             "GET",
@@ -2955,11 +2956,12 @@ def _actions(service, repo, path, field, per_page, found, **params):
         if response.status_code != 200:
             raise GitHubRefused(f"GitHub answered HTTP {response.status_code}")
         body = response.json()
-        total, got = body.get("total_count"), body.get(field) or []
+        got = body.get(field) or []
+        totals.append(body.get("total_count"))
         found.extend(got)
         if len(got) < per_page:
             break
-    return _whole(found, total)
+    return _whole(found, totals)
 
 
 def _attempt_jobs(service, repo, run):
@@ -3130,9 +3132,9 @@ def _reconciled(seen):
             whole, before = _told(run, jobs, whole, unlisted), unlisted - {job["id"] for job in jobs}
             whole = [c for c in whole if c["suite"] != suite or c["id"] not in before or not answers(run, c)]
     checks = whole
-    gone, going = RUNS.replaced(runs, proven)
-    rows = {row["suite"]: row for row in going}
-    waiting = {suite for row in going for suite in row["over"]}
+    gone, replacing = RUNS.replaced(runs, proven)
+    rows = {row["suite"]: row for row in replacing}
+    waiting = {suite for row in replacing for suite in row["over"]}
     for run in runs:
         suite, own = run["check_suite_id"], RUNS.own_checks(checks, run)
         if suite in unknown:
@@ -3168,7 +3170,9 @@ def _reconciled(seen):
             rows[row["suite"]] = RUNS.joined(row, run, rows.get(row["suite"]))
     owed = seen.owed()
     unlisted_runs = {suite for suite in strays if suite and (seen.readable or owed or suite in rows)}
-    lost = unknown | unlisted_runs  # the next read has to account for each check of these too, by its id
+    going = {run["check_suite_id"] for run in runs if not RUNS.ended(run)} - gone.keys()
+    # No attempt of these is verified, so the next read has to account for each check seen of them too, by its id.
+    lost = unknown | unlisted_runs | going
     left = [c for c in [*saved, *seen.checks] if c["suite"] in lost]
     return [*checks, *rows.values(), *RUNS.unread(left, checks), *owed]
 
@@ -3444,16 +3448,17 @@ class AppGitHub:
         base = f"/commits/{quote(sha, safe='')}"
 
         def read(path, field, row, **params):
-            found, total = [], None
+            found, totals = [], []
             for page in range(1, 11):
                 params = {**params, "per_page": 100, "page": page}
                 body = self._get(repo, base + path, permissions, params).json()
-                total, got = body.get("total_count"), body.get(field) or []
+                got = body.get(field) or []
+                totals.append(body.get("total_count"))
                 found.extend(got)
                 checks.extend(row(item) for item in got)
                 if len(got) < 100:
                     break
-            return _whole(found, total)
+            return _whole(found, totals)
 
         every = read("/check-runs", "check_runs", lambda run: GS.run_check(run, slug), filter="latest")
         return read("/status", "statuses", GS.status_check) and every

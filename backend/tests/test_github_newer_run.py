@@ -1070,7 +1070,6 @@ def next_attempt_starts(gh, suite, finished):
     """GitHub's list of runs still says how the attempt before ended; `plan` of the next one has passed already."""
     runs, jobs = [dict(r) for r in gh.runs], [j for j in gh.jobs if j["check_suite"]["id"] == suite]
     gh.workflow(suite, None, {"plan": "success"}, attempt=finished + 1)
-    gh.jobs[-1]["id"] += 5000
     gh.jobs += [j for j in jobs if j["name"] != "plan"]
     gh.runs = runs
 
@@ -1757,4 +1756,120 @@ def test_an_outage_holds_an_installation_without_leave_only_until_the_checks_are
     assert (gate.state(), gate.stage()) == ("pending", "Build")
     gh._call = inner
     gate.read(H.shift(H.now(), minutes=12))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+@pytest.mark.parametrize("stale", ["finished", "still going", "still going all along"])
+def test_a_check_of_a_later_attempt_outlives_every_older_attempt_that_is_listed(company, stale):
+    """`plan` of attempt 3 is seen once, without its run or beside attempt 1. Then GitHub shows attempt 1, attempt 2 and
+    at last attempt 3."""
+    gh = Actions()
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+    docs = gh.runs[-1], gh.jobs[-1]
+    attempts = {}
+    for number, end in ((1, "success"), (2, "success"), (3, None)):
+        gh.workflow(2, end, {"plan": "success"}, attempt=number)
+        attempts[number] = gh.runs[-1], gh.jobs[-1]
+    gate = Gate(company, gh)
+    first = attempts[1]
+    if stale != "finished":
+        first = {**first[0], "status": "in_progress", "conclusion": None}, first[1]
+        lint = {**first[1], "id": 2101, "name": "lint", "status": "in_progress", "conclusion": None}
+        gh.attempts[20, 1].append(lint)
+        going = [first, (None, lint)]
+    else:
+        going = [first]
+    third, along = (None, attempts[3][1]), going if stale == "still going all along" else []
+    steps = [*along, third], along, going, [attempts[2]], [attempts[2]]
+    for at, seen in enumerate(steps, 1):
+        lists(gh, docs, *seen)
+        if at == 4:
+            gate.run_news(attempts[2][0])
+        gate.read(H.shift(H.now(), minutes=6 * at))
+        assert (at, gate.state(), gate.stage()) == (at, "pending", "Build")
+    gh.workflow(2, "success", {"plan": "success"}, attempt=3)
+    gate.read(H.shift(H.now(), minutes=36))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+    assert not any(c.get("held") for c in gate.checks())
+
+
+@pytest.mark.parametrize("end", ["/actions/runs", "/check-runs"])
+@pytest.mark.parametrize("held", [True, False], ids=["a held commit", "nothing saved"])
+def test_a_list_whose_total_changes_between_its_pages_is_not_complete(company, end, held):
+    """Page one is full and says 101 rows. Before page two a row goes, so row 101, still going, moves up to page one:
+    page two is empty and says 100."""
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    runs = end == "/actions/runs"
+    for suite in range(100, 199 if runs else 197):
+        gh.workflow(suite, "success", {"docs": "success"}, workflow=suite)
+    if runs:
+        gh.workflow(3, None, {})  # last in the list, and no job shows it
+    else:
+        other = {"id": 1, "name": "scan", "app": {"slug": "other-ci"}, "check_suite": {"id": 7}}
+        gh.jobs.append({**other, "status": "in_progress", "conclusion": None})
+    gate = Gate(company, gh)
+    inner, moving = gh._call, True
+
+    def call(method, path, headers=None, params=None):
+        answer = inner(method, path, headers=headers, params=params)
+        if not path.endswith(("/actions/runs", "/check-runs")):
+            return answer
+        [(name, rows)] = answer.body.items()
+        page = params["page"]
+        if moving and path.endswith(end):
+            assert len(rows) == 101
+            return Answer({name: rows[:100] if page == 1 else []}, 200, 102 - page)
+        return Answer({name: rows[(page - 1) * 100 : page * 100]}, 200, len(rows))
+
+    if held:
+        gh._call = call
+        in_order(gh, end, refused(502))
+        gate.read(H.shift(H.now(), minutes=6))
+        assert gate.state() == "pending"
+    gh._call = call
+    gate.read(H.shift(H.now(), minutes=12))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    moving = False
+    gate.read(H.shift(H.now(), minutes=18))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    if runs:
+        gh.workflow(3, "success", GREEN)
+    else:
+        gh.jobs[-1].update(status="completed", conclusion="success")
+    gate.read(H.shift(H.now(), minutes=24))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["a held commit", "nothing saved"])
+def test_a_run_that_starts_between_two_pages_of_the_list_is_not_missed(company, held):
+    """Page one is full and says 100 rows. Then a run starts, first in the list: page two has the row that was last on
+    page one once more, and says 101."""
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    for suite in range(100, 199):
+        gh.workflow(suite, "success", {"docs": "success"}, workflow=suite)
+    gate = Gate(company, gh)
+    inner, starts = gh._call, True
+
+    def call(method, path, headers=None, params=None):
+        answer = inner(method, path, headers=headers, params=params)
+        if not path.endswith(("/actions/runs", "/check-runs")):
+            return answer
+        [(name, rows)] = answer.body.items()
+        page = params["page"]
+        if starts and name == "workflow_runs":
+            return Answer({name: rows if page == 1 else rows[-1:]}, 200, 99 + page)
+        return Answer({name: rows[(page - 1) * 100 : page * 100]}, 200, len(rows))
+
+    if held:
+        gh._call = call
+        in_order(gh, "/actions/runs", refused(502))
+        gate.read(H.shift(H.now(), minutes=6))
+    gh._call = call
+    gate.read(H.shift(H.now(), minutes=12))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    starts = False
+    gh.workflow(3, "success", GREEN)
+    gate.read(H.shift(H.now(), minutes=18))
     assert (gate.state(), gate.stage()) == ("success", "Merge")

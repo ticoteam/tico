@@ -1513,7 +1513,8 @@ late. Nothing depends on the exact 10 seconds.
   another workflow, nor behind a newer run that was cancelled, skipped or never started. One rule covers what GitHub's
   lists leave out, refuse or replace: a check or run seen not to have passed at this commit counts until a complete
   read verifies the result that answers it, whichever webhook or list showed it first. A read is complete when each
-  list gave as many rows as GitHub says it has (`total_count`) and the last list of runs has every run seen; anything
+  list gave as many rows as GitHub says it has (`total_count`, the same on each page) and the last list of runs has
+  every run seen; anything
   an earlier list of the same read showed still counts when a later one lacks it. When a read fails, is cut short or
   keeps changing, nothing is cleared, what it saw first waits as running, and the commit itself waits as running until
   the next complete read, also when every check so far passed and the read saw nothing new. A failure stays a failure.
@@ -1521,7 +1522,8 @@ late. Nothing depends on the exact 10 seconds.
   A GitHub Actions check whose run is not listed yet keeps the checks running, by its id, until a read accounts for it,
   and so does a run listed as going with no job yet or between two. An attempt is verified
   when it has finished, its own jobs are listed, and every GitHub Actions check seen in its suite is a job of it or of
-  an attempt before; a check of none of them says that a later attempt has started, and the run is running. It answers
+  an attempt before; a check of none of them says that a later attempt has started, and the run is running. Until a run
+  is verified, each check seen of it is kept by its id, also when GitHub lists an older attempt next. It answers
   a failed check when its job of that name ran to a result, or when it has no such job; a job that was skipped or
   cancelled answers no failure. A check of the same name alone proves nothing, whatever its id, so the failed one waits
   beside it as running until the read its webhook asks for. When GitHub refuses the workflow runs or an attempt's jobs,
