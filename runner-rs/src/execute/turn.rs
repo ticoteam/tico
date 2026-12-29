@@ -25,7 +25,7 @@ use super::{
     adopted_key, capacity_continue, clear_epoch, count, drop_session, first_turn_key, keep_session,
     mask, postable, replacement_prompt, reply_parent, scrub_changes, scrub_reply, served,
     serves_session, session_key, source_continue, start_refusal, stateless_chat, thread_updates,
-    tools_settled, unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter,
+    tools_settled, unstopped, uses_turn_user, voice, Beside, Drove, Fail, Flags, Fresh, Meter,
     CHECKOUT_TIMEOUT, CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
 };
 
@@ -97,6 +97,10 @@ impl Runner {
             wake.clone(),
             flags.clone(),
         ));
+        let beside = Beside {
+            flags: flags.clone(),
+            tasks: [renewer, streamer],
+        };
         let runtime = text_of(&config["runtime"]);
         let mut conv = key.clone();
         // The key a thread of this turn's subscription was saved under before every Claude plan shared one
@@ -2408,10 +2412,7 @@ impl Runner {
         crate::harness_tools::turn_done(&aid);
         // A turn that never started still drops its skills receipt's handle.
         crate::company_skills::receipt_landed(&aid).await;
-        flags.done.store(true, Ordering::SeqCst);
-        flags.done_notify.notify_waiters();
-        renewer.abort();
-        streamer.abort();
+        drop(beside);
         self.forget_flush(&aid);
         crate::flight::turn_end(&aid, &bot, &ran_on, &drove.outcome, settled.is_ok());
         settled

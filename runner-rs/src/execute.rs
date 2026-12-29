@@ -391,6 +391,24 @@ impl Flags {
     }
 }
 
+/// A turn's lease renewals and uploads. Dropping it ends them, at the turn's end or as a panic unwinds the turn: a lease
+/// renewed after that would hold its work from every computer. A second panic during an unwind ends the runner, so
+/// nothing here may panic.
+struct Beside {
+    flags: Arc<Flags>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        self.flags.done.store(true, Ordering::SeqCst);
+        self.flags.done_notify.notify_waiters();
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
 pub(crate) struct Drove {
     pub(crate) outcome: String,
     pub(crate) reply: String,

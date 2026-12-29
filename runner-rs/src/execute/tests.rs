@@ -28,12 +28,15 @@ thread_local! {
     pub(super) static HOST_CODEX: RefCell<Option<Env>> = const { RefCell::new(None) };
     /// A turn that went on in a kept Codex app-server kills it once the hub has started the turn.
     pub(super) static KILL_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The next turn panics once its harness is up.
+    static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The recording server answers 503 to this many more requests whose path ends so: a hub that is restarting.
     static HUB_AWAY: RefCell<Option<(&'static str, usize)>> = const { RefCell::new(None) };
 }
 
-/// Kill the kept app-server `h` went on in, and wait until it has gone, when KILL_KEPT says so.
+/// Kill the kept app-server `h` went on in, and wait until it has gone, when KILL_KEPT says so. Panic when PANICS does.
 pub(super) async fn kill_kept_at(h: &Host) {
+    assert!(!PANICS.with(|panics| panics.take()), "synthetic panic");
     if !KILL_KEPT.with(|at| at.get()) {
         return;
     }
@@ -64,6 +67,7 @@ impl Drop for RunControls {
         RUN_SESSION.with(|on| on.set(None));
         HOST_CODEX.with(|env| env.borrow_mut().take());
         KILL_KEPT.with(|at| at.set(false));
+        PANICS.with(|panics| panics.set(false));
         HUB_AWAY.with(|away| away.borrow_mut().take());
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
@@ -6892,6 +6896,23 @@ async fn a_turn_that_ends_while_the_hub_restarts_still_pushes_its_commits() {
     assert_eq!(completion["outcome"], "completed");
     assert_eq!(pushed, "rewritten");
     assert_eq!(offers, 5, "offered until the hub took it");
+}
+
+/// A lease renewed after its turn has gone would hold the turn's work from every computer.
+#[tokio::test]
+async fn a_turn_that_panics_stops_renewing_its_lease() {
+    let rig = CodexRig::new().await;
+    RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+    PANICS.with(|panics| panics.set(true));
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-panic", json!({ "config": config }));
+    let ended = tokio::spawn(rig.runner.clone().execute(attempt)).await;
+    assert!(ended.unwrap_err().is_panic());
+    let renewals = || posted(&rig.seen, "/attempts/a-panic/renew");
+    tokio::time::sleep(Duration::from_millis(200)).await; // one on its way as the turn ended still arrives
+    let before = renewals();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(renewals(), before);
 }
 
 #[tokio::test]
