@@ -158,6 +158,9 @@ def populate(store, attempt, seed=7, tasks_n=TASKS, rooms_n=ROOMS, messages_n=ME
         )
         for _, sql in triggers:
             c.execute(sql)
+        # The runner's claim can warm these caches before the bulk inserts bypass their triggers.
+        c.execute("UPDATE row_clock SET value=value+1 WHERE name IN ('refs','parties')")
+        c.execute("UPDATE provenance_clock SET value=value+1 WHERE id=1")
     return {
         "private": private,
         "tasks": task_ids,
