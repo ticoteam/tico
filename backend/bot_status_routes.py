@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Request
 from . import api_routing
 from . import models as M, rooms, task_privacy as privacy, views
+from .api_answers.bots import BotTurn
+from .api_contract import api_v2, error
 from .deps import Injected
 from .store import H, Problem
 
@@ -277,7 +279,27 @@ def history(request: Request, bot: str, deps: Injected, since: str | None = None
         return privacy.status_history(c, who, bot, since=views.since_time(since))
 
 
-@router.get("/api/v2/bots/{bot}/turns")
+@router.get(
+    "/api/v2/bots/{bot}/turns",
+    **api_v2(
+        "Bots",
+        "listBotTurns",
+        "A bot's runs, newest first, for a caller with Read on the bot",
+        list[BotTurn],
+        description="Looks at the bot's newest 200 runs with a record and its newest 200 failed runs without one, and "
+        "leaves out each whose conversation, message or task the caller may not read, so a short or empty list does "
+        "not mean the bot has no other runs. An unknown bot answers an empty list.",
+        parameters={
+            "bot": "The bot's id or slug",
+            "since": "Only runs since then: an ISO date/time, or a duration such as 7d, 24h or 30m",
+        },
+        responses={
+            "403": error("forbidden: the caller can see the bot but not read it; identity: a runner's token"),
+            "404": error("not_found: a bot the caller may not see"),
+            "422": error("date: since is not an ISO date/time or a duration"),
+        },
+    ),
+)
 def turns(request: Request, bot: str, deps: Injected, since: str | None = None):
     store = deps.store
     auth = deps.auth
