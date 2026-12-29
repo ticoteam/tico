@@ -546,8 +546,21 @@ def _fetch_one(entry):
     return addr, ("ok", threads)
 
 
+def _fetch_all(entries, fetched):
+    if len(entries) == 1:
+        addr, result = _fetch_one(entries[0])
+        fetched[addr] = result
+    elif entries:
+        with ThreadPoolExecutor(max_workers=min(len(entries), MAX_ENABLED_MAILBOXES)) as pool:
+            fetched.update(pool.map(_fetch_one, entries))
+
+
 def _recent(who, entries, fetched):
     """Start the same authorized reread as a count. Its own fetch fills the cache and wakes the Inbox on change."""
+    # The Inbox mail worker comes back through fetch. It must read every mailbox, never wait on its own future.
+    if threading.current_thread().name.startswith("inbox-mail"):
+        return False
+
     from backend import inbox
 
     store = entries[0]["store"]
@@ -557,12 +570,7 @@ def _recent(who, entries, fetched):
         with _LOCK:
             if any(_GEN.get(e["address"], 0) != e["gen"] for e in entries):
                 return False
-            active = any((e["address"], e["gen"]) in _INFLIGHT for e in entries)
-        if reading is not None and not reading.done():
-            # The reread itself comes through prepare/fetch. Only the first caller needs to start the Gmail read.
-            if reading.running() and not active:
-                return False
-        else:
+        if reading is None or reading.done():
             shown = {**fetched, **{e["address"]: ("ok", e["recent"]) for e in entries}}
             reading = inbox._MAIL_POOL.submit(inbox._reread_mail, store, who, who.actor, shown)
             inbox._MAIL_REREADS[key] = reading
@@ -603,17 +611,9 @@ def fetch(plan):
             recent.append(entry)
         else:
             cold.append(entry)
-    if len(cold) == 1:
-        addr, result = _fetch_one(cold[0])
-        fetched[addr] = result
-    elif cold:
-        with ThreadPoolExecutor(max_workers=min(len(cold), MAX_ENABLED_MAILBOXES)) as pool:
-            for addr, result in pool.map(_fetch_one, cold):
-                fetched[addr] = result
+    _fetch_all(cold, fetched)
     if recent and not _recent(plan["who"], recent, fetched):
-        for entry in recent:
-            addr, result = _fetch_one(entry)
-            fetched[addr] = result
+        _fetch_all(recent, fetched)
     return fetched
 
 

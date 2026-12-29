@@ -954,9 +954,11 @@ def _cached(conn: "sqlite3.Connection", sql: str, key: str) -> list[tuple[Any, .
     return read_cache.value(conn, (sql, key), lambda: _keyed(conn, sql, [key])[key], shared=True)
 
 
-def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str | None = None) -> dict[str, Row]:
+def prime_views(
+    conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str | None = None, *, slim: bool = False
+) -> dict[str, Row]:
     """Read what `task_view` reads of each of many tasks together, a few statements in all, for the views that follow
-    in this snapshot (Needs you reads one for each ask on it). Without a read snapshot it reads nothing: each view
+    in this snapshot. Only ask_entry can use slim rows directly. Without a read snapshot it reads nothing: each view
     then reads for itself. A write discards it all (read_cache)."""
     from . import read_cache
     from . import task_engine as E
@@ -967,7 +969,7 @@ def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str
     values = read_cache.cache(conn)
     if values is None:
         return {}
-    rows = W.prime(conn, task_ids, slim=True)
+    rows = W.prime(conn, task_ids, slim=slim)
     ids = sorted(rows)
     visits = sorted({str(row["visit"]["id"]) for row in rows.values() if row.get("visit")})
     for sql, keys in ((_FILED_ON_VISIT, visits), (_DECIDED, visits), (_FILED_BY, ids), (_FILED, ids)):

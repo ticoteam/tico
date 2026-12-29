@@ -521,7 +521,9 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
         from .files import readable_earlier  # pyright: ignore[reportUnknownVariableType] - files is partly untyped: readable_earlier
 
         # Every ask's task read together: the list costs what one task's view does.
-        rows = task_calls.prime_views(c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor)
+        rows = task_calls.prime_views(
+            c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor, slim=True
+        )
         waiting_on.prime_earlier_pages(c, rows.values())
         wait_lines: dict[int, str] = {}
         unversioned_pages: list[str] = []

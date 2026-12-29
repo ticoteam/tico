@@ -1,11 +1,13 @@
 """Regression checks for serialized Pool updates and the two cold Inbox reads."""
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
 
 from backend import gmail_live, google_connect, google_tokens, inbox, inbox_marks, needs_share, runner_versions, views
+from backend import task_calls
 from backend import task_engine as E
 from backend.auth import Identity
 from backend.blobs import Blobs
@@ -115,13 +117,28 @@ def test_cold_count_and_full_sql(api):
     slim, count_sql = _read(api, True)
     full, full_sql = _read(api, False)
     earlier = [s for s in full_sql if "v.entered_at DESC" in s and "p.created_at DESC" in s]
-    print(f"16 release OKs: cold count={len(count_sql)} full={len(full_sql)} earlier={len(earlier)}")
     assert len(full) == 16 and all(row["ask"]["earlier"] for row in full)
     assert [row["id"] for row in slim] == [row["id"] for row in full]
     assert all(row["task"] == {"pipeline_id": "rel"} and "ask" not in row for row in slim)
     assert len(earlier) == 1 and "json_each" in earlier[0]
     assert len(count_sql) < len(full_sql)
     assert not any("SELECT * FROM tasks WHERE id=" in s for s in full_sql)
+
+
+def test_handoff_views_reuse_full_task_rows(api):
+    _releases(api, 3)
+    sql = []
+    with api.app.state.store.read_transaction() as c, statement_scope.measuring(sql):
+        ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE pipeline_id='rel'")]
+        assert len(ids) == 3
+        task_calls.prime_views(c, ids, BEN.actor)
+        c.set_trace_callback(statement_scope.recorder(sql))
+        try:
+            for tid in ids:
+                assert H.task_view(c, tid, BEN.actor, api.app.state.auth.task_sql(c, BEN))
+        finally:
+            c.set_trace_callback(None)
+    assert not any("SELECT * FROM tasks WHERE id=" in s for s in sql)
 
 
 def test_slim_never_displaces_a_full_list_and_filters_like_it(api, monkeypatch):
@@ -244,8 +261,15 @@ def test_oauth_exchange_and_gmail_borrow_no_connection(mailbox, monkeypatch):
 
 
 def test_invalidated_mail_serves_recent_snapshot_while_one_refresh_runs(mailbox, monkeypatch):
+    preparing, proceed = threading.Event(), threading.Event()
     started, release = threading.Event(), threading.Event()
     reads = []
+    reread = inbox._reread_mail
+
+    def delayed(*args):
+        preparing.set()
+        assert proceed.wait(5)
+        reread(*args)
 
     def unread(c, address, limit, token):
         reads.append(address)
@@ -253,6 +277,7 @@ def test_invalidated_mail_serves_recent_snapshot_while_one_refresh_runs(mailbox,
         assert release.wait(5)
         return []
 
+    monkeypatch.setattr(inbox, "_reread_mail", delayed)
     monkeypatch.setattr(gmail_live, "_token", lambda *_: "temporary")
     monkeypatch.setattr(gmail_live, "inbox_unread", unread)
     old = mail.group("box-ben", BOX, [{"id": "m1", "thread_id": "t1"}])
@@ -260,10 +285,15 @@ def test_invalidated_mail_serves_recent_snapshot_while_one_refresh_runs(mailbox,
         mail._CACHE[BOX] = (mail.time.monotonic(), old)
     mail.invalidate(BOX)
     try:
-        for _ in range(2):
-            assert inbox._prefetch_mail(mailbox, BEN, BEN.actor)[1] == {BOX: ("ok", old)}
+        assert inbox._prefetch_mail(mailbox, BEN, BEN.actor)[1] == {BOX: ("ok", old)}
+        assert preparing.wait(2)
+        assert inbox._prefetch_mail(mailbox, BEN, BEN.actor)[1] == {BOX: ("ok", old)}
+        assert not reads
+        proceed.set()
         assert started.wait(2)
+        assert inbox._prefetch_mail(mailbox, BEN, BEN.actor)[1] == {BOX: ("ok", old)}
     finally:
+        proceed.set()
         release.set()
     assert inbox.mail_idle()
     assert inbox._prefetch_mail(mailbox, BEN, BEN.actor)[1] == {BOX: ("ok", [])}
@@ -274,3 +304,47 @@ def test_invalidated_mail_serves_recent_snapshot_while_one_refresh_runs(mailbox,
         mail.invalidate(BOX, drop_stale=drop)
         assert inbox._prefetch_mail(mailbox, BEN, BEN.actor, refresh=refresh)[1] == {BOX: ("ok", [])}
     assert len(reads) == 4
+
+
+def test_mail_reread_joins_inflight_and_refreshes_other_mailbox(mailbox, monkeypatch):
+    shared = "help@acme.example"
+    boxes = [("box-ben", BOX, "personal", True), ("help", shared, "shared", False)]
+    monkeypatch.setattr(inbox, "sources_of", lambda *_: {"email:help": "all"})
+    monkeypatch.setattr(mail, "_readable_boxes", lambda *_: boxes)
+    monkeypatch.setattr(mail.gmail_watch, "watched", lambda *_: True)
+    monkeypatch.setattr(gmail_live, "_token", lambda *_: "temporary")
+    started, release, other = threading.Event(), threading.Event(), threading.Event()
+    reads = []
+
+    def unread(c, address, limit, token):
+        reads.append(address)
+        if address == BOX:
+            started.set()
+            assert release.wait(5)
+        else:
+            other.set()
+        return []
+
+    monkeypatch.setattr(gmail_live, "inbox_unread", unread)
+    shown = {}
+    for mid, address, _, _ in boxes:
+        old = mail.group(mid, address, [{"id": "m1", "thread_id": "t1"}])
+        shown[address] = ("ok", old)
+        with mail._LOCK:
+            mail._CACHE[address] = (mail.time.monotonic(), old)
+        mail.invalidate(address)
+
+    # The reread must join the first fetch and start the second before the first can finish.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(mail._fetch_singleflight, "box-ben", BOX, mail._GEN[BOX], "temporary")
+        try:
+            assert started.wait(2)
+            assert inbox._prefetch_mail(mailbox, BEN, BEN.actor)[1] == shown
+            assert other.wait(2)
+        finally:
+            release.set()
+        assert first.result() == []
+    assert inbox.mail_idle()
+    assert reads == [BOX, shared]
+    with mailbox.read() as c:
+        assert c.execute("SELECT 1 FROM changes WHERE kind='inbox_ranked' AND subject_id=?", (BEN.actor,)).fetchone()
