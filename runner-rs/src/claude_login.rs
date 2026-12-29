@@ -386,9 +386,7 @@ fn settle(work: &Path, pending: &Path, job: &Value, outcome: Result<Value, &'sta
             } else {
                 crate::model_subscriptions::claude_secrets(&text)
             };
-            for secret in secrets {
-                crate::redact::hide_everywhere(&secret, false);
-            }
+            crate::redact::hide_plan(&sid, &secrets);
             body["state"] = json!("succeeded");
             body["value"] = json!(text);
         }
