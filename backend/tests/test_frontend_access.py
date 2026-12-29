@@ -97,6 +97,35 @@ def test_cors_answers_allowed_origins_only(api):
     assert refused.status_code == 403 and refused.json()["error"]["code"] == "origin"
 
 
+def test_an_allowed_frontend_can_revalidate_and_read_the_headers_it_needs(api):
+    ask = {"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization,if-none-match"}
+    ok = api.options("/api/v2/tasks", headers={**ask, "Origin": APP})
+    assert ok.status_code == 200 and ok.headers["access-control-allow-origin"] == APP
+    assert "If-None-Match" in ok.headers["access-control-allow-headers"].split(", ")
+    unlisted = {**ask, "Origin": APP, "Access-Control-Request-Headers": "if-none-match,x-unlisted"}
+    for refused in (
+        api.options("/api/v2/tasks", headers=unlisted),
+        api.options("/api/v2/tasks", headers={**ask, "Origin": EVIL}),
+    ):
+        assert refused.status_code in (400, 401)
+        assert not [k for k in refused.headers if k.lower().startswith("access-control-")]
+
+    first = api.get("/api/v2/tasks", headers={**headers(), "Origin": APP})
+    again = api.get("/api/v2/tasks", headers={**headers(), "Origin": APP, "If-None-Match": first.headers["etag"]})
+    assert (first.status_code, again.status_code) == (200, 304)
+    for r in (first, again):
+        assert set(r.headers["access-control-expose-headers"].split(", ")) == {
+            "Server-Timing",
+            "ETag",
+            "Retry-After",
+            "Deprecation",
+            "Sunset",
+        }
+    assert (
+        "access-control-expose-headers" not in api.get("/api/v2/tasks", headers={**headers(), "Origin": EVIL}).headers
+    )
+
+
 def test_no_allowed_origin_may_send_the_native_sign_in_header(api):
     """POST /auth/session trusts that header because no other site's script can send it: a preflight asking for it is
     refused even for an allowed frontend (backend/oidc.py NATIVE_HEADER)."""
