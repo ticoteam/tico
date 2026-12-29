@@ -103,9 +103,12 @@ shellcheck and actionlint are pinned versions downloaded on first use and checke
 `scripts/pinned_tool.sh`); they are cached under `~/.cache/tico/tools`.
 
 The TypeScript that Node runs directly outside the apps (the `.cts` and `.mts` scripts under `scripts/`)
-has a strict check with no baseline, `python3 scripts/check_node_types.py`: each folder's `tsconfig.json` extends
+and the JavaScript client (`clients/js/`) have a strict check with no baseline, `python3 scripts/check_node_types.py`: each folder's `tsconfig.json` extends
 `tsconfig.node.json`, and every such TypeScript file must be in one. The web app (`web/`) and the desktop app
 (`desktop/`) check their own TypeScript with `npm run typecheck`.
+
+The custom frontend starter ships a generated copy of the client. After changing `clients/js/tico-client.ts`, run
+`node scripts/check_tico_client.mjs --write` and `node --test clients/js/tico-client.test.mjs`.
 
 ## API test setup
 
