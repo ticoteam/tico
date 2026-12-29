@@ -144,16 +144,36 @@ pub fn machine_capacity(configured: Option<&Value>) -> usize {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let memory_gb = unsafe {
+    let physical = unsafe {
         let pages = libc::sysconf(libc::_SC_PHYS_PAGES);
         let size = libc::sysconf(libc::_SC_PAGESIZE);
-        if pages > 0 && size > 0 {
-            pages as f64 * size as f64 / (1u64 << 30) as f64
-        } else {
-            8.0
-        }
+        (pages > 0 && size > 0).then(|| pages as f64 * size as f64)
     };
+    let memory = [physical, cgroup_memory().map(|b| b as f64)]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min);
+    // The core count above already follows a container's CPU quota.
+    let memory_gb = memory.map_or(8.0, |bytes| bytes / (1u64 << 30) as f64);
     sized(cpus, memory_gb)
+}
+
+/// The least memory a container or service limit leaves this process, in bytes; None without one (or off Linux).
+fn cgroup_memory() -> Option<u64> {
+    let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    lowest_memory(&own, Path::new("/sys/fs/cgroup"))
+}
+
+/// The lowest memory limit on the way from the cgroup in `/proc/self/cgroup`'s text (`own`) up to `root`, where the
+/// cgroups (v2) are mounted. A limit on any of them holds for all below it. In a container `own` can name a path of the
+/// computer outside it, which is not there to read; the container's own limit is then at `root`.
+fn lowest_memory(own: &str, root: &Path) -> Option<u64> {
+    let path = own.lines().find_map(|l| l.strip_prefix("0::"))?;
+    Path::new(path.trim_start_matches('/'))
+        .ancestors()
+        .flat_map(|dir| ["memory.max", "memory.high"].map(|file| root.join(dir).join(file)))
+        .filter_map(|file| std::fs::read_to_string(file).ok()?.trim().parse().ok())
+        .min()
 }
 
 fn sized(cpus: usize, memory_gb: f64) -> usize {
@@ -267,6 +287,32 @@ mod tests {
             (10, 6, 4, 64)
         );
         assert!(machine_capacity(Some(&Value::from("auto"))) >= 4);
+    }
+
+    #[test]
+    fn the_memory_turns_are_sized_by_is_the_lowest_limit_above_the_runner() {
+        let root = std::env::temp_dir().join(format!("limits-{}", uuid::Uuid::new_v4().simple()));
+        let service = root.join("work.slice/runner.service");
+        std::fs::create_dir_all(&service).unwrap();
+        let own = "0::/work.slice/runner.service\n";
+        let set = |file: &str, value: &str| std::fs::write(root.join(file), value).unwrap();
+        assert_eq!(lowest_memory(own, &root), None);
+        set("work.slice/runner.service/memory.max", "max\n");
+        assert_eq!(lowest_memory(own, &root), None);
+        set("work.slice/runner.service/memory.max", "4294967296\n");
+        set("work.slice/memory.max", "2147483648\n");
+        assert_eq!(lowest_memory(own, &root), Some(2147483648));
+        set("work.slice/runner.service/memory.high", "1073741824\n");
+        assert_eq!(lowest_memory(own, &root), Some(1073741824));
+        // A container: its limit is at the root, its path the computer's, or its own root.
+        set("memory.max", "536870912\n");
+        assert_eq!(
+            lowest_memory("0::/../../docker/abc\n", &root),
+            Some(536870912)
+        );
+        assert_eq!(lowest_memory("0::/\n", &root), Some(536870912));
+        assert_eq!(lowest_memory("5:memory:/x\n", &root), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
