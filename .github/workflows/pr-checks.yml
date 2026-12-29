@@ -391,6 +391,8 @@ jobs:
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" python3 scripts/build_api_docs.py --check
       - name: Node types (the scripts under scripts/ type-check strictly, no baseline)
         run: python3 scripts/check_node_types.py
+      - name: Browser client (examples/custom-frontend/tico-client.js matches clients/js/tico-client.ts, and its tests pass)
+        run: node scripts/check_tico_client.mjs --check && node --test clients/js/tico-client.test.mjs
       # Both compare with the contracts published releases carry (scripts/release_baselines.py); the token is for
       # GitHub's rate limit.
       - name: Public API contract (against the latest release, and the sunset dates this change adds)

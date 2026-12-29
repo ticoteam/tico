@@ -33,6 +33,8 @@ check bash scripts/check_types.sh
 # TypeScript comes from node_modules, which the plan job's install (scripts/ci_install.sh) has already made.
 [ -d node_modules ] || check npm ci --ignore-scripts --no-audit --no-fund --silent
 check python3 scripts/check_node_types.py
+check node scripts/check_tico_client.mjs --check
+check node --test clients/js/tico-client.test.mjs
 check python3 scripts/diff_coverage.py pragmas --base "$base" --head "$head"
 check bash scripts/shell_lint.sh
 check bash scripts/pinned_tool.sh actionlint
