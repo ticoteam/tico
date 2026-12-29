@@ -110,11 +110,12 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    refused or given up on, when any turn on one of its tasks runs (a subtask's turn in its parent's session or a
    reviewer's included), or when its bots' locks or a `tico task worktree` step on it are busy. Inside a git checkout, a
    folder goes only when Git tracks nothing in it and shows no change in it, and the checkout has no uncommitted or
-   unpushed work and no ignored files outside build folders.
+   unpushed work and no ignored files outside build folders. Unlike in steps 2, 4 and 5, another user's files
+   do not keep such a folder: it goes as the finished task's folder itself does.
 4. On Linux: top-level entries of the temp folder untouched for 4 hours when below the low mark (24 hours in the daily
    sweep) that no process holds open, a bot's scratch clone (`/tmp/qa43720/repo/.git`) included, whatever it holds
    uncommitted: the temp folder is scratch. It keeps sockets, another user's files (in the Docker image the bot user's
-   count as the runner's own in every step, but not root's or those of a user lent to a turn), clones with worktrees outside the
+   count as the runner's own here and in steps 2 and 5, but not root's or those of a user lent to a turn), clones with worktrees outside the
    entry, system dot entries and temporary entries with the runner's own prefixes. These are `tico-agy-`,
    `tico-claude-models-`, `tico-claude-reap-`, `tico-config-read-`, `tico-credentials-`, `tico-empty-hooks-`, `tico-git-trust-`, `tico-make-page-`,
    `tico-merge-attributes-`, `tico-personal-`, `tico-plan-models-`, `tico-plan-usage-`, `tico-screen-`,

@@ -1617,7 +1617,6 @@ mod pinned {
 
     struct Remover {
         me: u32,
-        gid: u32,
         bot: u32,
         dev: u64,
     }
@@ -1686,7 +1685,7 @@ mod pinned {
                 return Err(io::Error::other("nested too deep"));
             }
             if sticky(info) && info.uid() != self.me {
-                own(folder, self.me, self.gid)?;
+                own(folder, self.me, info.gid())?;
             }
             let listing = format!("/proc/self/fd/{}", folder.as_raw_fd());
             let names = std::fs::read_dir(listing)?
@@ -1723,9 +1722,8 @@ mod pinned {
         bot: u32,
     ) -> Result<io::Result<()>, &'static str> {
         let remover = Remover {
-            // SAFETY: neither call has preconditions.
+            // SAFETY: the call has no preconditions.
             me: unsafe { libc::geteuid() },
-            gid: unsafe { libc::getegid() },
             bot,
             dev: planned.dev(),
         };
@@ -1746,7 +1744,7 @@ mod pinned {
                 remover.empty(&entry, &info, DEPTH)?;
             }
             if take {
-                own(&entry, remover.me, remover.gid)?;
+                own(&entry, remover.me, info.gid())?;
                 // From here on the bot cannot rename it, so the name leads to it until it is unlinked.
                 if !same(&open(&parent, &name, libc::O_PATH)?.metadata()?, &info) {
                     return Err(io::Error::other("renamed meanwhile"));
@@ -1806,17 +1804,15 @@ pub fn held_paths() -> Option<HashSet<PathBuf>> {
             held_by(&entry.path(), &mut held);
         }
     }
-    if let Some((_, gid)) = bot {
-        for (uid, processes) in others {
-            let Some(theirs) = held_as(uid, gid, processes) else {
-                crate::util::log_hourly(
-                    "held_as",
-                    &format!("Tico runner: cannot tell what processes of user {uid} hold open; nothing they could use is cleaned up"),
-                );
-                return None;
-            };
-            held.extend(theirs);
-        }
+    if let Some((_, gid)) = bot.filter(|_| !others.is_empty()) {
+        let Some(theirs) = held_as(others, gid) else {
+            crate::util::log_hourly(
+                "held_as",
+                "Tico runner: cannot tell what the bot's and turn users' processes hold open; nothing they could use is cleaned up",
+            );
+            return None;
+        };
+        held.extend(theirs);
     }
     Some(held)
 }
@@ -1846,33 +1842,20 @@ fn held_by(pid: &Path, held: &mut HashSet<PathBuf>) {
     }
 }
 
-/// What `processes`, all of user `uid`, hold. The kernel shows that to the same user or to CAP_SYS_PTRACE, which the
-/// Docker supervisor lacks, so a thread of its own takes that user's file-system identity, reads and ends. None when
-/// it could not.
+/// What `processes`, listed by the user they run as, hold. The kernel shows that to the same user or to
+/// CAP_SYS_PTRACE, which the Docker supervisor lacks, so a thread of its own takes each user's file-system identity in
+/// turn, reads and ends. None when it could not take one.
 #[cfg(target_os = "linux")]
-fn held_as(uid: u32, gid: u32, processes: Vec<PathBuf>) -> Option<HashSet<PathBuf>> {
+fn held_as(processes: BTreeMap<u32, Vec<PathBuf>>, gid: u32) -> Option<HashSet<PathBuf>> {
     let read = move || {
-        // SAFETY: setfsuid and setfsgid change this thread alone and take plain numbers, as prctl does here.
-        // An invalid id changes nothing and answers with the current one.
-        let switched = unsafe {
-            let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0);
-            libc::setfsgid(gid);
-            libc::setfsuid(uid);
-            // Changing an identity marks the whole process undumpable, which closes its own /proc entries to it.
-            if dumpable == 1 {
-                libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0);
-            }
-            (
-                libc::setfsuid(u32::MAX) as u32,
-                libc::setfsgid(u32::MAX) as u32,
-            )
-        };
-        if switched != (uid, gid) {
-            return None;
-        }
         let mut held = HashSet::new();
-        for process in &processes {
-            held_by(process, &mut held);
+        for (uid, processes) in &processes {
+            if !read_as(*uid, gid) {
+                return None;
+            }
+            for process in processes {
+                held_by(process, &mut held);
+            }
         }
         Some(held)
     };
@@ -1882,8 +1865,31 @@ fn held_as(uid: u32, gid: u32, processes: Vec<PathBuf>) -> Option<HashSet<PathBu
     thread.ok()?.join().ok()?
 }
 
+/// Give this thread alone the file-system identity of user `uid` and group `gid`. False when it did not take it.
+#[cfg(target_os = "linux")]
+fn read_as(uid: u32, gid: u32) -> bool {
+    // Changing an identity marks the whole process undumpable, which closes its own /proc entries to it. One switch at
+    // a time, or a second would take the first one's mark for how the process was and leave it so.
+    static SWITCH: Mutex<()> = Mutex::new(());
+    let _one = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: setfsuid and setfsgid change this thread alone and take plain numbers, as prctl does here.
+    // An invalid id changes nothing and answers with the current one.
+    unsafe {
+        let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0);
+        libc::setfsgid(gid);
+        libc::setfsuid(uid);
+        if dumpable == 1 {
+            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0);
+        }
+        (
+            libc::setfsuid(u32::MAX) as u32,
+            libc::setfsgid(u32::MAX) as u32,
+        ) == (uid, gid)
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
-fn held_as(_uid: u32, _gid: u32, _processes: Vec<PathBuf>) -> Option<HashSet<PathBuf>> {
+fn held_as(_processes: BTreeMap<u32, Vec<PathBuf>>, _gid: u32) -> Option<HashSet<PathBuf>> {
     None
 }
 
@@ -4769,7 +4775,7 @@ mod tests {
         let (bot, gid) = crate::isolation::identity().unwrap();
         let (_g, root) = temp("bot-holds");
         let s = scope(&root);
-        for uid in [bot, 10100] {
+        let holders = [bot, 10100].map(|uid| {
             let entry = root.join("tmp").join(format!("open-{uid}"));
             let open = entry.join("cache");
             file(&open, 4096);
@@ -4790,6 +4796,27 @@ mod tests {
             let proc = PathBuf::from(format!("/proc/{}", process.id()));
             held_by(&proc, &mut plain);
             assert!(!plain.contains(&open), "the supervisor's own view");
+            (uid, entry, open, process)
+        });
+
+        // The switches stay in their own threads, and callers at the same time leave this process's /proc entries
+        // open to it.
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    for _ in 0..25 {
+                        let held = held_paths().unwrap();
+                        assert!(holders.iter().all(|(_, _, open, _)| held.contains(open)));
+                    }
+                });
+            }
+        });
+        assert_eq!(unsafe { libc::geteuid() }, 10002);
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 1);
+        assert_eq!(std::fs::metadata("/proc/self").unwrap().uid(), 10002);
+        println!("200 reads from 8 threads saw both users' files and left the process dumpable");
+
+        for (uid, entry, _, mut process) in holders {
             let held = || Scope {
                 held: Some(held_paths().unwrap()),
                 ..s.clone()
@@ -4798,10 +4825,6 @@ mod tests {
             let kept = try_remove(&candidate, &held(), &[], || true);
             assert_eq!(kept, Err("in_use"));
             println!("kept what a process of user {uid} holds open");
-            // The switch stayed in its own thread and left this process's /proc entries open to it.
-            assert_eq!(unsafe { libc::geteuid() }, 10002);
-            assert_eq!(std::fs::metadata("/proc/self").unwrap().uid(), 10002);
-
             drop(process.stdin.take());
             process.wait().unwrap();
             assert!(remove(&candidate, &held()) > 0);
