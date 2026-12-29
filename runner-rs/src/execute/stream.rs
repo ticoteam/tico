@@ -13,8 +13,8 @@ use crate::client::ApiError;
 use crate::drive::Drive;
 use crate::hosts::claude::{ClaudeHost, ClaudeProcess, TurnUsage};
 use crate::hosts::{self, Host, HostError};
-use crate::runner::Runner;
-use crate::util::text_of;
+use crate::runner::{describe, Runner};
+use crate::util::{log, text_of};
 
 use super::voice::{voice_answer, voice_question};
 use super::{
@@ -423,13 +423,22 @@ impl Runner {
             .collect::<Vec<_>>()
             .join("\n\n");
         let turn = host.start_turn(thread, &text, effort).await?;
-        for mid in carried.keys() {
+        // The new turn has them now: whatever fails below, they are not reported undelivered and run a second time.
+        let taken = std::mem::take(carried);
+        for mid in taken.keys() {
             self.state
                 .input_phase_off(aid, mid, Some("applied"))
                 .await?;
-            self.ack_input(aid, mid).await?;
         }
-        carried.clear();
+        for mid in taken.keys() {
+            // The hub hands an unacknowledged input over again, and `steer_inputs` then acknowledges it by its phase.
+            if let Err(e) = self.ack_input(aid, mid).await {
+                log(&format!(
+                    "Tico runner: follow-up {mid} for {aid} is not acknowledged yet ({})",
+                    describe(&e)
+                ));
+            }
+        }
         Ok(turn)
     }
 }

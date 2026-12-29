@@ -1609,8 +1609,10 @@ impl CodexHost {
             "error" => {
                 let err = &p["error"];
                 let will_retry = crate::util::truthy(p.get("willRetry"));
-                let text =
-                    error_text(err).unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
+                let text = error_text(err).unwrap_or_else(|| {
+                    let whole = crate::redact::scrub_log(&py_dumps(err));
+                    crate::run_diagnostics::clip_command(&whole, 500).to_string()
+                });
                 let msg = with_kind(err, text.clone(), !will_retry);
                 let fresh = turn
                     .as_ref()

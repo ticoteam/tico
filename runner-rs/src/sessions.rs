@@ -1325,6 +1325,10 @@ async fn remove_at_cap(
         // A superproject snapshot cannot preserve a submodule's working tree.
         return Ok(Some("submodule"));
     }
+    if hides_files(path, env).await? {
+        // The snapshot is a stash, which would leave their edits behind.
+        return Ok(Some("hidden_edits"));
+    }
     save_session_wip(path, &admin, task, env).await?;
     if let Err(e) = park_session(main, path) {
         restore_evicted(path, task, env).await?;
@@ -1792,6 +1796,13 @@ pub async fn discard_pass(path: &Path, turn: &Env) -> Result<Vec<String>, String
     }
 }
 
+/// Whether the checkout holds files whose edits Git does not show (`worktrees::hides_files`): neither its status nor a
+/// stash has them.
+async fn hides_files(path: &Path, env: &Env) -> Result<bool, Fault> {
+    let index = checked_git(path, env, crate::worktrees::INDEX_STATES, 60).await?;
+    Ok(crate::worktrees::hides_files(path, &index.raw))
+}
+
 /// Git's ordinary remove accepts ignored files. Keep them unless they are known build outputs.
 async fn only_ignored_build_files(path: &Path, env: &Env) -> bool {
     let ignored = g(
@@ -1850,6 +1861,7 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
         let status = g(path, &env, &["status", "--porcelain"], 15).await?;
         if !status.ok()
             || !status.stdout.trim().is_empty()
+            || hides_files(path, &env).await?
             || !only_ignored_build_files(path, &env).await
         {
             return Ok(false);
@@ -4877,6 +4889,12 @@ mod tests {
         sh(&path, &["checkout", "-q", "--detach"]);
         assert_eq!(kept().await, Err("detached_or_other_branch"));
         sh(&path, &["checkout", "-q", "tico-session/t1"]);
+        sh(&path, &["update-index", "--assume-unchanged", "AGENT.md"]);
+        assert_eq!(kept().await, Err("hidden_edits"));
+        sh(
+            &path,
+            &["update-index", "--no-assume-unchanged", "AGENT.md"],
+        );
         let saved = eviction_ref("t1");
         sh(&ops, &["update-ref", &saved, "HEAD"]);
         assert_eq!(kept().await, Err("existing_wip_ref"));

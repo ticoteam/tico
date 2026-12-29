@@ -134,17 +134,27 @@ fn holds(pid: u32, output_file: &str) -> bool {
     }
 }
 
-/// The last `TAIL_CHARS` characters of a command's output.
-fn tail(path: &str) -> String {
+/// The end of a command's output, longer than what is sent: it is masked before `last_chars` cuts it, and a secret cut in
+/// half is not one the masker knows.
+fn ending(path: &str) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = f.seek(SeekFrom::Start(len.saturating_sub(4 * TAIL_CHARS as u64)));
+    let start = len.saturating_sub(8 * TAIL_CHARS as u64);
+    let _ = f.seek(SeekFrom::Start(start));
     let mut bytes = vec![];
     let _ = f.read_to_end(&mut bytes);
-    let text = String::from_utf8_lossy(&bytes);
+    // The line this begins part way through may begin inside a secret, and masking may shorten the rest enough to
+    // show it. A line longer than what is sent is kept.
+    let spare = if start > 0 { bytes.len() / 2 } else { 0 };
+    let cut = bytes[..spare].iter().position(|b| *b == b'\n');
+    String::from_utf8_lossy(&bytes[cut.map_or(0, |n| n + 1)..]).into_owned()
+}
+
+/// The last `TAIL_CHARS` characters of `text`.
+fn last_chars(text: &str) -> String {
     let n = text.chars().count();
     text.chars().skip(n.saturating_sub(TAIL_CHARS)).collect()
 }
@@ -225,7 +235,7 @@ fn report(turn: &Value, redactor: Option<&Arc<Redactor>>) -> Value {
         if blind {
             WITHHELD.to_string()
         } else {
-            scrub(&tail(&text_of(&c["output_file"])))
+            last_chars(&scrub(&ending(&text_of(&c["output_file"]))))
         }
     };
     let commands: Vec<Value> = turn["commands"]
@@ -728,6 +738,42 @@ mod tests {
         );
         assert!(!held.to_string().contains(MARKER), "{held}");
         assert_eq!(report(&held, None)["commands"][0]["tail"], WITHHELD);
+    }
+
+    #[test]
+    fn a_secret_where_a_long_output_is_cut_leaves_no_part_of_it() {
+        let dir =
+            std::env::temp_dir().join(format!("afterwatch-cut-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("s1.output");
+        let secret = format!("granted-secret-{}-acme", "0123456789".repeat(4));
+        let r = Arc::new(Redactor::new(&[secret.to_string()]));
+        let turn = json!({"aid": "a4", "secrets": true, "commands": [{"description": "d", "exit": 0, "output_file": out}]});
+        let sent = |text: String| {
+            std::fs::write(&out, text).unwrap();
+            text_of(&report(&turn, Some(&r))["commands"][0]["tail"])
+        };
+        // The last characters sent begin half way through the secret.
+        let rest = TAIL_CHARS - secret.len() / 2;
+        let tail = sent(format!("{}{secret}{}", "x".repeat(5000), ".".repeat(rest)));
+        assert_eq!(
+            tail,
+            format!(
+                "{}••••{}",
+                "x".repeat(TAIL_CHARS - 4 - rest),
+                ".".repeat(rest)
+            )
+        );
+        // What is read begins half way through one, and masking leaves less than what may be sent.
+        let line = format!("{secret}\n");
+        let lines = 8 * TAIL_CHARS / line.len();
+        assert!(lines * "••••\n".chars().count() < TAIL_CHARS);
+        assert_ne!(8 * TAIL_CHARS % line.len(), 0);
+        assert_eq!(sent(line.repeat(lines * 2)), "••••\n".repeat(lines));
+        // One long line is not left out for the break that ends it.
+        let long = format!("{}\n", "y".repeat(10 * TAIL_CHARS));
+        assert_eq!(sent(long).len(), TAIL_CHARS);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
