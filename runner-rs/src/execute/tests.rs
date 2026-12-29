@@ -6996,6 +6996,35 @@ async fn a_refused_reply_is_reported_to_a_hub_that_restarts() {
     assert_eq!(posts[3]["text"], said);
 }
 
+/// Nothing on this computer knows of a turn that could not be saved, so it goes back at once: no recovery reports it.
+#[tokio::test]
+async fn a_turn_that_cannot_be_saved_goes_back_unstarted() {
+    let rig = CodexRig::new().await;
+    let state = &rig.runner.state;
+    let read_only = |on: bool| {
+        state
+            .with(|c| c.pragma_update(None, "query_only", on))
+            .unwrap()
+    };
+    read_only(true);
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-full", json!({ "config": config }));
+    rig.runner.clone().execute(attempt).await.unwrap();
+    read_only(false);
+    assert_eq!(posted(&rig.seen, "/attempts/a-full/started"), 0);
+    let seen = rig.seen.lock().unwrap();
+    let told: Vec<&Value> = seen
+        .iter()
+        .filter(|(_, path, _)| path.ends_with("/attempts/a-full/complete"))
+        .map(|(_, _, body)| body)
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (&told[0]["outcome"], &told[0]["last_seq"]),
+        (&json!("interrupted"), &json!(0))
+    );
+}
+
 /// A lease renewed after its turn has gone would hold the turn's work from every computer.
 #[tokio::test]
 async fn a_turn_that_panics_stops_renewing_its_lease() {

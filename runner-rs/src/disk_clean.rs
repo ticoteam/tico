@@ -27,6 +27,8 @@
 //! Between the low mark and 35% free, steps 4 (with the 24-hour temp cutoff) and 5 and departed bots' `.data` folders
 //! alone run at most once a day (`sweep_mark`), so they do not grow until the volume is low.
 //!
+//! A start with almost nothing free runs steps 4 and 5 before anything else (`make_room`).
+//!
 //! Independently of disk pressure, an assignment loss, a start, a wake from sleep and the daily retry check old
 //! generated caches inside unassigned scratch checkouts, a bounded number at each heartbeat until none is left.
 //! Nothing here asks the server to start a computer: a stopped one is cleaned once something else has started it.
@@ -74,6 +76,8 @@ pub const LOW_TMP_AGE: f64 = 4.0 * 3600.0;
 pub const ORPHAN_DATA_AGE: f64 = 24.0 * 3600.0;
 /// Free space the clean-up aims for above the low mark, so it does not run again an hour later.
 const HEADROOM: u64 = 5 * (GB as u64);
+/// Free space the runner's store needs to open and to take a first turn (`make_room`).
+const START_ROOM: u64 = 64 << 20;
 /// How long the clean-up waits for a worktree pass, before and after asking for finished trees to go.
 const PASS_WAIT: Duration = Duration::from_secs(10 * 60);
 /// The only Git maintenance the clean-up runs: dropping registrations of worktrees whose folders are gone is quick
@@ -2251,6 +2255,62 @@ fn temp_roots() -> Vec<PathBuf> {
     temps
 }
 
+/// The runner's own files, which no clean-up touches: its state (browser profiles included), its configuration and every
+/// subscription profile.
+pub fn own_folders(config: &crate::config::Config, state: &Path) -> Vec<PathBuf> {
+    let mut keep = vec![
+        state.to_path_buf(),
+        config.state_dir(),
+        config.path.clone(),
+        config
+            .path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("profiles"),
+    ];
+    keep.extend(
+        crate::profiles::configured(&config.data)
+            .into_iter()
+            .map(|p| p.directory),
+    );
+    keep
+}
+
+/// Before the runner opens its store, which a full disk refuses: with less than START_ROOM free for it, the old temp
+/// entries and home package caches the low-disk clean-up removes go now, until that much is free. Without this the
+/// runner ends and its supervisor starts it again for as long as the disk is full, as the clean-up itself needs a
+/// running runner. Blocking.
+pub fn make_room(config: &crate::config::Config, state: &Path) {
+    let before = free(state);
+    if before >= START_ROOM {
+        return;
+    }
+    let workspace = config.projects_dir();
+    let live = Live::here(Arc::default(), &workspace);
+    let scope = sweep_scope(
+        &workspace,
+        resolved(own_folders(config, state)),
+        temp_roots(),
+        home_dir(),
+        (live.held)(),
+    );
+    let tally = room_from(scope, &|| free(state) >= START_ROOM, &live);
+    log(&format!(
+        "Tico runner: the disk was full at the start ({:.0} MB free); removing old temp entries and package caches freed {:.0} MB",
+        before as f64 / 1e6,
+        tally.classes.values().map(|v| v.1).sum::<u64>() as f64 / 1e6
+    ));
+}
+
+/// `clean_sweep` with the temp cutoff of a low disk.
+fn room_from(scope: Scope, enough: &dyn Fn() -> bool, live: &Live) -> Tally {
+    let scope = Scope {
+        sweep: Sweep::Low,
+        ..scope
+    };
+    clean_sweep(&scope, enough, live)
+}
+
 /// What the preventive sweep may look at: the temp folders' old entries and the home folder's caches, never a task
 /// folder.
 pub fn sweep_scope(
@@ -4331,6 +4391,29 @@ mod tests {
         );
         assert!(caches.iter().all(|c| !c.exists()));
         assert!(finished.join("debug/big").exists());
+    }
+
+    #[test]
+    fn a_start_on_a_full_disk_frees_only_as_much_as_it_needs() {
+        let (_g, root) = temp("start-room");
+        let s = scope(&root);
+        let old = root.join("tmp/old-build");
+        file(&old.join("big"), 4096);
+        age_tree(&old, 5.0 * 3600.0); // past the low disk's cutoff, not the daily one
+        let caches = home_caches_filled(&root.join("home"));
+        let start = || {
+            sweep_scope(
+                &s.workspace,
+                s.keep.clone(),
+                s.temps.clone(),
+                s.home.clone(),
+                Some(HashSet::new()),
+            )
+        };
+        room_from(start(), &|| !old.exists(), &live(&[], &[]));
+        assert!(!old.exists() && caches.iter().all(|c| c.exists()));
+        room_from(start(), &|| false, &live(&[], &[]));
+        assert!(caches.iter().all(|c| !c.exists()));
     }
 
     /// A bot's scratch clone in the temp folder, as `qa43720/repo` was: a `.git` and source files named for tokens.

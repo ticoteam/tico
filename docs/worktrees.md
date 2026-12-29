@@ -148,6 +148,10 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    `refs/tico/session-wip/<task>`, in the bot's repository on that computer, and the next turn on the task puts them
    back. This pass keeps sessions without a reported last turn and open tasks without an owner.
 
+A runner that starts with less than 64 MB free for its state does steps 4 and 5 first, until that much is free, as it
+cannot open its state on a full disk. While less than 16 MB is free there the computer takes no new work: turns wait in
+the queue until 32 MB is free, and one it took but could not save goes back unstarted.
+
 It never touches an open task's folder under `tasks/`, any other folder in the home folder (Playwright's browsers and
 Cargo's `bin`, `config` and credentials included), a git checkout outside the temp folder and the data folders in step 2, a bot's repository, or Docker
 containers, images and volumes. Before each removal it refuses anything that is, holds or sits inside the runner's state (its
