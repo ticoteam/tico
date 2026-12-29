@@ -3041,16 +3041,12 @@ where
             true,
         )
         .await?
-        .stdout;
+        .raw;
         // A tree left on a computer its bot no longer runs on is never worked in here again: its commits and loose
         // files are saved below before it goes, and what the repository ignores outside build folders is moved to a
         // kept folder beside it just before it goes. Kept for them, it never left (task #7027).
         let moved_away = crate::util::truthy(detail(&value).get("left_behind"));
-        let kept_ignored: Vec<String> = ignored
-            .split('\0')
-            .filter(|n| !n.is_empty() && !build_file(n))
-            .map(str::to_string)
-            .collect();
+        let kept_ignored = work_among(&ignored);
         if !moved_away && !kept_ignored.is_empty() {
             return Err(WtErr::msg("kept: ignored files"));
         }
@@ -3562,10 +3558,21 @@ fn kept_slot(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// The files git's `-z` listing names that are not build output, each by its exact bytes: a name read as text may not be
+/// the one on disk, and a file not found by it would go with the tree.
+fn work_among(listing: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    listing
+        .split(|byte| *byte == 0)
+        .filter(|n| !n.is_empty() && !build_file(&String::from_utf8_lossy(n)))
+        .map(|n| PathBuf::from(std::ffi::OsStr::from_bytes(n)))
+        .collect()
+}
+
 /// Move the ignored files `names` (paths inside the checkout at `path`, not build output) to a new kept folder beside
 /// it, keeping their paths: a left-behind tree is about to go, and an ignored file may be work kept only on this disk
 /// (notes, a local config). They stay on this computer, never pushed (task #7027).
-fn keep_ignored(workspace: &Path, path: &Path, names: &[String]) -> Result<PathBuf, String> {
+fn keep_ignored(workspace: &Path, path: &Path, names: &[PathBuf]) -> Result<PathBuf, String> {
     let target = kept_slot(workspace, path)?;
     for name in names {
         let from = path.join(name);
@@ -5148,6 +5155,18 @@ mod tests {
             "wip/01234567-abcdef"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_ignored_file_is_kept_by_the_exact_name_it_has_on_disk() {
+        use std::os::unix::ffi::OsStrExt;
+        // Not valid UTF-8, as a file made under an older locale is named.
+        let name = b"notes/caf\xe9.md";
+        let listing = [name.as_slice(), b"web/node_modules/x.js", b""].join(&0u8);
+        assert_eq!(
+            work_among(&listing),
+            [PathBuf::from(std::ffi::OsStr::from_bytes(name))]
+        );
     }
 
     const UNRESOLVED: &str = "kept: merge in progress with resolved or unrecognised conflicts; commit or abort it to free this worktree";
