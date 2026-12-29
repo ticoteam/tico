@@ -382,10 +382,10 @@ def stamp_attempt(c, attempt_id, runner_id, phase, snapshot=None):
 
     An absent or stale sample stays unknown. Snapshot history outlives the 48-hour rolling sample window.
     """
-    if snapshot is not None and on(c, runner_id):
-        value = snapshot.model_dump()
+    if snapshot is not None:
+        value = snapshot.model_dump() if on(c, runner_id) else None
     else:
-        latest = load_status(c, runner_id)["latest_sample"] if on(c, runner_id) else None
+        latest = load_status(c, runner_id)["latest_sample"]
         value = (
             {k: latest[k] for k in ("at", "cpu_pct", "mem_pct", "running_turns")}
             if latest and not latest["stale"]
@@ -393,7 +393,9 @@ def stamp_attempt(c, attempt_id, runner_id, phase, snapshot=None):
         )
     column = {"start": "at_start", "end": "at_end"}[phase]
     if value is None:
-        c.execute(f"UPDATE attempt_load_snapshots SET {column}=NULL WHERE attempt_id=?", (attempt_id,))
+        # Only the leased-to-running transition stamps a start. An end can replace an earlier reading.
+        if phase == "end":
+            c.execute("UPDATE attempt_load_snapshots SET at_end=NULL WHERE attempt_id=?", (attempt_id,))
         return
     c.execute(
         f"INSERT INTO attempt_load_snapshots(attempt_id,{column}) VALUES(?,?) "
@@ -412,10 +414,43 @@ def attempt_snapshots(c, attempt_id):
     }
 
 
+class ServerClock:
+    """The server's part of one completion's timings: how long its rule check took and when its request arrived (epoch
+    seconds). `noted` says the completion wrote them with the run's result, so nothing is left for `note_timings`."""
+
+    __slots__ = ("arrived", "noted", "rule_check_ms")
+
+    def __init__(self, rule_check_ms, arrived):
+        self.rule_check_ms, self.arrived, self.noted = rule_check_ms, arrived, False
+
+
+def server_timings(timings, claimed_at, sent_at, rule_check_ms, arrived):
+    """The runner's `timings` (models.RunTimings, a dict) with the server's part added: the person's message to the
+    claim (`send_to_claim_ms`, both on this server's clock), the claim to the result's arrival (`received_ms`, the
+    runner's clock against this one's) and the completion's org rule check (`rule_check_ms`)."""
+    out = {**timings, "rule_check_ms": rule_check_ms}
+    claimed, sent = H.parse_ts(claimed_at), H.parse_ts(sent_at)
+    if claimed and sent:
+        out["send_to_claim_ms"] = max(0, round((claimed - sent).total_seconds() * 1000))
+    if isinstance(out.get("claimed_at"), (int, float)):
+        out["received_ms"] = round((arrived - out["claimed_at"]) * 1000)
+    return out
+
+
+def completed_timings(c, clock, timings, row, msg):
+    """`timings` as a completion stores them with its result, `clock`'s part added (`server_timings`), read from the
+    attempt `row` and the message `msg` its job names. An attempt that names another message was sent by that one."""
+    sent_at = msg["created_at"]
+    if row["message_id"] not in (None, msg["id"]):
+        named = c.execute("SELECT created_at FROM messages WHERE id=?", (row["message_id"],)).fetchone()
+        sent_at = named["created_at"] if named else None
+    clock.noted = True
+    return server_timings(timings, row["created_at"], sent_at, clock.rule_check_ms, clock.arrived)
+
+
 def note_timings(c, attempt_id, rule_check_ms, arrived):
-    """The server's part of a run's `timings` (models.RunTimings), added when the runner sent its own: the person's
-    message to the claim (`send_to_claim_ms`, both on this server's clock), the claim to the result's arrival
-    (`received_ms`, the runner's clock against this one's) and the completion's org rule check (`rule_check_ms`)."""
+    """Add the server's part (`server_timings`) to the timings a run's stored result already has: for a completion that
+    ended without writing them itself (a late result filed on its run)."""
     row = c.execute(
         "SELECT a.result,a.created_at,m.created_at AS sent_at FROM attempts a LEFT JOIN jobs j ON j.id=a.job_id "
         "LEFT JOIN messages m ON m.id=coalesce(a.message_id,j.message_id) WHERE a.id=?",
@@ -427,12 +462,7 @@ def note_timings(c, attempt_id, rule_check_ms, arrived):
         timings = None
     if not isinstance(timings, dict):
         return
-    timings["rule_check_ms"] = rule_check_ms
-    claimed, sent = H.parse_ts(row["created_at"]), H.parse_ts(row["sent_at"])
-    if claimed and sent:
-        timings["send_to_claim_ms"] = max(0, round((claimed - sent).total_seconds() * 1000))
-    if isinstance(timings.get("claimed_at"), (int, float)):
-        timings["received_ms"] = round((arrived - timings["claimed_at"]) * 1000)
+    timings = server_timings(timings, row["created_at"], row["sent_at"], rule_check_ms, arrived)
     c.execute(
         "UPDATE attempts SET result=json_set(result,'$.timings',json(?)) WHERE id=?", (json.dumps(timings), attempt_id)
     )

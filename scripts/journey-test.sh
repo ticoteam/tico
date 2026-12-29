@@ -167,8 +167,25 @@ post() {
 }
 get() { api "http://127.0.0.1:8765/api/v2/$1"; }
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
-healthy() { dc exec -T server curl -fsS --max-time 3 http://127.0.0.1:8765/healthz; }
-environment_id() { healthy | json 'd["environment_id"]'; }
+healthz() { dc exec -T server curl -fsS --max-time 3 http://127.0.0.1:8765/healthz; }
+web_app() {  # the page at / and its entry script are served: /healthz passes on an image without the web build. Prints why not
+  local page status entry
+  # As the owner: without a sign-in both answer 401.
+  page="$(api --max-time 10 -w '\n%{http_code} %{content_type}' http://127.0.0.1:8765/ 2>&1)" || { echo "GET / failed: $(tr '\n' ' ' <<< "$page" | cut -c1-200)"; return 1; }
+  status="${page##*$'\n'}"
+  if [[ "$status" != "200 text/html"* ]] || ! grep -qiE '<!doctype html|<html' <<< "$page"; then echo "GET / is not an HTML page ($status)"; return 1; fi
+  entry="$(tr '\n' ' ' <<< "$page" | grep -oE '<script[^>]* src="(/next)?/assets/[^"]+\.js"' | head -n 1 | sed 's/.* src="//; s/"$//')"
+  [ -n "$entry" ] || { echo "the page at / names no entry script under /next/assets/ or /assets/"; return 1; }
+  status="$(api --max-time 10 -o /dev/null -w '%{http_code} %{size_download}' "http://127.0.0.1:8765$entry" 2>&1)" || { echo "GET $entry failed: $(tr '\n' ' ' <<< "$status" | cut -c1-200)"; return 1; }
+  [[ "$status" =~ ^200\ [1-9][0-9]*$ ]] || { echo "GET $entry is not a script with content (status and bytes: $status)"; return 1; }
+}
+healthy() {  # the last reason it was not is in $WORK/unhealthy
+  healthz > /dev/null 2> "$WORK/unhealthy" && web_app > "$WORK/unhealthy"
+}
+await_healthy() {  # seconds; says why the last try failed
+  retry "$1" healthy || { say "not healthy: $(tail -n 3 "$WORK/unhealthy" | tr '\n' ' ')"; return 1; }
+}
+environment_id() { healthz | json 'd["environment_id"]'; }
 service_tag() { dc ps -q "$1" | xargs docker inspect --format '{{.Config.Image}}' | sed 's/.*://'; }
 server_tag() { service_tag server; }
 sql() {  # a read-only query in the server's database; prints the first column of each row
@@ -381,7 +398,7 @@ EOF
   dc up -d >/dev/null 2>&1 || { say "docker compose up failed"; return 1; }
   docker run -d --name "$RELEASE_SERVER" --network "$NET" -v "$WORK/releases:/srv:ro" --entrypoint python "$SERVER_IMAGE:$PREV" \
     -m http.server -d /srv 8000 >/dev/null || { say "the release server did not start"; return 1; }
-  retry 600 healthy || { say "the server did not become healthy"; return 1; }   # a loaded Mac can take minutes
+  await_healthy 600 || { say "the server did not become healthy"; return 1; }   # a loaded Mac can take minutes
   STATE_ID="$(environment_id)"
   [ -n "$STATE_ID" ] && [ "$(server_tag)" = "$PREV" ]
 }
@@ -450,7 +467,7 @@ step_restart() {
   local before
   before="$(last_seen)"
   dc restart server >/dev/null 2>&1 || return 1
-  retry 120 healthy || { say "the server did not come back"; return 1; }
+  await_healthy 120 || { say "the server did not come back"; return 1; }
   conversation_intact || { say "the conversation or environment id changed"; return 1; }
   retry 120 seen_since "$before" || { say "the runner did not reconnect"; return 1; }
 }
@@ -486,7 +503,7 @@ step_upgrade() {
   offer_candidate || return 1
   state="$(run_update "${CAND#v}")"
   [ "$state" = healthy ] || { say "the update ended in state $state: $(get system/update | json 'd["message"]')"; return 1; }
-  retry 60 healthy && [ "$(server_tag)" = "$CAND" ] || { say "the server is not on $CAND"; return 1; }
+  await_healthy 60 && [ "$(server_tag)" = "$CAND" ] || { say "the server is not on $CAND"; return 1; }
   conversation_intact || { say "data did not survive the update"; return 1; }
   grep -q "^TICO_TAG=$CAND\$" "$DIR/.env" || { say ".env does not record $CAND"; return 1; }
   [ "$(bundle_version)" = "$CAND" ] || { say "the install's bundle is $(bundle_version), not $CAND"; return 1; }
@@ -573,7 +590,7 @@ EOF
   [ "$state" = rolled_back ] || { say "expected rolled_back, got $state"; return 1; }
   snapshot="$(get system/update | json 'd.get("snapshot","") + " " + str(d.get("restored"))')"
   [ "${snapshot##* }" = True ] || { say "the snapshot was not restored ($snapshot)"; return 1; }
-  retry 90 healthy && [ "$(server_tag)" = "$CAND" ] || { say "the server is not back on $CAND"; return 1; }
+  await_healthy 90 && [ "$(server_tag)" = "$CAND" ] || { say "the server is not back on $CAND"; return 1; }
   [ -z "$(sql "SELECT name FROM sqlite_master WHERE name='journey_migrated'")" ] || { say "the migration is still in the database"; return 1; }
   conversation_intact || { say "data did not survive the rollback"; return 1; }
   dc exec -T server sh -c 'ls /data/snapshots/pre-update-*.sqlite >/dev/null' || { say "no snapshot file in /data/snapshots"; return 1; }
@@ -588,7 +605,7 @@ step_replica() {
   dc stop server >/dev/null 2>&1 || return 1
   docker run --rm --user 0 --entrypoint sh -v "$data:/data" "$SERVER_IMAGE:$CAND" -c 'find /data -mindepth 1 -delete' || return 1
   dc up -d server >/dev/null 2>&1 || return 1
-  retry 180 healthy || { say "the server did not start from the replica"; return 1; }
+  await_healthy 180 || { say "the server did not start from the replica"; return 1; }
   [ "$(sql 'PRAGMA integrity_check')" = ok ] || { say "the restored database fails its integrity check"; return 1; }
   [ -z "$(sql "SELECT name FROM sqlite_master WHERE name='journey_migrated'")" ] || { say "the restore brought back the migrated database"; return 1; }
   conversation_intact || { say "the pre-migration rows are missing after the restore"; return 1; }
@@ -618,7 +635,7 @@ step_second_hop() {
   release_bundle "$THIRD" || return 1
   state="$(run_update "${THIRD#v}")"
   [ "$state" = healthy ] || { say "the update to $THIRD ended in state $state: $(get system/update | json 'd["message"]')"; return 1; }
-  retry 60 healthy && [ "$(server_tag)" = "$THIRD" ] || { say "the server is not on $THIRD"; return 1; }
+  await_healthy 60 && [ "$(server_tag)" = "$THIRD" ] || { say "the server is not on $THIRD"; return 1; }
   [ "$(bundle_version)" = "$THIRD" ] || { say "the replaced updater did not refresh the bundle: it is $(bundle_version), not $THIRD"; return 1; }
   conversation_intact || { say "data did not survive the second update"; return 1; }
   updater_replaced "$THIRD"

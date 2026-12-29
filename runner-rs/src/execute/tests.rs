@@ -1,3 +1,4 @@
+use super::conversation::{REPLY_CHARS, REPLY_CUT};
 use super::meter::MAX_REQUESTS;
 use super::start::{
     allocates_at_spawn, claude_cold_start, cold_sign_in, KEEP_GRANT_FOR, START_WAIT_TRIES,
@@ -27,10 +28,33 @@ thread_local! {
     pub(super) static HOST_CODEX: RefCell<Option<Env>> = const { RefCell::new(None) };
     /// A turn that went on in a kept Codex app-server kills it once the hub has started the turn.
     pub(super) static KILL_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The next turn panics once its harness is up.
+    static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The runner dies once the hub has the next result, before anything that comes after it.
+    static DIES_OWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What the recording server answers next to a request whose path ends so, in order, in place of its own answer.
+    static HUB_SAYS: RefCell<Vec<(&'static str, &'static str, Value)>> = const { RefCell::new(vec![]) };
 }
 
-/// Kill the kept app-server `h` went on in, and wait until it has gone, when KILL_KEPT says so.
+fn hub_says(route: &'static str, status: &'static str, answer: Value) {
+    HUB_SAYS.with(|says| says.borrow_mut().push((route, status, answer)));
+}
+
+/// The hub is restarting for the next `requests` whose path ends in `route`.
+fn hub_away(route: &'static str, requests: usize) {
+    for _ in 0..requests {
+        hub_says(route, "503 Service Unavailable", Value::Null);
+    }
+}
+
+/// Whether the runner dies here, as DIES_OWING says.
+pub(super) fn dies_owing() -> bool {
+    DIES_OWING.with(|dies| dies.take())
+}
+
+/// Kill the kept app-server `h` went on in, and wait until it has gone, when KILL_KEPT says so. Panic when PANICS does.
 pub(super) async fn kill_kept_at(h: &Host) {
+    assert!(!PANICS.with(|panics| panics.take()), "synthetic panic");
     if !KILL_KEPT.with(|at| at.get()) {
         return;
     }
@@ -61,6 +85,9 @@ impl Drop for RunControls {
         RUN_SESSION.with(|on| on.set(None));
         HOST_CODEX.with(|env| env.borrow_mut().take());
         KILL_KEPT.with(|at| at.set(false));
+        PANICS.with(|panics| panics.set(false));
+        DIES_OWING.with(|dies| dies.set(false));
+        HUB_SAYS.with(|says| says.borrow_mut().clear());
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
         hosts::TEST_STARTS.with(|starts| starts.set(0));
@@ -145,6 +172,15 @@ fn the_shared_bot_thread_moves_with_the_bots_epoch_and_any_other_with_its_conver
         clear_epoch(&json!({"conversation": {"id": "c-ben"}}), "bot"),
         None
     );
+}
+
+#[test]
+fn a_reply_longer_than_the_hub_takes_is_cut_to_what_it_takes() {
+    let fits = "é".repeat(REPLY_CHARS);
+    assert_eq!(postable(&fits), fits);
+    let cut = postable(&format!("{fits}é")).into_owned();
+    assert_eq!(cut.chars().count(), REPLY_CHARS);
+    assert!(cut.starts_with("éé") && cut.ends_with(REPLY_CUT));
 }
 
 #[test]
@@ -734,6 +770,47 @@ async fn planned_drain_resolves_the_in_flight_start_before_deciding_to_hand_back
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_start_the_hub_did_not_answer_is_asked_again_as_the_same_request() {
+    let (url, seen) = crate::client::tests::serve(vec![
+        (503, "{}"),
+        (200, r#"{"reserved":true}"#),
+        (503, "{}"),
+        (503, "{}"),
+        (200, r#"{"started":true}"#),
+    ])
+    .await;
+    let (runner, dir) = lease_runner(&url, "start-unanswered");
+    runner.state.record(&json!({"id": "a1"})).unwrap();
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    runner.wait_start_place(&turn, &flags).await.unwrap();
+    assert!(runner
+        .acknowledge_start("a1", &flags, &json!({"thread_id": "t1"}), 0)
+        .await
+        .unwrap());
+    let asks: Vec<String> = seen.lock().unwrap()[2..].to_vec();
+    assert_eq!(asks.len(), 3);
+    for ask in &asks {
+        let head = ask.to_ascii_lowercase();
+        assert!(head.contains("idempotency-key: started:a1\r\n"), "{ask}");
+        assert!(ask.ends_with(r#"{"thread_id":"t1"}"#), "{ask}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_lease_that_ends_while_the_hub_is_away_ends_the_start_as_that() {
+    let (runner, dir) = lease_runner("http://127.0.0.1:1", "start-lease-ends");
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    *flags.deadline.lock().unwrap() = Instant::now() + Duration::from_millis(100);
+    let ended = runner.wait_start_place(&turn, &flags).await.unwrap_err();
+    assert!(ended.text.starts_with("Lease expired"), "{}", ended.text);
+    assert!(runner.places.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -1676,6 +1753,19 @@ async fn recording_server_start_window(
                     first.next().unwrap_or_default().to_string(),
                 );
                 let body = serde_json::from_slice(&request[head + 4..]).unwrap_or(Value::Null);
+                let said = HUB_SAYS.with(|says| {
+                    let mut says = says.borrow_mut();
+                    let next = says.iter().position(|(route, _, _)| path.ends_with(*route));
+                    next.map(|at| says.remove(at))
+                });
+                if let Some((_, status, answer)) = said {
+                    kept.lock().unwrap().push((method, path, body));
+                    let answer = answer.to_string();
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
                 let model = window
                     .as_ref()
                     .and_then(|w| w.lock().unwrap().answer(&path, &body));
@@ -2375,8 +2465,8 @@ async fn session_turns_playing(
 ) -> Ran {
     let _controls = RunControls;
     RUN_SESSION.with(|on| on.set(Some(serves)));
-    // Attempt ids of this call's own: masking (redact::add_to) finds a running turn by its id, so two tests' turns
-    // of one id would mask into each other's.
+    // Attempt ids of this call's own: masking (redact::release) finds a running turn by its id, so one of two tests'
+    // turns of one id would take the other's masker with it.
     let run = uuid::Uuid::new_v4().simple().to_string();
     let dir = std::env::temp_dir().join(format!("tico-session-{run}"));
     std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap(); // the bot's checkout, where its harness starts
@@ -3525,6 +3615,7 @@ async fn claude_rig_each_turn(
              mkdir -p \"$HOME/.claude/projects/rig\" && echo '{{\"type\": \"user\", \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
              for c in $(cat '{d}/compacts-'$n 2>/dev/null); do echo '{{\"type\": \"system\", \"subtype\": \"compact_boundary\", \"compact_metadata\": {{\"trigger\": \"auto\"}}}}'; done\n\
              if [ -e '{d}/edits-'$n ]; then mkdir -p memory && echo 'rewritten' > memory/learnings.md && echo 'stray' > stray.txt && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a pass commit' && echo 'more' >> memory/learnings.md; fi\n\
+             if [ -e '{d}/notes-'$n ]; then mkdir -p memory && cp '{d}/notes-'$n memory/note-$n.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a note'; fi\n\
              if [ -e '{d}/chat-writes-'$n ]; then pwd > '{d}/cwd-'$n; git remote > '{d}/remotes-'$n; echo 'Ana prefers mornings' >> memory/learnings.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'from a chat' && git -c user.name=Fixture -c user.email=fixture@example.invalid revert --no-edit HEAD >/dev/null && echo 'Ana again' >> knowledge/company.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'again'; git push -q origin HEAD:main 2>/dev/null; echo 'Ana earns 1' > knowledge/people.md; fi\n\
              if [ -e '{d}/refuses-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"API Error: 400 invalid_request_error: messages.1.content.0: Invalid signature in thinking block\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 0}}}}'; exit 1; fi\n\
              if [ -e '{d}/fails-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"error_during_execution\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"Synthetic failure\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 2}}}}'; exit 1; fi\n\
@@ -4490,6 +4581,8 @@ for line in sys.stdin:
     elif method == "thread/compact/start":
         tid = params["threadId"]
         say({"id": i, "result": {}})
+        if m.get("compact") == "hang":
+            continue
         if m.get("compact") == "fail":
             say({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "c1", "status": "failed", "error": {"message": "compaction failed: context too large"}}}})
         else:
@@ -5434,6 +5527,43 @@ async fn compact_first_compacts_a_codex_thread_before_its_turn_and_a_failed_comp
     );
 }
 
+/// A compaction can take minutes. It ends with a turn that is stopped, loses its lease or is handed back, and the
+/// session is still there for the turn that is asked to compact it next.
+#[tokio::test]
+async fn a_compaction_ends_with_its_turn_and_leaves_the_session() {
+    for end in ["stop", "lost lease", "drain"] {
+        let rig = CodexRig::new().await;
+        rig.turn(0, json!({}), json!({})).await;
+        let first = rig.saved();
+        RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+        let meanwhile = async {
+            while !rig.methods().iter().any(|m| m == "thread/compact/start") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let stop = json!({"lease_seconds": 90, "stop": true});
+            let lost = json!({"error": {"code": "stale_lease", "detail": "Lease expired"}});
+            match end {
+                "stop" => hub_says("/renew", "200 OK", stop),
+                "lost lease" => hub_says("/renew", "409 Conflict", lost),
+                _ => rig.runner.drain.begin(Instant::now()),
+            }
+        };
+        let config = json!({"compact_first": true});
+        let turn = rig.turn(1, json!({"compact": "hang"}), config);
+        let (done, ()) = tokio::join!(turn, meanwhile);
+        assert_eq!(done["outcome"], "interrupted", "{end}: {done}");
+        assert_eq!(rig.saved(), first, "{end}");
+        // No new session took its place, and the prompt never went out.
+        let methods = rig.methods();
+        let calls = |method: &str| methods.iter().filter(|m| *m == method).count();
+        assert_eq!(
+            (calls("thread/start"), calls("turn/start")),
+            (1, 1),
+            "{end}: {methods:?}"
+        );
+    }
+}
+
 #[test]
 fn meter_reports_uncached_input() {
     let mut m = Meter::default();
@@ -6062,11 +6192,7 @@ async fn make_page_placement_discards_outputs_and_never_grants_the_shared_checko
         assert!(!scratch.join("private.txt").exists());
         std::fs::create_dir(scratch.join("reports")).unwrap();
         std::fs::write(scratch.join("reports/page.html"), "PRIVATE-PAGE-OUTPUT").unwrap();
-        assert!(
-            !runner
-                .finish_place(&place, &attempt, &env, &[], false)
-                .await
-        );
+        assert!(place.left(&[]).is_none(), "nothing is pushed or published");
         drop(place);
         assert!(!scratch.exists());
         assert!(!main.join("reports/page.html").exists());
@@ -6121,11 +6247,7 @@ async fn a_personal_turn_is_granted_its_own_copy_alone_and_the_copy_goes_while_i
         "an object is shared with the copy"
     );
     assert_eq!(repo_git(&copy, &["remote"]), "");
-    assert!(
-        !runner
-            .finish_place(&place, &attempt, &env, &[], false)
-            .await
-    );
+    assert!(place.left(&[]).is_none(), "nothing is pushed or published");
     // The copy goes before the lane is let go: once another turn can take the lane, the copy is already gone.
     let lane = runner
         .lanes
@@ -6655,9 +6777,121 @@ async fn burst_restart_checks_the_checkout_before_recovering_its_record() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Only the hub's own refusal makes a saved result historical. A page in front of the hub is not one.
 #[tokio::test]
-async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
-    let (_threads, _prompts, completions, _injected, _seen, dir) = claude_rig_kept(
+async fn a_saved_result_is_kept_for_the_hub_when_something_else_answers_for_it() {
+    let pages = std::sync::atomic::AtomicUsize::new(1);
+    let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
+        if path.ends_with("/events") && pages.swap(0, Ordering::SeqCst) == 1 {
+            ("200 OK", json!("Back in a moment"))
+        } else {
+            crate::drive::tests::events_taken(body)
+        }
+    })
+    .await;
+    let (runner, dir) = runner_at(&url, "page-for-hub");
+    let state = &runner.state;
+    state.record(&json!({"id": "a1", "bot": "ops"})).unwrap();
+    state.phase("a1", "running").unwrap();
+    state
+        .append("a1", "message", &json!({"text": "Done."}))
+        .unwrap();
+    let done = json!({"outcome": "completed", "text": "Done."});
+    state.finish("a1", done.as_object().unwrap(), None).unwrap();
+    runner.recover_output().await;
+    assert_eq!(
+        state.unfinished().unwrap().len(),
+        1,
+        "the hub never saw the result, so it is still to be sent"
+    );
+    runner.recover_output().await;
+    assert!(state.unfinished().unwrap().is_empty());
+    let sent = seen.lock().unwrap().clone();
+    assert!(
+        sent.iter()
+            .any(|r| r.contains("/attempts/a1/complete") && r.contains("Done.")),
+        "{sent:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// One failed write in this computer's own store, while a turn runs or as it ends, says nothing about its result.
+#[tokio::test]
+async fn a_failed_local_write_does_not_end_a_turn_or_drop_its_result() {
+    result_with_failing_writes("ack").await;
+}
+
+/// A disk that cannot take the result does not keep it from the hub.
+#[tokio::test]
+async fn a_result_that_cannot_be_saved_still_reaches_the_hub() {
+    result_with_failing_writes("completion").await;
+}
+
+/// The hub gets a turn's own result though every write to `column` of its row fails while it runs.
+async fn result_with_failing_writes(column: &str) {
+    let _controls = RunControls;
+    let _home = PrivateHome::claude(true);
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = drain_runner_on(&url, 300).await;
+    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
+    let db = rusqlite::Connection::open(runner.state.directory.join("runner.sqlite")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER fail_write BEFORE UPDATE OF {column} ON attempts BEGIN SELECT RAISE(FAIL, 'synthetic failure'); END;"
+    ))
+    .unwrap();
+    let script = "case \"$*\" in *--version*) echo '2.1.999 (Claude Code)'; exit 0;; *--help*) exit 0;; esac\n\
+        IFS= read -r line\n\
+        echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"acme-session\"}'\n\
+        echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Acme completed once.\"}'\n";
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            "fake".into(),
+        ])
+    });
+    let attempt = json!({"id": "a-write", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+        "conversation": {"id": "c1"}, "message": {"refs": {}},
+        "config": {"runtime": "claude", "harness": "claude", "model": "synthetic-primary", "session": "bot"}});
+    // Whether the turn sent its result itself or left it for recovery, the hub gets it.
+    let _ = tokio::time::timeout(Duration::from_secs(30), runner.clone().execute(attempt))
+        .await
+        .expect("the turn did not end");
+    db.execute_batch("DROP TRIGGER fail_write").unwrap();
+    runner.recover_output().await;
+    let sent = seen.lock().unwrap().clone();
+    let result = sent
+        .iter()
+        .find(|(_, p, _)| p.ends_with("/attempts/a-write/complete"))
+        .map(|(_, _, b)| b.clone())
+        .unwrap_or_else(|| panic!("the result never reached the hub: {sent:?}"));
+    assert_eq!(result["outcome"], "completed", "{result}");
+    assert_eq!(result["text"], "Acme completed once.");
+    server.abort();
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A turn on the main lane that commits to its memory, its checkout having a remote of its own: what the remote holds
+/// after it, and how often the turn offered its result.
+async fn main_lane_memory_pushed() -> (Value, String, usize) {
+    let (completions, seen, dir) = main_lane_memory_turn().await;
+    let pushed = repo_git(
+        &dir.join("remote.git"),
+        &["show", "main:memory/learnings.md"],
+    );
+    let offers = seen
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/complete"))
+        .count();
+    std::fs::remove_dir_all(dir).unwrap();
+    (completions[0].clone(), pushed, offers)
+}
+
+/// A turn on the main lane that commits memory in a checkout whose remote is `remote.git` in the returned folder.
+async fn main_lane_memory_turn() -> (Vec<Value>, Vec<(String, String, Value)>, PathBuf) {
+    let (_threads, _prompts, completions, _injected, seen, dir) = claude_rig_kept(
         &[json!({"session": "task"})],
         &[],
         &[],
@@ -6686,15 +6920,312 @@ async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
         },
     )
     .await;
-    assert_eq!(completions[0]["outcome"], "completed");
-    assert_eq!(
-        repo_git(
-            &dir.join("remote.git"),
-            &["show", "main:memory/learnings.md"]
-        ),
-        "rewritten"
+    (completions, seen, dir)
+}
+
+/// The hub shows the turn answered, so nobody would run it again for the commits only this computer has. A later turn in
+/// the same checkout may have committed something its own check held back, so then nothing is pushed on its behalf.
+#[tokio::test]
+async fn a_runner_that_dies_before_it_pushed_a_turns_commits_pushes_them_when_it_is_back() {
+    for later in [false, true] {
+        DIES_OWING.with(|dies| dies.set(true));
+        let (_completions, _seen, dir) = main_lane_memory_turn().await;
+        let remote = dir.join("remote.git");
+        let head = |at: &Path| repo_git(at, &["rev-parse", "main"]);
+        let (before, made) = (head(&remote), head(&dir.join("projects/bot-ops")));
+        assert_ne!(before, made, "it died before the push");
+        let (runner, server) = started_again(&dir).await;
+        if later {
+            let claim = json!({"id": "a-later", "bot": "ops", "lane": "main"});
+            runner.state.record(&claim).unwrap();
+        }
+        assert_eq!(runner.state.owing().unwrap().len(), 1);
+        runner.pay_owed().await;
+        let expected = if later { before } else { made };
+        assert_eq!(head(&remote), expected, "later: {later}");
+        assert!(runner.state.owing().unwrap().is_empty());
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The runner of a rig's folder, started again on what the last one saved.
+async fn started_again(dir: &Path) -> (Arc<Runner>, tokio::task::JoinHandle<()>) {
+    let (url, _seen, server) = recording_server().await;
+    let projects = dir.join("projects");
+    let config = json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": projects});
+    std::fs::write(dir.join("runner.json"), config.to_string()).unwrap();
+    (runner_from(dir), server)
+}
+
+/// The hub token the first turn below is given and commits.
+const LEAKED: &str = "synthetic-leaked-value";
+
+/// A turn that commits its own token, then one for each of `later`, a token of its own each, that commits an innocent
+/// note in the same checkout. The remote is `remote.git` in the returned folder.
+async fn turns_after_a_leak(
+    place: Value,
+    later: &[&str],
+    before_turn: impl Fn(usize, &Path),
+) -> (Vec<Value>, PathBuf) {
+    let turns: Vec<Value> = [LEAKED]
+        .iter()
+        .chain(later)
+        .map(|token| json!({"session": "task", "attempt": {"token": token}}))
+        .collect();
+    let (_, _, completions, _, _, dir) = claude_rig_each_turn(
+        &turns,
+        &[],
+        &[],
+        &[],
+        place,
+        |projects| {
+            let root = projects.parent().unwrap();
+            let checkout = projects.join("bot-ops");
+            let remote = root.join("remote.git");
+            repo_git(root, &["init", "--bare", "-q", remote.to_str().unwrap()]);
+            repo_git(&checkout, &["init", "-q"]);
+            repo_git(&checkout, &["add", "AGENT.md"]);
+            repo_git(&checkout, &["commit", "-qm", "start"]);
+            repo_git(
+                &checkout,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            repo_git(&checkout, &["push", "-qu", "origin", "main"]);
+            std::fs::write(root.join("notes-0"), format!("key={LEAKED}\n")).unwrap();
+            for n in 1..=later.len() {
+                std::fs::write(root.join(format!("notes-{n}")), "Innocent\n").unwrap();
+            }
+        },
+        before_turn,
+    )
+    .await;
+    let said = text_of(&completions[0]["text"]);
+    assert!(
+        said.contains("not pushed: a commit made this turn contains a secret"),
+        "{said}"
     );
+    (completions, dir)
+}
+
+/// The leaked commit is on no branch of the remote, and still in the checkout it was made in.
+fn assert_held(dir: &Path, checkout: &Path) {
+    let kept = repo_git(checkout, &["log", "-p"]);
+    assert!(kept.contains(LEAKED), "the commit is gone: {kept}");
+    let sent = repo_git(&dir.join("remote.git"), &["log", "-p", "--all"]);
+    assert!(!sent.contains(LEAKED), "the secret went out: {sent}");
+}
+
+/// The next turn in a checkout holds back the commit an earlier one left there and says so, whether it was given the
+/// secret in it or not.
+async fn next_turn_holds_it(place: Value, checkout: &str) {
+    for token in [LEAKED, "synthetic-other-value"] {
+        let (completions, dir) = turns_after_a_leak(place.clone(), &[token], |_, _| ()).await;
+        assert_eq!(completions[1]["outcome"], "completed", "{completions:?}");
+        assert_held(&dir, &dir.join("projects").join(checkout));
+        let said = text_of(&completions[1]["text"]);
+        assert!(
+            said.contains("not pushed: an earlier commit contains a secret"),
+            "{token}: {said}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_with_the_next_turn_in_the_bots_checkout() {
+    next_turn_holds_it(json!({"lane": "main"}), "bot-ops").await;
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_with_the_next_turn_in_a_tasks_worktree() {
+    let place = json!({"lane": "task:t-leak", "task": {"id": "t-leak"}});
+    let session = crate::sessions::path_for(Path::new(""), "ops", "t-leak");
+    next_turn_holds_it(place, session.to_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_when_the_runner_starts() {
+    let (_, dir) = turns_after_a_leak(json!({"lane": "main"}), &[], |_, _| ()).await;
+    let (runner, server) = started_again(&dir).await;
+    *runner.assignments.lock().unwrap() =
+        Arc::new(vec![json!({"bot": "ops", "runner_id": "r1", "config": {}})]);
+    runner.assignments_answers.store(1, Ordering::SeqCst);
+    runner.push_backlog().await;
+    assert_held(&dir, &dir.join("projects/bot-ops"));
+    server.abort();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_does_not_go_out_with_a_later_turns_late_push() {
+    for token in [LEAKED, "synthetic-other-value"] {
+        let dies = |n, _: &Path| DIES_OWING.with(|dies| dies.set(n == 1));
+        let (_, dir) = turns_after_a_leak(json!({"lane": "main"}), &[token], dies).await;
+        let (runner, server) = started_again(&dir).await;
+        assert!(!runner.state.owing().unwrap().is_empty());
+        runner.pay_owed().await;
+        assert!(runner.state.owing().unwrap().is_empty());
+        assert_held(&dir, &dir.join("projects/bot-ops"));
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A hub that does not know this computer has said nothing about the result: it is still the hub's to have.
+#[tokio::test]
+async fn a_result_offered_while_the_hub_does_not_know_this_computer_is_offered_again() {
+    let error = json!({"error": {"code": "unauthorized", "detail": "Unknown computer"}});
+    hub_says("/complete", "401 Unauthorized", error);
+    let rig = CodexRig::new().await;
+    std::fs::write(rig.dir.join("mode.json"), "{}").unwrap();
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-unknown", json!({ "config": config }));
+    rig.runner.clone().execute(attempt).await.unwrap_err();
+    rig.runner.keeper.prune(true).await;
+    assert_eq!(rig.runner.state.unfinished().unwrap().len(), 1);
+    rig.runner.recover_output().await;
+    assert!(rig.runner.state.unfinished().unwrap().is_empty());
+    assert_eq!(posted(&rig.seen, "/attempts/a-unknown/complete"), 2);
+}
+
+#[tokio::test]
+async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
+    let (completion, pushed, offers) = main_lane_memory_pushed().await;
+    assert_eq!(completion["outcome"], "completed");
+    assert_eq!(pushed, "rewritten");
+    assert_eq!(offers, 1);
+}
+
+/// A hub that is away as a turn starts is no failure of its model: the turn keeps the model it was given.
+#[tokio::test]
+async fn a_hub_restart_before_a_turn_starts_does_not_move_it_to_its_fallback() {
+    for route in ["/start-place", "/started"] {
+        hub_away(route, 4);
+        let (_threads, prompts, completions, _injected, seen, dir) = claude_rig_kept(
+            &[json!({"fallback": {"harness": "claude", "model": "synthetic-fallback"}})],
+            &[],
+            &[],
+            &[],
+            json!({"start_reservation_seconds": 180}),
+            |_| (),
+        )
+        .await;
+        assert_eq!(completions[0]["outcome"], "completed", "{route}");
+        assert_eq!(completions[0]["fallback"], Value::Null, "{route}");
+        assert_eq!(prompts.len(), 1, "{route}: {prompts:?}");
+        let asks = seen.iter().filter(|(_, p, _)| p.ends_with(route)).count();
+        assert!(asks >= 5, "{route}: asked {asks} times");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Recovery pushes only on a later pass, so the turn itself outwaits a hub that restarts as it ends.
+#[tokio::test]
+async fn a_turn_that_ends_while_the_hub_restarts_still_pushes_its_commits() {
+    hub_away("/complete", 4);
+    let (completion, pushed, offers) = main_lane_memory_pushed().await;
+    assert_eq!(completion["outcome"], "completed");
+    assert_eq!(pushed, "rewritten");
+    assert_eq!(offers, 5, "offered until the hub took it");
+}
+
+/// A reply the hub refuses for what it says ends its run as failed, with the reason. The person hears nothing else, so
+/// it is said until the hub has it: by the turn, and by recovery for a result that was saved.
+#[tokio::test]
+async fn a_refused_reply_is_reported_to_a_hub_that_restarts() {
+    let refuse = || {
+        let error = json!({"code": "escape", "detail": "Synthetic rule"});
+        hub_says("/complete", "403 Forbidden", json!({ "error": error }));
+    };
+    let rig = CodexRig::new().await;
+    let offers = |id: &str| -> Vec<Value> {
+        let route = format!("/attempts/{id}/complete");
+        let seen = rig.seen.lock().unwrap();
+        let offers = seen.iter().filter(|(_, p, _)| p.ends_with(&route));
+        offers.map(|(_, _, body)| body.clone()).collect()
+    };
+    let said = "The hub refused this turn's reply: Synthetic rule";
+
+    refuse();
+    hub_away("/complete", 3);
+    std::fs::write(rig.dir.join("mode.json"), "{}").unwrap();
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-live", json!({ "config": config }));
+    rig.runner.clone().execute(attempt).await.unwrap();
+    rig.runner.keeper.prune(true).await;
+    let posts = offers("a-live");
+    assert_eq!(posts.len(), 5, "{posts:?}");
+    assert_eq!(posts[0]["outcome"], "completed");
+    assert!(posts[1..]
+        .iter()
+        .all(|p| p["outcome"] == "failed" && p["text"] == said));
+
+    let state = &rig.runner.state;
+    state
+        .record(&json!({"id": "a-saved", "bot": "ops"}))
+        .unwrap();
+    state.phase("a-saved", "running").unwrap();
+    let done = json!({"outcome": "completed", "text": "Done."});
+    state
+        .finish("a-saved", done.as_object().unwrap(), None)
+        .unwrap();
+    refuse();
+    hub_away("/complete", 1);
+    rig.runner.recover_output().await;
+    assert_eq!(state.unfinished().unwrap().len(), 1, "not said yet");
+    refuse();
+    rig.runner.recover_output().await;
+    assert!(state.unfinished().unwrap().is_empty());
+    let posts = offers("a-saved");
+    assert_eq!(posts.len(), 4, "{posts:?}");
+    assert_eq!(posts[3]["text"], said);
+}
+
+/// Nothing on this computer knows of a turn that could not be saved, so it goes back at once: no recovery reports it.
+#[tokio::test]
+async fn a_turn_that_cannot_be_saved_goes_back_unstarted() {
+    let rig = CodexRig::new().await;
+    let state = &rig.runner.state;
+    let read_only = |on: bool| {
+        state
+            .with(|c| c.pragma_update(None, "query_only", on))
+            .unwrap()
+    };
+    read_only(true);
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-full", json!({ "config": config }));
+    rig.runner.clone().execute(attempt).await.unwrap();
+    read_only(false);
+    assert_eq!(posted(&rig.seen, "/attempts/a-full/started"), 0);
+    let seen = rig.seen.lock().unwrap();
+    let told: Vec<&Value> = seen
+        .iter()
+        .filter(|(_, path, _)| path.ends_with("/attempts/a-full/complete"))
+        .map(|(_, _, body)| body)
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (&told[0]["outcome"], &told[0]["last_seq"]),
+        (&json!("interrupted"), &json!(0))
+    );
+}
+
+/// A lease renewed after its turn has gone would hold the turn's work from every computer.
+#[tokio::test]
+async fn a_turn_that_panics_stops_renewing_its_lease() {
+    let rig = CodexRig::new().await;
+    RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+    PANICS.with(|panics| panics.set(true));
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-panic", json!({ "config": config }));
+    let ended = tokio::spawn(rig.runner.clone().execute(attempt)).await;
+    assert!(ended.unwrap_err().is_panic());
+    let renewals = || posted(&rig.seen, "/attempts/a-panic/renew");
+    tokio::time::sleep(Duration::from_millis(200)).await; // one on its way as the turn ended still arrives
+    let before = renewals();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(renewals(), before);
 }
 
 #[tokio::test]
@@ -7531,7 +8062,8 @@ else:
             .unwrap();
     }
     let attempt = room_attempt("a-active", claim);
-    let work = runner.clone().execute(attempt);
+    // On the heap, as the runner spawns it: a whole turn's future overflows a debug test thread's stack.
+    let work = Box::pin(runner.clone().execute(attempt));
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
         // Only the outer guard can cap this await; drive's own loop cannot run its deadline check.
@@ -8197,6 +8729,9 @@ async fn codex_voice_streams_interrupts_and_resumes_the_call() {
     use tokio::io::AsyncWriteExt;
 
     let _controls = RunControls;
+    // Another turn's secret never holds a spoken answer back, however its text begins: the hub below answers the poll
+    // that says "Second question" only once the first answer's last piece, a space, has reached it.
+    crate::redact::hide_everywhere(r#"{"token": "a-login-of-another-turn"}"#, false);
     let idle = "a-voice-codex-idle";
     let stream = Arc::new(VoiceStreamFixture {
         idle_attempt: idle,

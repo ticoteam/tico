@@ -6,7 +6,7 @@
 //!
 //! Meeting turns use the normal checkout and the server gives them their own conversation session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -29,6 +30,9 @@ use crate::util::{log, text_of, truthy};
 pub const BRANCH: &str = "tico-session/";
 pub const CLOSED: &[&str] = &["done", "closed", "declined"];
 const SESSION_SWEEP_S: u64 = 60;
+/// The first sweep after a start, and how often it looks for the first assignment answer it needs: a computer that
+/// restarts often would otherwise never sweep.
+const FIRST_SWEEP: Duration = Duration::from_secs(10);
 /// How often the worktrees of agents that moved away are looked at, and how many go in one look, theirs or those over
 /// the cap: removing many at once slows the disk every agent here shares. A look that took that many is followed by the
 /// next one at the next sweep.
@@ -778,6 +782,98 @@ mod sticky {
         Ok(())
     }
 
+    /// Whether a process of user `uid` and group `gid`, in no other group, may read this file or list this folder.
+    fn may_read(info: &std::fs::Metadata, (uid, gid): (u32, u32)) -> bool {
+        let needed = if info.is_dir() { 0o5 } else { 0o4 };
+        let shift = if info.uid() == uid {
+            6
+        } else if info.gid() == gid {
+            3
+        } else {
+            0
+        };
+        (info.mode() >> shift) & needed == needed
+    }
+
+    /// `readable` where Git runs as the bot user `id`. What a lent turn user (turn_users.rs) left private in the
+    /// checkout becomes the bot's, as when its lease ends: a harness kept idle keeps its lease, so its turn's files
+    /// can still be that user's here.
+    pub(super) fn readable(root: &Path, id: (u32, u32)) -> io::Result<()> {
+        let (parent, name) = crate::isolation::pinned_parent(root)
+            .ok_or_else(|| io::Error::other("cannot pin the session's folder"))?;
+        let dir = directory(&File::from(parent), &name)?;
+        let info = dir.metadata()?;
+        share(&dir, &info, Path::new("."), id)?;
+        readable_in(&dir, info.dev(), Path::new(""), id, 256)
+    }
+
+    fn readable_in(
+        dir: &File,
+        dev: u64,
+        at_name: &Path,
+        id: (u32, u32),
+        depth: usize,
+    ) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        if depth == 0 {
+            return Err(io::Error::other("session nesting limit reached"));
+        }
+        for entry in std::fs::read_dir(at(dir))? {
+            let entry = entry?;
+            let name = at_name.join(entry.file_name());
+            let kind = entry.file_type()?;
+            let pin = std::ffi::CString::new(entry.file_name().as_bytes())?;
+            if kind.is_dir() {
+                let child = directory(dir, &pin)?;
+                let info = child.metadata()?;
+                if info.dev() != dev {
+                    return Err(io::Error::other(format!("{} is a mount", name.display())));
+                }
+                share(&child, &info, &name, id)?;
+                readable_in(&child, dev, &name, id, depth - 1)?;
+            } else if kind.is_file() && !may_read(&entry.metadata()?, id) {
+                let flags = libc::O_RDONLY | libc::O_NONBLOCK;
+                let file = crate::isolation::open_at(dir.as_raw_fd(), &pin, flags)
+                    .map(File::from)
+                    .ok_or_else(io::Error::last_os_error)?;
+                match share(&file, &file.metadata()?, &name, id) {
+                    // The snapshot leaves build output out anyway.
+                    Err(_) if crate::worktrees::build_file(&name.to_string_lossy()) => {}
+                    shared => shared?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Give the bot user this pinned entry when it cannot read it and a turn's own user left it. One with another
+    /// name, of any other user, or closed to its own owner stays as it is: an error that names it.
+    fn share(
+        entry: &File,
+        info: &std::fs::Metadata,
+        name: &Path,
+        id: (u32, u32),
+    ) -> io::Result<()> {
+        if may_read(info, id) {
+            return Ok(());
+        }
+        let ours = crate::disk_clean::lent_to_turns(info.uid())
+            && (info.is_dir() || (info.is_file() && info.nlink() == 1))
+            && may_read(info, (info.uid(), info.gid()));
+        if !ours {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is closed to the bot (user {}, mode {:03o}), so it cannot be saved",
+                    name.display(),
+                    info.uid(),
+                    info.mode() & 0o7777
+                ),
+            ));
+        }
+        owner(entry, id.0, info.gid())
+    }
+
     pub(super) fn take(
         path: &Path,
         parking: &ParkedSession,
@@ -881,6 +977,30 @@ pub(super) fn park_session(main: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(destination)
 }
 
+/// Whether Git can read everything the snapshot of `root` must hold. It stops at a file it cannot open, but only warns
+/// about a folder it cannot list and goes on: that folder's files would be missing from the snapshot, and then go with
+/// the checkout.
+fn readable(root: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = crate::isolation::identity() {
+        return sticky::readable(root, id);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let closed = |e: io::Error| {
+            let name = folder.strip_prefix(root).unwrap_or(&folder).display();
+            io::Error::new(e.kind(), format!("cannot list folder {name}: {e}"))
+        };
+        for entry in std::fs::read_dir(&folder).map_err(closed)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn checked_git(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Result<Out, Fault> {
     let out = g(path, env, args, timeout).await?;
     if out.ok() {
@@ -894,6 +1014,9 @@ async fn checked_git(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Res
 /// the shared stash list. Use a disposable index for untracked files and ignored drafts.
 async fn session_wip(path: &Path, admin: &Path, turn: &Env) -> Result<String, Fault> {
     let env = crate::safegit::committing_environment(turn);
+    // `stash create` fails without a word when files differ from the index only in their stat, as after a change of
+    // owner. What the refresh itself cannot do, the next command reports.
+    g(path, &env, &["update-index", "-q", "--refresh"], 300).await?;
     let tracked = checked_git(path, &env, &["stash", "create"], 300).await?;
     let untracked = checked_git(
         path,
@@ -1028,6 +1151,10 @@ pub(super) async fn save_session_wip(
     task: &str,
     env: &Env,
 ) -> Result<(), Fault> {
+    let root = path.to_path_buf();
+    crate::util::off_worker(move || readable(&root))
+        .await
+        .map_err(|e| Fault::Io(e.to_string()))?;
     let snapshot = session_wip(path, admin, env).await?;
     if !snapshot.is_empty() {
         checked_git(path, env, &["update-ref", EVICTING, &snapshot], 15).await?;
@@ -1100,6 +1227,7 @@ async fn clean_parked(main: &Path, path: &Path, env: &Env) {
     }
 }
 
+/// Take a session checkout away as `remove_at_cap` does, or the reason it stays.
 async fn evict_at_limit(
     main: &Path,
     path: &Path,
@@ -1107,29 +1235,43 @@ async fn evict_at_limit(
     env: &Env,
 ) -> Result<(), &'static str> {
     match remove_at_cap(main, path, task, env).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("unsaved_work"),
+        Ok(None) => Ok(()),
+        Ok(Some(reason)) => Err(reason),
         Err(fault) => {
-            log(&format!(
+            let line = format!(
                 "Tico runner: cannot evict session {}: {fault}",
                 path.display()
-            ));
-            Err("remove_failed")
+            );
+            crate::util::log_hourly(&line, &line);
+            Err(REMOVE_FAILED)
         }
     }
 }
 
+/// Why `evict_at_limit` left a checkout when a step failed, not because of what is in it.
+const REMOVE_FAILED: &str = "remove_failed";
+
 /// Save changes before atomically moving the checkout off its active path. Keep the task branch
-/// to pin local commits and give the next checkout the same starting point.
-async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Result<bool, Fault> {
+/// to pin local commits and give the next checkout the same starting point. None when it went, else why its work
+/// cannot be kept as that takes.
+async fn remove_at_cap(
+    main: &Path,
+    path: &Path,
+    task: &str,
+    env: &Env,
+) -> Result<Option<&'static str>, Fault> {
     if !path
         .join(".git")
         .symlink_metadata()
         .is_ok_and(|m| m.is_file())
-        || crate::repo_safety::outside_installation(path).is_err()
-        || creation(path, env).await? != Creation::Done
     {
-        return Ok(false);
+        return Ok(Some("no_checkout"));
+    }
+    if crate::repo_safety::outside_installation(path).is_err() {
+        return Ok(Some("in_installation"));
+    }
+    if creation(path, env).await? != Creation::Done {
+        return Ok(Some("unfinished_creation"));
     }
     let admin = checked_git(path, env, &["rev-parse", "--absolute-git-dir"], 15).await?;
     let admin = std::fs::canonicalize(admin.stdout.trim()).map_err(|e| Fault::Io(e.to_string()))?;
@@ -1137,34 +1279,42 @@ async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Resul
         .join(".git")
         .canonicalize()
         .map_err(|e| Fault::Io(e.to_string()))?;
-    if admin.parent() != Some(common.join("worktrees").as_path())
-        || [
-            "locked",
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "sequencer",
-            "BISECT_START",
-            "index.lock",
-        ]
+    if admin.parent() != Some(common.join("worktrees").as_path()) {
+        return Ok(Some("other_repository"));
+    }
+    if ["locked", "index.lock"]
         .iter()
         .any(|name| admin.join(name).exists())
-        || parking_record(main, path).symlink_metadata().is_ok()
     {
-        return Ok(false);
+        return Ok(Some("git_lock"));
+    }
+    if [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_START",
+    ]
+    .iter()
+    .any(|name| admin.join(name).exists())
+    {
+        return Ok(Some("git_step"));
+    }
+    if parking_record(main, path).symlink_metadata().is_ok() {
+        return Ok(Some("parked_marker"));
     }
     let branch = g(path, env, &["symbolic-ref", "-q", "HEAD"], 15).await?;
     if !branch.ok() || branch.stdout.trim() != format!("refs/heads/{BRANCH}{task}") {
-        return Ok(false);
+        return Ok(Some("detached_or_other_branch"));
     }
     for saved in [eviction_ref(task), recovery_ref(task)] {
         if g(main, env, &["show-ref", "--verify", "--quiet", &saved], 15)
             .await?
             .ok()
         {
-            return Ok(false);
+            return Ok(Some("existing_wip_ref"));
         }
     }
     let index = checked_git(path, env, &["ls-files", "--stage", "-z"], 60).await?;
@@ -1173,7 +1323,12 @@ async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Resul
         .split(|&byte| byte == 0)
         .any(|entry| entry.starts_with(b"160000 "))
     {
-        return Ok(false); // A superproject snapshot cannot preserve a submodule's working tree.
+        // A superproject snapshot cannot preserve a submodule's working tree.
+        return Ok(Some("submodule"));
+    }
+    if hides_files(path, env).await? {
+        // The snapshot is a stash, which would leave their edits behind.
+        return Ok(Some("hidden_edits"));
     }
     save_session_wip(path, &admin, task, env).await?;
     if let Err(e) = park_session(main, path) {
@@ -1181,7 +1336,7 @@ async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Resul
         return Err(Fault::Io(e.to_string()));
     }
     clean_parked(main, path, env).await;
-    Ok(true)
+    Ok(None)
 }
 
 async fn restore_evicted(path: &Path, task: &str, env: &Env) -> Result<(), Fault> {
@@ -1642,6 +1797,13 @@ pub async fn discard_pass(path: &Path, turn: &Env) -> Result<Vec<String>, String
     }
 }
 
+/// Whether the checkout holds files whose edits Git does not show (`worktrees::hides_files`): neither its status nor a
+/// stash has them.
+async fn hides_files(path: &Path, env: &Env) -> Result<bool, Fault> {
+    let index = checked_git(path, env, crate::worktrees::INDEX_STATES, 60).await?;
+    Ok(crate::worktrees::hides_files(path, &index.raw))
+}
+
 /// Git's ordinary remove accepts ignored files. Keep them unless they are known build outputs.
 async fn only_ignored_build_files(path: &Path, env: &Env) -> bool {
     let ignored = g(
@@ -1700,6 +1862,7 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
         let status = g(path, &env, &["status", "--porcelain"], 15).await?;
         if !status.ok()
             || !status.stdout.trim().is_empty()
+            || hides_files(path, &env).await?
             || !only_ignored_build_files(path, &env).await
         {
             return Ok(false);
@@ -1922,6 +2085,24 @@ fn cap_order(
         .collect()
 }
 
+/// Why a bot stays over the cap: how many worktrees each reason kept, and the first task it kept.
+fn still_over(
+    bot: &str,
+    left: usize,
+    before: usize,
+    kept: &BTreeMap<&str, (usize, String)>,
+) -> String {
+    let reasons: Vec<String> = kept
+        .iter()
+        .map(|(reason, (count, task))| format!("{reason} {count} (task {task})"))
+        .collect();
+    format!(
+        "Tico runner: {bot}: {left} session worktrees stay over the limit of {SESSION_CAP}, {} evicted; kept: {}",
+        before - left,
+        reasons.join(", ")
+    )
+}
+
 /// Whether a turn of `bot` could be using its session worktree for `task`: one in the task's lane, or one in any
 /// lane whose claim is the task.
 fn session_in_use(lanes: &Lanes, bot: &str, task: &str) -> bool {
@@ -1951,21 +2132,44 @@ pub async fn evict_one(
     workspace: &Path,
     env: &Env,
 ) -> Option<u64> {
+    try_evict(
+        lanes, state, main, path, bot, task, finished, workspace, env,
+    )
+    .await
+    .ok()
+}
+
+/// `evict_one`, or the reason the worktree stays.
+#[allow(clippy::too_many_arguments)] // evict_one's own
+async fn try_evict(
+    lanes: &Lanes,
+    state: &crate::state::State,
+    main: &Path,
+    path: &Path,
+    bot: &str,
+    task: &str,
+    finished: bool,
+    workspace: &Path,
+    env: &Env,
+) -> Result<u64, &'static str> {
     let _lane = lanes
         .lane(bot, &lane_of_folder(task))
         .try_lock_owned()
-        .ok()?;
-    if session_in_use(lanes, bot, task) || crate::files_publish::pending_under(state, path) {
-        return None;
+        .map_err(|_| "in_use")?;
+    if session_in_use(lanes, bot, task) {
+        return Err("in_use");
+    }
+    if crate::files_publish::pending_under(state, path) {
+        return Err("upload_waiting");
     }
     if crate::repo_safety::outside_installation(main).is_err() {
-        return None;
+        return Err("in_installation");
     }
     // Only space on the workspace volume counts; a worktree elsewhere frees none of it and stays.
     let (tree, volume) = (path.to_path_buf(), workspace.to_path_buf());
     let bytes = crate::util::off_worker(move || crate::disk_clean::size_on(&tree, &volume)).await;
     if bytes == 0 {
-        return None;
+        return Err("zero_size");
     }
     let _git = lanes.git_lock(main).lock_owned().await;
     // A command a turn left running could still write here after the snapshot. Only Linux can tell, and there not
@@ -1974,15 +2178,16 @@ pub async fn evict_one(
     if held.map_or(cfg!(target_os = "linux"), |held| {
         crate::disk_clean::held_under(path, &held)
     }) || session_in_use(lanes, bot, task)
-        || crate::files_publish::pending_under(state, path)
     {
-        return None;
+        return Err("in_use");
     }
-    let gone = (finished && remove(main, path, task, env).await)
-        || evict_at_limit(main, path, task, &crate::safegit::environment(env))
-            .await
-            .is_ok();
-    gone.then_some(bytes)
+    if crate::files_publish::pending_under(state, path) {
+        return Err("upload_waiting");
+    }
+    if !(finished && remove(main, path, task, env).await) {
+        evict_at_limit(main, path, task, &crate::safegit::environment(env)).await?;
+    }
+    Ok(bytes)
 }
 
 // ----------------------------------------------------------------------------- shared checkouts and pushes
@@ -2272,10 +2477,14 @@ pub async fn ensure_reads(workspace: &Path, path: &Path) -> Result<(), String> {
             let error =
                 crate::execute::pull_repo(&sibling, &crate::env::process_environment()).await;
             if !error.is_empty() {
-                log(&format!(
-                    "Tico runner: {} pull failed ({error})",
-                    sibling.file_name().unwrap_or_default().to_string_lossy()
-                ));
+                // Every turn that reads it pulls it, and one that diverged fails the same way until someone mends it.
+                crate::util::log_hourly(
+                    &format!("pull {} {error}", sibling.display()),
+                    &format!(
+                        "Tico runner: {} pull failed ({error})",
+                        sibling.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
             }
             continue;
         }
@@ -2570,6 +2779,24 @@ async fn pause(span: Duration, ended: &AtomicBool) -> bool {
         .await;
     }
     !ended.load(Ordering::SeqCst)
+}
+
+/// What a completed turn left in the checkout it worked in, saved until its commits and files have gone out
+/// (execute/after.rs).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Checkout {
+    pub task: String,
+    pub main: PathBuf,
+    /// The task's own worktree; None for a turn in the bot's checkout.
+    pub session: Option<PathBuf>,
+    /// Where the turn worked: one of the two above.
+    pub at: PathBuf,
+    /// The files held back because they hold a secret.
+    pub skipped: Vec<String>,
+    /// Its commits are to be pushed: none holds a secret.
+    pub push: bool,
+    /// They were pushed before the result went (a Burst turn's).
+    pub pushed: bool,
 }
 
 /// Where a turn runs and the locks it holds while it does.
@@ -3115,6 +3342,20 @@ impl Place {
         self._scratch.take()
     }
 
+    /// What a turn that completed here leaves to push and publish: None from a disposable checkout, whose files go with
+    /// it. `skipped` as in Checkout.
+    pub(crate) fn left(&self, skipped: &[String]) -> Option<Checkout> {
+        (!self.disposable).then(|| Checkout {
+            task: self.task.clone(),
+            main: self.main_path.clone(),
+            session: self.session_path.clone(),
+            at: self.execution_path.clone(),
+            skipped: skipped.to_vec(),
+            push: true,
+            pushed: false,
+        })
+    }
+
     /// A hold on this turn's chat copy for the session kept after it (PersonalCopy::hold).
     pub(crate) fn hold_copy(&self) -> Option<PersonalCopy> {
         self._copy.as_ref().map(PersonalCopy::hold)
@@ -3631,50 +3872,42 @@ impl Runner {
         false
     }
 
-    /// After a completed turn: unless a commit holds a secret, a task lane's commits are finished and pushed under
-    /// the checkout's git lock, any other lane pushes its checkout; a closed task's clean worktree then goes.
-    pub async fn finish_place(
+    /// After a completed turn: a task lane's commits are finished and pushed under the checkout's git lock, any other
+    /// lane pushes its checkout.
+    pub(crate) async fn finish_checkout(
         &self,
-        place: &Place,
+        left: &Checkout,
         attempt: &Value,
         env: &Env,
-        skipped: &[String],
-        secret: bool,
     ) -> bool {
-        if place.disposable {
-            return false;
-        }
-        let aid = text_of(&attempt["id"]);
-        let Some(session) = &place.session_path else {
-            let pushed = !secret && self.push_checkout(&place.main_path, env).await;
+        let bot = text_of(&attempt["bot"]);
+        let Some(session) = &left.session else {
+            let pushed = self.push_checkout(&left.main, env).await;
             if pushed {
-                crate::product_files::pushed(&place.bot);
+                crate::product_files::pushed(&bot);
             }
             return pushed;
         };
-        !secret && {
-            let _git = self.lanes.git_lock(&place.main_path).lock_owned().await;
-            let problem = finish(
-                session,
-                &aid,
-                env,
-                skipped,
-                !crate::continuity::stateless(&attempt["config"]),
-            )
-            .await;
-            if !problem.is_empty() {
-                log(&format!(
-                    "Tico runner: {}: task {}'s commits stay in {} ({problem})",
-                    place.bot,
-                    place.task,
-                    session.display()
-                ));
-            }
-            self.push_checkout(session, env).await
+        let _git = self.lanes.git_lock(&left.main).lock_owned().await;
+        let problem = finish(
+            session,
+            &text_of(&attempt["id"]),
+            env,
+            &left.skipped,
+            !crate::continuity::stateless(&attempt["config"]),
+        )
+        .await;
+        if !problem.is_empty() {
+            log(&format!(
+                "Tico runner: {bot}: task {}'s commits stay in {} ({problem})",
+                left.task,
+                session.display()
+            ));
         }
+        self.push_checkout(session, env).await
     }
 
-    /// A nightly memory tidy pass's turn ends here instead of `finish_place`: its checkout is discarded under the
+    /// A nightly memory tidy pass's turn ends here instead of `finish_checkout`: its checkout is discarded under the
     /// checkout's git lock and nothing is pushed (`discard_pass`). Returns what it had changed, for the run log, or the problem.
     pub async fn discard_pass_place(
         &self,
@@ -3805,17 +4038,22 @@ impl Runner {
                 gone.push((path.clone(), bytes));
             }
         }
+        if !gone.is_empty() {
+            self.session_sizes.invalidate();
+        }
         gone
     }
 
     pub async fn session_sweep_loop(self: Arc<Self>) {
-        let interval = Duration::from_secs(SESSION_SWEEP_S);
-        let mut wait = interval;
+        let mut wait = FIRST_SWEEP;
         let mut moved = MovedSweep::default();
         let held: Held = Arc::new(crate::disk_clean::held_paths);
         let (mut began, mut clock) = (Instant::now(), SystemTime::now());
         while !self.stopping() {
             tokio::time::sleep(wait).await;
+            if !self.assignments_read() {
+                continue;
+            }
             // `Instant` does not count a sleep. Told before the sweep, which can take minutes: an answer that comes
             // meanwhile is a fresh one.
             if clock
@@ -3943,6 +4181,12 @@ impl Runner {
                 continue;
             }
             if let Err(cause) = evict_at_limit(&main, &path, &task, &env).await {
+                // Health names one cause for everything a checkout itself rules out.
+                let cause = if cause == REMOVE_FAILED {
+                    cause
+                } else {
+                    "unsaved_work"
+                };
                 moved.kept.push((cause, bytes));
                 continue;
             }
@@ -3952,6 +4196,9 @@ impl Runner {
                 main.display()
             ));
             moved.gone.push((path, bytes));
+        }
+        if !moved.gone.is_empty() {
+            self.session_sizes.invalidate();
         }
         moved
     }
@@ -3979,7 +4226,8 @@ impl Runner {
 
     /// Take session worktrees of each bot over SESSION_CAP away until it is back at the cap, finished tasks' first, then
     /// the longest idle, at most MOVED_AT_ONCE in one sweep. `last_turn` (when each bot's last turn on a task ended) and
-    /// `closed` (the (bot, task) pairs that are finished) are as the server has them.
+    /// `closed` (the (bot, task) pairs that are finished) are as the server has them. How many went. A bot still over
+    /// the cap after every one was tried is logged with what kept them.
     async fn trim_to_cap(
         &self,
         configs: &HashMap<String, Value>,
@@ -3987,7 +4235,7 @@ impl Runner {
         last_turn: &HashMap<String, HashMap<String, f64>>,
         closed: &HashSet<(String, String)>,
         env: &Env,
-    ) {
+    ) -> usize {
         let workspace = self.config.projects_dir();
         let unknown = HashMap::new();
         let mut room = MOVED_AT_ONCE;
@@ -4005,11 +4253,13 @@ impl Runner {
             let finished = |task: &str| closed.contains(&(bot.clone(), task.to_string()));
             let mut order = cap_order(here, last_turn.get(bot).unwrap_or(&unknown));
             order.sort_by_key(|(task, _)| !finished(task));
+            let total = order.len();
+            let mut kept: BTreeMap<&str, (usize, String)> = BTreeMap::new();
             for (task, path) in order {
                 if over == 0 || room == 0 || self.stopping() {
                     break;
                 }
-                let gone = evict_one(
+                let gone = try_evict(
                     &self.lanes,
                     &self.state,
                     &main,
@@ -4020,21 +4270,41 @@ impl Runner {
                     &workspace,
                     env,
                 );
-                if let Some(bytes) = gone.await {
-                    log(&format!(
-                        "Tico runner: {bot}: over {SESSION_CAP} session worktrees; evicted idle task {task} ({:.1} MB)",
-                        bytes as f64 / 1e6
-                    ));
-                    over -= 1;
-                    room -= 1;
+                match gone.await {
+                    Ok(bytes) => {
+                        log(&format!(
+                            "Tico runner: {bot}: over {SESSION_CAP} session worktrees; evicted idle task {task} ({:.1} MB)",
+                            bytes as f64 / 1e6
+                        ));
+                        over -= 1;
+                        room -= 1;
+                    }
+                    Err(reason) => kept.entry(reason).or_insert((0, task)).0 += 1,
                 }
             }
+            if over > 0 && room > 0 && !self.stopping() {
+                crate::util::log_hourly(
+                    &format!("over cap {bot}"),
+                    &still_over(bot, SESSION_CAP + over, total, &kept),
+                );
+            }
         }
+        MOVED_AT_ONCE - room
     }
 
     /// Take away the session checkouts of finished tasks that no turn's end will, then those over the cap. A backlog
     /// can be much larger than one status request, so every batch gets a turn before the next sweep.
     async fn sweep_sessions(&self, assignments: &[Value]) -> Duration {
+        let mut gone = 0;
+        let next = self.sweep(assignments, &mut gone).await;
+        if gone > 0 {
+            self.session_sizes.invalidate();
+        }
+        next
+    }
+
+    /// `sweep_sessions`, adding each worktree that went to `gone`.
+    async fn sweep(&self, assignments: &[Value], gone: &mut usize) -> Duration {
         let interval = Duration::from_secs(SESSION_SWEEP_S);
         let (configs, found) = self.session_folders(assignments);
         let env = crate::env::process_environment();
@@ -4088,13 +4358,15 @@ impl Runner {
                     continue;
                 }
                 if remove(&main, path, &task, &env).await {
+                    *gone += 1;
                     log(&format!(
                         "Tico runner: {bot}: task {task} is finished; removed its worktree"
                     ));
                 }
             }
         }
-        self.trim_to_cap(&configs, found, &last_turn, &closed, &env)
+        *gone += self
+            .trim_to_cap(&configs, found, &last_turn, &closed, &env)
             .await;
         interval
     }
@@ -4237,6 +4509,18 @@ mod tests {
             main,
             &["push", "-q", "origin", &format!("{commit}:refs/heads/main")],
         );
+    }
+
+    /// Session worktrees of `ops`, each with `.private-acme/build.py` in it that Git does not track.
+    fn private_work(projects: &Path, ops: &Path, tasks: &[&str]) {
+        for task in tasks {
+            let at = path_for(projects, "ops", task);
+            let branch = format!("{BRANCH}{task}");
+            let tree = at.to_str().unwrap();
+            sh(ops, &["worktree", "add", "-q", "-b", &branch, tree, "main"]);
+            std::fs::create_dir(at.join(".private-acme")).unwrap();
+            std::fs::write(at.join(".private-acme/build.py"), "work").unwrap();
+        }
     }
 
     #[tokio::test]
@@ -4461,6 +4745,198 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn work_git_cannot_read_keeps_its_checkout_and_lets_the_next_one_go() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads everything
+        }
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        private_work(&projects, &ops, &["file", "folder", "plain"]);
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        let path = |task: &str| path_for(&projects, "ops", task);
+        let mode = |at: &Path, mode: u32| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Git stops at a file it cannot open, and leaves out a folder it cannot list with no more than a warning.
+        for (task, closed) in [
+            ("file", ".private-acme/build.py"),
+            ("folder", ".private-acme"),
+        ] {
+            let closed = path(task).join(closed);
+            mode(&closed, 0o000);
+            let kept = evict_at_limit(&ops, &path(task), task, &env).await;
+            mode(&closed, 0o755);
+            assert_eq!(kept, Err(REMOVE_FAILED), "{task}");
+            let work = std::fs::read_to_string(path(task).join(".private-acme/build.py"));
+            assert_eq!(work.unwrap(), "work");
+            assert!(path(task).join("AGENT.md").exists());
+        }
+        assert_eq!(sh(&ops, &["for-each-ref", "refs/tico"]), "");
+        let gone = evict_at_limit(&ops, &path("plain"), "plain", &env).await;
+        assert_eq!(gone, Ok(()));
+        assert!(!path("plain").exists());
+        let saved = format!("{}^3:.private-acme/build.py", eviction_ref("plain"));
+        assert_eq!(sh(&ops, &["show", &saved]), "work");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_whose_files_changed_only_in_their_stat_goes_at_the_first_try() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        private_work(&projects, &ops, &["t1"]);
+        let path = path_for(&projects, "ops", "t1");
+        let tracked = std::fs::File::options()
+            .append(true)
+            .open(path.join("AGENT.md"))
+            .unwrap();
+        tracked.set_modified(std::time::UNIX_EPOCH).unwrap();
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        assert_eq!(evict_at_limit(&ops, &path, "t1", &env).await, Ok(()));
+        let saved = format!("{}^3:.private-acme/build.py", eviction_ref("t1"));
+        assert_eq!(sh(&ops, &["show", &saved]), "work");
+    }
+
+    /// Run by hand on Linux as user 10002 with the Docker supervisor's capabilities (TICO_BOT_USER_PROOF): only then
+    /// does Git run as another user than the one the files belong to.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_turn_users_private_work_is_saved_and_any_other_keeps_its_checkout() {
+        use std::os::unix::fs::{lchown, PermissionsExt};
+        if std::env::var_os("TICO_BOT_USER_PROOF").is_none() {
+            return;
+        }
+        fn give(path: &Path, uid: u32, gid: u32) {
+            if path.symlink_metadata().unwrap().is_dir() {
+                for entry in std::fs::read_dir(path).unwrap().flatten() {
+                    give(&entry.path(), uid, gid);
+                }
+            }
+            lchown(path, Some(uid), Some(gid)).unwrap();
+        }
+        let (bot, gid) = crate::isolation::identity().unwrap();
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        let cases = [
+            ("lent", 10100, 0o600),
+            ("closed", bot, 0o000),
+            ("other", 10004, 0o600),
+            ("supervisor", 10002, 0o600),
+            ("linked", 10100, 0o600),
+            ("plain", bot, 0o644),
+        ];
+        private_work(&projects, &ops, &cases.map(|(task, ..)| task));
+        give(&projects, bot, gid);
+        give(&tmp.0.join("bot-ops.git"), bot, gid);
+        let path = |task: &str| path_for(&projects, "ops", task);
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        for (task, uid, mode) in cases {
+            let work = path(task).join(".private-acme/build.py");
+            std::fs::set_permissions(&work, std::fs::Permissions::from_mode(mode))
+                .or_else(|_| {
+                    // Only its owner sets a file's mode.
+                    lchown(&work, Some(10002), None)?;
+                    std::fs::set_permissions(&work, std::fs::Permissions::from_mode(mode))
+                })
+                .unwrap();
+            if task == "linked" {
+                lchown(&work, Some(10002), None).unwrap();
+                std::fs::hard_link(&work, tmp.0.join("alias")).unwrap();
+            }
+            lchown(&work, Some(uid), None).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let out = crate::isolation::std_command("git")
+                .arg("-C")
+                .arg(&ops)
+                .args(args)
+                .env("HOME", &tmp.0)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let read_as_bot = crate::isolation::std_command("cat")
+            .arg(path("lent").join(".private-acme/build.py"))
+            .output()
+            .unwrap();
+        assert!(!read_as_bot.status.success());
+        for (task, uid, mode) in cases {
+            let work = path(task).join(".private-acme/build.py");
+            let left = evict_at_limit(&ops, &path(task), task, &env).await;
+            if ["lent", "plain"].contains(&task) {
+                assert_eq!(left, Ok(()), "{task}");
+                assert!(!path(task).exists());
+                let saved = format!("{}^3:.private-acme/build.py", eviction_ref(task));
+                assert_eq!(git(&["show", &saved]), "work");
+                println!(
+                    "saved and removed the checkout with a file of user {uid}, mode {mode:03o}"
+                );
+                continue;
+            }
+            assert_eq!(left, Err(REMOVE_FAILED), "{task}");
+            let info = work.symlink_metadata().unwrap();
+            assert_eq!((info.uid(), info.mode() & 0o777), (uid, mode), "{task}");
+            assert_eq!(std::fs::read_to_string(&work).unwrap(), "work");
+            assert_eq!(git(&["for-each-ref", &eviction_ref(task)]), "");
+            let why = readable(&path(task)).unwrap_err().to_string();
+            let named = format!(
+                ".private-acme/build.py is closed to the bot (user {uid}, mode {mode:03o})"
+            );
+            assert!(why.starts_with(&named), "{why}");
+            println!("kept: {why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checkout_kept_over_the_cap_says_why() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        private_work(&projects, &ops, &["t1"]);
+        let path = path_for(&projects, "ops", "t1");
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        let admin = PathBuf::from(sh(&path, &["rev-parse", "--absolute-git-dir"]));
+        let kept = || evict_at_limit(&ops, &path, "t1", &env);
+        for (file, text, reason) in [
+            (admin.join("index.lock"), "", "git_lock"),
+            (admin.join("MERGE_HEAD"), "", "git_step"),
+            (parking_record(&ops, &path), "", "parked_marker"),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(kept().await, Err(reason));
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::write(admin.join("locked"), CREATING).unwrap();
+        std::fs::write(admin.join("index.lock"), "").unwrap();
+        assert_eq!(kept().await, Err("unfinished_creation"));
+        std::fs::remove_file(admin.join("locked")).unwrap();
+        std::fs::remove_file(admin.join("index.lock")).unwrap();
+        sh(&path, &["checkout", "-q", "--detach"]);
+        assert_eq!(kept().await, Err("detached_or_other_branch"));
+        sh(&path, &["checkout", "-q", "tico-session/t1"]);
+        sh(&path, &["update-index", "--assume-unchanged", "AGENT.md"]);
+        assert_eq!(kept().await, Err("hidden_edits"));
+        sh(
+            &path,
+            &["update-index", "--no-assume-unchanged", "AGENT.md"],
+        );
+        let saved = eviction_ref("t1");
+        sh(&ops, &["update-ref", &saved, "HEAD"]);
+        assert_eq!(kept().await, Err("existing_wip_ref"));
+        sh(&ops, &["update-ref", "-d", &saved]);
+        assert_eq!(kept().await, Ok(()));
+
+        let kept = BTreeMap::from([
+            ("existing_wip_ref", (2, "t1".to_string())),
+            ("git_lock", (31, "t2".to_string())),
+        ]);
+        assert_eq!(
+            still_over("ops", 33, 34, &kept),
+            "Tico runner: ops: 33 session worktrees stay over the limit of 30, 1 evicted; kept: existing_wip_ref 2 (task t1), git_lock 31 (task t2)"
+        );
+    }
+
+    #[tokio::test]
     async fn a_sweep_brings_a_bot_back_to_the_cap_and_its_unsaved_work_comes_back() {
         let tmp = Tmp::new();
         let (projects, ops) = bot_checkout(&tmp.0);
@@ -4509,12 +4985,29 @@ mod tests {
             .unwrap()
             .insert("a1".into(), live);
         let here = [json!({"bot": "ops", "runner_id": "r1", "config": {}})];
+        // Health's sizes follow what the sweeps take away, not the half hour between two measurements.
+        let measured = |want: usize| {
+            let (runner, projects) = (&runner, &projects);
+            async move {
+                for _ in 0..200 {
+                    runner.session_sizes.check(projects);
+                    let sizes = runner.session_sizes.report().unwrap_or_default();
+                    if sizes["bots"]["ops"]["count"] == want {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                false
+            }
+        };
+        assert!(measured(count).await);
         let mut left = vec![];
         for _ in 0..3 {
             runner.sweep_sessions(&here).await;
             left.push(task_checkouts(&projects.join("sessions/bot-ops")).len());
         }
         assert_eq!(left, [count - MOVED_AT_ONCE, SESSION_CAP, SESSION_CAP]);
+        assert!(measured(SESSION_CAP).await);
         assert!(path("t00").exists(), "a turn is on it");
         // The finished one went before them all, though its last turn is the newest: the sweep keeps its unsaved work.
         assert!(!path("t41").exists() && !path("t01").exists());

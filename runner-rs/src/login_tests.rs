@@ -995,14 +995,137 @@ fn a_switch_whose_setup_fails_leaves_no_side_folder() {
         ("PATH".to_string(), std::env::var("PATH").unwrap()),
     ]
     .into();
-    let err = begin_switch("claude", "setup1", &env, None).unwrap_err();
+    let err = begin_switch("claude", "setup1", &env, None, &home.join("state")).unwrap_err();
     assert!(err.starts_with("cp failed"), "{err}");
     assert!(
         !home.join(".tico-switch-setup1").exists(),
         "the half-made side home is gone"
     );
+    let notes = std::fs::read_dir(SideNote::folder(&home.join("state")));
+    assert_eq!(notes.unwrap().count(), 0);
     std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// A runner stopped at any point of a switch puts the old login back when it starts again.
+#[test]
+fn a_switch_cut_off_by_a_stop_is_undone_at_the_next_start() {
+    let root = std::env::temp_dir().join(format!("tico-switch-cut-{}", uuid::Uuid::new_v4()));
+    let (home, state) = (root.join("home"), root.join("state"));
+    let env: Env = [
+        ("HOME".to_string(), home.display().to_string()),
+        ("PATH".to_string(), std::env::var("PATH").unwrap()),
+    ]
+    .into();
+    let read = |rel: &str| std::fs::read_to_string(home.join(rel)).ok();
+    let (creds, settings) = (".claude/.credentials.json", ".claude.json");
+    let files = vec![creds.to_string(), settings.to_string()];
+    // Another runner of the same user is part way through one of its own: it stays.
+    let other = home.join(".tico-switch-other");
+    std::fs::create_dir_all(&other).unwrap();
+    for cut in [
+        "signing in",
+        "old half kept",
+        "old kept",
+        "old out",
+        "all in",
+        "over",
+    ] {
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(creds), "old").unwrap();
+        let _ = std::fs::remove_file(home.join(settings)); // the old login had none
+        let mut note = begin_switch("claude", "cut1", &env, None, &state).unwrap();
+        std::fs::create_dir_all(note.side.join(".claude")).unwrap();
+        for rel in &files {
+            std::fs::write(note.side.join(rel), "new").unwrap();
+        }
+        if cut != "signing in" {
+            note.start_moving(&files, &state).unwrap();
+        }
+        match cut {
+            "signing in" => {}
+            "old half kept" | "old kept" => {
+                std::fs::create_dir_all(note.side.join(OLD).join(".claude")).unwrap();
+                let kept = note.side.join(OLD).join(creds);
+                if cut == "old kept" {
+                    std::fs::write(kept, "old").unwrap();
+                } else {
+                    std::fs::write(format!("{}.part", kept.display()), "o").unwrap();
+                }
+            }
+            // As a runner that moved the old login out first leaves it.
+            "old out" => {
+                std::fs::create_dir_all(note.side.join(OLD).join(".claude")).unwrap();
+                std::fs::rename(home.join(creds), note.side.join(OLD).join(creds)).unwrap();
+            }
+            _ => {
+                assert!(adopt_files(&files, &home, &note.side, &env).is_ok());
+                assert_eq!(read(creds).as_deref(), Some("new"));
+            }
+        }
+        if cut == "over" {
+            (note.moving, note.added) = (vec![], vec![]);
+            note.save(&state).unwrap();
+        }
+        end_switches(&state);
+        let want = if cut == "over" { "new" } else { "old" };
+        assert_eq!(read(creds).as_deref(), Some(want), "{cut}");
+        assert_eq!(read(settings).is_some(), cut == "over", "{cut}");
+        assert!(!note.side.exists() && other.exists(), "{cut}");
+        let notes = std::fs::read_dir(SideNote::folder(&state)).unwrap();
+        assert_eq!(notes.count(), 0, "{cut}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A turn may start at any moment of a switch, and a Codex that finds no `auth.json` ends it as signed out.
+#[test]
+fn a_switch_never_leaves_the_home_without_a_login() {
+    let root = std::env::temp_dir().join(format!("tico-switch-gap-{}", uuid::Uuid::new_v4()));
+    let (home, bin, seen) = (root.join("home"), root.join("bin"), root.join("seen"));
+    let side = home.join("side");
+    for dir in [&side, &bin] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let auth = home.join("auth.json");
+    std::fs::write(&auth, "old").unwrap();
+    std::fs::write(side.join("auth.json"), "new").unwrap();
+    // Every file command of the switch notes the login it finds before it does its work.
+    for name in ["mkdir", "cp", "mv", "rm"] {
+        let (auth, seen) = (auth.display(), seen.display());
+        let script = format!(
+            "#!/bin/sh\n{{ cat '{auth}' || printf none; echo; }} >> '{seen}'\nexec /bin/{name} \"$@\"\n"
+        );
+        crate::util::write_script(&bin.join(name), &script);
+    }
+    let env: Env = [
+        ("HOME".to_string(), home.display().to_string()),
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", bin.display()),
+        ),
+    ]
+    .into();
+    let read = |path| std::fs::read_to_string(path).unwrap();
+    let Ok(moved) = adopt_files(&["auth.json".to_string()], &home, &side, &env) else {
+        panic!("the new login could not be put in place");
+    };
+    assert_eq!(read(&auth), "new");
+    restore(&moved, &env).unwrap();
+    assert_eq!(read(&auth), "old");
+    let seen = read(&seen);
+    let (last, before) = seen
+        .lines()
+        .collect::<Vec<_>>()
+        .split_last()
+        .map(|(l, b)| (*l, b.to_vec()))
+        .unwrap();
+    assert!(
+        before.len() > 2 && before.iter().all(|s| *s == "old"),
+        "{seen}"
+    );
+    assert_eq!(last, "new");
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -1050,6 +1173,7 @@ fn login_and_verdict_commands_use_the_bot_identity_and_profile_home() {
             "--clear-groups".into(),
             "--inh-caps=-all".into(),
             "--ambient-caps=-all".into(),
+            "--no-new-privs".into(),
             "claude".into(),
         ];
         expected.extend(args.iter().map(|s| s.to_string()));
@@ -1354,6 +1478,12 @@ fn sign_out_and_switch_account_on_the_computers_own_codex_login() {
     );
     assert_eq!(std::fs::read_to_string(&auth).unwrap(), "old\n");
     assert_eq!(sides(), 0);
+    let notes = std::fs::read_dir(SideNote::folder(&config.state_dir()));
+    assert_eq!(
+        notes.unwrap().count(),
+        0,
+        "nothing for the next start to undo"
+    );
     std::fs::remove_file(root.join("refuse")).unwrap();
 
     // Use the shared key: a computer login a person signed out takes the company's key again.

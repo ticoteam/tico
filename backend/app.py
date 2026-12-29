@@ -20,7 +20,7 @@ from . import sources as SRC
 from . import owner_link, setup_handoff
 from . import account_routes, org_routes
 from . import org_rule_check
-from . import cors, task_publication
+from . import api_deprecation, cors, task_publication
 from . import rule_breaks
 from . import task_rule_gate
 from . import bot_home_merge
@@ -175,6 +175,7 @@ def _configure_app(
     may_edit_routines = _routine_permissions(auth, lambda *args, **kwargs: delegated_identity(*args, **kwargs))
 
     flight.install_middleware(app, recorder)
+    app.add_middleware(api_deprecation.DeprecationHeaders, routes=app.router)
 
     # Every route answers through TicoRoute (backend/api_routing.py), which adds names where an answer is still its
     # handler's own (a dict, a file, a stream), before the middleware sees only its messages.
@@ -289,6 +290,7 @@ def _configure_app(
         rule_create_text,
         rule_message_audience,
         rule_message_place,
+        rule_prepare,
         rule_public,
         rule_summary_allowance,
         rule_target,
@@ -335,6 +337,7 @@ def _configure_app(
         rule_check,
         rule_comment_audience,
         rule_create_text,
+        rule_prepare,
         rule_public,
         rule_summary_allowance,
         rule_target,
@@ -384,7 +387,7 @@ def _configure_app(
 
     # The task-write rule check, also for task writes outside the v3 routes (backend/goal_routes.py).
     task_rules = app.state.task_rules = task_rule_gate.TaskRules(
-        auth, rule_check, rule_task_audience, rule_target, store
+        auth, rule_prepare, rule_task_audience, rule_target, store
     )
     # After delegated_identity: a change Agent Ops makes for a person is made as them.
     task_moves_routes.wire(
@@ -1281,6 +1284,36 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
 
         return place
 
+    def rule_reads(c, who, operation, output, audience, place, track_route):
+        """What a check reads before its rules, on `c`: (who it reaches, its verdict when that is known already, whether
+        to ask, the answer when no rule meets a tracked route)."""
+        author = org_rule_check.author_of(who, settings.assistant_bot)
+        in_force = org_rule_check.in_force(c, org_rule_check.asking(place, c))
+        if not track_route and not in_force:
+            return (
+                None,
+                None,
+                False,
+                None,
+            )  # no rule in force: the audience (a roster read, @mentions) is never resolved
+        try:
+            recipients = audience(c)
+        except Problem as exc:
+            return None, org_rule_check.refused(exc), False, None
+        unmet = None
+        if track_route:
+            # A route that no rule meets keeps its place too: a rule added before the write commits is matched where
+            # the write goes (org_rule_check.apply's `no_rules`).
+            where = place(c, author or who.actor, recipients) if callable(place) else place
+            unmet = {
+                "author": author or who.actor,
+                "operation": operation,
+                "outcome": "no_rules",
+                "recipients": sorted({r for r in recipients if r and r != (author or who.actor)}),
+                "place": where or None,
+            }
+        return recipients, None, bool(in_force and output and author), unmet
+
     def rule_check(
         who, operation, output, audience, obj="", context=None, place=None, *, track_route=False, task_gate=False
     ):
@@ -1288,20 +1321,12 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
         is `org_rule_check.refused`: never unchecked, the write fails with that error (`apply`). `place`: the write's
         place, or a function of (c, author, recipients) that reads it. `track_route` keeps the audience even when
         nothing matches, so a send cannot move to an unchecked recipient."""
-        author = org_rule_check.author_of(who, settings.assistant_bot)
-        if not track_route and (not output or not author):
+        if not track_route and (not output or not org_rule_check.author_of(who, settings.assistant_bot)):
             return None
         with store.read() as c:
-            in_force = org_rule_check.in_force(c, org_rule_check.asking(place, c))
-            if not track_route and not in_force:
-                return None  # no rule in force: the audience (a roster read, @mentions) is never resolved
-            try:
-                recipients = audience(c)
-            except Problem as exc:
-                return org_rule_check.refused(exc)
-            # A route that no rule meets keeps its place too: a rule added before the write commits is matched where
-            # the write goes (org_rule_check.apply's `no_rules`).
-            where = place(c, author or who.actor, recipients) if track_route and callable(place) else place
+            recipients, known, asks, unmet = rule_reads(c, who, operation, output, audience, place, track_route)
+        if known:
+            return known
         verdict = (
             org_rule_check.preflight(
                 store,
@@ -1315,18 +1340,42 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
                 place=place,
                 task_gate=task_gate,
             )
-            if in_force and output and author
+            if asks
             else None
         )
-        if track_route and verdict is None:
-            return {
-                "author": author or who.actor,
-                "operation": operation,
-                "outcome": "no_rules",
-                "recipients": sorted({r for r in recipients if r and r != (author or who.actor)}),
-                "place": where or None,
-            }
-        return verdict
+        return unmet if verdict is None else verdict
+
+    def rule_prepare(
+        c, who, operation, output, audience, obj="", context=None, place=None, *, track_route=False, task_gate=False
+    ):
+        """`rule_check` up to its call: all it reads, on the caller's connection, so a task write's reads share one
+        snapshot. Returns what takes no argument and gives the verdict, to call once `c` is given back: it asks the
+        judge, and no connection is held while a judge answers."""
+        if not track_route and (not output or not org_rule_check.author_of(who, settings.assistant_bot)):
+            return lambda: None
+        recipients, known, asks, unmet = rule_reads(c, who, operation, output, audience, place, track_route)
+        if known or not asks:
+            answer = known or unmet
+            return lambda: answer
+        judged = org_rule_check.prepare(
+            c,
+            store,
+            app.state.judge,
+            who,
+            operation,
+            output,
+            recipients,
+            context,
+            obj,
+            place=place,
+            task_gate=task_gate,
+        )
+
+        def finish():
+            verdict = judged()
+            return unmet if verdict is None else verdict
+
+        return finish
 
     def rule_public(body):
         """Whether a task write makes the task public: the whole company reads it."""
@@ -1465,6 +1514,7 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
         rule_create_text,
         rule_message_audience,
         rule_message_place,
+        rule_prepare,
         rule_public,
         rule_summary_allowance,
         rule_target,

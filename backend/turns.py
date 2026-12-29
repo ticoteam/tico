@@ -13,7 +13,7 @@ import re
 import sqlite3
 from collections import OrderedDict
 from contextlib import AbstractContextManager
-from typing import cast
+from typing import Any, NamedTuple, cast
 
 from fastapi import Request
 
@@ -569,6 +569,10 @@ def _run_windows(turns):
 
 
 STEP_COUNTS_KEPT = 4096
+# Each kept count holds the names its steps could mean a task by, so they are bounded in bytes too. A run with more than
+# STEP_NAMES_LONGEST of them keeps none, and is counted again whenever a task comes or goes.
+STEP_NAMES_BYTES = 16 * 1024 * 1024
+STEP_NAMES_LONGEST = 256 * 1024
 # The states no step is added in or taken from: an `expired` run still gets its late output, and a held late reply
 # takes its text out again (Execution.forget_held_reply).
 SETTLED = ("completed", "failed", "interrupted")
@@ -584,15 +588,16 @@ def _step_counts(c, reader, turns):
     """{run: (steps, tool calls)} of `turns`, from the steps `reader` may read. A settled run's whole counts are shared
     between requests with the tasks its steps name, and only a reader who may read every one of those now is given them;
     anyone else's are counted from the rows. A run whose steps name a page or a meeting is never shared. What the steps
-    name moves only with the pages' identities and the tasks that exist (the `refs` counter): a new message or another
-    run moves neither."""
+    name moves only with the pages' identities and the tasks that exist (the `refs` counter), which any new task or room
+    moves: the kept names are then looked up again (`_named_now`), not the steps read again."""
     from . import files
 
     cache, values = getattr(c, "row_cache", None), read_cache.cache(c)
-    settled, kept, hits, counts = {}, OrderedDict(), {}, {}  # settled: {run: what its kept counts must match}
+    # settled: {run: what its kept counts must match}; kept: {run: _Kept}
+    settled, kept, hits, counts, refs = {}, OrderedDict(), {}, {}, 0
     if cache is not None and values is not None and not row_clock._written(c):
         clocks = row_clock.counters(c, values)
-        moved = (clocks["page_identities"], clocks["refs"], clocks.get("step_edits", 0))
+        moved, refs = (clocks["page_identities"], clocks.get("step_edits", 0)), clocks["refs"]
         settled = {
             aid: (*moved, t["state"], t["finished_at"])
             for aid, t in turns.items()
@@ -601,12 +606,13 @@ def _step_counts(c, reader, turns):
         with cache.lock:
             kept = cache.values.setdefault("step_counts", kept)
             for aid, mark in settled.items():
-                if aid in kept and kept[aid][0] == mark:
+                if aid in kept and kept[aid].mark == mark and (kept[aid].refs == refs or kept[aid].names is not None):
                     kept.move_to_end(aid)
                     hits[aid] = kept[aid]
     if hits:
-        privacy.prime_references(c, [sorted(set().union(*(tasks for _, _, tasks in hits.values())))])
-        counts = {aid: found for aid, (_, found, tasks) in hits.items() if privacy.readable(c, reader, tasks)}
+        tasks = _named_now(c, cache, kept, hits, refs)
+        privacy.prime_references(c, [sorted(set().union(*tasks.values()))])
+        counts = {aid: hits[aid].counts for aid in hits if privacy.readable(c, reader, tasks[aid])}
     left = [aid for aid in turns if aid not in counts]
     if not left:
         return counts
@@ -641,13 +647,60 @@ def _step_counts(c, reader, turns):
         built = build_steps(events[aid])
         counts[aid] = (len(built), sum(s["kind"] == "tool" for s in built))
     if cache is not None and (fresh := [aid for aid in left if aid in settled]):
+        candidates = {aid: set() for aid in fresh}
+        for d in decoded:
+            if d["attempt_id"] in candidates:
+                # Every name privacy.references looked up in the step, but for its time, which is no task's id.
+                privacy._candidates({**d, "created_at": None}, candidates[d["attempt_id"]])
+        found = {}
+        for aid in fresh:
+            names = " ".join(sorted(candidates[aid]))  # one text, a fraction of a set's memory: no name has a space
+            found[aid] = _Kept(
+                settled[aid],
+                counts[aid],
+                frozenset(named[aid]),
+                refs,
+                names if len(names) <= STEP_NAMES_LONGEST else None,
+            )
         with cache.lock:
             for aid in fresh:
-                kept[aid] = (settled[aid], counts[aid], frozenset(named[aid]))
+                # A reader on an older snapshot leaves the same count looked up later as it is.
+                if aid not in kept or kept[aid].mark != settled[aid] or refs >= kept[aid].refs:
+                    kept[aid] = found[aid]
                 kept.move_to_end(aid)
-            while len(kept) > STEP_COUNTS_KEPT:
-                kept.popitem(last=False)
+            held = sum(len(entry.names or "") for entry in kept.values())
+            while len(kept) > STEP_COUNTS_KEPT or held > STEP_NAMES_BYTES:
+                held -= len(kept.popitem(last=False)[1].names or "")
     return counts
+
+
+class _Kept(NamedTuple):
+    """A settled run's whole counts, shared between requests."""
+
+    mark: tuple[Any, ...]  # the counters and the end they were counted at
+    counts: tuple[int, int]  # (steps, tool calls)
+    tasks: frozenset[str]  # the tasks its steps named at `refs`, and any one they named before
+    refs: int  # the `refs` counter `tasks` was looked up at
+    names: str | None  # every name in its steps that could be a task's id, None when there are too many
+
+
+def _named_now(c, cache, kept, hits, refs):
+    """{run: the tasks its steps name} for the kept counts `hits`, as this snapshot has them. A count looked up at
+    another `refs` looks its names up again: a task may have come to exist under one of them. A task that is gone stays
+    in the answer, so no reader passes for it and the run is counted from its steps."""
+    stale = {aid: set(entry.names.split()) for aid, entry in hits.items() if entry.refs != refs}
+    exist = set()
+    for part in H.chunks(sorted(set().union(*stale.values()))):
+        exist.update(
+            tid for (tid,) in c.execute(f"SELECT id FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)
+        )
+    tasks = {aid: hits[aid].tasks | (stale[aid] & exist) if aid in stale else hits[aid].tasks for aid in hits}
+    with cache.lock:
+        for aid in stale:
+            # Only forward: a reader still on an older snapshot leaves a later lookup as it is.
+            if refs > hits[aid].refs and kept.get(aid) is hits[aid]:
+                kept[aid] = hits[aid]._replace(tasks=frozenset(tasks[aid]), refs=refs)
+    return tasks
 
 
 def annotate(c, auth, who, messages, *, filtered=False):

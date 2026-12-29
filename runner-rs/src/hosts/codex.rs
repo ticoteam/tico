@@ -373,6 +373,8 @@ struct Shared {
     sweep: Mutex<Option<turn_sweep::Turn>>,
     sweep_redactor: Mutex<Option<Arc<Redactor>>>,
     sweep_reports: Mutex<Vec<Value>>,
+    /// Its process, written down until it is swept.
+    written_down: Mutex<Option<turn_sweep::Running>>,
     active_turn: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
     /// Turns failed by `retry_stalled` whose `turn/completed` has not yet arrived from Codex: still active on the
@@ -474,6 +476,7 @@ impl CodexHost {
             sweep: Mutex::new(None),
             sweep_redactor: Mutex::new(None),
             sweep_reports: Mutex::new(Vec::new()),
+            written_down: Mutex::new(None),
             active_turn: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
             stalled_turns: Mutex::new(HashSet::new()),
@@ -968,6 +971,8 @@ impl CodexHost {
                 let tracking = turn_sweep::Tracking::new(pid);
                 #[cfg(target_os = "macos")]
                 turn_sweep::Tracking::watch(&tracking);
+                *self.0.written_down.lock().unwrap() =
+                    turn_sweep::Running::new(&target.mark, Some(tracking.clone()));
                 target.tracking = Some(tracking);
                 let stem = self
                     .0
@@ -1192,7 +1197,9 @@ impl CodexHost {
                     .add(&secrets);
             }
         }
-        turn_sweep::finish(target, "codex", redactor).await
+        let report = turn_sweep::finish(target, "codex", redactor).await;
+        drop(self.0.written_down.lock().unwrap().take());
+        report
     }
 
     pub(crate) async fn finish_turn(&self) -> Vec<Value> {
@@ -1609,8 +1616,10 @@ impl CodexHost {
             "error" => {
                 let err = &p["error"];
                 let will_retry = crate::util::truthy(p.get("willRetry"));
-                let text =
-                    error_text(err).unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
+                let text = error_text(err).unwrap_or_else(|| {
+                    let whole = crate::redact::scrub_log(&py_dumps(err));
+                    crate::run_diagnostics::clip_command(&whole, 500).to_string()
+                });
                 let msg = with_kind(err, text.clone(), !will_retry);
                 let fresh = turn
                     .as_ref()
@@ -3152,6 +3161,14 @@ fn terminal_failure(err: &Value, message: &str) -> Value {
             fields["code"] = json!("api_error_401");
             fields["class"] = json!(super::failure::PERMISSION_ERROR);
         }
+        // The same history fails the same way again: without this the server takes the quick, silent failure for one
+        // worth trying again (backend/run_failures.py `terminal`).
+        status if status == Some(413) || super::failure::too_large(message) => {
+            fields["code"] = json!("request_too_large");
+            fields["class"] = json!(super::failure::VALIDATION_ERROR);
+            fields["retryable"] = json!(false);
+            fields["limit"] = json!(false);
+        }
         _ => {}
     }
     fields
@@ -3322,6 +3339,32 @@ pub(crate) mod tests {
             }
             assert_eq!(got, expected, "{}", path.display());
         }
+    }
+
+    /// The server never tries a request again that is too large to send, and only the typed failure tells it so.
+    #[test]
+    fn a_request_too_large_is_a_failure_that_is_not_tried_again() {
+        for (error, message) in [
+            (
+                json!({"message": "Request failed", "codexErrorInfo": {"responseStreamConnectionFailed": {"httpStatusCode": 413}}}),
+                "Request failed",
+            ),
+            (
+                json!({"message": "unexpected status 413 Payload Too Large", "codexErrorInfo": "other"}),
+                "unexpected status 413 Payload Too Large",
+            ),
+        ] {
+            let fields = terminal_failure(&error, message);
+            assert_eq!(fields["class"], "validation_error", "{fields}");
+            assert_eq!(fields["retryable"], false, "{fields}");
+            assert_eq!(fields["limit"], false, "{fields}");
+        }
+        // A lost connection says nothing about the next try.
+        let fields = terminal_failure(
+            &json!({"message": "x", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}}),
+            "stream disconnected before completion",
+        );
+        assert!(fields["class"].is_null(), "{fields}");
     }
 
     /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:

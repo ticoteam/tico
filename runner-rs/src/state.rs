@@ -29,6 +29,9 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS events(
       attempt_id TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL,
       payload TEXT NOT NULL, PRIMARY KEY(attempt_id,seq));
+    -- What a finished turn still has to do once the hub has its result (execute/after.rs); gone when it is done.
+    CREATE TABLE IF NOT EXISTS attempt_owed(
+      attempt_id TEXT PRIMARY KEY, owed TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(
       bot TEXT NOT NULL, conversation TEXT NOT NULL, runtime TEXT NOT NULL,
       thread TEXT NOT NULL, PRIMARY KEY(bot,conversation,runtime));
@@ -131,6 +134,7 @@ fn forget_old_runs(c: &mut Connection) -> rusqlite::Result<()> {
     for id in old {
         tx.execute("DELETE FROM events WHERE attempt_id=?", [&id])?;
         tx.execute("DELETE FROM inputs WHERE attempt_id=?", [&id])?;
+        tx.execute("DELETE FROM attempt_owed WHERE attempt_id=?", [&id])?;
         tx.execute("DELETE FROM attempts WHERE id=?", [&id])?;
     }
     tx.commit()
@@ -144,6 +148,18 @@ fn shrink(c: &Connection) -> rusqlite::Result<()> {
         c.execute_batch("VACUUM")?;
     }
     Ok(())
+}
+
+/// `completion` with the attempt's last event's number, which the hub checks it has every event by.
+fn result(c: &Connection, aid: &str, completion: &Map<String, Value>) -> rusqlite::Result<Value> {
+    let seq: i64 = c.query_row(
+        "SELECT coalesce(max(seq),0) FROM events WHERE attempt_id=?",
+        params![aid],
+        |r| r.get(0),
+    )?;
+    let mut done = completion.clone();
+    done.insert("last_seq".into(), Value::from(seq));
+    Ok(Value::Object(done))
 }
 
 fn sql(e: rusqlite::Error) -> String {
@@ -225,11 +241,14 @@ impl State {
         f(&mut conn).map_err(sql)
     }
 
+    /// The claim, as it is needed after a restart. The attempt's own token and its payer's credential are for the
+    /// running turn alone: recovery uses this computer's token, so neither is written to the disk.
     pub fn record(&self, attempt: &Value) -> Result<(), String> {
         let id = attempt["id"].as_str().unwrap_or_default().to_string();
         let mut receipt = attempt.clone();
         if let Some(fields) = receipt.as_object_mut() {
             fields.remove("attempt_credential");
+            fields.remove("token");
         }
         let payload = receipt.to_string();
         self.with(|c| {
@@ -258,7 +277,8 @@ impl State {
         })
     }
 
-    /// A run the server has (`synced`) also lets a few old ones go (`forget_old_runs`).
+    /// A run the server has (`synced`) also lets a few old ones go (`forget_old_runs`). One it refused (`historical`)
+    /// owes nothing: another computer may have done its work by now.
     pub fn phase(&self, aid: &str, phase: &str) -> Result<(), String> {
         self.with(|c| {
             c.execute(
@@ -268,6 +288,8 @@ impl State {
             if phase == "synced" {
                 // Its row says synced either way: what stays is tried again after the next run.
                 let _ = forget_old_runs(c);
+            } else if phase == "historical" {
+                c.execute("DELETE FROM attempt_owed WHERE attempt_id=?", [aid])?;
             }
             Ok(())
         })
@@ -424,33 +446,96 @@ impl State {
         })
     }
 
+    /// Records the hub's ack without waiting for the disk, so an upload's receipt does not hold up the turns' appends
+    /// behind an fsync. A runner that dies keeps it. A power cut may lose it, and then those events are sent again and
+    /// the hub skips them. The next synced commit writes out the whole log, this ack included, so nothing stored after
+    /// it can outlive it.
     pub fn ack(&self, aid: &str, seq: i64) -> Result<(), String> {
         self.with(|c| {
-            c.execute(
-                "UPDATE attempts SET ack=max(ack,?) WHERE id=?",
-                params![seq, aid],
-            )
-            .map(|_| ())
+            c.execute_batch("PRAGMA synchronous=NORMAL;")?;
+            let stored = c
+                .prepare_cached("UPDATE attempts SET ack=?1 WHERE id=?2 AND ack<?1")
+                .and_then(|mut update| update.execute(params![seq, aid]));
+            // Whatever the update did, every other write on this connection is synced.
+            c.execute_batch("PRAGMA synchronous=FULL;")?;
+            stored.map(|_| ())
         })?;
         self.outbox.acked(aid, seq);
         Ok(())
     }
 
-    pub fn finish(&self, aid: &str, completion: &Map<String, Value>) -> Result<Value, String> {
+    /// Save a turn's result with what it still `owes` once the hub has it, in one transaction: a runner that dies at any
+    /// moment after this can do both.
+    pub fn finish(
+        &self,
+        aid: &str,
+        completion: &Map<String, Value>,
+        owed: Option<&str>,
+    ) -> Result<Value, String> {
         self.with(|c| {
-            let seq: i64 = c.query_row(
-                "SELECT coalesce(max(seq),0) FROM events WHERE attempt_id=?",
-                params![aid],
-                |r| r.get(0),
-            )?;
-            let mut done = completion.clone();
-            done.insert("last_seq".into(), Value::from(seq));
-            let done = Value::Object(done);
-            c.execute(
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let done = result(&tx, aid, completion)?;
+            tx.execute(
                 "UPDATE attempts SET phase='uploading',completion=? WHERE id=?",
                 params![done.to_string(), aid],
             )?;
+            if let Some(owed) = owed {
+                tx.execute(
+                    "INSERT OR REPLACE INTO attempt_owed VALUES(?,?)",
+                    params![aid, owed],
+                )?;
+            }
+            tx.commit()?;
             Ok(done)
+        })
+    }
+
+    /// The result `finish` could not save, read without writing: a full disk does not keep it from the hub.
+    pub fn unsaved(&self, aid: &str, completion: &Map<String, Value>) -> Result<Value, String> {
+        let c = self.reader.lock().unwrap_or_else(|p| p.into_inner());
+        result(&c, aid, completion).map_err(sql)
+    }
+
+    /// What `aid` still owes.
+    pub fn owed(&self, aid: &str) -> Result<Option<String>, String> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT owed FROM attempt_owed WHERE attempt_id=?",
+                [aid],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    /// The runs the hub has the result of and that still owe something, oldest first: (id, claim, owed).
+    pub fn owing(&self) -> Result<Vec<(String, String, String)>, String> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT a.id, a.payload, o.owed FROM attempt_owed o JOIN attempts a ON a.id=o.attempt_id \
+                 WHERE a.phase='synced' ORDER BY a.rowid",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// The claims recorded after `aid`'s.
+    pub fn claimed_after(&self, aid: &str) -> Result<Vec<String>, String> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT payload FROM attempts WHERE rowid>(SELECT rowid FROM attempts WHERE id=?)",
+            )?;
+            let rows = stmt.query_map([aid], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// `aid` owes nothing more.
+    pub fn paid(&self, aid: &str) -> Result<(), String> {
+        self.with(|c| {
+            c.execute("DELETE FROM attempt_owed WHERE attempt_id=?", [aid])
+                .map(|_| ())
         })
     }
 
@@ -872,6 +957,7 @@ mod tests {
                 json!({"outcome": "completed", "text": "hi"})
                     .as_object()
                     .unwrap(),
+                None,
             )
             .unwrap();
         state.phase("sent", "synced").unwrap();
@@ -939,6 +1025,26 @@ mod tests {
     }
 
     #[test]
+    fn a_claims_tokens_are_never_written_to_the_disk() {
+        let dir = temp();
+        let state = State::open(&dir).unwrap();
+        state
+            .record(
+                &json!({"id": "a1", "bot": "ops", "token": "synthetic-attempt-token",
+                "attempt_credential": {"env": {"KEY": "synthetic-payer-key"}}}),
+            )
+            .unwrap();
+        assert!(state.unfinished().unwrap()[0].payload.contains("ops"));
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let path = file.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("synthetic-"), "{}", path.display());
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn the_outbox_numbers_acks_and_finishes_like_the_python_store() {
         let dir = temp();
         let state = State::open(&dir).unwrap();
@@ -964,15 +1070,76 @@ mod tests {
         state.ack("a1", 100).unwrap();
         state.ack("a1", 40).unwrap();
         assert_eq!(state.pending("a1").unwrap()[0]["seq"], 101);
+        let done = json!({"outcome": "completed"});
         let done = state
-            .finish("a1", json!({"outcome": "completed"}).as_object().unwrap())
+            .finish("a1", done.as_object().unwrap(), Some("{}"))
             .unwrap();
         assert_eq!(done["last_seq"], 150);
         let rows = state.unfinished().unwrap();
         assert_eq!((rows.len(), rows[0].phase.as_str()), (1, "uploading"));
         assert!(rows[0].payload.contains("\"ops\""));
+        assert!(
+            state.owing().unwrap().is_empty(),
+            "the hub has no result yet"
+        );
         state.phase("a1", "synced").unwrap();
         assert!(state.unfinished().unwrap().is_empty());
+        assert_eq!(state.owing().unwrap().len(), 1);
+        state.paid("a1").unwrap();
+        assert!(state.owing().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_ack_outlives_the_runner_and_leaves_every_other_write_synced() {
+        let dir = temp();
+        let state = State::open(&dir).unwrap();
+        let synced = |state: &State| {
+            state
+                .with(|c| c.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0)))
+                .unwrap()
+        };
+        state.record(&json!({"id": "a1"})).unwrap();
+        for n in 0..3 {
+            state.append("a1", "delta", &json!({"text": n})).unwrap();
+        }
+        assert_eq!(synced(&state), 2, "FULL");
+        // Notes the setting each ack is stored under.
+        state
+            .with(|c| {
+                c.execute_batch(
+                    "PRAGMA trusted_schema=ON; CREATE TABLE stored_under(synchronous); \
+                     CREATE TRIGGER note_ack AFTER UPDATE OF ack ON attempts BEGIN \
+                     INSERT INTO stored_under SELECT synchronous FROM pragma_synchronous; END;",
+                )
+            })
+            .unwrap();
+        state.ack("a1", 2).unwrap();
+        let under = state
+            .with(|c| {
+                c.query_row(
+                    "SELECT group_concat(synchronous) FROM stored_under",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(under, "1", "an ack is stored under NORMAL, with no fsync");
+        assert_eq!(synced(&state), 2, "FULL after an ack");
+        // The store refuses the next one: what it held stays, and so does the setting.
+        state
+            .with(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER refuse_ack BEFORE UPDATE OF ack ON attempts \
+                     BEGIN SELECT RAISE(ABORT, 'planted failure'); END;",
+                )
+            })
+            .unwrap();
+        assert!(state.ack("a1", 3).is_err());
+        assert_eq!(synced(&state), 2, "FULL after a refused ack");
+        drop(state);
+        let state = State::open(&dir).unwrap();
+        assert_eq!(state.pending("a1").unwrap()[0]["seq"], 3);
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -29,10 +29,11 @@ window ends.
 import json
 import logging
 import math
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 
-from . import area_hooks
+from . import area_hooks, read_cache, row_clock
 from .store import H
 
 log = logging.getLogger(__name__)
@@ -71,17 +72,20 @@ def _target(key):
     return "team", key[1].split(":", 1)[1], None, 0
 
 
+def _build_nodes(c, statement):
+    found = {}
+    for row in c.execute(statement):
+        found.setdefault(_key(row), {})[row["period"] + "_usd"] = round(row["amount_nano"] / NANO, 6)
+    return found
+
+
+def _nodes(c):
+    return row_clock.budget_nodes(c, NODES_SQL, _build_nodes)
+
+
 def nodes(c):
-    """{caps key: {period_usd: amount}} for every budget node, read once per snapshot (backend/read_cache.py)."""
-    from .read_cache import value
-
-    def build():
-        found = {}
-        for row in c.execute(NODES_SQL):
-            found.setdefault(_key(row), {})[row["period"] + "_usd"] = round(row["amount_nano"] / NANO, 6)
-        return found
-
-    return value(c, ("budget_nodes",), build, shared=True)
+    """{caps key: {period_usd: amount}} for every budget node, with caller-owned caps."""
+    return {key: dict(caps) for key, caps in _nodes(c).items()}
 
 
 def _caps(found):
@@ -89,7 +93,7 @@ def _caps(found):
 
 
 def _stored(c, key):
-    return _caps(nodes(c).get(key))
+    return _caps(_nodes(c).get(key))
 
 
 def nano(amount):
@@ -213,7 +217,7 @@ def own(c, bot):
 def own_many(c, bots):
     """{bot: its own limits, as own returns them} for every bot in `bots`, from one read of the budget nodes (the claim
     checks each)."""
-    found = nodes(c)
+    found = _nodes(c)
     return {bot: _caps(found.get(("bot", bot))) for bot in bots}
 
 
@@ -278,7 +282,7 @@ def pools(c, default=None):
     """{scope: caps} for every pool with a cap set: `company` and `group:<id>`."""
     memo = default.memo if isinstance(default, Default) else {}
     if "pools" not in memo:
-        found = {key[1]: _stored(c, key) for key in nodes(c) if key[0] == "pool"}
+        found = {key[1]: _caps(caps) for key, caps in _nodes(c).items() if key[0] == "pool"}
         memo["pools"] = {scope: caps for scope, caps in found.items() if any(caps.values())}
     return memo["pools"]
 
@@ -298,12 +302,11 @@ def groups(c, default=None):
         from . import people as P
         from . import views
 
-        roster = views.roster(c)
+        roster = views.roster(c, shared=True)
         chains = {
-            row["bot"]: P.group_chain(row["team"], roster) if row["team"] else []
-            for row in c.execute("SELECT bot, team FROM bot_config")
+            row["bot"]: P.group_chain(row["team"], roster) if row["team"] else [] for row in read_cache.configs(c)
         }
-        memo["groups"] = ((roster or {}).get("org_groups") or {}, chains)
+        memo["groups"] = (deepcopy(roster.get("org_groups") or {}), chains)
     return memo["groups"]
 
 

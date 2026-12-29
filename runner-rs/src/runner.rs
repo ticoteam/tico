@@ -26,9 +26,17 @@ pub const RUNNER_VERSION: &str = "0.5.4";
 /// The release this binary was built for: build.rs stamps TICO_VERSION ("dev" for a source build). Used where the
 /// runner reports what it is: the startup log, `--release`, and panic reports.
 pub const RUNNER_RELEASE: &str = env!("TICO_RUNNER_RELEASE");
+/// The folders of the state directory that hold only the token files kept processes read (crate::warm), pi's and the
+/// other harnesses'.
+pub const PI_TOKENS: &str = "pi";
+pub const KEPT_TOKENS: &str = "kept";
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
+/// Free space on the state's volume below which no new work is taken: about what the store's log takes before it is
+/// folded in, so that a turn's row and events can be saved (`holds_for_disk`). No more than that, as a small disk that
+/// stays nearly full still does its work.
+pub const CLAIM_ROOM: u64 = 4 << 20;
 /// The claimed turns, parked ones included, a server that grants start places lets this computer hold for each turn it
 /// may run (backend/start_places.py LIVE_CAP_FACTOR).
 const CLAIMS_PER_PLACE: usize = 2;
@@ -67,10 +75,14 @@ pub struct Runner {
     pub places: Mutex<HashSet<String>>,
     /// Fresh Linux memory readings hold preparation at 85% until below 80%, independently of diagnostics.
     pub(crate) memory_hold: Mutex<bool>,
+    /// The disk of the runner's state is too full to take work (`holds_for_disk`).
+    disk_hold: AtomicBool,
     /// Fresh Linux PSI memory pressure (`some avg10`) holds preparation at 10% until below 5%.
     pub(crate) psi_hold: Mutex<bool>,
     /// One push or history publish at a time on this computer.
     pub push_lock: tokio::sync::Mutex<()>,
+    /// Held while a plan's leased sign-in refresh runs here (claude_login.rs): ending it part way loses the login.
+    pub(crate) plan_refresh: tokio::sync::Mutex<()>,
     pub sign_in: crate::signin::SignIn,
     /// The last history-publish failure per bot, so it is logged when it changes.
     pub publish_notes: Mutex<HashMap<String, String>>,
@@ -89,7 +101,7 @@ pub struct Runner {
     /// The clean-up this computer runs by itself when its workspace volume runs low (crate::disk_clean).
     pub(crate) disk_clean: Arc<crate::disk_clean::DiskClean>,
     /// Each bot's session worktrees here and their size, measured now and then (crate::session_sizes).
-    session_sizes: Arc<crate::session_sizes::SessionSizes>,
+    pub(crate) session_sizes: Arc<crate::session_sizes::SessionSizes>,
     /// The server takes `record_updated` on worktree reports (its heartbeat reply said so).
     worktree_stamp: AtomicBool,
     /// The server accepts short start reservations; claims opt in only after its heartbeat says so.
@@ -105,6 +117,8 @@ pub struct Runner {
     /// One upload at a time per attempt. The lock holds the highest seq the server acknowledged to this process,
     /// which can be ahead of the stored ack while that is being written (`Bounds::ack_unlocked`).
     flush_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<i64>>>>,
+    /// Held by the one pass that does what finished turns still owe (`pay_owed`).
+    pub(crate) paying: tokio::sync::Mutex<()>,
     /// Attempts whose first streamed text has reached the server (one timing mark each).
     pub first_posted: Mutex<HashSet<String>>,
     /// Voice call attempts: their text goes up as it is written, never paced (speech waits on it).
@@ -152,16 +166,25 @@ pub fn platform() -> &'static str {
 /// under this, with room for what the client adds.
 pub const HUB_BODY_BYTES: usize = 1_800_000;
 
-/// How many of `rows`, from the first, fit in an `{"events": [...]}` body of `limit` bytes; at least one.
-fn fitting(rows: &[Value], limit: usize) -> usize {
-    let mut size = r#"{"events":[]}"#.len();
-    for (n, row) in rows.iter().enumerate() {
-        size += serde_json::to_vec(row).map_or(0, |b| b.len()) + usize::from(n > 0);
-        if size > limit {
-            return n.max(1);
+/// The `{"events": [...]}` body of the first `rows` that fit in `limit` bytes, at most `cap` of them and at least one,
+/// and how many it took. Each row is encoded once, for its size and for the upload alike.
+fn events_body(rows: &[Value], limit: usize, cap: usize) -> (Vec<u8>, usize) {
+    let mut body = br#"{"events":["#.to_vec();
+    let mut taken = 0;
+    for row in rows.iter().take(cap.max(1)) {
+        let before = body.len();
+        if taken > 0 {
+            body.push(b',');
         }
+        body.extend(serde_json::to_vec(row).unwrap_or_default());
+        if taken > 0 && body.len() + b"]}".len() > limit {
+            body.truncate(before);
+            break;
+        }
+        taken += 1;
     }
-    rows.len()
+    body.extend_from_slice(b"]}");
+    (body, taken)
 }
 
 /// A heartbeat the hub refused as too large, made smaller: half the AGENT.md files it carried, else no Mail
@@ -260,8 +283,10 @@ impl Runner {
             active: Mutex::new(HashSet::new()),
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
+            disk_hold: AtomicBool::new(false),
             psi_hold: Mutex::new(false),
             push_lock: tokio::sync::Mutex::new(()),
+            plan_refresh: tokio::sync::Mutex::new(()),
             sign_in: crate::signin::SignIn::new(&projects_dir),
             publish_notes: Mutex::new(HashMap::new()),
             fetching: Arc::default(),
@@ -280,6 +305,7 @@ impl Runner {
             credential_source: AtomicBool::new(false),
             accounts: AtomicBool::new(false),
             flush_locks: Mutex::new(HashMap::new()),
+            paying: tokio::sync::Mutex::new(()),
             first_posted: Mutex::new(HashSet::new()),
             unpaced: Mutex::new(HashSet::new()),
             upload_load: crate::upload_pace::Load::default(),
@@ -294,11 +320,11 @@ impl Runner {
             restart_refused: AtomicBool::new(false),
             shutdown: Mutex::new(None),
             pi: Arc::new(crate::hosts::pi::Pool::new(
-                state.directory.join("pi"),
+                state.directory.join(PI_TOKENS),
                 capacity.max(8),
             )),
             keeper: Arc::new(crate::keeper::Keeper::new(
-                state.directory.join("kept"),
+                state.directory.join(KEPT_TOKENS),
                 capacity.max(8),
             )),
             state,
@@ -390,10 +416,8 @@ impl Runner {
                 }
                 if ev["kind"] == "diagnostic" && ev.get("stderr_tail").is_some() {
                     let text = crate::util::text_of(&ev["stderr_tail"]);
-                    let text = redactor
-                        .as_ref()
-                        .map_or(text.clone(), |r| r.scrub_text(&text).into_owned());
-                    let text = crate::redact::scrub_credentials(&text, &[]);
+                    let own = redactor.as_deref();
+                    let text = crate::redact::scrub_credentials_with(&text, own.as_slice());
                     let id = aid.clone();
                     let _ = state.off(move |s| s.stderr(&id, &text)).await;
                 } else if ev["kind"] == "diagnostic" && ev["failed_tool"].is_object() {
@@ -476,7 +500,7 @@ impl Runner {
     ///
     /// With `Bounds::ack_unlocked`, the store's slow steps stay off the next upload's path: the rows are read on the
     /// store's reader connection, and the lock is released as soon as the server answers, before the ack is written
-    /// (an fsync queued behind every turn's appends). A tool line or a turn's first text recorded meanwhile then
+    /// (a write queued behind every turn's appends). A tool line or a turn's first text recorded meanwhile then
     /// waits only for the upload in flight. The ack the lock holds keeps the next read from sending those rows again;
     /// if the process dies before the stored ack catches up, they are sent again and the server skips them.
     pub async fn flush(&self, aid: &str) -> Result<(), ApiError> {
@@ -519,7 +543,8 @@ impl Runner {
             if batch.is_empty() {
                 return Ok(());
             }
-            batch.truncate(fitting(&batch, HUB_BODY_BYTES).min(cap));
+            let (body, sent) = events_body(&batch, HUB_BODY_BYTES, cap);
+            batch.truncate(sent);
             let key = format!(
                 "events:{aid}:{}:{}",
                 batch[0]["seq"],
@@ -529,8 +554,7 @@ impl Runner {
                 .iter()
                 .any(|e| e["kind"] == "delta" || e["kind"] == "message");
             let began = Instant::now();
-            let sent = batch.len();
-            let result = self.post_events(aid, batch, &key).await;
+            let result = self.post_events(aid, body, batch, &key).await;
             self.upload_load.observe(began.elapsed());
             let result = match result {
                 Err(e) if e.status == 413 && sent > 1 => {
@@ -560,17 +584,16 @@ impl Runner {
         }
     }
 
+    /// Uploads `body`, the encoded `events`. The rows themselves are only for a server that refuses `planned_drain`.
     async fn post_events(
         &self,
         aid: &str,
+        body: Vec<u8>,
         mut events: Vec<Value>,
         key: &str,
     ) -> Result<Value, ApiError> {
         let path = format!("attempts/{aid}/events");
-        let result = self
-            .client
-            .post(&path, &json!({"events": events}), Some(key))
-            .await;
+        let result = self.client.post_encoded(&path, body, key).await;
         if matches!(&result, Err(e) if e.status == 422 && e.detail.contains("planned_drain")) {
             let mut stripped = false;
             for event in &mut events {
@@ -610,6 +633,31 @@ impl Runner {
             mark("complete_posted", aid);
         }
         result
+    }
+
+    /// End a turn whose finished reply the hub refused (`e`) as failed, with the reason, for the person who waits for
+    /// it. Err while the hub does not answer; one that refuses this as well has been told.
+    pub async fn say_refused(
+        &self,
+        aid: &str,
+        completion: &Value,
+        e: &ApiError,
+    ) -> Result<(), ApiError> {
+        if e.code != "escape" && e.code != "privacy" {
+            return Ok(());
+        }
+        let mut refused = completion.clone();
+        refused["outcome"] = json!("failed");
+        refused["text"] = json!(format!("The hub refused this turn's reply: {}", e.detail));
+        let key = format!("complete:{aid}:refused");
+        match self
+            .client
+            .post(&format!("attempts/{aid}/complete"), &refused, Some(&key))
+            .await
+        {
+            Err(unsaid) if !unsaid.refused() || unsaid.status == 401 => Err(unsaid),
+            _ => Ok(()),
+        }
     }
 
     async fn save_recovery(&self, row: &Unfinished, reason: &str) -> Result<Option<Value>, String> {
@@ -653,7 +701,16 @@ impl Runner {
                     return Ok(());
                 };
                 self.flush(&row.id).await?;
-                self.complete(&row.id, &completion).await?;
+                let sent = self.complete(&row.id, &completion).await;
+                if let Some(e) = sent.as_ref().err().filter(|e| e.refused()) {
+                    if completion["outcome"] == "completed" {
+                        self.say_refused(&row.id, &completion, e).await?;
+                    }
+                }
+                sent?;
+                self.move_owed_cursor(&row.id)
+                    .await
+                    .map_err(|e| ApiError::new("state", e, 0, false))?;
                 let id = row.id.clone();
                 self.state
                     .off(move |s| s.phase(&id, "synced"))
@@ -669,7 +726,9 @@ impl Runner {
                         "Tico runner: could not recover {} (OperationalError); will retry",
                         row.id
                     ));
-                } else if !e.retryable {
+                } else if e.status == 401 {
+                    return; // the hub does not know this computer now, which says nothing about its results
+                } else if e.refused() {
                     let bot = serde_json::from_str::<Value>(&row.payload)
                         .ok()
                         .map(|p| text_of(&p["bot"]))
@@ -767,6 +826,18 @@ impl Runner {
     /// Readiness and the heartbeat. `full` re-reads this computer's bots from the server; without it the last
     /// answer stands and the heartbeat goes only when `forced`, changed, or HEARTBEAT_LIVE_S has passed.
     pub async fn maintain(self: &Arc<Self>, full: bool, forced: bool) -> Result<(), ApiError> {
+        let checked_in = self.check_in(full, forced).await;
+        // A hub that refuses this computer's heartbeat still takes its saved results. One that is down takes neither.
+        if !checked_in.as_ref().is_err_and(is_hub_down) {
+            self.recover_output().await;
+            // Pushes take their time, and this pass is the heartbeat's.
+            let me = self.clone();
+            tokio::spawn(async move { me.pay_owed().await });
+        }
+        checked_in
+    }
+
+    async fn check_in(self: &Arc<Self>, full: bool, forced: bool) -> Result<(), ApiError> {
         // First, so a panic later in this pass (or one that keeps recurring here) is still sent.
         crate::panics::report(&self.client).await;
         let repository_rows = if full {
@@ -901,21 +972,7 @@ impl Runner {
         if full {
             // A low workspace volume starts the safe clean-up in the background; its last run is reported. It never
             // touches the runner's state (browser profiles included), configuration or any subscription profile.
-            let mut keep = vec![
-                self.state.directory.clone(),
-                self.config.state_dir(),
-                self.config.path.clone(),
-                self.config
-                    .path
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("profiles"),
-            ];
-            keep.extend(
-                crate::profiles::configured(&config.data)
-                    .into_iter()
-                    .map(|p| p.directory),
-            );
+            let keep = crate::disk_clean::own_folders(&config, &self.state.directory);
             let mut assigned_dirs: HashSet<String> = HashSet::new();
             let mut record_bot = |key: &str, cfg: &Value| {
                 if key.is_empty() {
@@ -1183,7 +1240,6 @@ impl Runner {
             dir.join("runtimes.json"),
             Value::Object(runtimes).to_string(),
         );
-        self.recover_output().await;
         Ok(())
     }
 }
@@ -1350,6 +1406,31 @@ impl Runner {
         places < limit
             || (self.start_places.load(Ordering::SeqCst)
                 && self.active.lock().unwrap().len() < CLAIMS_PER_PLACE * limit)
+    }
+
+    /// Free bytes on the volume of the runner's state; a volume that cannot be read holds nothing back.
+    fn free_disk(&self) -> u64 {
+        crate::readiness::disk_usage(&self.state.directory).map_or(u64::MAX, |d| d.1)
+    }
+
+    /// Whether a disk with `free` bytes holds new work. A turn whose row cannot be saved never starts, and the server
+    /// fails a job whose computers keep giving it back; one left in the queue waits for room or for another computer.
+    fn holds_for_disk(&self, free: u64) -> bool {
+        let held = self.disk_hold.load(Ordering::SeqCst);
+        let hold = free < if held { 2 * CLAIM_ROOM } else { CLAIM_ROOM };
+        if hold != held {
+            self.disk_hold.store(hold, Ordering::SeqCst);
+            log(&format!(
+                "Tico runner: {} ({:.0} MB free)",
+                if hold {
+                    "the disk is full, so this computer takes no new work until there is room"
+                } else {
+                    "the disk has room again, so this computer takes work"
+                },
+                free as f64 / 1e6
+            ));
+        }
+        hold
     }
 
     fn has_unanswered_claim(&self) -> bool {
@@ -1627,7 +1708,10 @@ impl Runner {
 
     /// Whether no bot turn, unanswered claim, or background pool prompt is active.
     fn is_idle(&self, workers_empty: bool) -> bool {
-        workers_empty && !self.has_unanswered_claim() && !crate::pool_prompt::busy()
+        workers_empty
+            && !self.has_unanswered_claim()
+            && !crate::pool_prompt::busy()
+            && self.plan_refresh.try_lock().is_ok()
     }
 
     /// What keeps a sandbox that sleeps when idle awake. `asked`: the hub answered this tick and the last claim found
@@ -1708,6 +1792,8 @@ impl Runner {
         {
             log(&format!("Tico runner: Gateway turn users unavailable: {e}"));
         }
+        // Before their results are recovered: a killed runner's turns no longer change what they worked on.
+        crate::turn_sweep::start(&self.state.directory).await;
         let (state, workspace) = (self.state.directory.clone(), self.config.projects_dir());
         let _ = tokio::task::spawn_blocking(move || {
             let root = crate::sessions::TurnScratch::relationship_root(&state);
@@ -1726,6 +1812,8 @@ impl Runner {
         let names = self.names().await;
         let _ = names;
         self.recover_output().await;
+        let me = self.clone();
+        tokio::spawn(async move { me.pay_owed().await });
         tokio::spawn(self.clone().push_backlog());
         tokio::spawn(self.events.clone().run(self.client.clone()));
         tokio::spawn(crate::browser_exit::model_link_loop(self.client.clone()));
@@ -1965,7 +2053,10 @@ impl Runner {
                     if !draining || !self.has_unanswered_claim() {
                         break;
                     }
-                } else if !self.may_claim(places.len(), limit) || !clock.claim_due(&self.events) {
+                } else if !self.may_claim(places.len(), limit)
+                    || !clock.claim_due(&self.events)
+                    || (self.holds_for_disk(self.free_disk()) && !self.has_unanswered_claim())
+                {
                     break;
                 }
                 if replay_only || places.len() < limit {
@@ -2121,6 +2212,27 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    #[tokio::test]
+    async fn a_full_disk_holds_new_work_until_there_is_room_again() {
+        let dir = std::env::temp_dir().join(format!("tico-disk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": "http://127.0.0.1:9", "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = Config::load(&path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Runner::new(config, client, State::open(&dir.join("state")).unwrap());
+        for (free, holds) in [
+            (CLAIM_ROOM, false),
+            (CLAIM_ROOM - 1, true),
+            (CLAIM_ROOM, true), // a disk at the limit does not take and hold work by turns
+            (2 * CLAIM_ROOM, false),
+            (u64::MAX, false),
+        ] {
+            assert_eq!(runner.holds_for_disk(free), holds, "{free} bytes free");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn a_too_large_heartbeat_sheds_instructions_then_mail_then_gives_up() {
         let mut body = json!({"agent_instructions": {"a": "", "b": ""}, "mail_agent_instructions": {"m": "x"}});
@@ -2139,10 +2251,23 @@ pub(crate) mod tests {
             |n: usize| json!({"seq": n, "kind": "delta", "payload": {"text": "x".repeat(1000)}});
         let rows: Vec<Value> = (1..=10).map(row).collect();
         let one = serde_json::to_vec(&rows[0]).unwrap().len();
-        assert_eq!(fitting(&rows, 13 + 3 * one + 2), 3);
-        assert_eq!(fitting(&rows, 13 + 3 * one + 1), 2);
-        assert_eq!(fitting(&rows, 10), 1);
-        assert_eq!(fitting(&rows, usize::MAX), 10);
+        let all = usize::MAX;
+        for (limit, cap, taken) in [
+            (13 + 3 * one + 2, all, 3),
+            (13 + 3 * one + 1, all, 2),
+            (10, all, 1),
+            (all, all, 10),
+            (all, 4, 4),
+            (13 + 3 * one + 2, 5, 3),
+        ] {
+            let (body, sent) = events_body(&rows, limit, cap);
+            assert_eq!(sent, taken, "limit {limit}, cap {cap}");
+            // The bytes a server has always been sent for these rows, so a retry matches what it stored.
+            assert_eq!(
+                body,
+                serde_json::to_vec(&json!({"events": &rows[..taken]})).unwrap()
+            );
+        }
     }
 
     #[tokio::test]
@@ -2277,6 +2402,66 @@ pub(crate) mod tests {
             "{}",
             seen[0]
         );
+    }
+
+    /// What a refused heartbeat does to a result an outage left here: the requests the hub got, and what is still saved.
+    async fn heartbeat_refused(status: &'static str, taken: bool) -> (Vec<String>, usize) {
+        // A pass sends the panics another test noted for itself.
+        let _one = crate::panics::TEST_LOCK.lock().await;
+        let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
+            if path.contains("/attempts/") && taken {
+                crate::drive::tests::events_taken(body)
+            } else if path.ends_with("/runners/heartbeat") || path.contains("/attempts/") {
+                let error = json!({"code": "synthetic", "detail": "Synthetic refusal"});
+                (status, json!({ "error": error }))
+            } else {
+                ("200 OK", json!({}))
+            }
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!(
+            "tico-refused-heartbeat-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = Config::load(&path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let state = State::open(&dir.join("state")).unwrap();
+        let runner = Arc::new(Runner::new(config, client, state));
+        let attempt = json!({"id": "a1", "bot": "ops"});
+        runner.state.record(&attempt).unwrap();
+        runner.state.phase("a1", "running").unwrap();
+        let done = json!({"outcome": "completed", "text": "Done."});
+        runner
+            .state
+            .finish("a1", done.as_object().unwrap(), None)
+            .unwrap();
+        let checked_in = runner.maintain(false, true).await;
+        assert!(checked_in.is_err(), "the heartbeat was refused");
+        let left = runner.state.unfinished().unwrap().len();
+        std::fs::remove_dir_all(dir).unwrap();
+        let seen = seen.lock().unwrap().clone();
+        (seen, left)
+    }
+
+    #[tokio::test]
+    async fn a_saved_result_goes_to_a_hub_that_refuses_the_heartbeat() {
+        let (seen, left) = heartbeat_refused("400 Bad Request", true).await;
+        assert!(
+            seen.iter()
+                .any(|r| r.contains("/attempts/a1/complete") && r.contains("Done.")),
+            "{seen:?}"
+        );
+        assert_eq!(left, 0);
+    }
+
+    /// A hub that does not know this computer's credential refuses everything it sends, not this result.
+    #[tokio::test]
+    async fn a_saved_result_outlasts_a_hub_that_does_not_know_this_computer() {
+        let (seen, left) = heartbeat_refused("401 Unauthorized", false).await;
+        assert_eq!(left, 1, "{seen:?}");
     }
 
     #[test]
@@ -3064,6 +3249,16 @@ print(json.dumps({{
             runner.loop_exit(t0, true, true, false, &mut idle_exit),
             LoopExit::Continue
         );
+
+        // A restart waits for a plan's sign-in refresh, whose single-use token may be spent already.
+        let refreshing = runner.plan_refresh.lock().await;
+        *runner.restart.lock().unwrap() = Some(t0);
+        assert_eq!(
+            runner.loop_exit(t0, true, true, false, &mut disabled_idle),
+            LoopExit::Continue
+        );
+        *runner.restart.lock().unwrap() = None;
+        drop(refreshing);
 
         assert!(crate::pool_prompt::trigger(&runner));
         let (gate_sock, _) = tokio::time::timeout(Duration::from_secs(5), gate_listener.accept())

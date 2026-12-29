@@ -5,12 +5,14 @@ are per task, job or message stay per row (backend/task_privacy.py); only the re
 A bot's queue counts live here too (`job_queues`): the one count of a bot's waiting work, on its page and in the bot
 list. Health splits the same queue over every job (`health.queue_counts`)."""
 
+import json
+
 from . import task_privacy as privacy
 from . import read_cache
 from . import providers
 from . import task_models
 from .harnesses import is_external, resolve_harness
-from .shared_bots import _json, source_of
+from .shared_bots import _json, follow, source_of
 from .store import H
 
 DEAD_IDS = 20  # dead job ids listed per bot
@@ -199,6 +201,59 @@ def task_flow(c, tasks_by_bot, who=None):
     return out
 
 
+def owned_open_tasks(c, bots, visible_sql=None, asks=False):
+    """The open tasks `bots` own, as dicts of waiting_on.SLIM_TASK_COLUMNS, read as one row of JSON (as
+    privacy.status_tasks reads its own, for the same reason). `visible_sql` leaves out the private tasks it refuses.
+    `asks` adds what a status counts (privacy.STATUS_TASK_COLUMNS) and leaves none out, since a status is hidden for a
+    private task its reader may not read: `shown` is then whether `visible_sql` lets the row through."""
+    from . import waiting_on as W
+
+    # The rule narrows private tasks alone: it also hides a company task a bot they may not read asked for, which
+    # `task_flow` counts. `task_flow` still checks each private task it leaves.
+    rule = f"(coalesce(private,1)=0 OR ({visible_sql}))" if visible_sql else "1"
+    if asks:
+        extra = [name for name in W.SLIM_TASK_COL_NAMES if name not in privacy.STATUS_TASK_COLUMNS.split(",")]
+        names = [*privacy.STATUS_TASK_COLUMNS.split(","), *extra, "shown"]
+        select, where = ",".join([privacy.STATUS_TASK_SELECT, *extra, f"{rule} AS shown"]), ""
+    else:
+        names = list(W.SLIM_TASK_COL_NAMES)
+        select, where = W.SLIM_TASK_COLUMNS, f" AND {rule}"
+    # `||''`: the asks are JSON made in this statement, which json_array would nest as a list, not as their text.
+    packed = ",".join("askers||''" if name == "askers" else name for name in names)
+    out = []
+    for part in H.chunks(bots):
+        found = c.execute(
+            f"SELECT json_group_array(json_array({packed})) FROM (SELECT {select} FROM tasks WHERE owner_id IN "
+            f"({','.join('?' * len(part))}) AND status='open'{where})",
+            ["bot:" + bot for bot in part],
+        ).fetchone()[0]
+        out += [dict(zip(names, values, strict=True)) for values in json.loads(found)]
+    return out
+
+
+def status_inputs(c, bots, owned):
+    """privacy.status_inputs for `bots`, given the open tasks they own (`owned_open_tasks` with `asks`), which are not
+    read a second time."""
+    out = {bot: {"tasks": []} for bot in bots}
+    asked, read = {"bot:" + bot for bot in bots}, {task["id"] for task in owned}
+
+    def add(tasks):
+        for task in tasks:
+            for party in {task["owner_id"], task["requester_id"]} & asked:
+                out[H.actor_id(party)]["tasks"].append(task)
+
+    add(owned)
+    for part in H.chunks(bots):
+        actors = ["bot:" + bot for bot in part]
+        # The first list is whose open tasks to read: nobody's, as those are `owned`.
+        rest = privacy.status_tasks(c, f" IN ({','.join('?' * len(part))})", [None] * len(part) + actors * 3)
+        add(task for task in rest if task["id"] not in read)
+        read.update(task["id"] for task in rest)
+        if len(part) > 1:  # one bot's status reads its one task itself
+            privacy._prime_focus(c, part, out)
+    return out
+
+
 class BotRows:
     def __init__(self, c, who, slugs, readable, activity=True, fields=None, visible_sql=None):
         """`slugs`: the bots shown; `readable`: those the caller may read, whose activity is read too unless
@@ -246,7 +301,9 @@ class BotRows:
                         H.prime_tasks(c, list(self.scopes.values()), with_tags=False)
             if self.wants("status"):
                 self.statuses = _by(c, "SELECT * FROM bot_status WHERE bot IN ({})", read)
-                self.status_inputs = privacy.status_inputs(c, list(self.statuses))
+                # Read with the flow's tasks below when both are asked for.
+                if not self.wants("task_flow"):
+                    self.status_inputs = privacy.status_inputs(c, list(self.statuses))
             if self.wants("queued"):
                 # Work that will run, not work fenced behind a run nobody reviewed.
                 self.queued = {slug: q["queued"] for slug, q in job_queues(c, who, read).items()}
@@ -255,20 +312,13 @@ class BotRows:
             if self.wants("task_flow"):
                 from . import waiting_on as W
 
-                # The rule narrows private tasks alone: it also hides a company task a bot they may not read asked for,
-                # which counts here. `task_flow` still checks each private task it leaves.
-                rule = f" AND (coalesce(private,1)=0 OR ({visible_sql}))" if visible_sql else ""
-                stored = []
-                for part in H.chunks(read):
-                    stored += c.execute(
-                        f"SELECT {W.SLIM_TASK_COLUMNS} FROM tasks WHERE owner_id IN ("
-                        + ",".join("?" * len(part))
-                        + ") AND status='open'"
-                        + rule,
-                        ["bot:" + slug for slug in part],
-                    ).fetchall()
+                asks = self.wants("status") and bool(self.statuses)
+                stored = owned_open_tasks(c, read, visible_sql, asks)
+                if asks:
+                    self.status_inputs = status_inputs(c, list(self.statuses), stored)
+                    stored = [task for task in stored if task["shown"]]
                 tasks = {}
-                for task in map(dict, stored):
+                for task in stored:
                     tasks.setdefault(H.actor_id(task["owner_id"]), []).append(task)
                 # Prime only the slim wait cache (never SELECT *), so waiting_on_many reuses these rows directly.
                 W.prime_slim_tasks(c, stored)
@@ -312,6 +362,19 @@ class BotRows:
         if not hasattr(self, "_ok_askers"):
             self._ok_askers = task_models.ok_askers(c, self.slugs)
         return self._ok_askers
+
+    def tool_reads(self, c, settings):
+        """What a warning about a cheaper task model reads of the bots' tools (task_models.tool_reads), read once for
+        every bot of the answer whose task model is below its own, when first asked for."""
+        if not hasattr(self, "_tool_reads"):
+            cheaper = []
+            for slug in self.slugs:
+                config = follow(c, slug, self.declared(slug), self.config)
+                choice = task_models.of(config)
+                if choice and task_models.below_minimum(self.model(c, settings, config), choice):
+                    cheaper.append(slug)
+            self._tool_reads = task_models.tool_reads(c, cheaper)
+        return self._tool_reads
 
     def model(self, c, settings, declared):
         """The model a bot with config `declared` runs on (providers.bot_choice), the company's choice read once."""

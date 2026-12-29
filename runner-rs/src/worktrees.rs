@@ -1859,6 +1859,16 @@ pub fn backup_due(
     Some(head)
 }
 
+/// Why the commits of `rev` may not leave this computer (`redact::held_back`).
+async fn held_back(
+    path: &Path,
+    rev: &str,
+    known: Vec<Arc<crate::redact::Redactor>>,
+) -> Option<&'static str> {
+    let (path, rev) = (path.to_path_buf(), rev.to_string());
+    crate::util::off_worker(move || crate::redact::held_back(&path, &rev, &known)).await
+}
+
 /// Copy `head` of checkout `row` to its own wip/ branch on origin, the branch restore and recovery already read
 /// (`saved_history`). Only that branch is written; the checkout, its branch and its upstream are untouched. The push
 /// goes only to the task link's repository (`machine_git`: this machine's own sign-in, which can write elsewhere):
@@ -1874,6 +1884,10 @@ pub async fn back_up(
     let path = safe_path(workspace, &text_of(&row["path"]))?;
     if !is_sha(head) {
         return Err(WtErr::msg("Not a commit"));
+    }
+    // Copied while its turn may still run, so before that turn's own look through its commits.
+    if let Some(why) = held_back(&path, head, crate::redact::running()).await {
+        return Err(WtErr::msg(why));
     }
     let wip = checked_branch(&wip_branch(row)).await?;
     let origin = git(&path, env, &["config", "--get", "remote.origin.url"], false)
@@ -2465,6 +2479,23 @@ pub(crate) fn scratch(
     }
 }
 
+/// Git's listing of every file in the index with its state, which `hides_files` reads.
+pub(crate) const INDEX_STATES: &[&str] = &["ls-files", "-v", "-z"];
+
+/// Whether `listing` (INDEX_STATES in the checkout at `tree`) names a file on disk whose edits `git status` leaves out:
+/// one marked assume-unchanged (a lower-case state) or skip-worktree (`S`). `git worktree remove` takes such a checkout
+/// for clean and deletes the edits. A marked file that is not on disk is one a sparse checkout left out.
+pub(crate) fn hides_files(tree: &Path, listing: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    listing.split(|byte| *byte == 0).any(|entry| match entry {
+        [state, b' ', name @ ..] if state.is_ascii_lowercase() || *state == b'S' => !tree
+            .join(std::ffi::OsStr::from_bytes(name))
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        _ => false,
+    })
+}
+
 /// After a finished task's worktree is removed, what its bot built beside it in `tasks/<task-short>/` goes too:
 /// rebuildable caches anywhere in the folder, and extra git worktrees with nothing unsaved or unpushed. Logs,
 /// notes and anything else stay, and a checkout that is dirty, ahead of origin or holds ignored files outside
@@ -2506,7 +2537,10 @@ pub async fn clear_task_scratch(workspace: &Path, removed: &str, env: &Env) {
         }
         let clean = git(&tree, env, &["status", "--porcelain"], true)
             .await
-            .is_ok_and(|o| o.stdout.trim().is_empty());
+            .is_ok_and(|o| o.stdout.trim().is_empty())
+            && git(&tree, env, INDEX_STATES, true)
+                .await
+                .is_ok_and(|o| !hides_files(&tree, &o.raw));
         let ignored = git(
             &tree,
             env,
@@ -3021,6 +3055,12 @@ where
             ));
         }
         git(&base, env, &["worktree", "prune", "--expire", "now"], true).await?;
+        // Whoever marked them meant them to stay out of Git, so they are kept here and never saved to a branch.
+        if hides_files(&path, &git(&path, env, INDEX_STATES, true).await?.raw) {
+            return Err(WtErr::msg(
+                "kept: files marked assume-unchanged or skip-worktree, whose edits Git does not show",
+            ));
+        }
         clear_merge(
             &path,
             &own(row, "id"),
@@ -3041,16 +3081,12 @@ where
             true,
         )
         .await?
-        .stdout;
+        .raw;
         // A tree left on a computer its bot no longer runs on is never worked in here again: its commits and loose
         // files are saved below before it goes, and what the repository ignores outside build folders is moved to a
         // kept folder beside it just before it goes. Kept for them, it never left (task #7027).
         let moved_away = crate::util::truthy(detail(&value).get("left_behind"));
-        let kept_ignored: Vec<String> = ignored
-            .split('\0')
-            .filter(|n| !n.is_empty() && !build_file(n))
-            .map(str::to_string)
-            .collect();
+        let kept_ignored = work_among(&ignored);
         if !moved_away && !kept_ignored.is_empty() {
             return Err(WtErr::msg("kept: ignored files"));
         }
@@ -3072,6 +3108,17 @@ where
             .trim()
             .to_string();
         let against = upstreams(&path, env, &branch, &defaults).await?;
+        let pairs: Vec<(String, String)> =
+            env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let known = crate::redact::for_turn(&pairs, vault);
+        // Everything below that saves this checkout pushes its commits.
+        if dirty || current == wip || unpushed(&path, env, &against).await? > 0 {
+            let mut all = crate::redact::running();
+            all.extend(known.clone());
+            if let Some(why) = held_back(&path, "HEAD", all).await {
+                return Err(WtErr::msg(format!("kept: {why}")));
+            }
+        }
         // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
         // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
         // the branch refuses) goes to the wip/ copy (task #6829).
@@ -3201,9 +3248,6 @@ where
                     }
                 }
             }
-            let pairs: Vec<(String, String)> =
-                env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let known = crate::redact::for_turn(&pairs, vault);
             static SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
             let shaped = SECRET.get_or_init(|| {
                 Regex::new(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}").unwrap()
@@ -3562,15 +3606,29 @@ fn kept_slot(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// The files git's `-z` listing names that are not build output, each by its exact bytes: a name read as text may not be
+/// the one on disk, and a file not found by it would go with the tree.
+fn work_among(listing: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    listing
+        .split(|byte| *byte == 0)
+        .filter(|n| !n.is_empty() && !build_file(&String::from_utf8_lossy(n)))
+        .map(|n| PathBuf::from(std::ffi::OsStr::from_bytes(n)))
+        .collect()
+}
+
 /// Move the ignored files `names` (paths inside the checkout at `path`, not build output) to a new kept folder beside
 /// it, keeping their paths: a left-behind tree is about to go, and an ignored file may be work kept only on this disk
 /// (notes, a local config). They stay on this computer, never pushed (task #7027).
-fn keep_ignored(workspace: &Path, path: &Path, names: &[String]) -> Result<PathBuf, String> {
+fn keep_ignored(workspace: &Path, path: &Path, names: &[PathBuf]) -> Result<PathBuf, String> {
     let target = kept_slot(workspace, path)?;
     for name in names {
         let from = path.join(name);
-        if from.symlink_metadata().is_err() {
-            continue;
+        match from.symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // It may be there all the same, and would go with the tree.
+            Err(e) => return Err(format!("could not keep ignored files: {e}")),
         }
         let to = target.join(name);
         if let Some(folder) = to.parent() {
@@ -4705,6 +4763,61 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
+        // A file never added is unsaved work, though the checkout's own config leaves such files out of `git status`.
+        sh(&path, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(path.join("notes.md"), "Renewal notes\n").unwrap();
+        let mut released = row.clone();
+        released.insert("release".into(), json!(true));
+        let err = act(
+            &workspace,
+            &mut released,
+            "remove",
+            &test_env(),
+            &[],
+            || async { true },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.text().starts_with("kept: unsaved changes"),
+            "{}",
+            err.text()
+        );
+        assert!(path.join("notes.md").exists());
+        std::fs::remove_file(path.join("notes.md")).unwrap();
+        // Nor does it show an edit to a file its index marks to be left alone.
+        for (mark, unmark) in [
+            ("--skip-worktree", "--no-skip-worktree"),
+            ("--assume-unchanged", "--no-assume-unchanged"),
+        ] {
+            sh(&path, &["update-index", mark, "file"]);
+            std::fs::write(path.join("file"), "local edit\n").unwrap();
+            assert_eq!(sh(&path, &["status", "--porcelain"]), "", "{mark}");
+            for row in [&released, &row] {
+                let kept = act(
+                    &workspace,
+                    &mut row.clone(),
+                    "remove",
+                    &test_env(),
+                    &[],
+                    || async { true },
+                )
+                .await
+                .map_err(|e| e.text());
+                assert!(
+                    kept.as_ref()
+                        .is_err_and(|e| e.starts_with("kept: files marked")),
+                    "{mark}: {kept:?}"
+                );
+            }
+            let text = std::fs::read_to_string(path.join("file")).unwrap();
+            assert_eq!(text, "local edit\n", "{mark}");
+            sh(&path, &["update-index", unmark, "file"]);
+            sh(&path, &["checkout", "--", "file"]);
+        }
+        // A file a sparse checkout left out is marked too, and holds nothing.
+        sh(&path, &["update-index", "--skip-worktree", "file"]);
+        std::fs::remove_file(path.join("file")).unwrap();
         let state = act(&workspace, &mut row, "remove", &test_env(), &[], || async {
             true
         })
@@ -4712,6 +4825,29 @@ mod tests {
         .unwrap();
         assert_eq!(state, "removed");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_ignored_file_that_cannot_be_looked_at_keeps_the_tree_and_one_already_gone_does_not() {
+        let root =
+            std::env::temp_dir().join(format!("tico-ignored-{}", uuid::Uuid::new_v4().simple()));
+        let folder = Folder(root);
+        let path = folder.0.join("tasks/12345678/org__product");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("notes.md"), "mine\n").unwrap();
+        // Any failure but "not found": a link to itself fails for every user, where a closed folder opens for root.
+        std::os::unix::fs::symlink("loop", path.join("loop")).unwrap();
+        let keep = |names: &[&str]| {
+            let names: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+            keep_ignored(&folder.0, &path, &names)
+        };
+        let refused = keep(&["loop/notes.md"]);
+        assert!(refused.is_err(), "{refused:?}");
+        let kept = keep(&["gone.md", "notes.md"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(kept.join("notes.md")).unwrap(),
+            "mine\n"
+        );
     }
 
     #[tokio::test]
@@ -5148,6 +5284,18 @@ mod tests {
             "wip/01234567-abcdef"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_ignored_file_is_kept_by_the_exact_name_it_has_on_disk() {
+        use std::os::unix::ffi::OsStrExt;
+        // Not valid UTF-8, as a file made under an older locale is named.
+        let name = b"notes/caf\xe9.md";
+        let listing = [name.as_slice(), b"web/node_modules/x.js", b""].join(&0u8);
+        assert_eq!(
+            work_among(&listing),
+            [PathBuf::from(std::ffi::OsStr::from_bytes(name))]
+        );
     }
 
     const UNRESOLVED: &str = "kept: merge in progress with resolved or unrecognised conflicts; commit or abort it to free this worktree";

@@ -159,6 +159,7 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        self.shared.active.store(false, Ordering::SeqCst);
         self.task.abort();
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_dir_all(dir);
@@ -359,14 +360,6 @@ pub async fn hand_to_turn_with(
     // A lease taken for a Gateway turn goes back early; one taken because the harness runs as its own user
     // (`isolated_user`) stays with the turn, which returns it at cleanup.
     let gateway = crate::hosts::pi::is_gateway(attempt["config"]["model"].as_str());
-    let release = |vault: &mut Vault| {
-        if gateway {
-            vault.relay.take();
-            if let Some(mut user) = vault.turn_user.take() {
-                user.permit_reuse();
-            }
-        }
-    };
     let asked = match prefetched {
         Some(answer) => answer,
         None => credentials(client, &text_of(&attempt["id"])).await,
@@ -374,17 +367,18 @@ pub async fn hand_to_turn_with(
     let pinned = match asked {
         Ok(pinned) => pinned,
         Err(e) => {
-            release(vault);
+            if gateway {
+                give_back(vault).await;
+            }
             return Err(e);
         }
     };
     let Some((key, url, bot)) = pinned else {
-        release(vault);
-        return if crate::hosts::pi::is_gateway(attempt["config"]["model"].as_str()) {
-            Err(NO_KEY.into())
-        } else {
-            Ok(())
-        };
+        if !gateway {
+            return Ok(());
+        }
+        give_back(vault).await;
+        return Err(NO_KEY.into());
     };
     // A kept pi's relay and user (hosts/pi.rs Pool::reclaim): the same relay URL and token, with this attempt's key.
     // In a trust group the relay alone, with the configuration directory it was started with.
@@ -414,7 +408,7 @@ pub async fn hand_to_turn_with(
         attach(relay, dir, env, vault);
         return Ok(());
     }
-    let mut user = match vault
+    let user = match vault
         .turn_user
         .take()
         .map(Ok)
@@ -433,13 +427,25 @@ pub async fn hand_to_turn_with(
     let relay = match start_for_user(&url, key, bot, Some(user.uid)).await {
         Ok(relay) => relay,
         Err(e) => {
-            user.permit_reuse();
+            vault.turn_user = Some(user);
+            give_back(vault).await;
             return Err(e);
         }
     };
     attach(relay, user.dir.join("pi"), env, vault);
     vault.turn_user = Some(user);
     Ok(())
+}
+
+/// Return the relay and leased user of a turn that will not start, as a kept pi's are: the user's cleanup walks whole
+/// trees, so it never runs on the runtime's own threads.
+async fn give_back(vault: &mut Vault) {
+    crate::hosts::pi::Held {
+        user: vault.turn_user.take(),
+        relay: vault.relay.take(),
+    }
+    .end()
+    .await;
 }
 
 fn attach(relay: Relay, dir: std::path::PathBuf, env: &mut Env, vault: &mut Vault) {
@@ -621,6 +627,26 @@ pub(crate) async fn write_piece(socket: &mut TcpStream, bytes: &[u8]) -> std::io
     tokio::time::timeout(STALL, socket.write_all(bytes))
         .await
         .map_err(|_| timed_out())?
+}
+
+/// An answer's body passed to `socket` as it comes; Err when either side ends it early. An answer handed on without its
+/// length ends where the connection closes, so a cut one is reset instead: closed cleanly, the caller would take what it
+/// got (half a reply, half an export) as the whole.
+pub(crate) async fn pass_on(
+    socket: &mut TcpStream,
+    response: &mut reqwest::Response,
+) -> std::io::Result<()> {
+    let passed = async {
+        while let Some(bytes) = response.chunk().await.map_err(std::io::Error::other)? {
+            write_piece(socket, &bytes).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    }
+    .await;
+    if passed.is_err() {
+        let _ = socket.set_zero_linger();
+    }
+    passed
 }
 
 pub(crate) enum Head {
@@ -813,9 +839,7 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     }
     head.push_str("Connection: close\r\n\r\n");
     write(&mut socket, head.as_bytes()).await?;
-    while let Ok(Some(bytes)) = response.chunk().await {
-        write_piece(&mut socket, &bytes).await?;
-    }
+    pass_on(&mut socket, &mut response).await?;
     socket.shutdown().await
 }
 
@@ -1103,6 +1127,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_model_answer_cut_short_is_an_error_to_the_harness_not_a_short_answer() {
+        let cut = SSE.strip_suffix(b"0\r\n\r\n").unwrap();
+        let (url, _) = upstream(cut.to_vec()).await;
+        let relay = start(&url, KEY.into(), None).await.unwrap();
+        let address = relay.url.trim_start_matches("http://");
+        let mut socket = TcpStream::connect(address.trim_end_matches("/gateway"))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST /gateway/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            relay.token
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let read = socket.read_to_end(&mut vec![]).await;
+        assert!(read.is_err(), "{read:?}");
+    }
+
+    #[tokio::test]
     async fn a_turn_gets_past_an_edge_that_refuses_any_agent_but_ticos() {
         let (url, seen) = behind_the_edge(SSE.to_vec()).await;
         let relay = start(&url, KEY.into(), None).await.unwrap();
@@ -1349,7 +1391,7 @@ mod tests {
             (url.as_str(), token.as_str())
         );
         assert_eq!(next_env[DIR_ENV], dir.display().to_string());
-        drop((vault, next));
+        next.finish_turn(ws.clone(), "att-2", None).await;
         assert!(
             !dir.exists(),
             "the turn's configuration goes with its relay"
@@ -1395,6 +1437,41 @@ mod tests {
         assert!(got.ends_with("(not_isolated)"), "{got}");
         assert_eq!(asked.lock().unwrap().len(), 1);
         assert!(vault.relay.is_none() && vault.turn_user.is_none() && !env.contains_key(KEY_ENV));
+    }
+
+    /// A leased user's cleanup walks whole trees: a turn refused before it starts returns its user without holding up
+    /// the runtime. This one has a single thread, and the slot's return waits until that thread does something else.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_turn_refused_before_it_starts_returns_its_user_off_the_runtime() {
+        let client = Client::new("http://127.0.0.1:9", "runner-token", 5, 0).unwrap();
+        let attempt = serde_json::json!({"id": "att-1", "gateway": true, "config": {"model": "tico-medium-1.0"}});
+        let refused: [Pinned; 3] = [
+            Err("the hub is away".into()),
+            Ok(None),
+            Ok(Some((KEY.into(), "http://acme.example".into(), None))),
+        ];
+        for answer in refused {
+            let case = format!("{answer:?}");
+            let pool = crate::turn_users::TestPool::new();
+            let (mut env, mut vault) = (Env::new(), Vault::default());
+            vault.turn_user = Some(pool.lease());
+            let (go, holder) = pool.hold_returns();
+            let (got, _) = tokio::join!(
+                hand_to_turn_with(
+                    &client,
+                    &attempt,
+                    &mut env,
+                    &mut vault,
+                    Separation::Isolated,
+                    Some(answer),
+                ),
+                async move { go.send(()) }
+            );
+            assert!(got.is_err(), "{case}");
+            assert!(holder.join().unwrap(), "{case}: the runtime was held up");
+            assert!(vault.turn_user.is_none() && pool.returned(), "{case}");
+        }
     }
 
     /// The hub's answer to the runner's credential request: the Gateway at `gateway` with KEY.
@@ -1450,7 +1527,9 @@ mod tests {
             assert!(out.starts_with("HTTP/1.1 200"), "{out}");
             assert_eq!(seen.lock().unwrap().len(), 1); // its own Gateway, not the other turn's
         }
-        drop(turns);
+        for (_, mut vault, _) in turns {
+            vault.finish_turn(ws.clone(), "att", None).await;
+        }
         assert!(dirs.iter().all(|d| !d.exists()), "{dirs:?}");
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -1895,7 +1974,7 @@ git -C "$1" config credential.helper "!touch $4-credential"; git -C "$1" config 
             "{}",
             String::from_utf8_lossy(&planted_site.stderr)
         );
-        // The turn's GitHub helper, as gitcred::apply sets it before turn_git, must still answer afterwards.
+        // The turn's GitHub helper, as gitcred::apply_granted sets it before turn_git, must still answer afterwards.
         crate::gitcred::git_environment(
             &mut settings.env,
             "SYNTHETIC-GH-TOKEN",
@@ -2323,6 +2402,21 @@ print(json.dumps(r))
             "a UID with leftover names must stay quarantined"
         );
         assert!(crate::turn_users::Lease::take().is_err());
+        // A turn-owned directory that git or cargo removes in the middle of the sweep costs the pool no slot.
+        let vanishing = root.join("vanishing");
+        std::fs::create_dir(&vanishing).unwrap();
+        std::os::unix::fs::lchown(&vanishing, Some(next.uid), Some(10002)).unwrap();
+        let (uid, gone) = (next.uid, vanishing.clone());
+        crate::turn_users::beside::on("vanishing", move |step| {
+            if step == "open" {
+                std::fs::remove_dir(&gone).unwrap();
+            }
+        });
+        next.permit_reuse();
+        drop(next);
+        assert!(!vanishing.exists());
+        let mut next = crate::turn_users::Lease::take().unwrap();
+        assert_eq!(next.uid, uid);
         next.permit_reuse();
         drop(next);
         std::fs::remove_dir_all(root).unwrap();

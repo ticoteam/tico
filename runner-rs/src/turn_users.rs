@@ -2,7 +2,7 @@
 //! The supervisor owns the pool and private parent; bot code cannot allocate or replace either.
 use std::collections::BTreeSet;
 use std::ffi::CStr;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,6 +32,8 @@ fn parse(value: &str) -> Result<Vec<u32>, String> {
 
 struct Pool {
     available: Mutex<BTreeSet<u32>>,
+    #[cfg(all(test, target_os = "linux"))]
+    before_clean: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     gid: u32,
     bot: u32,
     home: PathBuf,
@@ -70,6 +72,8 @@ fn pool() -> Result<Option<Arc<Pool>>, String> {
             .map_err(|e| e.to_string())?;
         let pool = Arc::new(Pool {
             available: Mutex::new(BTreeSet::new()),
+            #[cfg(all(test, target_os = "linux"))]
+            before_clean: Mutex::default(),
             gid,
             bot,
             home,
@@ -156,9 +160,15 @@ pub struct Lease {
     pool: Arc<Pool>,
     pub uid: u32,
     pub dir: PathBuf,
-    reusable: bool,
+    reuse: Reuse,
     /// The turn's own credential socket at a fixed path in `dir`, closed first when the lease ends.
     socket: Option<crate::gitcred::TurnSocket>,
+}
+
+enum Reuse {
+    Quarantine,
+    Allowed,
+    WhileWaiting(std::sync::Weak<()>),
 }
 
 impl Lease {
@@ -179,7 +189,7 @@ impl Lease {
             pool,
             uid,
             dir,
-            reusable: false,
+            reuse: Reuse::Quarantine,
             socket: None,
         })
     }
@@ -235,7 +245,29 @@ impl Lease {
 
     /// Called only after the relay listener and all in-flight model calls have actually stopped.
     pub fn permit_reuse(&mut self) {
-        self.reusable = true;
+        self.reuse = Reuse::Allowed;
+    }
+
+    /// A blocking sweep can outlive the turn awaiting it. Cancellation drops the turn's
+    /// permit immediately, so the sweep still runs but cannot return the UID.
+    pub(crate) fn permit_while_waiting(&mut self) -> Arc<()> {
+        let permit = Arc::new(());
+        self.reuse = Reuse::WhileWaiting(Arc::downgrade(&permit));
+        permit
+    }
+
+    fn reusable(&self) -> bool {
+        match &self.reuse {
+            Reuse::Quarantine => false,
+            Reuse::Allowed => true,
+            Reuse::WhileWaiting(permit) => !std::thread::panicking() && permit.upgrade().is_some(),
+        }
+    }
+
+    /// The credential socket and checkout grants must not stay live while a sweep is queued.
+    pub(crate) fn revoke(&mut self) {
+        self.socket.take();
+        crate::checkout_groups::revoke(self.uid);
     }
 
     /// Only the Gateway hop gets the relay environment and private files. Subscription hosts stay unchanged.
@@ -299,10 +331,9 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.socket.take();
-        crate::checkout_groups::revoke(self.uid);
+        self.revoke();
         match self.pool.clean(self.uid) {
-            Ok(()) if self.reusable => {
+            Ok(()) if self.reusable() => {
                 self.pool.available.lock().unwrap().insert(self.uid);
             }
             Ok(()) => crate::util::log(&format!(
@@ -319,6 +350,10 @@ impl Drop for Lease {
 
 impl Pool {
     fn clean(&self, uid: u32) -> Result<(), String> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(hook) = self.before_clean.lock().unwrap().take() {
+            hook();
+        }
         stop_processes(uid, self.gid)?;
         let private = Path::new(PRIVATE).join(uid.to_string());
         // A lease creates this supervisor-parented marker before doing anything as its UID, and removes
@@ -429,6 +464,32 @@ fn sweep(path: &Path, uid: u32, destination: Option<(u32, u32)>) -> Result<(), S
     walk(parent.as_raw_fd(), &name, uid, destination, &mut budget).map_err(|e| e.to_string())
 }
 
+/// An entry that is gone needs no cleanup: a concurrent git, cargo or disk cleanup removed it. Any other error stands.
+fn unless_gone(e: std::io::Error) -> std::io::Result<()> {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Ok(())
+    } else {
+        Err(e)
+    }
+}
+
+/// The result of unlinking the entry pinned by `fd`. A name someone else removed first is fine only when the inode
+/// has no name left: one that was renamed instead is a leftover, and the slot is quarantined.
+fn unlinked(fd: &OwnedFd, status: i32) -> std::io::Result<()> {
+    if status == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    let mut raw = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if e.kind() == std::io::ErrorKind::NotFound
+        && unsafe { libc::fstat(fd.as_raw_fd(), raw.as_mut_ptr()) } == 0
+        && unsafe { raw.assume_init() }.st_nlink == 0
+    {
+        return Ok(());
+    }
+    Err(e)
+}
+
 fn walk(
     parent: i32,
     name: &CStr,
@@ -443,27 +504,39 @@ fn walk(
     }
     *budget -= 1;
     let mut raw = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe {
-        libc::fstatat(
-            parent,
-            name.as_ptr(),
-            raw.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
+    // A directory replaced by a file or link before it is opened is classified once more, and what took its place is
+    // cleaned as what it is. A second replacement is no accident of timing: the slot is quarantined.
+    let mut replaced = false;
+    let (info, directory) = loop {
+        #[cfg(test)]
+        beside::reached("classify", name);
+        if unsafe {
+            libc::fstatat(
+                parent,
+                name.as_ptr(),
+                raw.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return unless_gone(std::io::Error::last_os_error());
+        }
+        let info = unsafe { raw.assume_init() };
+        if info.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            break (info, None);
+        }
+        #[cfg(test)]
+        beside::reached("open", name);
+        if let Some(fd) = open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY) {
+            break (info, Some(fd));
+        }
         let e = std::io::Error::last_os_error();
-        return if e.kind() == std::io::ErrorKind::NotFound {
-            Ok(())
-        } else {
-            Err(e)
-        };
-    }
-    let info = unsafe { raw.assume_init() };
-    let directory = info.st_mode & libc::S_IFMT == libc::S_IFDIR;
-    if directory {
-        let fd = open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY)
-            .ok_or_else(std::io::Error::last_os_error)?;
+        if replaced || !matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) {
+            return unless_gone(e);
+        }
+        replaced = true;
+    };
+    if let Some(fd) = directory {
         let duplicate = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         if duplicate < 0 {
             return Err(std::io::Error::last_os_error());
@@ -513,18 +586,23 @@ fn walk(
             if unsafe { libc::fchown(fd.as_raw_fd(), owner, group) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            if destination.is_none()
-                && unsafe { libc::unlinkat(parent, name.as_ptr(), libc::AT_REMOVEDIR) } != 0
-            {
-                return Err(std::io::Error::last_os_error());
+            if destination.is_none() {
+                #[cfg(test)]
+                beside::reached("remove", name);
+                unlinked(&fd, unsafe {
+                    libc::unlinkat(parent, name.as_ptr(), libc::AT_REMOVEDIR)
+                })?;
             }
         }
     } else if info.st_uid == uid {
         // O_PATH pins symlinks and special files without opening their targets (Linux only).
         #[cfg(target_os = "linux")]
         {
-            let fd =
-                open_at(parent, name, libc::O_PATH).ok_or_else(std::io::Error::last_os_error)?;
+            #[cfg(test)]
+            beside::reached("open", name);
+            let Some(fd) = open_at(parent, name, libc::O_PATH) else {
+                return unless_gone(std::io::Error::last_os_error());
+            };
             if unsafe { libc::fstat(fd.as_raw_fd(), raw.as_mut_ptr()) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -560,9 +638,9 @@ fn walk(
                         return Err(std::io::Error::last_os_error());
                     }
                 }
-                if unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                #[cfg(test)]
+                beside::reached("remove", name);
+                unlinked(&fd, unsafe { libc::unlinkat(parent, name.as_ptr(), 0) })?;
                 // Those other names are leftovers this sweep may never reach: quarantine instead of reusing the UID.
                 if pinned.st_nlink > 1 {
                     return Err(std::io::Error::other("turn-owned file has another name"));
@@ -571,6 +649,262 @@ fn walk(
         }
     }
     Ok(())
+}
+
+/// Changes a test makes to the tree between two steps of `walk`, as a concurrent git, cargo or cleaner would.
+#[cfg(test)]
+pub(crate) mod beside {
+    use std::cell::RefCell;
+    use std::ffi::CStr;
+
+    type Change = Box<dyn FnMut(&str)>;
+    thread_local! {
+        static CHANGE: RefCell<Option<(String, Change)>> = const { RefCell::new(None) };
+    }
+
+    /// Call `change` with each step (`classify`, `open`, `remove`) this thread's walks reach for the entry `name`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn on(name: &str, change: impl FnMut(&str) + 'static) {
+        CHANGE.set(Some((name.into(), Box::new(change))));
+    }
+
+    pub(super) fn reached(step: &str, name: &CStr) {
+        CHANGE.with_borrow_mut(|c| {
+            if let Some((_, change)) = c.as_mut().filter(|(n, _)| n.as_bytes() == name.to_bytes()) {
+                change(step);
+            }
+        });
+    }
+}
+
+/// A pool of one slot no turn uses, outside the runner's own pool.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) struct TestPool(Arc<Pool>);
+
+#[cfg(all(test, target_os = "linux"))]
+impl TestPool {
+    pub(crate) fn new() -> Self {
+        let (bot, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        Self(Arc::new(Pool {
+            available: Mutex::new(BTreeSet::new()),
+            before_clean: Mutex::default(),
+            gid,
+            bot,
+            home: "/nonexistent".into(),
+        }))
+    }
+
+    /// The slot, lent out. It has no private directory, so its cleanup sweeps nothing.
+    pub(crate) fn lease(&self) -> Lease {
+        Lease {
+            pool: self.0.clone(),
+            uid: LAST,
+            dir: Path::new(PRIVATE).join(LAST.to_string()),
+            reuse: Reuse::Quarantine,
+            socket: None,
+        }
+    }
+
+    pub(crate) fn returned(&self) -> bool {
+        self.0.available.lock().unwrap().contains(&LAST)
+    }
+
+    pub(crate) fn before_clean(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.0.before_clean.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(crate) async fn wait_for_cleanup(&self) {
+        // The lease holds the only other pool reference until its destructor has finished.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while Arc::strong_count(&self.0) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the lease did not finish cleanup");
+    }
+
+    /// Hold up every return to the pool until the sender is used, for five seconds at most. The thread answers
+    /// whether it was used in time.
+    pub(crate) fn hold_returns(
+        &self,
+    ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+        let (go, wait) = std::sync::mpsc::channel();
+        let (held, holding) = std::sync::mpsc::channel();
+        let pool = self.0.clone();
+        let holder = std::thread::spawn(move || {
+            let _available = pool.available.lock().unwrap();
+            held.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+        });
+        holding.recv().unwrap();
+        (go, holder)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod sweep_tests {
+    use super::*;
+
+    /// A tree this user owns, swept as if the user were a turn's. `entry` in it is what the tests change mid-sweep.
+    struct Swept {
+        base: PathBuf,
+        root: PathBuf,
+        entry: PathBuf,
+    }
+
+    impl Swept {
+        fn new(directory: bool) -> Self {
+            let base =
+                std::env::temp_dir().join(format!("tico-sweep-{}", uuid::Uuid::new_v4().simple()));
+            let root = base.join("root");
+            let entry = root.join("entry");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("kept"), "x").unwrap();
+            if directory {
+                std::fs::create_dir(&entry).unwrap();
+            } else {
+                std::fs::write(&entry, "x").unwrap();
+            }
+            Self { base, root, entry }
+        }
+
+        fn remove(&self) -> Result<(), String> {
+            sweep(&self.root, unsafe { libc::geteuid() }, None)
+        }
+    }
+
+    impl Drop for Swept {
+        fn drop(&mut self) {
+            beside::on("", |_| {});
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn take_away(path: &Path) {
+        if path.symlink_metadata().unwrap().is_dir() {
+            std::fs::remove_dir(path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_entry_removed_beside_the_sweep_does_not_fail_it() {
+        for directory in [true, false] {
+            for step in ["open", "remove"] {
+                let tree = Swept::new(directory);
+                let entry = tree.entry.clone();
+                beside::on("entry", move |at| {
+                    if at == step {
+                        take_away(&entry);
+                    }
+                });
+                assert_eq!(tree.remove(), Ok(()), "directory {directory}, {step}");
+                assert!(!tree.root.exists(), "the rest of the tree is still swept");
+            }
+        }
+    }
+
+    #[test]
+    fn a_directory_replaced_beside_the_sweep_is_cleaned_as_what_replaced_it() {
+        for link in [true, false] {
+            let tree = Swept::new(true);
+            let outside = tree.base.join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::write(outside.join("file"), "x").unwrap();
+            let (entry, target) = (tree.entry.clone(), outside.clone());
+            let mut replaced = false;
+            beside::on("entry", move |at| {
+                if at == "open" && !replaced {
+                    replaced = true;
+                    take_away(&entry);
+                    if link {
+                        std::os::unix::fs::symlink(&target, &entry).unwrap();
+                    } else {
+                        std::fs::write(&entry, "x").unwrap();
+                    }
+                }
+            });
+            assert_eq!(tree.remove(), Ok(()), "link {link}");
+            assert!(!tree.root.exists(), "the replacement is swept too");
+            assert!(outside.join("file").exists(), "a link is never followed");
+        }
+    }
+
+    #[test]
+    fn a_directory_replaced_again_and_again_fails_the_sweep() {
+        let tree = Swept::new(true);
+        let entry = tree.entry.clone();
+        let opens = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = opens.clone();
+        beside::on("entry", move |at| {
+            take_away(&entry);
+            if at == "classify" {
+                std::fs::create_dir(&entry).unwrap();
+            } else {
+                seen.set(seen.get() + 1);
+                std::fs::write(&entry, "x").unwrap();
+            }
+        });
+        let e = tree.remove().unwrap_err();
+        assert!(e.contains("os error 20"), "ENOTDIR: {e}");
+        assert_eq!(opens.get(), 2, "one more try, then quarantine");
+    }
+
+    /// Each of these leaves something of the turn's behind, or may have: the slot must not be lent again.
+    #[test]
+    fn what_a_sweep_cannot_finish_still_fails_it() {
+        // Renamed away instead of removed: the name is gone, the inode is not.
+        for directory in [true, false] {
+            let tree = Swept::new(directory);
+            let (entry, moved) = (tree.entry.clone(), tree.base.join("moved"));
+            beside::on("entry", move |at| {
+                if at == "remove" {
+                    std::fs::rename(&entry, &moved).unwrap();
+                }
+            });
+            let e = tree.remove().unwrap_err();
+            assert!(e.contains("os error 2)"), "directory {directory}: {e}");
+        }
+        // A file added after the directory was listed.
+        let tree = Swept::new(true);
+        let late = tree.entry.join("late");
+        beside::on("entry", move |at| {
+            if at == "remove" {
+                std::fs::write(&late, "x").unwrap();
+            }
+        });
+        assert!(tree.remove().unwrap_err().contains("os error 39"));
+        // A file with another name, even when someone else removes the name being swept.
+        for beaten in [false, true] {
+            let tree = Swept::new(false);
+            std::fs::hard_link(&tree.entry, tree.base.join("second")).unwrap();
+            let entry = tree.entry.clone();
+            beside::on("entry", move |at| {
+                if at == "remove" && beaten {
+                    take_away(&entry);
+                }
+            });
+            assert!(tree.remove().is_err(), "beaten {beaten}");
+        }
+        // The traversal limit.
+        let tree = Swept::new(true);
+        let (parent, name) = pinned_parent(&tree.root).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let e = walk(parent.as_raw_fd(), &name, uid, None, &mut 1).unwrap_err();
+        assert!(e.to_string().contains("traversal limit"), "{e}");
+        // A directory that cannot be read; root reads every directory.
+        if uid != 0 {
+            let tree = Swept::new(true);
+            let closed = tree.root.join("closed");
+            let mut unreadable = std::fs::DirBuilder::new();
+            unreadable.mode(0o000).create(&closed).unwrap();
+            let e = tree.remove().unwrap_err();
+            std::fs::remove_dir(&closed).unwrap();
+            assert!(e.contains("os error 13"), "EACCES: {e}");
+        }
+    }
 }
 
 #[cfg(test)]

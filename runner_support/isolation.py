@@ -40,7 +40,8 @@ def enabled():
 def wrap(args, kwargs):
     """(args, kwargs) that run `args` as the bot user with no capabilities: the supervisor keeps
     SETUID and friends as ambient capabilities (docker/runner-entrypoint.sh), and `setpriv` switches
-    user and empties them before the bot's program starts. The bot's files are group-writable."""
+    user, empties them and closes setuid programs to the bot before its program starts. The bot's
+    files are group-writable."""
     who = identity()
     if not who or not isinstance(args, (list, tuple)):
         return args, kwargs
@@ -51,6 +52,7 @@ def wrap(args, kwargs):
         "--clear-groups",
         "--inh-caps=-all",
         "--ambient-caps=-all",
+        "--no-new-privs",
     ]
     return [*prefix, *args], {**kwargs, "umask": 0o002}
 

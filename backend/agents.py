@@ -66,19 +66,21 @@ def row(c, bot):
     return one(c, ROW_SQL, (bot,))
 
 
-def presence(c, bot, harness=None, now=None):
+def presence(c, bot, harness=None, now=None, config=None):
     """What the pages show for an external bot, in the shape `views.machine` gives a runner:
-    online/awake/ready are one fact here, whether the agent has reported in lately."""
+    online/awake/ready are one fact here, whether the agent has reported in lately. `config`: the bot's own stored
+    configuration, when the caller has parsed it; only read here."""
     harness = harness or external_harness(c, bot)
     if not harness:
         return None
     from . import external_sync
 
     if harness in external_sync.HARNESSES:
-        from .read_cache import one
+        if config is None:
+            from .read_cache import one
 
-        config = one(c, CONFIG_SQL, (bot,))
-        return external_sync.presence(c, bot, harness, H._json(config["config"], {}) or {}, now)
+            config = H._json(one(c, CONFIG_SQL, (bot,))["config"], {}) or {}
+        return external_sync.presence(c, bot, harness, config, now)
     now = now or H.now()
     record = row(c, bot)
     credential = bool(record and not record["revoked_at"])

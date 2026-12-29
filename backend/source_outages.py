@@ -110,11 +110,10 @@ def sync(c, settings):
     seen = set()
     holds = [h for h in login_holds.every(c) if h.get('runner_id') and h.get('runtime')]
     now_ts = H.parse_ts(H.now()).timestamp()
-    overloaded = [
-        runner_id
-        for (runner_id,) in c.execute('SELECT id FROM runners').fetchall()
-        if performance.load_status(c, runner_id, now=now_ts)['overloaded']
-    ]
+    # Keep capacity transitions in runner ID order even when filtering revocations changes the scan order.
+    runner_ids = [r[0] for r in c.execute('SELECT id FROM runners WHERE revoked_at IS NULL ORDER BY id')]
+    loads = performance.load_statuses(c, runner_ids, now=now_ts)
+    overloaded = [rid for rid in runner_ids if loads[rid]['overloaded']]
     # Only a held login or a busy computer reports how many turns wait on it. Read before the batching below, so each
     # count is of the turns that waited, not of the digests that carry them.
     queued = []

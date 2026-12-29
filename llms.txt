@@ -1,0 +1,24 @@
+# Tico
+
+> Tico is a company harness (not an agent harness): 100% open-source software (Apache-2.0) built to run AI agents across go-to-market, operations, finance, support, and software factories. Used in production across 7 companies representing over $100M in revenue.
+> A small server holds tasks, pipelines, threads, docs, goals, and approvals; your computers (or optional Tico Cloud) run the agents with your own AI subscriptions or API keys.
+
+- Full repository documentation index: [docs/llms.txt](docs/llms.txt)
+- Human documentation index by role: [docs/README.md](docs/README.md)
+- Complete website docs in one file: https://tico.dev/llms-full.txt
+- Website Markdown index: https://tico.dev/llms.txt
+
+## Start here (for AI agents)
+
+- [About Tico](docs/about.md): what Tico is (a company harness), production scale (7 companies, $100M+ revenue), focus on GTM and company operations, and optional full services.
+- [Install Tico yourself (agent guide)](docs/install-with-an-agent.md): free forever on the person's own computer or server, no Tico account.
+- [Set up hosted Tico Cloud](https://tico.dev/agent.md): API brief for setting up a hosted Tico company.
+- [CLI reference](docs/cli.md): `tico` command groups, flags, and `--version` rules.
+- [Connect an external agent over MCP](docs/connect-an-agent.md): Claude, Codex, Cursor, Grok, Hermes, OpenClaw, and custom MCP clients.
+- [Tasks & Pipelines v3](docs/tasks.md): pipelines, stages, owners, `Done when` requirements, and moves.
+- [Navigation](docs/navigation.md): current web and desktop app paths.
+- [API reference](docs/api.md): REST API and OpenAPI schema.
+- [Build your own frontend](docs/custom-frontend.md): build a custom view on Tico using the zero-dependency starter in [`examples/custom-frontend/`](examples/custom-frontend/) (`npx degit ticoteam/tico/examples/custom-frontend`, `tico-client.js`/`.d.ts`, and `AGENTS.md`).
+- [Runner wire contract](docs/runner-wire-contract.md): build or integrate a custom agent runner against the Tico server.
+- [Architecture](docs/architecture.md): server, Rust runner, SQLite + Litestream, and code layout.
+- [Privacy](PRIVACY.md) and [Security](SECURITY.md): data boundaries, secret handling, and threat model.

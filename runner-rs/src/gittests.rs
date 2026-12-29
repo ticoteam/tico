@@ -1387,6 +1387,8 @@ async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
         "detached",
         "done",
         "done-changed",
+        "hidden",
+        "done-hidden",
         "running",
     ];
     for task in tasks {
@@ -1404,6 +1406,14 @@ async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
     // A change, a commit no remote has, or a file a turn kept out of Git comes back with the task's next turn.
     for task in ["changed", "done-changed"] {
         std::fs::write(make(task).join("AGENT.md"), "# edited\n").unwrap();
+    }
+    // An edit Git is told not to show is in no snapshot: it stays.
+    for (task, mark) in [
+        ("hidden", "--skip-worktree"),
+        ("done-hidden", "--assume-unchanged"),
+    ] {
+        sh(&make(task), &["update-index", mark, "AGENT.md"]);
+        std::fs::write(make(task).join("AGENT.md"), "# local\n").unwrap();
     }
     std::fs::write(make("ahead").join("work.md"), "w\n").unwrap();
     sh(&make("ahead"), &["add", "work.md"]);
@@ -1431,6 +1441,8 @@ async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
         ("detached", false),
         ("done", true),
         ("done-changed", true),
+        ("hidden", false),
+        ("done-hidden", false),
     ] {
         let done = task.starts_with("done");
         let path = make(task);
@@ -2924,7 +2936,8 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
     let folder = workspace.join("tasks/abcd1234");
     let suite = folder.join("suite-1");
     let dirty = folder.join("suite-2");
-    for tree in [&suite, &dirty] {
+    let hidden = folder.join("suite-3");
+    for tree in [&suite, &dirty, &hidden] {
         sh(
             &base,
             &[
@@ -2938,6 +2951,8 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
         );
     }
     std::fs::write(dirty.join("draft.txt"), "not saved\n").unwrap();
+    sh(&hidden, &["update-index", "--skip-worktree", "AGENT.md"]);
+    std::fs::write(hidden.join("AGENT.md"), "local edit\n").unwrap();
     let venv = folder.join("venv");
     let target = folder.join("validation/target");
     let pytest = folder.join("tmp-pytest");
@@ -2973,6 +2988,10 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
     assert_eq!(
         std::fs::read_to_string(dirty.join("draft.txt")).unwrap(),
         "not saved\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(hidden.join("AGENT.md")).unwrap(),
+        "local edit\n"
     );
     assert!(
         folder.join("validation").is_dir() && folder.join("linked-venv").symlink_metadata().is_ok()
@@ -4740,6 +4759,40 @@ async fn a_copy_is_not_published_work() {
     assert!(tree.exists());
 }
 
+/// A commit a turn held back for the secret in it leaves the computer by no other way either: not as its checkout's
+/// copy on origin, and not when the checkout is cleaned up, which keeps it.
+#[tokio::test]
+async fn a_commit_held_back_for_a_secret_is_not_copied_or_saved_by_cleanup() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let since = crate::redact::head(&tree);
+    std::fs::write(tree.join("key.txt"), "key=granted-secret-value\n").unwrap();
+    sh(&tree, &["add", "-A"]);
+    sh(&tree, &["commit", "-qm", "Key"]);
+    let turn = crate::redact::Redactor::new(&["granted-secret-value".into()]);
+    assert!(turn.scrub_tree(&tree, &since).committed);
+    let head = commit(&tree, "one.txt");
+
+    let copied = worktrees::back_up(&workspace, &row, &head, &env, false, "").await;
+    assert_eq!(remote_head(&bare, &worktrees::wip_branch(&row)), None);
+    assert!(copied.unwrap_err().text().contains("holds a secret"));
+
+    for closed in [false, true] {
+        let mut action_row = row.as_object().unwrap().clone();
+        action_row.insert("full_name".into(), json!("org/product"));
+        action_row.insert("task_closed".into(), json!(closed));
+        let kept = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+            true
+        })
+        .await;
+        let sent = sh(&bare, &["log", "-p", "--all"]);
+        assert!(!sent.contains("granted-secret-value"), "{sent}");
+        assert!(kept.unwrap_err().text().contains("holds a secret"));
+        assert!(tree.exists());
+    }
+}
+
 /// A remote that takes connections and never answers: its URL and a signal for each connection it holds.
 async fn stalled_remote() -> (
     String,
@@ -5659,6 +5712,30 @@ async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_
     assert!(!sessions::remove(&main, &session, "t1", &env).await);
     assert_eq!(std::fs::read_to_string(&draft).unwrap(), "unsaved draft");
     std::fs::remove_file(draft).unwrap();
+    // Git status says nothing of an edit to a file marked this way, and a snapshot would leave it out.
+    let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+    let lanes = sessions::Lanes::new(std::sync::Arc::new(crate::repositories::Repositories::new(
+        &tmp.0, &tmp.0, client,
+    )));
+    let state = crate::state::State::open(&tmp.0.join("state")).unwrap();
+    for (mark, clear) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        let agent = session.join("AGENT.md");
+        let whole = std::fs::read_to_string(&agent).unwrap();
+        sh(&session, &["update-index", mark, "AGENT.md"]);
+        std::fs::write(&agent, "hidden edit").unwrap();
+        assert_eq!(sh(&session, &["status", "--porcelain"]), "");
+        assert!(!sessions::remove(&main, &session, "t1", &env).await);
+        let freed = sessions::evict_one(
+            &lanes, &state, &main, &session, "ops", "t1", false, &projects, &env,
+        );
+        assert_eq!(freed.await, None, "{mark}");
+        assert_eq!(std::fs::read_to_string(&agent).unwrap(), "hidden edit");
+        std::fs::write(&agent, whole).unwrap();
+        sh(&session, &["update-index", clear, "AGENT.md"]);
+    }
     // Git wrote the whole checkout and was stopped before it dropped its lock.
     let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
     std::fs::write(admin.join("locked"), "initializing").unwrap();
@@ -6124,6 +6201,34 @@ async fn a_left_behind_checkout_that_cannot_be_saved_keeps_its_ignored_files() {
     .await;
     assert!(removed.is_err());
     assert!(tree.join("schema.d.ts").exists() && tree.join("two.txt").exists());
+}
+
+#[tokio::test]
+async fn a_finished_checkout_holding_edits_git_status_leaves_out_is_kept() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (_, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    commit(&tree, "one.txt");
+    sh(&tree, &["push", "-q", "origin", "tico/feature"]);
+    sh(&tree, &["update-index", "--skip-worktree", "one.txt"]);
+    std::fs::write(tree.join("one.txt"), "hidden edit\n").unwrap();
+    // A left-behind tree's work is copied away before it goes; this edit would be in no copy.
+    let mut finished = row.as_object().unwrap().clone();
+    finished.insert("task_status".into(), json!("done"));
+    finished.insert("task_closed".into(), json!(true));
+    finished.insert("full_name".into(), json!("org/product"));
+    for mut action_row in [finished, left_behind(&row)] {
+        let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+            true
+        })
+        .await;
+        let why = removed.err().map(|e| e.text()).unwrap_or_default();
+        assert!(why.starts_with("kept: files marked"), "{why}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(tree.join("one.txt")).unwrap(),
+        "hidden edit\n"
+    );
 }
 
 #[tokio::test]

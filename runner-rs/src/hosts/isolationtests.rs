@@ -60,6 +60,7 @@ pub(super) fn prefix(command: &tokio::process::Command, argv: &[String]) {
         "--clear-groups".into(),
         "--inh-caps=-all".into(),
         "--ambient-caps=-all".into(),
+        "--no-new-privs".into(),
     ];
     expected.extend_from_slice(argv);
     assert_eq!(crate::isolation::switched(command.as_std()), expected);

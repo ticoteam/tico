@@ -17,9 +17,9 @@ per reader). A reader then reads a settled row exactly when no `t:` node is one 
 private sources are its `t:` nodes that are private, and denied tasks are private. Everything else, and every row not
 settled yet, keeps the walk.
 
-Triggers keep it current from every writer: a change to a node's source rows (the same columns the provenance clock
-watches, backend/provenance_clock.py) unsettles every row that touched it and queues it, and a new message or run is
-queued. A task turning private changes no node: denial is worked out per read. `sweep` settles queued rows in short
+Triggers keep it current from every writer: a change to a column the walk reads of a node's source row unsettles every
+row that touched it and queues it, and a new message or run is queued. A run's state is not one: the walk never reads
+it. A task turning private changes no node: denial is worked out per read. `sweep` settles queued rows in short
 write transactions beside the server, and the rows no pass has seen yet (history an older server wrote). SQLite
 refuses to drop a column a trigger names, so a migration dropping one of these columns rewrites the triggers here
 first; a rename is carried.
@@ -127,8 +127,8 @@ class Walk:
         index.attempt_sources = self._attempt
         # `_attempt` reads a run's events again right after the index does: one read answers both.
         index.run_events = lru_cache(maxsize=1)(index.run_events)
-        # aid -> (sources, nodes). Every message of a turn names its run, and a run's state change re-queues them all:
-        # each walked the run again, two events reads a message (1.4M a day on Tico Team). A Walk lives for one write
+        # aid -> (sources, nodes). Every message of a turn names its run, and a run's changed job or task re-queues them
+        # all: each walked the run again, two events reads a message. A Walk lives for one write
         # transaction (`_settle_some`), where no source row changes, so a run is walked once and its nodes replayed.
         self.runs = {}
 
@@ -214,10 +214,10 @@ def settle(conn, keys, walk=None):
         _settle_until(conn, keys, walk or Walk(conn), lambda: False)
 
 
-def _settle_until(conn, keys, walk, spent):
+def _settle_until(conn, keys, walk, spent, known_empty=False):
     """Walk `keys` in order until `spent()`, asked after every row, then write the walked ones together; returns how
     many of `keys` that covers. A key given twice is walked once, and one whose row is gone is written as touching
-    nothing."""
+    nothing. `known_empty`: as `_flush` takes it."""
     rows = {}
     for marks, chunk in _chunks([k[2:] for k in keys if k.startswith("m:")]):
         for row in conn.execute(
@@ -238,18 +238,25 @@ def _settle_until(conn, keys, walk, spent):
                     settled.add(key)
         if spent():
             break
-    _flush(conn, want, settled)
+    if known_empty:
+        _flush(conn, want, settled, known_empty=True)
+    else:
+        _flush(conn, want, settled)
     return count
 
 
-def _flush(conn, want, settled):
+def _flush(conn, want, settled, known_empty=False):
     """Write what each walked row touched (`want`, {key: nodes}) and which of them are `settled`, and take them off the
     queue.
 
-    Only the nodes that changed are written: a run's state change queues every row naming it, and nearly all of them
-    touch the same nodes as before. The walk reads none of the three tables written here, so it goes first."""
+    Only the nodes that changed are written: a changed run queues every row naming it, and nearly all of them touch the
+    same nodes as before. The walk reads none of the three tables written here, so it goes first.
+
+    `known_empty`: the search just found that none of these rows has a node written, so there is nothing to compare
+    with. Another process that settled one since only leaves it more nodes than it touches, which refuses a reader who
+    could read it and never the reverse."""
     keys, have = list(want), {key: set() for key in want}
-    for marks, chunk in _chunks(keys):
+    for marks, chunk in _chunks([] if known_empty else keys):
         for key, dep in conn.execute(f"SELECT key,dep FROM read_deps WHERE key IN ({marks})", chunk):
             have[key].add(dep)
     gone = [(dep, key) for key in keys for dep in have[key] - want[key]]
@@ -280,19 +287,35 @@ def _write(conn, work, gate=None):
         done()
 
 
-def _settle_some(conn, keys, gate=None):
+def _warm(conn, keys):
+    """Read the pages `_flush` compares these rows' nodes on, before the write lock is taken: cold, that read was most of
+    a write's hold. Nothing here is kept: `_flush` reads them again under the lock, from memory now, since a row may
+    change in between. It counts the entries of read_deps_key, which holds all that `_flush` reads, so no row reaches
+    Python."""
+    for marks, chunk in _chunks(list(dict.fromkeys(keys))):
+        conn.execute(
+            f"SELECT count(*) FROM read_deps INDEXED BY read_deps_key WHERE key IN ({marks})", chunk
+        ).fetchone()
+
+
+def _settle_some(conn, keys, gate=None, known_empty=False):
     """Settle the first of `keys` in one write, walked row by row until HOLD_MS has passed (the row that passes it is
     the last) and then written together; returns how many.
 
     The walks run under the lock (a walk outside it could miss a change landing before its write), so a write is cut
     short by time instead: a claim or heartbeat waiting at the gate goes before the next one (TK-INSRN53V). The clock is
-    read after every row, so a starved write overruns the budget by one row and the one write of the walked rows."""
+    read after every row, so a starved write overruns the budget by one row and the one write of the walked rows.
+    `known_empty`: as `_flush` takes it."""
     settled = [0]
 
     def work():
         start = time.monotonic()
-        settled[0] = _settle_until(conn, keys, Walk(conn), lambda: (time.monotonic() - start) * 1000 >= HOLD_MS)
+        settled[0] = _settle_until(
+            conn, keys, Walk(conn), lambda: (time.monotonic() - start) * 1000 >= HOLD_MS, known_empty
+        )
 
+    if not known_empty:
+        _warm(conn, keys)
     _write(conn, work, gate)
     return settled[0]
 
@@ -363,7 +386,7 @@ def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
             while keys:
                 if stopped():
                     return done
-                settled = _settle_some(conn, keys[:batch], gate)
+                settled = _settle_some(conn, keys[:batch], gate, known_empty=True)
                 keys, done = keys[settled:], done + settled
             if searched is not None:
                 searched[table] = cursor

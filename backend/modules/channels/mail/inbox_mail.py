@@ -6,7 +6,7 @@ metadata alone (gmail_live.inbox_unread: sender, subject, date, list, labels; ne
 grouped by Gmail thread, and kept in this process's memory for TTL seconds. Nothing of a message is written to the
 database. A mailbox's entry goes at once when Tico organizes it (mail.organize), when the watcher hears new mail in it
 (gmail_watch.check) and when the person asks for a refresh. What was kept last still answers a count (`_STALE`), which
-never waits on Gmail for it: it is read again beside the count (backend/inbox.py `_count_mail`).
+never waits on Gmail for it. A list can use a recent read while the same worker checks Gmail for changes.
 
 The lane never holds up the Inbox: a mailbox Gmail refuses, or that does not answer, is a `status` beside the other
 lanes (`ok`, `unconfigured`, `refused`, `unavailable`), with no items. A demo has no Gmail: its mail is the demo's own
@@ -28,6 +28,7 @@ from backend.store import H, Problem
 
 LOG = logging.getLogger("tico.inbox_mail")
 TTL = 30 * 60  # seconds a mailbox's read is kept
+LIST_STALE_SECONDS = 300
 FAILED_WAIT = 180  # seconds after a failed read that counts, which are polled, do not have it tried again
 LIMIT = 50  # unread messages read per mailbox
 FILTER_GRACE_SECONDS = 90  # wait briefly for a mailbox's enabled message automation before surfacing brand-new mail
@@ -41,8 +42,8 @@ _CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at,
 # Mailbox address -> how many times its kept read was dropped. A read of Gmail keeps its answer only when no drop came
 # while it was out: Gmail is read outside the lock, and an organize that lands meanwhile must not be undone by it.
 _GEN: dict[str, int] = {}
-# Mailbox address -> what a count shows once `_CACHE` has nothing: (status; threads, none for a failed read; when,
-# monotonic, a count may have it read again).
+# For a success the timestamp is the original read time (zero for count-only snapshots). For a failure it is
+# the next retry time. Either way a count may reread when the timestamp has passed.
 _STALE: dict[str, tuple[str, list[dict], float]] = {}
 # (mailbox address, gen) -> Future resolving to grouped threads; coalesces concurrent cold fetches for one generation.
 _INFLIGHT: dict[tuple[str, int], Future] = {}
@@ -79,12 +80,12 @@ def invalidate(address, *, gone=(), drop_stale=False):
     key, gone = _key(address), set(gone)
     with _LOCK:
         kept = _CACHE.pop(key, None)
-        status, threads, retry_at = ("ok", kept[1], 0.0) if kept else _STALE.get(key, ("", [], 0.0))
+        status, threads, stamp = ("ok", kept[1], kept[0]) if kept else _STALE.get(key, ("", [], 0.0))
         left = [t for t in threads if not gone.issuperset(t["msg_ids"])]
         if not status or drop_stale or any(gone.intersection(t["msg_ids"]) for t in left):
             _STALE.pop(key, None)
         else:
-            _STALE[key] = (status, left, retry_at)
+            _STALE[key] = (status, left, 0.0 if gone and status == "ok" else stamp)
         _GEN[key] = _GEN.pop(key, 0) + 1
         _prune_cache_locked(time.monotonic())
 
@@ -400,18 +401,17 @@ def _error_status(exc):
     return "unavailable"
 
 
-def _failed(address, exc):
+def _failed(address, exc, gen):
     """The status of a failed read of this mailbox, which counts show for FAILED_WAIT without another try."""
     status = _error_status(exc)
     with _LOCK:
-        _STALE[address] = (status, [], time.monotonic() + FAILED_WAIT)
+        if _GEN.get(address, 0) == gen:
+            _STALE[address] = (status, [], time.monotonic() + FAILED_WAIT)
     return status
 
 
 def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False, warm_only=False):
-    """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read. With `warm_only` no
-    token is resolved (a count never waits on Google): a cold mailbox's entry holds what is known of it
-    last, `stale` saying whether to read it again now, or is None."""
+    """Plan an authorized mailbox. A count can use older snapshots than a list, including failed reads."""
     if refresh:
         invalidate(addr)
     with _LOCK:
@@ -429,17 +429,19 @@ def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False, warm_only=Fal
             return None
         known = {"warm": [_copy(t) for t in last[1]]} if last[0] == "ok" else {"error": last[0]}
         return {**entry, **known, "stale": now >= last[2]}
-    try:
-        entry["token"] = gmail_live._token(c, addr)
-        entry["gen"] = gen
-    except Exception as exc:  # noqa: BLE001 - token lookup or refresh failed: the other lanes still show
-        entry["error"] = _failed(addr, exc)
+    ref = getattr(c, "_store_ref", None)
+    store = ref() if ref else None
+    entry["gen"] = gen
+    entry["store"] = store
+    if store and not refresh and last and last[0] == "ok" and last[2] and now - last[2] < LIST_STALE_SECONDS:
+        entry["recent"] = [_copy(t) for t in last[1]]
     return entry
 
 
-def _planned(entries):
+def _planned(entries, who):
     """A plan's `entries`; in `stale` those only a count may answer from; `cold` when nothing is known of one."""
     return {
+        "who": who,
         "entries": [e for e in entries if e is not None and "stale" not in e],
         "stale": [e for e in entries if e is not None and "stale" in e],
         "cold": None in entries,
@@ -447,7 +449,7 @@ def _planned(entries):
 
 
 def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
-    """Phase 1 (short DB read, no Gmail HTTP): resolve enabled watched mailboxes and OAuth tokens for cold ones.
+    """Phase 1 (short DB read, no Gmail HTTP): resolve enabled watched mailboxes and their cache generations.
     `warm_only` keeps only the mailboxes read lately (`_plan_entry`)."""
     if demo:
         return {"demo": True, "who": who}
@@ -464,7 +466,7 @@ def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
         if saved.get(source_id(own_id), "all") != "all":
             return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": []}
         entry = _plan_entry(c, own_id, personal_addr, "personal", True, refresh=refresh, warm_only=warm_only)
-        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, **_planned([entry])}
+        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, **_planned([entry], who)}
 
     enabled = []
     for mid, addr, real_kind, is_own in _readable_boxes(c, who):
@@ -486,10 +488,10 @@ def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
         _plan_entry(c, mid, addr, real_kind, is_own, refresh=refresh, warm_only=warm_only)
         for mid, addr, real_kind, is_own in enabled
     ]
-    return {"demo": False, "fast": False, "status": "ok", "mailbox": personal_addr, **_planned(planned)}
+    return {"demo": False, "fast": False, "status": "ok", "mailbox": personal_addr, **_planned(planned, who)}
 
 
-def _fetch_singleflight(box_id, address, gen, token):
+def _fetch_singleflight(box_id, address, gen, token, store=None):
     """Fetch one cold mailbox's threads from Gmail with no SQLite connection held, coalescing concurrent fetches per
     `(address, gen)`. Any exception propagates to all waiters and the in-flight slot is always cleaned up."""
     key = (address, gen)
@@ -509,6 +511,8 @@ def _fetch_singleflight(box_id, address, gen, token):
     exc_to_set: BaseException | None = None
     threads: list[dict] | None = None
     try:
+        if store is not None:
+            token = gmail_live._token(gmail_live.TokenReads(store), address)
         messages = gmail_live.inbox_unread(None, address, LIMIT, token=token)
         owner_lbl = _owner_label(None, address, token=token) if messages else ""
         threads = group(box_id, address, messages, owner_lbl)
@@ -536,10 +540,62 @@ def _fetch_singleflight(box_id, address, gen, token):
 def _fetch_one(entry):
     addr = entry["address"]
     try:
-        threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry["token"])
+        store = entry.get("store")
+        if store is None:
+            threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry.get("token"))
+        else:
+            threads = _fetch_singleflight(entry["id"], addr, entry["gen"], None, store=store)
     except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
-        return addr, (_failed(addr, exc), [])
+        return addr, (_failed(addr, exc, entry["gen"]), [])
     return addr, ("ok", threads)
+
+
+def _fetch_all(entries, fetched):
+    if len(entries) == 1:
+        addr, result = _fetch_one(entries[0])
+        fetched[addr] = result
+    elif entries:
+        with ThreadPoolExecutor(max_workers=min(len(entries), MAX_ENABLED_MAILBOXES)) as pool:
+            fetched.update(pool.map(_fetch_one, entries))
+
+
+def _recent(who, entries, fetched):
+    """Start the same authorized reread as a count. Its own fetch fills the cache and wakes the Inbox on change."""
+    # The Inbox mail worker comes back through fetch. It must read every mailbox, never wait on its own future.
+    if threading.current_thread().name.startswith("inbox-mail"):
+        return False
+
+    from backend import inbox
+
+    store = entries[0]["store"]
+    key = (id(store), who.actor)
+    with inbox._MAIL_LOCK:
+        reading = inbox._MAIL_REREADS.get(key)
+        with _LOCK:
+            if any(_GEN.get(e["address"], 0) != e["gen"] for e in entries):
+                return False
+        if reading is None or reading.done():
+            shown = {**fetched, **{e["address"]: ("ok", e["recent"]) for e in entries}}
+            reading = inbox._MAIL_POOL.submit(inbox._reread_mail, store, who, who.actor, shown)
+            inbox._MAIL_REREADS[key] = reading
+    # Prefer a fast answer, but cap the wait for the whole list independently of the number of mailboxes.
+    try:
+        reading.result(timeout=0.025)
+    except TimeoutError:
+        pass
+    with _LOCK:
+        for entry in entries:
+            addr = entry["address"]
+            if _GEN.get(addr, 0) != entry["gen"]:
+                return False
+            kept = _CACHE.get(addr)
+            if kept is not None:
+                fetched[addr] = ("ok", [_copy(t) for t in kept[1]])
+            elif (last := _STALE.get(addr)) and last[0] != "ok":
+                fetched[addr] = (last[0], [])
+            else:
+                fetched[addr] = ("ok", entry["recent"])
+    return True
 
 
 def fetch(plan):
@@ -548,21 +604,20 @@ def fetch(plan):
         return {}
     fetched = {}
     cold = []
+    recent = []
     for entry in plan["entries"]:
         addr = entry["address"]
         if "warm" in entry:
             fetched[addr] = ("ok", entry["warm"])
         elif "error" in entry:
             fetched[addr] = (entry["error"], [])
+        elif "recent" in entry:
+            recent.append(entry)
         else:
             cold.append(entry)
-    if len(cold) == 1:
-        addr, result = _fetch_one(cold[0])
-        fetched[addr] = result
-    elif cold:
-        with ThreadPoolExecutor(max_workers=min(len(cold), MAX_ENABLED_MAILBOXES)) as pool:
-            for addr, result in pool.map(_fetch_one, cold):
-                fetched[addr] = result
+    _fetch_all(cold, fetched)
+    if recent and not _recent(plan["who"], recent, fetched):
+        _fetch_all(recent, fetched)
     return fetched
 
 
@@ -617,6 +672,15 @@ def lane(c, who, *, demo=False, refresh=False, modes=None):
     shared/delegated off), from the kept read when it is under TTL old. Fast-paths to one `own_mailbox` SELECT when no
     extra mailbox is opted in. `refresh` reads Gmail again."""
     plan = prepare(c, who, demo=demo, refresh=refresh, modes=modes)
+    # A direct lane() call can be validating a mark or reading uncommitted state. Never use a stale list there.
+    for entry in plan.get("entries", ()):
+        entry.pop("recent", None)
+        if "gen" in entry and (c.in_transaction or not entry["store"]):
+            entry["store"] = None
+            try:
+                entry["token"] = gmail_live._token(c, entry["address"])
+            except Exception as exc:  # noqa: BLE001 - the other lanes still show
+                entry["error"] = _failed(entry["address"], exc, entry["gen"])
     fetched = fetch(plan)
     return finish(c, plan, fetched)
 

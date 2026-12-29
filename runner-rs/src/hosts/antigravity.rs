@@ -93,6 +93,8 @@ const SESSION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 90
 /// How long a prompt may go with nothing from agy while no tool it started is still running, before the turn fails
 /// and its process goes (T3 Code's promptInactivityTimeout).
 const PROMPT_SILENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 * 60 });
+/// How long the output of an agy that has exited is still read when a program it left running holds the pipe open.
+const HELD_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 /// How a prompt agy went silent on fails (`silent`).
 const SILENT: &str = "Antigravity sent nothing for";
 /// The session updates that are the prompt's progress (T3 Code's ACP_PROMPT_ACTIVITY_UPDATES): metadata is not.
@@ -1385,6 +1387,8 @@ type Stdin = Arc<acp::Input<ChildStdin>>;
 struct Io {
     stdin: Stdin,
     stdout: acp::Reader<ChildStdout>,
+    /// Once agy has exited, when its output is given up (HELD_OUTPUT_GRACE).
+    until: Option<tokio::time::Instant>,
     /// The last request id used: a steer (`AntigravityHost::steer`) takes the next one too.
     next: Arc<AtomicI64>,
 }
@@ -1627,6 +1631,8 @@ struct Agent {
     _plan: Option<crate::model_subscriptions::KeptHome>,
     /// The scope it was launched in where turns are limited (crate::turn_limits::launch_unit).
     unit: Option<String>,
+    /// For as long as it runs: a stop ends it with its commands, a killed runner does not.
+    _running: Option<crate::turn_sweep::Running>,
     /// The conversation it holds open, and that session's config options as they now stand.
     session: Option<String>,
     options: Value,
@@ -1786,6 +1792,8 @@ const LATE_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else {
 const UNTITLED: &str = "an action it gave no name";
 /// How much of the reply the wake carries.
 const LATE_CHARS: usize = 6000;
+/// How much of it is held until it goes: more than goes, so a secret across that cut is still whole when it is masked.
+const LATE_HELD_CHARS: usize = 2 * LATE_CHARS;
 /// How long a kept agy that woke its thread stays past the idle time for the turn that wake asked for.
 const WAKE_HOLD: Duration = Duration::from_secs(30 * 60);
 
@@ -1823,12 +1831,21 @@ impl Late {
         self.sent = true;
         self.due = None;
         agent.hold();
-        let body = json!({"text": self.text.trim(), "asked": self.asked});
+        let text = masked_start(self.text.trim(), agent.scrub.as_deref(), LATE_CHARS);
+        let body = json!({"text": text, "asked": self.asked});
         let (tx, rx) = oneshot::channel();
         self.answer = Some(rx);
         tokio::spawn(async move {
             let _ = tx.send(wake(body).await);
         });
+    }
+}
+
+/// The first `chars` of `text` with `scrub`'s secrets masked: before the cut, as half a secret no longer matches.
+fn masked_start(text: &str, scrub: Option<&crate::redact::Redactor>, chars: usize) -> String {
+    match scrub {
+        Some(r) => r.scrub_text(text).chars().take(chars).collect(),
+        None => text.chars().take(chars).collect(),
     }
 }
 
@@ -1926,7 +1943,8 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
                     } else {
                         title.trim()
                     };
-                    late.asked.push(title.chars().take(200).collect());
+                    late.asked
+                        .push(masked_start(title, agent.scrub.as_deref(), 200));
                 }
                 agent.held.push((id, params));
                 agent.waiting().held = agent.held.len();
@@ -1953,13 +1971,14 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
                     "agent_message_chunk" if late.sent => {
                         if let Some(text) = u["content"]["text"].as_str() {
                             let mut waiting = agent.waiting();
-                            let room = LATE_CHARS.saturating_sub(waiting.after.chars().count());
+                            let room =
+                                LATE_HELD_CHARS.saturating_sub(waiting.after.chars().count());
                             waiting.after.extend(text.chars().take(room));
                         }
                     }
                     "agent_message_chunk" => {
                         if let Some(text) = u["content"]["text"].as_str() {
-                            let room = LATE_CHARS.saturating_sub(late.text.chars().count());
+                            let room = LATE_HELD_CHARS.saturating_sub(late.text.chars().count());
                             late.text.extend(text.chars().take(room));
                         }
                         if !late.text.trim().is_empty() {
@@ -2546,10 +2565,12 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = super::bot_env(settings);
         let lease = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
+        let mark = uuid::Uuid::new_v4().to_string();
         let started = self
             .command(settings, home, Some(lease.path()))
             .and_then(|mut c| {
-                c.spawn()
+                c.env(crate::turn_sweep::MARK_ENV, &mark)
+                    .spawn()
                     .map_err(|e| failed(format!("could not start agy: {e}")))
             });
         let mut child = match started {
@@ -2561,6 +2582,7 @@ impl AntigravityHost {
         };
         self.0.allocation.mark();
         let unit = crate::turn_limits::launch_unit(&super::bot_env(settings), child.id());
+        let running = crate::turn_sweep::Running::of(&mark, child.id());
         let sink = super::StderrSink::to(self.inner().tx.clone());
         let stderr =
             crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), &settings.env);
@@ -2584,6 +2606,7 @@ impl AntigravityHost {
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
                 stdout: acp::Reader::new(stdout),
+                until: None,
                 next: Arc::new(AtomicI64::new(0)),
             },
             stderr,
@@ -2592,6 +2615,7 @@ impl AntigravityHost {
             home: home.to_string(),
             _plan: plan,
             unit,
+            _running: running,
             session: None,
             options: Value::Null,
             steers: false,
@@ -2662,9 +2686,7 @@ impl AntigravityHost {
                 {
                     let mut waiting = agent.waiting();
                     waiting.until = None;
-                    if let Some(scrub) = scrub {
-                        waiting.after = scrub.scrub_text(&waiting.after).into_owned();
-                    }
+                    waiting.after = masked_start(&waiting.after, scrub.as_deref(), LATE_CHARS);
                 }
                 if let Some(plan) = &agent._plan {
                     plan.hide_current();
@@ -3366,9 +3388,12 @@ impl AntigravityHost {
                 return Ok(Next::Woken);
             }
             // Reading a line is cancel safe: one cut short by the stop or the time is read whole by the next read.
+            let until = c.agent.io.until;
+            let at = by.into_iter().chain(until).min();
+            let exited = super::exit(c.agent.proc.exited.clone());
             let line = async {
-                match by {
-                    Some(by) => tokio::time::timeout_at(by, c.agent.io.stdout.next())
+                match at {
+                    Some(at) => tokio::time::timeout_at(at, c.agent.io.stdout.next())
                         .await
                         .ok(),
                     None => Some(c.agent.io.stdout.next().await),
@@ -3376,8 +3401,15 @@ impl AntigravityHost {
             };
             let next = tokio::select! {
                 _ = &mut wake => continue,
+                // What agy wrote is still read, but the end of its output is not waited for: a program it left in a
+                // session of its own may hold it open for as long as it runs.
+                _ = exited, if until.is_none() => {
+                    c.agent.io.until = Some(tokio::time::Instant::now() + HELD_OUTPUT_GRACE);
+                    continue;
+                }
                 next = line => match next {
                     Some(next) => next,
+                    None if until.is_some_and(|at| at <= tokio::time::Instant::now()) => return Err(None),
                     None => return Ok(Next::Late),
                 },
             };
@@ -4391,6 +4423,13 @@ for line in sys.stdin:
                 if env("LATE_ASK"):
                     ask()
             threading.Thread(target=late, daemon=True).start()
+        elif text == "leave":
+            # agy dies with a command running, and a program in a session of its own still holds agy's output.
+            command("cmd4")
+            chunk("almost done")
+            left = subprocess.Popen(["sleep", "30"], start_new_session=True, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            open(log + ".left", "w").write(str(left.pid))
+            os._exit(3)
         elif text == "crossing":
             chunk("early")
             crossing = (i, {"stopReason": "end_turn", "usage": usage})
@@ -7151,9 +7190,12 @@ for line in sys.stdin:
     async fn what_agy_says_after_its_wake_reaches_the_next_turn_scrubbed_of_the_earlier_attempts_secrets(
     ) {
         let rig = Rig::new();
+        // The second one lies across the cut of what is passed on.
+        let said = " Pushed with tok-SYNTH-41.";
+        let pad = ".".repeat(LATE_CHARS - 6 - said.len());
         let s = rig.settings(&[
             ("LATE_ASK_FIRST", "1".into()),
-            ("LATE_AFTER", " Pushed with tok-SYNTH-41.".into()),
+            ("LATE_AFTER", format!("{said}{pad}tok-SYNTH-41")),
         ]);
         let (host, mut rx) = rig.host();
         let thread = host.start_thread(&s);
@@ -7178,7 +7220,7 @@ for line in sys.stdin:
         let events = turn_events(&mut rx).await;
         let said = format!("{events:?}");
         assert!(said.contains("Pushed with"), "{said}");
-        assert!(!said.contains("tok-SYNTH-41"), "{said}");
+        assert!(!said.contains("tok-"), "{said}");
         next.stop().await;
     }
 
@@ -7333,6 +7375,28 @@ for line in sys.stdin:
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "pinned by its command");
         pool.prune(true).await;
         assert!(gone(pid).await);
+    }
+
+    #[tokio::test]
+    async fn an_agy_that_exits_fails_its_turn_though_a_program_it_left_running_holds_its_output() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "leave", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let left: i32 = rig.read(".left").trim().parse().unwrap();
+        // SAFETY: a plain signal to the program this test's own agy started.
+        let held = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
+        assert!(held, "the program it left had already ended");
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| e.to_string().contains("almost done")),
+            "what agy wrote before it exited is kept: {events:?}"
+        );
     }
 
     #[tokio::test]

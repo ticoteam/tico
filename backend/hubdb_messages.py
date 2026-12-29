@@ -107,6 +107,20 @@ def say(
         )
 
 
+def without_reply_stamp(refs: Any) -> Any:
+    """`refs` as the wake rules judge them: without the run and the answered messages the server writes on a run's reply
+    (execution_complete.complete). A rule wakes a bot for any reference it does not know, and these two say who wrote
+    the reply, not that it is more than words. Anyone else's `run` or `answers` is left for the rules to see."""
+    if not isinstance(refs, dict):
+        return refs
+    given = cast("dict[str, Any]", refs)
+    run = given.get("run")
+    writer = cast("dict[str, Any]", run).get("attempt_id") if isinstance(run, dict) else None
+    if not writer or writer != given.get("turn_id") or "answers" not in given:
+        return given
+    return {k: v for k, v in given.items() if k not in ("run", "answers")}
+
+
 def _say(
     conn: Any,
     actor: Any,
@@ -182,7 +196,9 @@ def _say(
     from . import rules as wake_rule_engine
 
     # A plain bot-to-bot message waits under `bot_to_bot` unless a wake rule says otherwise (backend/rules.py).
-    decided = cast(Any, wake_rule_engine).bot_to_bot_decision(conn, actor, target, kind, refs, body, conv, in_reply_to)
+    decided = cast(Any, wake_rule_engine).bot_to_bot_decision(
+        conn, actor, target, kind, without_reply_stamp(refs), body, conv, in_reply_to
+    )
     waits = bool(decided and decided.rule == cast(Any, wake_rule_engine).BOT_TO_BOT)
     if waits:
         refs.update(quiet=True, **{cast(Any, bot_to_bot).MARK: cast(Any, bot_to_bot).RULE})
@@ -310,9 +326,13 @@ def _held_queue_admit(conn: Any, actor: Any, target: Any, body: Any, refs_json: 
             )
 
 
-def held_queue_recheck(conn: Any, message_id: Any):
-    """Recheck a newly inserted message after its sending path adds stored references, in the same transaction."""
+def held_queue_recheck(conn: Any, message_id: Any, msg: Any = None):
+    """Recheck a newly inserted message after its sending path adds stored references, in the same transaction.
+    `msg`: the message as its caller read it before adding them. Only a bot's message to a bot counts against a held
+    queue (`_held_queue_admit`), and neither end of a message changes, so any other is settled without a read."""
     H = _H()
+    if msg is not None and not (H.is_bot(msg["sender_id"]) and H.is_bot(msg["recipient_id"])):
+        return
     msg = H.message(conn, message_id)
     if msg and not msg.get("delivered_at") and not msg.get("deleted_at"):
         H._held_queue_admit(conn, msg["sender_id"], msg["recipient_id"], msg["body"], msg["refs"], replacing=message_id)
@@ -434,13 +454,14 @@ def _write_message(
     if isinstance(refs, dict) and ("by_run" in refs or "turn_post" in refs):
         # Run stamps belong to the server. Strip caller-supplied stamps before they reach the rules.
         refs = {k: v for k, v in cast("dict[str, Any]", refs).items() if k not in ("by_run", "turn_post")}
+    judged = without_reply_stamp(refs)
     decision = (
         None
         if outside
-        else cast(Any, wake_rule_engine).judge(conn, actor, target, kind, refs, body, conv, in_reply_to, decided)
+        else cast(Any, wake_rule_engine).judge(conn, actor, target, kind, judged, body, conv, in_reply_to, decided)
     )
     if decision and decision.outcome in ("ask", "action"):
-        decision = cast(Any, wake_rule_engine).carry_out(conn, decision, actor, target, kind, refs, body, conv)
+        decision = cast(Any, wake_rule_engine).carry_out(conn, decision, actor, target, kind, judged, body, conv)
     held = None
     if decision:
         refs = cast(Any, wake_rule_engine).stamp(refs, decision)
@@ -561,14 +582,14 @@ def _write_message(
         conn.execute(
             "UPDATE conversations SET last_message_at=? WHERE id=?", (row["created_at"], row["conversation_id"])
         )
+    written = H.message(conn, row["id"])  # as the insert's triggers left it: nothing below writes to the message
     # A mention outside the audience grants nothing and warns the author (contract §2): carried on the result.
-    mention_warnings = (
-        cast(Any, threads).record(conn, H.message(conn, row["id"]), conv) or cast("dict[Any, Any]", {})
-    ).get("warnings") or cast("list[Any]", [])
+    mention_warnings = (cast(Any, threads).record(conn, written, conv) or cast("dict[Any, Any]", {})).get(
+        "warnings"
+    ) or cast("list[Any]", [])
     H.event(conn, actor, f"message.{kind}", row["id"], {"to": target, "conversation": conv["id"]})
     if held:
-        cast(Any, wake_rules).hold(conn, H.message(conn, row["id"]), held, rule_id=cast(Any, decision).rule)
-    written = H.message(conn, row["id"])
+        cast(Any, wake_rules).hold(conn, written, held, rule_id=cast(Any, decision).rule)
     if kind in ("say", "steer") and (H.is_human(actor) or H.is_bot(actor)) and row["body"].strip():
         from . import task_effects
 

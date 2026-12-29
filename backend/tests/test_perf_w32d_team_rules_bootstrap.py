@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from backend import report_order, team_rules
+from backend import report_order, row_clock, team_rules
 from backend.store import H
 from backend.tests.helpers.api import headers, post, setup_attempt
 from backend.tests.helpers.task_privacy_reads import traced
@@ -53,7 +53,7 @@ def test_the_rules_are_read_once_a_snapshot_and_again_after_a_write(company):
         c.set_trace_callback(seen.append)
         assert team_rules.load(c) == team_rules.load(c)
         assert team_rules.company_rules(c)[rule] is True and team_rules.retired_overrides(c) == []
-        assert seen.count(RULES) == 1
+        assert seen.count(row_clock.ACCESS) == 1 and RULES not in seen
     with company.transaction() as c:
         assert team_rules.load(c)[rule] is True
         assert team_rules.save(c, "human:ana", {rule: False})[rule] is False
@@ -89,7 +89,7 @@ def test_me_reads_the_rules_once_and_answers_each_caller_as_before(api, monkeypa
             mine, seen = compared(api, monkeypatch, "me", token)
             assert [mine[k] for k in ("company_role", "chat_bots", "can_see_sql", "can_create_tokens")] == expected
             assert mine.get("read_only_view", False) is (token == view)
-            assert snapshot(seen, "FROM human_tokens WHERE human=").count(RULES) == 1
+            assert RULES not in snapshot(seen, "FROM human_tokens WHERE human=")
 
 
 def test_me_reads_no_bot_again_after_a_turn_ends(api):

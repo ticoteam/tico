@@ -223,9 +223,10 @@ def next_patch(tag):
     return "v%d.%d.%d" % (major, minor, patch + 1)
 
 
-# The release line main is on: the train cuts patches of it only. Main's first release of a new line (v0.7.0) is tagged
-# by hand; until then the train cuts nothing, so a new line's main never ships as a patch of the old one.
-LINE = (0, 7)
+# The release line main is on: loaded from the leaf release_baselines module via _load() so running
+# `python3 scripts/release_train.py ...` without PYTHONPATH works in sparse GitHub Actions checkouts, and contract
+# checks can read LINE without importing release_train (and transitively pr_checks).
+LINE = _load("tico_release_baselines", ROOT / "scripts/release_baselines.py").LINE
 
 
 def off_line(newest):

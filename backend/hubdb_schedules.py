@@ -231,6 +231,21 @@ UNSTARTED_SQL = (
 )
 
 
+# What a finished run's usage sets on its `attempts` row, by the name the usage gives each figure.
+USAGE_COLUMNS = {
+    "input_tokens": "input_tokens",
+    "cached_tokens": "cached_tokens",
+    "cache_write_tokens": "cache_write_tokens",
+    "output_tokens": "output_tokens",
+    "usage_model": "model",
+    "provider": "provider",
+    "est_cost_usd": "est_cost_usd",
+    "billing": "billing",
+    "prompt_tokens": "prompt_tokens",
+}
+USAGE_SET = "".join(f", {column}=:{name}" for column, name in USAGE_COLUMNS.items()) + ", usage_reason=:usage_reason"
+
+
 def turn_finish(
     conn: Any,
     actor: Any,
@@ -239,60 +254,66 @@ def turn_finish(
     summary: Any = None,
     usage: Any = None,
     usage_reason: Any = "usage_unreported",
+    attempt: Any = None,
 ):
     """Close a turn. `exit_code` is the `exit` column (`exit` is a builtin, not a keyword here).
     `usage` is what the run cost in tokens: input_tokens (uncached, without cache writes), cached_tokens,
     cache_write_tokens (None when its runner did not count them apart), output_tokens, model, provider,
     est_cost_usd and billing (see USAGE_SCHEMA), and prompt_tokens, its newest request's prompt when known.
     Without `usage` the run is recorded at 0 tokens and $0 with `usage_reason` (USAGE_REASONS) saying why; never
-    left blank."""
+    left blank. `attempt`: the run's `attempts` row as a caller that needs no record back read it in this transaction.
+    What it says of the run before it ended (its bot, task and start) is then not read again, and None is returned."""
     H = _H()
     H._writer(conn, actor)
     ts = H.now()
-    conn.execute("UPDATE attempts SET settled_at=?, exit=?, summary=? WHERE id=?", (ts, exit_code, summary, turn_id))
-    # Whether it acted, from what it wrote and its task's state as it ends (backend/run_triggers.py).
-    conn.execute(f"UPDATE attempts SET {H.RT.SETTLE_SQL} WHERE id=?", (turn_id,))
-    if conn.execute(UNSTARTED_SQL, (turn_id, turn_id)).fetchone():
-        from . import limits
-
-        limits.release_action(conn, turn_id)  # it ended before it started: the limits it was charged give the run back
-    measured = usage or None
-    if usage:
-        reason = "cost_unpriced" if usage.get("est_cost_usd") is None else None
-    else:
-        reason, usage = usage_reason, NO_USAGE
     # Once a run's usage is kept as facts the first report stands for its own row too: a late result (or a lease
     # that ran out after the result) leaves the columns the facts were taken from as they are.
     recorded = conn.execute(
         "SELECT 1 FROM usage_facts WHERE run_id=? AND source='estimate' LIMIT 1", (turn_id,)
     ).fetchone()
+    measured = usage or None
+    if usage:
+        reason = "cost_unpriced" if usage.get("est_cost_usd") is None else None
+    else:
+        reason, usage = usage_reason, NO_USAGE
+    ended = {"settled_at": ts, "exit": exit_code, "summary": summary, "id": turn_id}
     if not recorded:
-        conn.execute(
-            "UPDATE attempts SET input_tokens=:input_tokens, cached_tokens=:cached_tokens, "
-            "cache_write_tokens=:cache_write_tokens, output_tokens=:output_tokens, usage_model=:model, provider=:provider, est_cost_usd=:est_cost_usd, "
-            "billing=:billing, prompt_tokens=:prompt_tokens, usage_reason=:usage_reason WHERE id=:id",
+        ended |= {key: usage.get(key) for key in USAGE_COLUMNS.values()} | {"usage_reason": reason}
+    # One write for the whole end. SETTLE_SQL is whether it acted, from what it wrote and its task's state as it ends
+    # (backend/run_triggers.py): neither is among the columns set here, so it reads them as they stand.
+    conn.execute(
+        f"UPDATE attempts SET settled_at=:settled_at, exit=:exit, summary=:summary, {H.RT.SETTLE_SQL}"
+        + ("" if recorded else USAGE_SET)
+        + " WHERE id=:id",
+        ended,
+    )
+    if (attempt is None or attempt["started_at"] is None) and conn.execute(
+        UNSTARTED_SQL, (turn_id, turn_id)
+    ).fetchone():
+        from . import limits
+
+        limits.release_action(conn, turn_id)  # it ended before it started: the limits it was charged give the run back
+    if attempt is None:
+        row = record = turn(conn, turn_id)
+    else:
+        record = None
+        # The same runs `turn` finds a record for, under the names it gives them (TURN_SELECT).
+        row = (
             {
-                "input_tokens": None,
-                "cached_tokens": None,
-                "cache_write_tokens": None,
-                "output_tokens": None,
-                "model": None,
-                "provider": None,
-                "est_cost_usd": None,
-                "billing": None,
-                "prompt_tokens": None,
-                **usage,
-                "usage_reason": reason,
                 "id": turn_id,
-            },
+                "bot": attempt["bot_id"],
+                "task_id": attempt["task_id"],
+                "started_at": attempt["created_at"],
+            }
+            if attempt["job_id"] is None or attempt["trigger"] is not None
+            else None
         )
-    row = turn(conn, turn_id)
     if measured and not recorded:
         # One append-only fact per segment it measured (backend/usage_facts.py); every usage reader sums those.
         from . import usage_facts
 
         facts: Any = usage_facts  # untyped: read through Any, as strict modules read it
-        facts.record_run(conn, row, measured, ts)
+        facts.record_run(conn, row, measured, ts, unrecorded=True)
     if row:
         conn.execute("UPDATE bots SET last_turn_at=? WHERE id=?", (ts, row["bot"]))
         conn.execute("UPDATE bot_status SET last_turn_at=?, updated_at=? WHERE bot=?", (ts, ts, row["bot"]))
@@ -301,7 +322,7 @@ def turn_finish(
     diagnostics: Any = run_diagnostics  # untyped: read through Any, as strict modules read it
     diagnostics.finish(conn, turn_id, exit_code, summary)
     H.event(conn, actor, "turn.finish", turn_id, {"exit": exit_code, "est_cost_usd": usage.get("est_cost_usd")})
-    return row
+    return record
 
 
 def delta_append(conn: Any, actor: Any, turn_id: Any, text: Any, kind: Any = "text"):

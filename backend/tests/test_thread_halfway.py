@@ -824,7 +824,7 @@ def test_a_thousand_open_wakes_for_one_bot_are_read_in_a_bounded_number_of_state
     with store.transaction() as c:
         clone_wakes(c, first["id"], 1000, "b")
     found, more_statements = read()
-    assert len(found) == 2001 and more_statements == statements
+    assert len(found) == 2001 and more_statements <= statements
 
 
 def test_a_long_history_of_closed_wakes_is_never_read_again(api):

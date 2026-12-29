@@ -619,7 +619,16 @@ fn words_read_only(words: &[String], unquoted_glob: bool) -> bool {
             a.starts_with('-') && !a.starts_with("--") && a.contains(|c| letters.contains(c))
         })
     };
-    let long = |names: &[&str]| args.iter().any(|a| names.iter().any(|n| a.starts_with(n)));
+    // A long option may be cut short: `sort --out=f` writes f as `sort --output=f` does.
+    let long = |names: &[&str]| {
+        args.iter().any(|a| {
+            let option = a.split('=').next().unwrap_or(a);
+            names.iter().any(|n| {
+                a.starts_with(n)
+                    || (option.len() > 2 && option.starts_with("--") && n.starts_with(option))
+            })
+        })
+    };
     let globbed = args.iter().any(|a| a.contains(['*', '?', '[']));
     match first.as_str() {
         "cd" => args.len() <= 1,
@@ -1051,18 +1060,19 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
+/// `text` on one line, at most `TOOL_SUMMARY_CHARS`. The path part or word the cut falls in is left out whole: half a
+/// secret no longer matches the turn's redactor, which reads the summary later.
 fn clip(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= TOOL_SUMMARY_CHARS {
-        line
-    } else {
-        format!(
-            "{}…",
-            line.chars()
-                .take(TOOL_SUMMARY_CHARS - 1)
-                .collect::<String>()
-        )
+        return line;
     }
+    let at = line
+        .char_indices()
+        .nth(TOOL_SUMMARY_CHARS - 1)
+        .map_or(line.len(), |(at, _)| at);
+    let end = line[..at].rfind(['/', ' ']).map_or(0, |cut| cut + 1);
+    format!("{}…", &line[..end])
 }
 
 /// A way to stop a child process that only one task owns and reaps (`own`). Signals go through that task, so
@@ -1374,7 +1384,8 @@ impl Host {
         match self {
             Host::Claude(h) => h.set_attempt(aid),
             Host::Codex(h) => h.set_attempt(redactor),
-            _ => (),
+            Host::Pi(h) => h.set_attempt(redactor),
+            Host::Antigravity(_) => (),
         }
     }
 
@@ -1801,6 +1812,11 @@ pub(crate) mod tests {
             "hub -q task list",
             "sort -o out f",
             "sort --output=out f",
+            "sort --out=out f",
+            "sort --o out f",
+            "sort --comp=cmd f",
+            "tree --outp=out",
+            "date --se=10:00",
             "sort *",
             "uniq in out",
             "tree -o out",
@@ -1963,6 +1979,23 @@ pub(crate) mod tests {
                 &json!({"query": "private question", "url": "https://x.example/?token=1"})
             ),
             ""
+        );
+    }
+
+    #[test]
+    fn a_long_path_is_cut_between_its_parts_so_no_half_of_a_secret_is_left() {
+        let folder = format!("/work/{}/", "d".repeat(100));
+        let secret = "granted-value-of-acme";
+        assert_eq!(
+            tool_summary(&json!({"file_path": format!("{folder}{secret}/notes.md")})),
+            format!("{folder}…")
+        );
+        let fits = format!("{folder}notes.md");
+        assert_eq!(tool_summary(&json!({"file_path": fits})), fits);
+        assert_eq!(
+            tool_summary(&json!({"file_path": "é".repeat(200)})),
+            "…",
+            "one part longer than the summary"
         );
     }
 

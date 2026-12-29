@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-use crate::gateway_relay::{read_head, read_some, reserve, write, write_piece, Head, BODY_TIME};
+use crate::gateway_relay::{pass_on, read_head, read_some, reserve, write, Head, BODY_TIME};
 
 /// The server's tool proxy path (backend/tool_proxy.py PREFIX): the only calls the relay passes on.
 pub const PREFIX: &str = "/api/v2/tool-proxy/";
@@ -570,22 +570,9 @@ async fn serve(
     out.push_str("Connection: close\r\n\r\n");
     write(&mut socket, out.as_bytes()).await?;
     if method != reqwest::Method::HEAD {
-        if let Err(e) = pass_on(&mut socket, &mut response).await {
-            // An answer with no length ends where the connection closes, so a cut one must not close cleanly: the caller
-            // would take what it got (half an export) as the whole.
-            let _ = socket.set_zero_linger();
-            return Err(e);
-        }
+        pass_on(&mut socket, &mut response).await?;
     }
     socket.shutdown().await
-}
-
-/// The answer's body to the caller as it comes; Err when either side ends it early.
-async fn pass_on(socket: &mut TcpStream, response: &mut reqwest::Response) -> std::io::Result<()> {
-    while let Some(bytes) = response.chunk().await.map_err(std::io::Error::other)? {
-        write_piece(socket, &bytes).await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

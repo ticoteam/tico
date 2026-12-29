@@ -1381,15 +1381,122 @@ pub fn sweep_plan_sides(state_dir: &std::path::Path) {
     }
 }
 
+/// What this runner keeps about a sign-in under way in a side folder of the login's own home, until that folder is
+/// gone: a stop part way leaves the folder, with a login in it, and may leave the home without one. Kept in this
+/// runner's own state, so another runner of the same OS user leaves its folder alone.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct SideNote {
+    home: std::path::PathBuf,
+    side: std::path::PathBuf,
+    /// The files a switch moves, from the moment it starts to; empty before that, and again once the login in the home
+    /// is the one that stays.
+    moving: Vec<String>,
+    /// Those of `moving` the home had none of.
+    added: Vec<String>,
+}
+
+impl SideNote {
+    fn folder(state_dir: &std::path::Path) -> std::path::PathBuf {
+        state_dir.join("switches")
+    }
+
+    fn path(&self, state_dir: &std::path::Path) -> std::path::PathBuf {
+        let name = self.side.file_name().unwrap_or_default().to_string_lossy();
+        Self::folder(state_dir).join(format!("{}.json", name.trim_start_matches('.')))
+    }
+
+    fn save(&self, state_dir: &std::path::Path) -> Result<(), String> {
+        let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        crate::claude_login::keep(&self.path(state_dir), &text)
+            .map_err(|e| format!("The switch could not be noted down: {e}"))
+    }
+
+    fn forget(&self, state_dir: &std::path::Path) {
+        let _ = std::fs::remove_file(self.path(state_dir));
+    }
+
+    /// Note that `files` are about to be moved (`adopt_files`).
+    fn start_moving(
+        &mut self,
+        files: &[String],
+        state_dir: &std::path::Path,
+    ) -> Result<(), String> {
+        for rel in files {
+            if is_there(&self.side.join(rel))? {
+                self.moving.push(rel.clone());
+                if !is_there(&self.home.join(rel))? {
+                    self.added.push(rel.clone());
+                }
+            }
+        }
+        self.save(state_dir)
+    }
+
+    /// The old login back in the home, whole, whatever of the move had been done.
+    fn put_back(&self, env: &Env) -> Result<(), String> {
+        for rel in self.moving.iter().rev() {
+            let (kept, to) = (self.side.join(OLD).join(rel), self.home.join(rel));
+            if is_there(&kept)? {
+                file_command(
+                    &[
+                        "mv",
+                        "-f",
+                        &kept.display().to_string(),
+                        &to.display().to_string(),
+                    ],
+                    env,
+                )?;
+            } else if self.added.contains(rel) && !is_there(&self.side.join(rel))? {
+                file_command(&["rm", "-f", &to.display().to_string()], env)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether anything is at `path`; an error when that cannot be told, which is never taken for "nothing".
+fn is_there(path: &std::path::Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// At the runner's start, under its lock and before any sign-in: a switch a stop cut off is undone. The old login goes
+/// back where it was, and the side folder goes. One that cannot be put back stays in that folder, which the log names.
+pub fn end_switches(state_dir: &std::path::Path) {
+    let env: Env = std::env::vars().collect();
+    let Ok(notes) = std::fs::read_dir(SideNote::folder(state_dir)) else {
+        return;
+    };
+    for entry in notes.flatten() {
+        let Ok(text) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        if let Ok(note) = serde_json::from_slice::<SideNote>(&text) {
+            let side = note.side.display().to_string();
+            if let Err(e) = note.put_back(&env) {
+                log(&format!("Tico runner: a switch of account was cut off and the old login could not be put back ({e}); its files are in {side}"));
+            } else if let Err(e) = file_command(&["rm", "-rf", &side], &env) {
+                log(&format!("Tico runner: could not remove {side}: {e}"));
+                continue;
+            }
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
 /// A Switch account's own home: a new folder inside the login's home (or `under`, for a plan's Connect), made as the
 /// CLI's user, with the manifest's `seed` files copied in. The login command signs in there; the old login is
-/// untouched until `adopt_files`.
+/// untouched until `adopt_files`. One in the login's home is noted down in `state_dir` first (`SideNote`).
 fn begin_switch(
     runtime: &str,
     id: &str,
     env: &Env,
     under: Option<&std::path::Path>,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    state_dir: &std::path::Path,
+) -> Result<SideNote, String> {
     let login = crate::harness_tools::login_command(runtime)
         .ok_or("Switching accounts is not available")?;
     let caps = crate::harness_tools::caps(runtime);
@@ -1412,7 +1519,18 @@ fn begin_switch(
     ));
     let (home_s, side_s) = (parent.display().to_string(), side.display().to_string());
     file_command(&["mkdir", "-p", "-m", "700", &home_s], env)?;
-    file_command(&["mkdir", "-m", "700", &side_s], env)?;
+    let note = SideNote {
+        home: home.clone(),
+        side: side.clone(),
+        ..Default::default()
+    };
+    if under.is_none() {
+        note.save(state_dir)?;
+    }
+    if let Err(e) = file_command(&["mkdir", "-m", "700", &side_s], env) {
+        note.forget(state_dir);
+        return Err(e);
+    }
     let seed = || -> Result<(), String> {
         for rel in &login.seed {
             let from = home.join(rel);
@@ -1439,11 +1557,16 @@ fn begin_switch(
     };
     // The caller only cleans up a side home it was given, so a setup that fails takes its own away.
     if let Err(e) = seed() {
-        let _ = file_command(&["rm", "-rf", &side_s], env);
+        if file_command(&["rm", "-rf", &side_s], env).is_ok() {
+            note.forget(state_dir);
+        }
         return Err(e);
     }
-    Ok((home, side))
+    Ok(note)
 }
+
+/// Where a switch keeps the old login's files in its side home until it is over.
+const OLD: &str = ".tico-old";
 
 /// One login file a switch put in place, and where the old one was kept until the switch is over (None: none).
 struct Moved {
@@ -1451,16 +1574,17 @@ struct Moved {
     kept: Option<std::path::PathBuf>,
 }
 
-/// Put a finished switch's login in place of the old one: each of `files` the new sign-in wrote is moved over the old
-/// (a rename, so the CLI never reads half a file), the old one kept in the side home first. A step that fails puts
-/// back what was already moved, so the old login is whole again; the error says whether that worked.
+/// Put a finished switch's login in place of the old one: a copy of each old file is kept in the side home, then the
+/// one the new sign-in wrote is moved over it (a rename, so a CLI that starts meanwhile reads the old file or the new
+/// one, never half of one or none). A step that fails puts back what was already moved, so the old login is whole
+/// again; the error says whether that worked.
 fn adopt_files(
     files: &[String],
     home: &std::path::Path,
     side: &std::path::Path,
     env: &Env,
 ) -> Result<Vec<Moved>, String> {
-    let old = side.join(".tico-old");
+    let old = side.join(OLD);
     let mut moved: Vec<Moved> = vec![];
     let mkdir_for = |path: &std::path::Path| match path.parent() {
         Some(parent) => file_command(
@@ -1480,15 +1604,12 @@ fn adopt_files(
             if had_old {
                 let kept = old.join(rel);
                 mkdir_for(&kept)?;
-                file_command(
-                    &[
-                        "mv",
-                        "-f",
-                        &to.display().to_string(),
-                        &kept.display().to_string(),
-                    ],
-                    env,
-                )?;
+                // Under its own name only once whole: `put_back` takes what has it for the old login. -R copies a link
+                // as a link.
+                let kept_s = kept.display().to_string();
+                let part = format!("{kept_s}.part");
+                file_command(&["cp", "-pR", &to.display().to_string(), &part], env)?;
+                file_command(&["mv", "-f", &part, &kept_s], env)?;
                 moved.push(Moved {
                     to: to.clone(),
                     kept: Some(kept),
@@ -1609,12 +1730,16 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
             env.remove(&key);
         }
     }
+    let state_dir = config.state_dir();
+    let mut note = SideNote::default();
     let switch = if s.kind == "switch" || full || (connect && !login.connect_file.is_empty()) {
         let sides = crate::model_subscriptions::turn_home(&s.runtime)
             .filter(|_| connect)
-            .map(|_| plan_sides(&config.state_dir()));
-        match begin_switch(&s.runtime, &s.id, &env, sides.as_deref()) {
-            Ok((home, side)) => {
+            .map(|_| plan_sides(&state_dir));
+        match begin_switch(&s.runtime, &s.id, &env, sides.as_deref(), &state_dir) {
+            Ok(begun) => {
+                let (home, side) = (begun.home.clone(), begun.side.clone());
+                note = begun;
                 let var = match crate::model_subscriptions::turn_home(&s.runtime) {
                     Some(t) => t.var.to_string(),
                     None => crate::harness_tools::caps(&s.runtime).profile_home,
@@ -1632,13 +1757,16 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     } else {
         None
     };
-    let discard = |side: &std::path::Path| {
-        if let Err(e) = file_command(&["rm", "-rf", &side.display().to_string()], &real_env) {
-            log(&format!(
+    let discard = |note: &SideNote| {
+        let side = &note.side;
+        match file_command(&["rm", "-rf", &side.display().to_string()], &real_env) {
+            Ok(()) => note.forget(&state_dir),
+            // Its note stays, so the next start tries again.
+            Err(e) => log(&format!(
                 "Tico runner: {} switch left {}: {e}",
                 s.runtime,
                 side.display()
-            ));
+            )),
         }
     };
     let plan_home = crate::model_subscriptions::turn_home(&s.runtime).filter(|_| connect);
@@ -1712,8 +1840,8 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         let (mut child, read_fd, writer) = match spawn(&exe, command, &cmd_env, login.terminal) {
             Ok(x) => x,
             Err(e) => {
-                if let Some((_, side)) = &switch {
-                    discard(side);
+                if switch.is_some() {
+                    discard(&note);
                 }
                 return fail(
                     "failed",
@@ -2051,7 +2179,10 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
             match signed_in(&s.runtime, &exe, &env, false) {
                 (true, _) => match confirm_commit(&s, "Tico did not confirm the switch in time, so the old account stays") {
                     Err(verdict) => verdict,
-                    Ok(()) => match adopt_files(&files, home, side, &real_env) {
+                    Ok(()) => match note
+                        .start_moving(&files, &state_dir)
+                        .and_then(|_| adopt_files(&files, home, side, &real_env))
+                    {
                         Ok(moved) => match signed_in(&s.runtime, &exe, &real_env, false) {
                             (true, detail) => ("signed_in".into(), if detail.is_empty() { "Switched account".into() } else { detail }),
                             _ => match restore(&moved, &real_env) {
@@ -2093,9 +2224,18 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
             }
         }
     };
-    if let Some((_, side)) = &switch {
-        if !keep_side {
-            discard(side);
+    if switch.is_some() {
+        if keep_side {
+            note.forget(&state_dir); // the person was told where the files are
+        } else {
+            // The login in the home stays from here on: a stop half way through removing the folder must not undo it.
+            if !note.moving.is_empty() {
+                (note.moving, note.added) = (vec![], vec![]);
+                if let Err(e) = note.save(&state_dir) {
+                    log(&format!("Tico runner: {} switch: {e}", s.runtime));
+                }
+            }
+            discard(&note);
         }
     }
     if state == "signed_in" {

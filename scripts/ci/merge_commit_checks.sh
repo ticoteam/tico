@@ -26,12 +26,15 @@ check bash scripts/lint.sh
 check bash scripts/gates.sh --base "$base"
 check python3 -m backend.openapi_v2 --check
 check python3 scripts/build_api_docs.py --check
+check python3 scripts/check_api_contract.py --base-sha "$base"
 check python3 scripts/check_wire_contract.py
 check python3 scripts/check_test_imports.py --base "$base"
 check bash scripts/check_types.sh
 # TypeScript comes from node_modules, which the plan job's install (scripts/ci_install.sh) has already made.
 [ -d node_modules ] || check npm ci --ignore-scripts --no-audit --no-fund --silent
 check python3 scripts/check_node_types.py
+check node scripts/check_tico_client.mjs --check
+check node --test clients/js/tico-client.test.mjs
 check python3 scripts/diff_coverage.py pragmas --base "$base" --head "$head"
 check bash scripts/shell_lint.sh
 check bash scripts/pinned_tool.sh actionlint

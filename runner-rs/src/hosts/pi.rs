@@ -32,6 +32,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{event, failed, hub_mcp_server_by_name, int_of, is_limit, Events, HostError, Settings};
 use crate::env::Env;
+use crate::redact::Redactor;
+use crate::turn_sweep::{self, MARK_ENV};
 use crate::util::{log, text_of, truthy};
 
 pub const PROVIDER: &str = "openrouter";
@@ -920,6 +922,8 @@ impl Pi {
 
 /// SIGTERM, then SIGKILL this long after, for a pi that is stopped.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long the output of a pi that has exited is still read when a program it left running holds the pipe open.
+const HELD_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 /// How long an interrupted turn has to settle after its `abort` before its pi is stopped (a second in tests, so one
 /// can see the fallback stop a turn).
 const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
@@ -980,7 +984,7 @@ struct Kept {
 
 impl Kept {
     async fn end(self) {
-        self.proc.stop().await;
+        self.proc.stop(None).await;
         self.held.end().await;
     }
 }
@@ -1127,6 +1131,9 @@ struct Proc {
     identity: Option<(u32, u32)>,
     /// The running turn's host's events, for the process's stderr.
     sink: super::StderrSink,
+    /// How to know what its commands leave running, stopped once it has ended (`stop`). None for a leased turn user's:
+    /// everything that user runs is ended when it is handed back (crate::turn_users).
+    sweep: Mutex<Option<turn_sweep::Turn>>,
     live: Mutex<Live>,
 }
 
@@ -1152,6 +1159,7 @@ struct Run {
     compact: bool,
     confirmed: bool,
     aborted: bool,
+    _running: Option<turn_sweep::Running>,
 }
 
 /// Error string returned by `Proc::ask_when` when the precondition no longer holds under `Proc::live`.
@@ -1226,36 +1234,70 @@ impl Proc {
     }
 
     /// Blank `lease-token`, then SIGTERM (pi ends the tools it started), SIGKILL after STOP_GRACE (or immediately if
-    /// blanking failed).
-    async fn stop(&self) {
+    /// blanking failed). pi ends only the commands it still waits for, so what left their process groups is stopped
+    /// after it, and named in the diagnostic this returns.
+    async fn stop(&self, redactor: Option<Arc<Redactor>>) -> Option<Value> {
         let grace = self.lease.revoke();
+        let sweep = self.sweep.lock().unwrap_or_else(|p| p.into_inner()).take();
         if self.alive() {
+            // While pi lives its children are still its own: one that cleared its environment is known only by this.
+            if let Some(tracking) = sweep.as_ref().and_then(|s| s.tracking.clone()) {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    tokio::task::spawn_blocking(move || turn_sweep::Tracking::sample(&tracking)),
+                )
+                .await;
+            }
             self.stopper.terminate(grace);
             let mut exited = self.exited.clone();
             let _ =
                 tokio::time::timeout(STOP_GRACE + Duration::from_secs(1), exited.wait_for(|e| *e))
                     .await;
         }
+        turn_sweep::finish(sweep?, "pi", redactor).await
     }
 
     async fn read(
         me: Weak<Proc>,
         stdout: Option<tokio::process::ChildStdout>,
-        exited: oneshot::Receiver<std::io::Result<std::process::ExitStatus>>,
+        mut exited: oneshot::Receiver<std::io::Result<std::process::ExitStatus>>,
         stderr: crate::run_diagnostics::Stderr,
         done: watch::Sender<bool>,
     ) {
+        let mut ended = None;
         if let Some(stdout) = stdout {
             // Records end at LF only: pi's JSON strings may hold other line separators.
             let mut lines = crate::lines::lines(stdout);
-            while let Ok(Some(buf)) = lines.next_bytes().await {
+            // Once pi has exited, what it wrote is read, but the end of the pipe is waited for only until then: a
+            // program it left running may hold the pipe open for as long as it runs.
+            let mut until = None;
+            loop {
+                let line = match until {
+                    None => tokio::select! {
+                        line = lines.next_bytes() => line,
+                        status = &mut exited => {
+                            ended = Some(status);
+                            until = Some(tokio::time::Instant::now() + HELD_OUTPUT_GRACE);
+                            continue;
+                        }
+                    },
+                    Some(at) => match tokio::time::timeout_at(at, lines.next_bytes()).await {
+                        Ok(line) => line,
+                        Err(_) => break,
+                    },
+                };
+                let Ok(Some(buf)) = line else { break };
                 let Some(proc) = me.upgrade() else { break };
                 if let Ok(msg) = serde_json::from_slice::<Value>(buf.trim_ascii()) {
                     proc.on_line(&msg);
                 }
             }
         }
-        let rc = match exited.await {
+        let status = match ended {
+            Some(status) => status,
+            None => exited.await,
+        };
+        let rc = match status {
             Ok(status) => super::return_code(&status),
             Err(_) => -1,
         };
@@ -1461,6 +1503,10 @@ struct Shared {
     cmd: Vec<String>,
     tx: Events,
     pool: Arc<Pool>,
+    /// Masks the attempt's secrets in what `reports` says of a command.
+    redactor: Mutex<Option<Arc<Redactor>>>,
+    /// What this attempt's processes left running and had stopped, until `take_reports`.
+    reports: Mutex<Vec<Value>>,
     inner: Mutex<Inner>,
 }
 
@@ -1476,8 +1522,36 @@ impl PiHost {
             cmd,
             tx,
             pool,
+            redactor: Mutex::default(),
+            reports: Mutex::default(),
             inner: Mutex::new(Inner::default()),
         }))
+    }
+
+    pub(super) fn set_attempt(&self, redactor: Option<Arc<Redactor>>) {
+        *self.0.redactor.lock().unwrap_or_else(|p| p.into_inner()) = redactor;
+    }
+
+    /// The diagnostics of what this attempt's processes left running, once.
+    pub(crate) fn take_reports(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.0.reports.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Stops a process this attempt ran, keeping what it says of the commands it left.
+    async fn end(&self, proc: &Proc) {
+        let redactor = self
+            .0
+            .redactor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(report) = proc.stop(redactor).await {
+            self.0
+                .reports
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(report);
+        }
     }
 
     /// The scopes of the processes this attempt holds (crate::turn_limits::launch_unit): a kept one is still in the
@@ -1526,7 +1600,7 @@ impl PiHost {
             inner.procs.drain().map(|(_, p)| p).collect()
         };
         for p in procs {
-            p.stop().await;
+            self.end(&p).await;
         }
     }
 
@@ -1546,7 +1620,7 @@ impl PiHost {
                     .keep(thread, owner.into(), p, std::mem::take(&mut held))
                     .await;
             } else {
-                p.stop().await;
+                self.end(&p).await;
             }
         }
         held
@@ -1652,9 +1726,30 @@ impl PiHost {
         lease: crate::warm::LeaseToken,
         thinking: &str,
     ) -> std::io::Result<Arc<Proc>> {
-        let mut child = self.command(argv, settings, env)?.spawn()?;
+        let mark = uuid::Uuid::new_v4().to_string();
+        let mut child = self
+            .command(argv, settings, env)?
+            .env(MARK_ENV, &mark)
+            .spawn()?;
         self.0.allocation.mark();
         let unit = crate::turn_limits::launch_unit(env, child.id());
+        let sweep = child
+            .id()
+            .filter(|_| settings.identity.is_none())
+            .map(|pid| {
+                let tracking = turn_sweep::Tracking::new(pid);
+                #[cfg(target_os = "macos")]
+                turn_sweep::Tracking::watch(&tracking);
+                let stem = env.get(crate::turn_limits::SCOPE_ENV).map(String::as_str);
+                turn_sweep::Turn {
+                    mark,
+                    cgroups: crate::turn_limits::scope_dir(stem, pid)
+                        .into_iter()
+                        .collect(),
+                    tracking: Some(tracking),
+                    ..Default::default()
+                }
+            });
         let sink = super::StderrSink::default();
         let stderr = crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), env);
         log(&format!(
@@ -1673,7 +1768,14 @@ impl PiHost {
                 }
             }
         });
-        let (stopper, exited) = super::own(child);
+        #[cfg(target_os = "macos")]
+        let before_reap = sweep
+            .as_ref()
+            .and_then(|s| s.tracking.clone())
+            .map(|tracking| move || turn_sweep::Tracking::sample_before_reap(&tracking));
+        #[cfg(not(target_os = "macos"))]
+        let before_reap = None::<fn()>;
+        let (stopper, exited) = super::own_with_before_reap(child, before_reap);
         let (done, dead) = watch::channel(false);
         let live = Live {
             thinking: thinking.into(),
@@ -1688,6 +1790,7 @@ impl PiHost {
             lease,
             identity: settings.identity,
             sink,
+            sweep: Mutex::new(sweep),
             live: Mutex::new(live),
         });
         tokio::spawn(Proc::read(
@@ -1736,12 +1839,17 @@ impl PiHost {
                     }
                 };
                 if !up {
-                    p.stop().await;
+                    self.end(&p).await;
                     return Err("pi host is not running".into());
                 }
                 return Ok(p);
             }
-            p.stop().await;
+            if pooled {
+                // What an earlier turn's commands left is not this turn's to report.
+                p.stop(None).await;
+            } else {
+                self.end(&p).await;
+            }
         }
         if !self.inner().up {
             return Err("pi host is not running".into());
@@ -1768,7 +1876,7 @@ impl PiHost {
             }
         };
         if !up {
-            proc.stop().await;
+            self.end(&proc).await;
             return Err("pi host is not running".into());
         }
         Ok(proc)
@@ -1841,6 +1949,12 @@ impl PiHost {
         proc.sink.attach(Some(self.0.tx.clone()));
         live.queued.clear();
         let state = Turn::default();
+        let running = proc
+            .sweep
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|s| turn_sweep::Running::new(&s.mark, s.tracking.clone()));
         live.run = Some(Run {
             host: self.clone(),
             thread: thread_id.into(),
@@ -1850,6 +1964,7 @@ impl PiHost {
             compact: text.is_none(),
             confirmed: false,
             aborted: false,
+            _running: running,
         });
         let command = match text {
             Some(text) => json!({"type": "prompt", "id": ask, "message": text}),
@@ -2070,8 +2185,9 @@ pub mod testing {
 
     /// Plays its fixture for each `prompt` (`WAIT` takes one command, once a process; `DELIVER` hands pi the steered
     /// messages; `HANG` runs until an `abort`, then starts what is still queued, as pi before 0.86 does, logging it to
-    /// after-abort.log; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail` is in its folder. While
-    /// a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
+    /// after-abort.log; `LEAVE` starts a program that holds pi's output open, its pid in left.log; `DETACH` starts one in
+    /// a session of its own, its pid there too; `EXIT n` exits n),
+    /// then `agent_settled`; compacts unless `compact-fail` is in its folder. While a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
     /// one settles the turn at its `clear_queue` and answers it once the next prompt has started. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command), args.log (the command
     /// line, per prompt or compact), prompt-N, steer.log.
     const FAKE: &str = r#"#!/usr/bin/env python3
@@ -2116,6 +2232,12 @@ def handle(c):
         for line in open(own if os.path.exists(own) else fixture).read().splitlines():
             word = line.split() or [""]
             if word[0] == "EXIT": os._exit(int(word[1]))
+            elif word[0] == "LEAVE":
+                import subprocess
+                log("left.log", "%d\n" % subprocess.Popen(["sleep", "120"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)
+            elif word[0] == "DETACH":
+                import subprocess
+                log("left.log", "%d\n" % subprocess.Popen(["sleep", "120"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True).pid)
             elif word[0] == "WAIT":
                 if not waited: waited.append(1); handle(read())
             elif word[0] == "DELIVER":
@@ -3488,6 +3610,105 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_pi_that_exits_fails_its_turn_though_a_program_it_left_running_holds_its_output() {
+        let (dir, host, mut rx) = rpc_host(&[REPLY, "LEAVE", "EXIT 3"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        host.start_turn(&thread, "hello", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let left: i32 = std::fs::read_to_string(dir.join("left.log"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: a plain signal to the program this test's own pi started.
+        let held = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
+        assert!(held, "the program it left had already ended");
+        let kinds = kinds(&events);
+        assert!(kinds.iter().any(|k| k == "turn_failed"), "{events:?}");
+        assert!(
+            events.iter().any(|e| e.to_string().contains("Done.")),
+            "what pi wrote before it exited is kept: {events:?}"
+        );
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The program `DETACH` started, once it runs.
+    async fn detached(dir: &std::path::Path) -> i32 {
+        for _ in 0..500 {
+            if let Ok(pid) = std::fs::read_to_string(dir.join("left.log"))
+                .unwrap_or_default()
+                .trim()
+                .parse()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the fake pi started no program");
+    }
+
+    /// Whether `pid` can still be signalled: the program is no child of this test's, so once it ended and was reaped by
+    /// whoever took it in, it cannot.
+    async fn ends(pid: i32) -> bool {
+        for _ in 0..250 {
+            // SAFETY: signal 0 only asks whether the process is there.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_what_a_command_started_in_a_session_of_its_own_and_says_so() {
+        let (dir, host, mut rx) = rpc_host(&["DETACH", "HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        let left = detached(&dir).await;
+        host.interrupt(&turn).await;
+        turn_events(&mut rx).await;
+        host.stop().await;
+        let gone = ends(left).await;
+        if !gone {
+            // SAFETY: a plain signal to the program this test's own pi started.
+            unsafe { libc::kill(left, libc::SIGKILL) };
+        }
+        assert!(gone, "the program ran on after the stop");
+        let reports = host.take_reports();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0]["leftover_processes"]["count"], 1, "{reports:?}");
+        assert!(host.take_reports().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_kept_pi_keeps_what_it_started_until_the_pool_lets_it_go() {
+        let (dir, host, mut rx) = rpc_host(&["DETACH", REPLY], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        host.start_turn(&thread, "hello", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let left = detached(&dir).await;
+        host.release(true, OWNER, Held::default()).await;
+        assert!(host.take_reports().is_empty());
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert_eq!(
+            unsafe { libc::kill(left, 0) },
+            0,
+            "a dev server ended with its turn"
+        );
+        host.0.pool.prune(true).await;
+        let gone = ends(left).await;
+        if !gone {
+            // SAFETY: a plain signal to the program this test's own pi started.
+            unsafe { libc::kill(left, libc::SIGKILL) };
+        }
+        assert!(gone, "the program ran on after its pi was let go");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The host's one pi after its turn: still running, so a stop at `release` is the stop under test.
     fn running_pi(host: &PiHost, events: &[Value]) -> Arc<Proc> {
         let procs: Vec<Arc<Proc>> = host.inner().procs.values().cloned().collect();
@@ -3694,6 +3915,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(leased.clone(), Some((10100, 10002)), STOP_GRACE),
             identity: Some((10100, 10002)),
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::default(),
         };
         host.inner().procs.insert(thread.clone(), Arc::new(proc));
@@ -3781,6 +4003,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(home.clone(), None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::default(),
         };
         drop(proc);
@@ -3829,6 +4052,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(dir, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
@@ -3997,7 +4221,7 @@ while True:
             assert!(Instant::now() < by, "fake pi did not start");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        proc.stop().await;
+        proc.stop(None).await;
         assert_eq!(
             std::fs::read_to_string(dir.join("at-term")).unwrap(),
             "",
@@ -4028,6 +4252,7 @@ while True:
             lease: crate::warm::LeaseToken::new(home, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()

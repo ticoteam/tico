@@ -134,6 +134,30 @@ def _get(mailbox, path, token, **query):
     return _call(mailbox, path, token, **query)
 
 
+class _TokenRows(tuple):
+    def fetchone(self):
+        return self[0] if self else None
+
+
+class TokenReads:
+    """The read interface used by google_tokens and its vault, with no borrowed connection between statements.
+
+    Authority, scopes, sealed grants and key revisions still go through the same token provider. As with store.read(),
+    each SELECT sees committed state. Materialize its rows before giving the connection back, including on a cache miss
+    that leads to an OAuth exchange. Access tokens stay in the provider's memory cache.
+    """
+
+    def __init__(self, store):
+        self.store = store
+        self.settings = store.settings
+
+    def execute(self, statement, args=()):
+        if not statement.lstrip().upper().startswith("SELECT "):
+            raise Problem("scope", "A Gmail token read cannot change the database", 500)
+        with self.store.read() as c:
+            return _TokenRows(c.execute(statement, args))
+
+
 class Held:
     """A mailbox's read token, taken while a connection was open. Given to these readers in the connection's place, so
     they wait on Gmail with no connection open. It reads this one mailbox and changes nothing."""

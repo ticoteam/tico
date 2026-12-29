@@ -41,11 +41,11 @@
     "heartbeat.request.capabilities[]=\"burst_lease_v1\"": "Sent only after the hub reports a Burst lease, and dropped if refused after a hub rollback.",
     "complete.request.burst_checkout": "Sent only when the claim includes burst_repository, which advertises support for this completion field.",
     "heartbeat.request.capabilities[]=\"antigravity_acp_v1\"": "runner-rs/src/lanes.rs refused_field drops this on an older server's 422; without it no Antigravity plan Connect, install or turn goes to that computer",
-    "heartbeat.request.capabilities[]=\"pool_prompt_v1\"": "runner-rs/src/lanes.rs refused_field drops this first on an older server's 422 for ten minutes; without it older hubs fall back to inbox_rewrites_v1/v2 (backend/pool_prompt.py)",
+    "heartbeat.request.capabilities[]=\"pool_prompt_v1\"": "runner-rs/src/lanes.rs refused_field drops this after renew_hints_v1 on an older server's 422 for ten minutes; without it older hubs fall back to inbox_rewrites_v1/v2 (backend/pool_prompt.py)",
     "heartbeat.request.capabilities[]=\"compute_jobs_v1\"": "runner-rs/src/lanes.rs refused_field drops this after pool_prompt_v1 on an older server's 422 for ten minutes; without it no Pool command goes to that computer (backend/compute_jobs.py)",
     "heartbeat.request.capabilities[]=\"inbox_rewrites_v2\"": "runner-rs/src/lanes.rs refused_field drops this after compute_jobs_v1 on an older server's 422 for ten minutes; without it no Codex or Antigravity one-shot pool prompt goes to that computer (backend/pool_prompt.py)",
     "heartbeat.request.capabilities[]=\"inbox_rewrites_v1\"": "runner-rs/src/lanes.rs refused_field drops this after inbox_rewrites_v2 on an older server's 422 for ten minutes; without it no legacy Claude inbox rewrite goes to that computer (backend/pool_prompt.py)",
-    "heartbeat.request.capabilities: the reader's maxItems": "runner-rs/src/lanes.rs refused_field: when an older server refuses the capability count, the runner drops burst_lease_v1 if sent, then pool_prompt_v1, then compute_jobs_v2, then compute_jobs_v1, then inbox_rewrites_v2, then inbox_rewrites_v1, then antigravity_acp_v1, then burst_preparation_v1, then model_exit_codex_v1, then model_exit_claude_v1, then antigravity_plan_v1, then model_exit_v1, then attempt_credentials_v1 if needed",
+    "heartbeat.request.capabilities: the reader's maxItems": "runner-rs/src/lanes.rs refused_field: when an older server refuses the capability count, the runner drops burst_lease_v1 if sent, then renew_hints_v1, then pool_prompt_v1, then compute_jobs_v2, then compute_jobs_v1, then inbox_rewrites_v2, then inbox_rewrites_v1, then antigravity_acp_v1, then burst_preparation_v1, then model_exit_codex_v1, then model_exit_claude_v1, then antigravity_plan_v1, then model_exit_v1, then attempt_credentials_v1 if needed",
     "heartbeat.request.capabilities[]=\"browser_exit_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
     "heartbeat.request.capabilities[]=\"model_subscription_activation_v1\"": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422; only a claim with activate metadata triggers hop-time fetch, and that fetch requires subscription_activated acknowledgement after rollback",
     "heartbeat.request.capabilities[]=\"model_connect_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
@@ -57,6 +57,7 @@
     "heartbeat.request.capabilities[]=\"push_hints_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes; without it no `pushed` event is sent to that computer, and its chat turns trust its own fetch for up to 5 minutes, as before",
     "heartbeat.request.capabilities[]=\"voice_sessions_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422; only an advertising runner can claim a resident voice session",
     "heartbeat.request.capabilities[]=\"relay_hints_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no `importers` event is sent to that computer, and it reads its config and meeting importers every minute as before (events.rs relays_pushed)",
+    "heartbeat.request.capabilities[]=\"renew_hints_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no `renew` event is sent to that computer, and a Stop reaches a running turn on its next renewal, every 10 seconds, as before (lease.rs)",
     "heartbeat.request.capabilities[]=\"voice_inputs_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no voice input hint is pushed to that computer and the runner keeps polling voice inputs every 400 ms (events.rs)",
     "heartbeat.request.capabilities[]=\"voice_session_resume_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it a harness that requires it (Codex, voice_session_runner) gets no resident call session on that computer",
     "heartbeat.request.capabilities[]=\"fork_session_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it that computer is handed no fork_thread, so such a job runs as an ordinary turn (backend/execution.py FORK_SESSION)",
@@ -88,7 +89,7 @@
     "complete.request.parent_message_id": "echoed only from the claim's message.parent_message_id, which only a server with native threads sends; an older server's claim has none, so the runner never sends it there"
   },
   "retired": {
-    "x-note": "Fields (`fields`) and enum values (`values`) a kept release copy names that its runner never sends (requests) or reads (answers), so the server no longer has them. scripts/check_wire_contract.py takes each copy without them; an entry no kept copy names fails the check. Key: '<endpoint>.request|answer<path>', `[]` for an array's items."
+    "x-note": "Fields (`fields`) and enum values (`values`) a release's contract names that its runner never sends (requests) or reads (answers), so the server no longer has them. scripts/check_wire_contract.py takes each release's contract without them, and reports an entry nothing in the window names. Key: '<endpoint>.request|answer<path>', `[]` for an array's items."
   },
   "$defs": {
     "BrowserCommandsAnswer": {
@@ -301,7 +302,7 @@
         "kind": {"type": "string", "x-open-enum": true, "enum": [
           "work", "assignments", "repositories", "credentials", "config", "worktrees", "restart", "performance",
           "capacity", "logins", "harness_actions", "credential_imports", "subscription_refresh", "screen_open", "pushed", "voice_inputs",
-          "importers"],
+          "importers", "renew"],
           "x-note": "A runner re-reads everything for a kind it does not know (runner-rs/src/events.rs channels)."},
         "bots": {"type": "array", "items": {"type": "string"}},
         "session_id": {"type": "string"},

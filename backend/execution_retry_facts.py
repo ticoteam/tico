@@ -934,7 +934,7 @@ def hop_failed(c: Any, attempt_id: Any, result: Any, began: Any, ended: Any):
 # The runner appends these after the bot's own words when it holds back a commit (runner-rs/src/execute.rs).
 # They are the runner's, not the bot's, so chat shows them as a warning beside the reply.
 RUNNER_NOTICE = re.compile(
-    r"(not pushed: a commit made this turn contains a secret"
+    r"(not pushed: (?:a commit made this turn|an earlier commit) contains a secret"
     r"|left out of the commit: .+ \((?:contains a secret|too large to commit)\))"
 )
 

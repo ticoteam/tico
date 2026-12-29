@@ -327,7 +327,7 @@ jobs:
     # Every push to a pull request that is not a draft (a queue group runs the same list on its merge commit in its merge
     # commit checks job instead, scripts/ci/merge_commit_checks.sh): pinned ruff against its baseline (no new findings or
     # suppressions), pinned ty against its baseline (seconds per run), migration names, the UI's generated API types, the
-    # OpenAPI document, the runner wire contract, shell scripts (shellcheck), workflows (actionlint), and shared gates
+    # OpenAPI document, the public API and runner wire contracts against the published releases, shell scripts (shellcheck), workflows (actionlint), and shared gates
     # (scripts/gates.sh: gate scripts and ast-grep rules with fixtures). Seconds each
     # once installed; tools are pinned. The scripts under scripts/ type-check strictly (scripts/check_node_types.py), on
     # the TypeScript that Install's root npm ci puts in node_modules.
@@ -391,7 +391,19 @@ jobs:
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" python3 scripts/build_api_docs.py --check
       - name: Node types (the scripts under scripts/ type-check strictly, no baseline)
         run: python3 scripts/check_node_types.py
-      - name: Runner wire contract
+      - name: Browser client (examples/custom-frontend/tico-client.js matches clients/js/tico-client.ts, and its tests pass)
+        run: node scripts/check_tico_client.mjs --check && node --test clients/js/tico-client.test.mjs
+      # Both compare with the contracts published releases carry (scripts/release_baselines.py); the token is for
+      # GitHub's rate limit.
+      - name: Public API contract (against the latest release, and the sunset dates this change adds)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # HEAD is the pull request merged into its base branch: its first parent is that base as merged, where the
+        # event's base sha can be older and lack a deprecation main already has.
+        run: '"$RUNNER_TEMP/venv/bin/python" scripts/check_api_contract.py --base-sha "$(git rev-parse HEAD^1)"'
+      - name: Runner wire contract (against each release in the runner window)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: '"$RUNNER_TEMP/venv/bin/python" scripts/check_wire_contract.py'
       - name: Coverage pragmas carry a reason
         run: '"$RUNNER_TEMP/venv/bin/python" scripts/diff_coverage.py pragmas --base "$BASE_SHA" --head HEAD'
@@ -694,6 +706,7 @@ jobs:
       - name: Merge commit checks
         env:
           QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          GH_TOKEN: ${{ github.token }} # reads the published releases' contracts
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/ci/merge_commit_checks.sh "$BASE_SHA" "$QUEUE_HEAD"
 
   rust-lint:

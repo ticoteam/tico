@@ -501,19 +501,21 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
                     "mail_agent_instructions.runner_id<>excluded.runner_id",
                     (bot, content, who.runner_id, now),
                 )
-    for bot, content in body.agent_instructions.items():
-        if len(content) > 100_000:
-            continue
-        if bot in assigned_bots:
-            c.execute(
-                "INSERT INTO bot_agent_instructions(bot,content,runner_id,updated_at) "
-                "VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
-                "content=excluded.content,runner_id=excluded.runner_id,"
-                "updated_at=excluded.updated_at WHERE "
-                "bot_agent_instructions.content<>excluded.content OR "
-                "bot_agent_instructions.runner_id<>excluded.runner_id",
-                (bot, content, who.runner_id, now),
-            )
+    instructions = [
+        (bot, content, who.runner_id, now)
+        for bot, content in body.agent_instructions.items()
+        if len(content) <= 100_000 and bot in assigned_bots
+    ]
+    if instructions:
+        c.executemany(
+            "INSERT INTO bot_agent_instructions(bot,content,runner_id,updated_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
+            "content=excluded.content,runner_id=excluded.runner_id,"
+            "updated_at=excluded.updated_at WHERE "
+            "bot_agent_instructions.content<>excluded.content OR "
+            "bot_agent_instructions.runner_id<>excluded.runner_id",
+            instructions,
+        )
     from . import worktrees
 
     worktree_actions: Any = cast(Any, worktrees).heartbeat(

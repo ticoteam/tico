@@ -1236,12 +1236,21 @@ def comment_delivery(conn: Any, msg: Any, *, since: Any = 0):
 
 
 def task_comments(
-    conn: Any, task_id: Any, *, actor: Any = None, session: Any = None, comments: Any = False, limit: Any = None
+    conn: Any,
+    task_id: Any,
+    *,
+    actor: Any = None,
+    session: Any = None,
+    comments: Any = False,
+    limit: Any = None,
+    room: Any = None,
 ) -> list[Any]:
     """Every comment and ask on this task, oldest first, with who wrote it. A deleted comment is not
     listed; an edited one carries `edited_at`. `session` (an agent) keeps only that agent's session and `comments`
     only the comments (threads.session_sql); neither, everything, which is what a writer reads its own write back
-    from. `limit`: only the newest that many that pass every check, newest first."""
+    from. `limit`: only the newest that many that pass every check, newest first. `room`: every stored row of the task's
+    room with its rowid, for a caller that has read them in this snapshot (privacy.page takes the same). They are read
+    again when they are not the whole answer: a room that moved, a view or a limit."""
     H = _H()
     from . import task_privacy as privacy
 
@@ -1278,11 +1287,17 @@ def task_comments(
     query = "SELECT * FROM messages WHERE " + sql + " AND deleted_at IS NULL ORDER BY created_at"
     # With a limit, newest first in bounded chunks, so a long task is not read and primed whole for a few rows.
     chunk = max(limit * 8, 16) if limit else 0
+    whole = room is not None and not (session or comments or limit) and clauses == ["conversation_id=?"]
     offset = 0
     while True:
         if limit:
             rows = H._rows(conn.execute(query + " DESC, rowid DESC LIMIT ? OFFSET ?", [*args, chunk, offset]))
             offset += chunk
+        elif whole:
+            # The order the query gives: by time, a tie by rowid, a row with no time first.
+            kept = [m for m in room if m["deleted_at"] is None]
+            kept.sort(key=lambda m: (m["created_at"] or "", m["rowid"]))
+            rows = [{key: value for key, value in m.items() if key != "rowid"} for m in kept]  # its own: changed below
         else:
             rows = H._rows(conn.execute(query, args))
         for m in rows:
@@ -1725,6 +1740,7 @@ def task_create(
     asks: Any = None,
     instructions: Any = None,
     entity_id: Any = "",
+    acceptance: Any = "[]",
 ) -> Any:
     """Rule 5. Anyone may open a task for any active owner; a human owner's General task is linted (rule 7), and so is
     a bot's own task that asks a person (`asks`: the person its question is for, backend/person_asks.py).
@@ -1996,6 +2012,10 @@ def task_create(
             inherited = _goals.goal(conn, parent["goal_id"]) if parent.get("goal_id") else None
             if inherited and not _goals.restricted_owner(conn, inherited["owner_id"]):
                 goal_id = inherited["id"]
+        # Only a company task created with public text is published. A visibility that is neither is refused below.
+        published = visibility == "public" and bool(public_title) and not private
+        if published and public_warning:
+            public_summary = public_warning + ("\n\n" + public_summary if public_summary else "")
         row: dict[str, Any] = {
             "id": H.new_id(),
             "title": title,
@@ -2022,16 +2042,20 @@ def task_create(
             "entity_id": entity_id or "",
             "routine": int(keeps_house),
             "origin_thread_id": rooms.assistant_origin(conn) or (parent or {}).get("origin_thread_id"),
+            "visibility": "public" if published else "private",
+            "public_title": public_title,
+            "public_summary": public_summary,
+            "acceptance": acceptance,
         }
         conn.execute(
             "INSERT INTO tasks (id, title, body, requester_id, owner_id, status, due_at, "
             "conversation_id, created_at, updated_at, done_at, closed_at, closed_by_id, note, lane, rank, "
             "goal_id, number, private, occurrence, occurrence_step, rule_due_id, entity_id, routine, "
-            "origin_thread_id) VALUES "
+            "origin_thread_id, visibility, public_title, public_summary, acceptance) VALUES "
             "(:id, :title, :body, :requester_id, :owner_id, :status, :due_at, "
             ":conversation_id, :created_at, :updated_at, :done_at, :closed_at, :closed_by_id, :note, "
             ":lane, :rank, :goal_id, :number, :private, :occurrence, :occurrence_step, :rule_due_id, :entity_id, "
-            ":routine, :origin_thread_id)",
+            ":routine, :origin_thread_id, :visibility, :public_title, :public_summary, :acceptance)",
             row,
         )
         H._building(conn, row["id"])  # its first stage is part of task.created, not a change
@@ -2082,20 +2106,8 @@ def task_create(
             conn.execute("UPDATE conversations SET task_id=? WHERE id=?", (row["id"], conv["id"]))
         if number is not None:
             H._task_event(conn, row["id"], actor, "number", None, number, "")
-        public = visibility or 'private'
-        if public not in ('public', 'private'):
+        if (visibility or 'private') not in ('public', 'private'):
             H.refuse(conn, actor, 'kind', 'visibility is public or private')
-        if private:
-            public = 'private'
-        if not public_title:
-            # Only a task created with public text is published.
-            public = 'private'
-        if public == 'public' and public_warning:
-            public_summary = public_warning + ("\n\n" + public_summary if public_summary else "")
-        conn.execute(
-            'UPDATE tasks SET visibility=?,public_title=?,public_summary=? WHERE id=?',
-            (public, public_title, public_summary, row['id']),
-        )
         for field, value in (('public_title', public_title), ('public_summary', public_summary)):
             if value:  # written public text leaves a record, as a later publication's does
                 H._task_event(conn, row['id'], actor, field, None, value, '')

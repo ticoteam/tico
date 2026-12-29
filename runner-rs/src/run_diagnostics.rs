@@ -8,7 +8,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 
 use crate::hosts::Events;
-use crate::redact::{self, Redactor};
+use crate::redact::{self, Merged, Redactor};
 
 const BYTES: usize = 64 * 1024;
 const LINES: usize = 200;
@@ -19,7 +19,7 @@ pub(crate) fn safe(text: &str, scrub: &Redactor) -> String {
     let shapes = SHAPES.get_or_init(|| regex::Regex::new(r"(?i)(?:bearer|basic)\s+\S+|\b(?:sk|pk|xai|gsk|ghp|github_pat)[-_][\w-]{6,}|\b[A-Za-z0-9_+=-]{32,}\b|(?:password|token|api[_ -]?key|secret)\s*[:=]\s*\S+").unwrap());
     shapes
         .replace_all(
-            &redact::scrub_credentials(&scrub.scrub_text(text), &[]),
+            &redact::scrub_credentials_with(text, &[scrub]),
             "[redacted]",
         )
         .into_owned()
@@ -49,6 +49,16 @@ fn failed_tail(text: &str) -> String {
     tail
 }
 
+/// The start of a command or a tool's JSON input, at most `chars` of it. The word or quoted value the cut falls in is
+/// left out whole: half a secret no longer looks like one, nor matches the turn's redactor, which reads it later.
+pub(crate) fn clip_command(text: &str, chars: usize) -> &str {
+    let Some((at, _)) = text.char_indices().nth(chars) else {
+        return text;
+    };
+    let end = text[..at].rfind(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+    &text[..end.unwrap_or(0)]
+}
+
 /// A failed tool call (a non-zero exit, an error or a timeout) as the runner keeps it for the run's capture: which
 /// call, what it ran (its command, or its input when it has none) and the end of what it printed, all scrubbed.
 /// It is a `diagnostic` the runner moves to its own capped row (Runner::attempt_events), never a `tool` event:
@@ -61,13 +71,12 @@ pub fn failed_tool(
     exit_code: Option<i64>,
 ) -> serde_json::Value {
     let none = Redactor::new(&[]);
-    let command: String = command.trim().chars().take(FAILED_COMMAND_CHARS).collect();
     json!({"kind": "diagnostic", "failed_tool": {
         "item_id": item_id,
         "tool": tool,
-        "command": safe(&command, &none),
+        // Scrubbed whole before it is cut, the output too: a token cut in half no longer looks like one.
+        "command": clip_command(&safe(command.trim(), &none), FAILED_COMMAND_CHARS),
         "exit_code": exit_code,
-        // Scrubbed whole before it is cut: a token cut in half no longer looks like one.
         "output_tail": failed_tail(&safe(output, &none)),
     }})
 }
@@ -136,6 +145,7 @@ impl Stderr {
             let mut pending = Vec::new();
             let mut oversized = false;
             let mut dirty = false;
+            let mut every = Merged::default();
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
                 tokio::select! {
@@ -147,7 +157,7 @@ impl Stderr {
                         if n == 0 {
                             if !pending.is_empty() || oversized {
                                 kept.push(if oversized { "[oversized stderr line omitted]".into() } else {
-                                    kept.scrubbed(&pending, &scrub)
+                                    kept.scrubbed(&pending, &scrub, &mut every)
                                 });
                                 dirty = true;
                             }
@@ -159,7 +169,7 @@ impl Stderr {
                         for b in &buf[..n] {
                             if *b == b'\n' {
                                 let line = if oversized { "[oversized stderr line omitted]".into() } else {
-                                    kept.scrubbed(&pending, &scrub)
+                                    kept.scrubbed(&pending, &scrub, &mut every)
                                 };
                                 kept.push(line);
                                 pending.clear();
@@ -182,13 +192,13 @@ impl Stderr {
     }
 
     /// `line` with the process's own secrets (`scrub`, its environment's) and every lent attempt's taken out, all
-    /// matched at once (Redactor::merged): one secret that begins another never leaves the other's rest behind.
-    fn scrubbed(&self, line: &[u8], scrub: &Redactor) -> String {
+    /// matched at once (`every`): one secret that begins another never leaves the other's rest behind.
+    fn scrubbed(&self, line: &[u8], scrub: &Redactor, every: &mut Merged) -> String {
         let lent = self.4.lock().unwrap().clone();
         let mut all = vec![scrub];
         all.extend(lent.iter().map(|r| r.as_ref()));
-        let every = Redactor::merged(&all);
-        safe(&String::from_utf8_lossy(&every.scrub_bytes(line)), &every)
+        let every = every.of(&all);
+        safe(&String::from_utf8_lossy(&every.scrub_bytes(line)), every)
     }
 
     /// The process runs for an attempt whose secrets `redactor` holds, those added later too: what it says from now on
@@ -281,6 +291,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_secret_across_the_end_of_a_long_command_leaves_no_part_of_it() {
+        let granted = "granted.value.of.acme";
+        // The token has a known shape. The granted value has none: only the turn's redactor knows it.
+        for secret in ["ghp_0123456789abcdefghij", granted] {
+            let start = format!("deploy {} ", "a.b ".repeat(FAILED_COMMAND_CHARS / 4 - 4));
+            assert!(start.len() < FAILED_COMMAND_CHARS);
+            assert!(start.len() + secret.len() > FAILED_COMMAND_CHARS);
+            let kept = failed_tool("c1", "shell", &format!("{start}{secret} now"), "", Some(1));
+            let kept = scrub_failed_tool(
+                &kept["failed_tool"],
+                Some(&Redactor::new(&[granted.to_string()])),
+            );
+            let command = kept["command"].as_str().unwrap();
+            assert!(command.starts_with("deploy a.b"), "{command}");
+            assert!(!command.contains(&secret[..4]), "{command}");
+        }
+        // A running turn's value with spaces in it could be cut between its words.
+        let secret = "correct horse battery\nstaple of acme";
+        redact::register(
+            "a-long-failed-command",
+            Arc::new(Redactor::new(&[secret.to_string()])),
+        );
+        let start = "deploy ".repeat(FAILED_COMMAND_CHARS / 7 - 2);
+        let kept = failed_tool("c1", "shell", &format!("{start}{secret} now"), "", Some(1));
+        redact::release("a-long-failed-command");
+        let command = kept["failed_tool"]["command"].as_str().unwrap();
+        assert!(command.starts_with("deploy deploy"), "{command}");
+        assert!(!command.contains("correct"), "{command}");
+        assert_eq!(clip_command("cargo build", 11), "cargo build");
+        assert_eq!(
+            clip_command(r#"{"path":"a.md","key":"granted.value"}"#, 28),
+            r#"{"path":"a.md","key":"#
+        );
+        assert_eq!(clip_command("granted.value.of.acme", 7), "");
+    }
+
     #[tokio::test]
     async fn drain_closes_a_pipe_inherited_by_a_live_child() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -352,6 +399,31 @@ mod tests {
                 "{lent} {shown:?}"
             );
         }
+    }
+
+    #[test]
+    fn stderr_lines_share_one_masker_until_there_is_more_to_hide() {
+        let own = Redactor::new(&["synthetic-own-value".to_string()]);
+        let first = Arc::new(Redactor::new(&["synthetic-first-turn".to_string()]));
+        let tail = Stderr::default();
+        tail.lend(Some(first.clone()));
+        let mut every = Merged::default();
+        let mut say = |line: &str| tail.scrubbed(line.as_bytes(), &own, &mut every);
+        let before = redact::builds();
+        for _ in 0..50 {
+            assert_eq!(say("synthetic-own-value synthetic-first-turn"), "•••• ••••");
+        }
+        // One, and any a turn of another test needs: masking looks at every turn running.
+        assert!(redact::builds() - before < 10);
+        // A value, a code and a redactor that come later are hidden from the next line on.
+        first.add(&["synthetic-later-value".to_string()]);
+        assert_eq!(say("synthetic-later-value"), "••••");
+        first.add_codes(&["135791".to_string()]);
+        assert_eq!(say("code 135791"), "code ••••");
+        tail.lend(Some(Arc::new(Redactor::new(&[
+            "synthetic-second-turn".to_string()
+        ]))));
+        assert_eq!(say("synthetic-second-turn"), "••••");
     }
 
     #[tokio::test]

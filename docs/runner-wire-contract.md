@@ -7,7 +7,8 @@ renew, complete and the `GET runners/me/events` stream. Everything else a runner
 - `contracts/runner/requests.json`: the request bodies, generated from the server's models in `backend/models.py`.
 - `contracts/runner/fixtures/`: real exchanges recorded by `backend/tests/test_runner_wire_contract.py`. The Python
   test and the Rust runner (`runner-rs/src/wire.rs`) both read them.
-- `contracts/runner/releases/<version>/`: the contract and fixtures as each kept release shipped them.
+- `runner-contract.json`, an asset of every GitHub release: `wire.json` and `requests.json` as that release shipped
+  them, with its `version`.
 
 A runner reports `harness_allocated: true` on `start_place` and `started` only after a process actually launches for
 that turn, including a live process acquired from a pool. Host and thread preparation alone do not count. The hub
@@ -70,12 +71,15 @@ and receives an attach ticket. The exit redeems its one-use ticket with its runn
 A runner and a server work together, in either direction, when the runner is at or above the server's floor:
 `MIN_RUNNER_RELEASE` (0.6.458) and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its
 minor line (below). The server pauses any runner below it, which can still read the update feed to update.
-`scripts/check_wire_contract.py` checks the current contract, both ways, against each kept release copy inside that
-window and fails on any break.
+`scripts/check_wire_contract.py` checks the current contract, both ways, against the `runner-contract.json` of each
+published release inside that window and fails on any break. The window hangs off the newest release of the line main
+is on (`LINE` in `scripts/release_train.py`). Until that line's first release it is empty, and the check passes with
+`window empty — bootstrap`. From then on, a release in the window whose contract cannot be fetched fails the check.
+CI runs it; `scripts/check.sh` runs it with `--offline`, which only checks that `requests.json` is current.
 
-A release copy is kept as that release shipped it. When a field or enum value goes from the server, the contract lists
-it under `retired` in `wire.json`, with what in that release's runner shows it never sends or reads it; the check takes
-each copy without those entries, and fails on an entry no kept copy names any more.
+When a field or enum value goes from the server, the contract lists it under `retired` in `wire.json`, with what in
+the released runner shows it never sends or reads it. The check takes each release's contract without those entries,
+and reports an entry that names nothing in the window any more: delete it when you next edit `wire.json`.
 
 ## Compatibility rules
 
@@ -115,8 +119,8 @@ finishes. Replays require that person's current task access and the same compute
 they do not require a live execution lease.
 
 - **New answer field**: add it as optional. A new required field breaks the old server for a new runner.
-- **Removing or retyping an answer field**: not inside the window. Stop reading it first, and drop it once no kept
-  copy's runner reads it, listing it under `retired` while a kept copy still names it.
+- **Removing or retyping an answer field**: not inside the window. Stop reading it first, and drop it once no
+  runner in the window reads it, listing it under `retired` while a release in the window still names it.
 - **Nullability**: making a field nullable is a retype. Readers that do not expect `null` break.
 - **New enum value in an answer**: only for a string marked `x-open-enum`, whose readers handle values they do not know
   (an unknown event-stream kind makes the runner read everything again). Any other enum is closed.
@@ -170,9 +174,8 @@ releases (16 or more) past the last release whose runner needs it.
    `TICO_WRITE_WIRE_FIXTURES=1 python3 -m pytest -q backend/tests/test_runner_wire_contract.py`.
 4. Run `python3 scripts/check_wire_contract.py` and `cargo test --locked wire::` in `runner-rs`.
 
-At each release cut, keep that release's copy with `python3 scripts/check_wire_contract.py --snapshot X.Y.Z`. This
-also removes the copies outside the window: below `MIN_RUNNER_RELEASE`, or more than `MAX_RUNNER_LAG` patch releases
-behind the newest copy on its minor line.
+Nothing is kept by hand at a release: `release.yml` publishes `runner-contract.json` with it. To compare with releases
+of your own making, put each one's file at `DIR/<version>/runner-contract.json` and pass `--baselines-dir DIR`.
 
 Make-page requests are claimed only by runners advertising `make_page`. The optional `attempt.make_page.task`
 names the target task; `task_context` remains references only. The runner uses a fresh session and disposable scratch,
@@ -200,5 +203,10 @@ computer an importer left and the one it moved to) and when the Gateway connects
 computer, as for a change of the providers). While the server takes the capability and the stream is up and heard
 within 55 seconds, the runner reads `GET config` (harness relay) and `GET runners/importers` (side jobs) on those hints
 and every 5 minutes; otherwise every minute, as before. A server that refuses the capability sends no `importers` hint.
+
+With `renew_hints_v1`, the server sends `renew` with the bot's id when a Stop is recorded on one of its turns, or when it
+or its work is quarantined, to each computer running a turn of that bot. The runner then renews those turns' leases at
+once and acts on the answers as on any renewal: the hint is never the order to stop. The renewal every 10 seconds covers
+a lost hint, a stream that is down and a server that refuses the capability.
 
 With `voice_inputs_v1`, the runner stream's `voice_inputs` hint carries only `attempt_id` and `call_id`, and goes only to the computer still holding that attempt. It is sent for a new turn and when the active turn is skipped (its deadline passed). The runner fetches inputs on hints and reconnects, with a 3-second backup poll; while the server refuses the capability, or the stream is down or quiet past 25 seconds, it keeps the 400 ms poll.

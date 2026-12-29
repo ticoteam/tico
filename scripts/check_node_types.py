@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The TypeScript outside the apps: every .cts and .mts script Node runs under scripts/, and the .d.ts files they read,
-type-checks strictly, with no baseline.
+"""The TypeScript outside the apps: every .cts and .mts script Node runs under scripts/ and the .d.ts files they read,
+and the JavaScript client under clients/js/, type-checks strictly, with no baseline.
 
     python3 scripts/check_node_types.py
 
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The pinned TypeScript package from the root lock (npm ci).
 TSC = ["node", str(ROOT / "node_modules/typescript/bin/tsc")]
 BASE = "tsconfig.node.json"
-PROJECTS = ("scripts/tsconfig.json",)
+PROJECTS = ("scripts/tsconfig.json", "clients/js/tsconfig.json")
 REQUIRED_TRUE = ("strict", "noEmit", "erasableSyntaxOnly", "verbatimModuleSyntax")
 # The flags strict turns on: --showConfig lists each, so one turned off reads false.
 STRICT_FAMILY = (

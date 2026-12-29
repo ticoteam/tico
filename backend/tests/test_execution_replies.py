@@ -72,14 +72,15 @@ def test_equal_answers_to_distinct_inputs_are_delivered_once(api, kind):
             assert H.message(c, reply["id"])["refs"]["answers"] == [second["id"], folded["id"]]
 
 
-def test_runner_notices_leave_the_reply_text(api):
+@pytest.mark.parametrize("whose", ["a commit made this turn", "an earlier commit"])
+def test_runner_notices_leave_the_reply_text(api, whose):
     runner, origin, attempt = setup_attempt(api)
     start(api, runner, attempt)
-    reply = finish(api, runner, attempt, "Done.\n\nnot pushed: a commit made this turn contains a secret")
+    reply = finish(api, runner, attempt, f"Done.\n\nnot pushed: {whose} contains a secret")
     with api.app.state.store.read() as c:
         row = H.message(c, reply["id"])
     assert row["body"] == "Done."
-    assert row["refs"]["warnings"] == ["not pushed: a commit made this turn contains a secret"]
+    assert row["refs"]["warnings"] == [f"not pushed: {whose} contains a secret"]
 
 
 def test_server_card_written_as_the_bot_does_not_replace_its_reply(api):

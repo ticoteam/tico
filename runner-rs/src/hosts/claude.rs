@@ -52,6 +52,7 @@ use super::{
     shell_reads_only, tool_summary, Events, HostError, Settings,
 };
 use crate::keeper::{Held, Inputs, Keeper, Session};
+use crate::run_diagnostics::clip_command;
 use crate::util::{iso, log, py_dumps, text_of};
 
 pub mod listed;
@@ -2616,7 +2617,10 @@ impl ClaudeHost {
         let mut launched: Vec<(u32, Option<String>)> = vec![];
         // A kept process's turns all carry the mark it was started with.
         let mark = live.mark.clone();
+        // Until the turn is swept, below.
+        let mut _running = None;
         loop {
+            _running = crate::turn_sweep::Running::new(&mark, live.tracking.clone());
             launched.extend(live.pid.map(|pid| (pid, live.stem.clone())));
             self.open_pipe(&tid, &live, &text, std::mem::take(&mut requeued));
             #[cfg(test)]
@@ -3749,18 +3753,19 @@ impl ClaudeHost {
         } else {
             tool_summary(input)
         };
+        // Masked whole before it is cut: a secret with a space or a line break in it can be cut between its words.
+        let clipped =
+            |text: &str| clip_command(&crate::redact::scrub_log(text), COMMAND_CHARS).to_string();
+        let command: Option<String> = input["command"].as_str().map(clipped);
+        let shown = match &command {
+            Some(c) => c.clone(),
+            None => clipped(&input.to_string()),
+        };
         {
             let mut inner = self.inner();
             if id.is_empty() {
                 return;
             }
-            let command: Option<String> = input["command"]
-                .as_str()
-                .map(|c| c.chars().take(COMMAND_CHARS).collect());
-            let shown = match &command {
-                Some(c) => c.clone(),
-                None => input.to_string().chars().take(COMMAND_CHARS).collect(),
-            };
             let mut call = ToolCall {
                 name: name.into(),
                 parent: parent.map(String::from),
@@ -5738,6 +5743,44 @@ mod tests {
         );
         host.on_message(&tool_start_line("t2", "Write"), "th", "tu");
         assert!(drain(&mut rx).iter().all(|e| e["kind"] != "message"));
+    }
+
+    #[test]
+    fn a_secret_with_spaces_across_the_end_of_a_long_command_leaves_no_part_of_it() {
+        let secret = "correct horse battery\nstaple of acme";
+        let aid = "a-long-command-turn";
+        crate::redact::register(
+            aid,
+            Arc::new(crate::redact::Redactor::new(&[secret.to_string()])),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let start = "deploy ".repeat(COMMAND_CHARS / 7 - 2);
+        assert!(start.len() + 20 <= COMMAND_CHARS && start.len() + secret.len() > COMMAND_CHARS);
+        let said = format!("{start}{secret} now");
+        for (id, name, input) in [
+            ("t1", "Bash", json!({"command": said})),
+            ("t2", "Write", json!({"content": said})),
+        ] {
+            host.tool_started(
+                &json!({"id": id, "name": name, "input": input}),
+                None,
+                "th",
+                "tu",
+                false,
+            );
+        }
+        crate::redact::release(aid);
+        let inner = host.inner();
+        for id in ["t1", "t2"] {
+            let shown = &inner.tools[id].input;
+            assert!(shown.contains("deploy deploy"), "{shown}");
+            assert!(!shown.contains("correct"), "{shown}");
+        }
+        assert_eq!(
+            inner.tools["t1"].command.as_ref(),
+            Some(&inner.tools["t1"].input)
+        );
     }
 
     #[test]

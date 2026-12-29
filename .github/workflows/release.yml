@@ -58,7 +58,7 @@ jobs:
   #      needs its validation. Then: do the Mac binaries need building? Only when what the runner or relay is built from
   #      changed since the previous release, or that release lacks them; otherwise they are carried forward. A manual
   #      rebuild of a published release builds them only if it lacks them. A dry run decides too.
-  #   2. release: publish the validated binaries and image digests, the installer, the API spec.
+  #   2. release: publish the validated binaries and image digests, the installer, the API spec and the runner contract.
   validated:
     runs-on: ubuntu-24.04
     permissions:
@@ -295,6 +295,12 @@ jobs:
           "$RUNNER_TEMP/spec-venv/bin/python" -m backend.openapi_v2 > dist/openapi-v2.json
           python3 -c 'import json, sys; json.load(open(sys.argv[1]))' dist/openapi-v2.json
           echo "API spec: $(wc -c < dist/openapi-v2.json) bytes"
+      # What later changes are compared with, so a runner and a server of nearby releases keep working together
+      # (scripts/check_wire_contract.py, docs/runner-wire-contract.md).
+      - name: Write the runner wire contract
+        env:
+          VERSION: ${{ needs.validated.outputs.version }}
+        run: python3 scripts/release_baselines.py runner-contract --version "$VERSION" --output dist/runner-contract.json
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -343,7 +349,8 @@ jobs:
           files=(dist/install/install.sh dist/install/install-wsl.ps1 "dist/install/tico-bundle-$VERSION.tar.gz" dist/install/SHA256SUMS
                  dist/runner/tico-runner-*.gz dist/runner/tico-runner-SHA256SUMS
                  dist/runner/tico-screen-relay-*.gz dist/runner/tico-screen-relay-SHA256SUMS
-                 dist/openapi-v2.json)
+                 examples/custom-frontend/tico-client.js examples/custom-frontend/tico-client.d.ts
+                 dist/openapi-v2.json dist/runner-contract.json)
           if [ "$DRY_RUN" = true ]; then
             ls -l "${files[@]}"
             echo "Dry run: $VERSION would be published with the files above."

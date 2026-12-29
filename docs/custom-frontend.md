@@ -121,7 +121,9 @@ const res = await fetch("https://tico.example.com/api/v2/me", { headers: { Autho
 The browser sends a CORS preflight first (`OPTIONS`) for the `Authorization` header, and for a write the
 `Idempotency-Key` header; the server answers it for the origins in `TICO_CORS_ORIGINS` with
 `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Credentials: true`, the methods
-`GET, POST, PATCH, PUT, DELETE, OPTIONS` and the headers `Authorization, Content-Type, Idempotency-Key, Last-Event-ID`.
+`GET, POST, PATCH, PUT, DELETE, OPTIONS` and the headers
+`Authorization, Content-Type, Idempotency-Key, If-None-Match, Last-Event-ID`. Your script can read the response headers
+`Server-Timing`, `ETag`, `Retry-After`, `Deprecation` and `Sunset` when an answer carries them.
 Any other origin gets no CORS header at all, and the value is never `*`. With `TICO_CORS_ORIGINS` unset, none of this
 exists: the server adds no CORS behavior.
 
@@ -334,8 +336,8 @@ data: {"seq": 4121, "run_id": "a1", "conversation_id": "c1", "bot_id": "ops", "o
 - **`event: reset`** means you were further behind than the server keeps (a day, or more than 5,000 changes): read your page in full, then carry on
   from the `seq` it gives. **`event: expired`** means the session ended: sign in again.
 - **Do not use `EventSource` with a bearer session:** it cannot send an `Authorization` header. Read the stream with
-  `fetch` and a `ReadableStream`, as `watch()` in [`examples/custom-frontend/app.js`](../examples/custom-frontend/app.js)
-  does (about twenty lines). With the same-origin cookie option, `EventSource` works.
+  `fetch` and a `ReadableStream`, as `subscribe()` in
+  [`tico-client.js`](../examples/custom-frontend/tico-client.js) does. With the same-origin cookie option, `EventSource` works.
 
 Reads that do not need a stream: `GET /api/v2/conversations/{id}/snapshot` is one snapshot; `GET
 /api/v2/conversations/{id}/messages` is the message history.
@@ -464,7 +466,8 @@ The limits:
 The path carries the version: `/api/v2/`. The rules are in [api.md](api.md#stable-and-internal); in short, what is in
 The v2 spec only grows within v2, everything else is internal, and unknown response fields are to be ignored.
 `info.version` in the spec is the API version (`2.0.0`), not the server's; `GET /api/v2/config` has the server's `version`.
-Pin your generated client to the spec you built against, and check `openapi/v2.json` in each release for additions.
+Pin your generated client to the spec you built against, and check `openapi-v2.json` in each release for additions. An answer with a `Deprecation` header is from an operation
+that will go; `Sunset` says when ([Deprecation](api.md#deprecation)).
 
 To generate a typed client, feed `GET /api/v2/openapi.json` (or the release's `openapi-v2.json`, the same document) to any OpenAPI 3.1 generator (`openapi-typescript`, for one). Answers
 are described loosely on purpose (`additionalProperties` is open), so treat the generated types as a floor.
@@ -494,10 +497,13 @@ are described loosely on purpose (`additionalProperties` is open), so treat the 
 
 ## The example app
 
-[`examples/custom-frontend/`](../examples/custom-frontend/) is `index.html`, `app.js`, `style.css` and `config.js`: about
-280 lines of script, no build, no dependencies, and it is what this page describes. It signs in with the flow above, then shows
+[`examples/custom-frontend/`](../examples/custom-frontend/) is a page (`index.html`, `app.js`, `style.css`, `config.js`) on a
+small client, `tico-client.js`: no build, no dependencies. Copy it with
+`npx degit ticoteam/tico/examples/custom-frontend my-tico-view`; its `AGENTS.md` tells a coding agent the rules. The client
+does the sign-in, the retries with one `Idempotency-Key`, and the live stream described above, and
+`await tico.has("GET /api/v2/tasks")` says whether the server has an operation. The page shows
 the team chart (humans and bots nested by `reports_to`), a DM with any bot with the reply streaming in through
-`/api/v2/events`, the open tasks, and Needs you. It sets no cookies and puts everything on the page as text.
+`/api/v2/events`, the open tasks, a bot's Files, and Needs you. It sets no cookies and puts everything on the page as text.
 
 `backend/tests/test_frontend_access.py` covers the server side: CORS for allowed and other origins, preflights, the
 redirect allowlist (open redirects refused), and the code exchange (single-use, verifier and origin bound, expiry).

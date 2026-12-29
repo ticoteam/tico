@@ -37,6 +37,20 @@ pub fn folder(dir: &Path) -> Result<PathBuf, String> {
     Ok(home)
 }
 
+/// Removes the token folders a runner that was killed left under `dir`, each still holding its attempt's token. Only
+/// before this runner keeps any process: every folder there is an earlier runner's.
+pub fn sweep(dir: &Path) {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => {}
+        _ => return,
+    }
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        crate::util::log(&format!(
+            "Tico runner: could not remove the token files an earlier runner left ({e})"
+        ));
+    }
+}
+
 /// Write the token file, owned by `owner` (a leased turn user) in place of the bot user: false when it could not be
 /// (the old one stays), and the log says why.
 pub fn write_token_for(path: &Path, token: &str, owner: Option<(u32, u32)>) -> bool {
@@ -159,6 +173,26 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_starting_runner_removes_the_tokens_a_killed_one_left() {
+        let dir = folder("sweep");
+        let tokens = dir.join("pi");
+        let lease = LeaseToken::new(super::folder(&tokens).unwrap(), None, Duration::ZERO);
+        assert!(lease.lend("attempt-token"));
+        // A killed runner drops nothing.
+        std::mem::forget(lease);
+        sweep(&tokens);
+        assert!(!tokens.exists());
+        sweep(&tokens);
+        // A link in its place is not followed.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("work")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &tokens).unwrap();
+        sweep(&tokens);
+        assert!(elsewhere.join("work").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

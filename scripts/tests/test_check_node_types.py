@@ -59,6 +59,7 @@ def test_clean_projects_pass_and_tsc_runs_on_each(tmp_path, monkeypatch):
     files = {
         "scripts/a.cts": "export {};\n",
         "scripts/tools/b.cts": "export {};\n",
+        "clients/js/c.ts": "export {};\n",
     }
     project_root(tmp_path, monkeypatch, files)
     ran = []

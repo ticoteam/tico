@@ -277,8 +277,8 @@ else
 fi
 
 # 9. The runner wire contract. It reads the contract and backend/models.py and takes a fraction of a second, so it runs
-# on every change rather than tracking its inputs.
-job "runner wire contract" python3 scripts/check_wire_contract.py
+# on every change rather than tracking its inputs. CI also compares it, and the public API, with published releases.
+job "runner wire contract (offline)" python3 scripts/check_wire_contract.py --offline
 
 # Gates may inspect any path. New gates and rules need no input list here; uncommitted and new files count too.
 if touched '.'; then

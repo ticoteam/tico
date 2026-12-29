@@ -23,7 +23,7 @@ STAGES = ({"name": "Build", "owner": "assignee", "requirements": [{"kind": "owne
 AT = "2026-12-01T10:00:00.000Z"
 PARENTS = "SELECT from_task,to_task FROM task_relations"
 TAGS = "WHERE task_tags.task_id IN"
-PARTS = "SELECT COUNT(*), SUM(status IN"
+PARTS = "WITH RECURSIVE edges(parent,child)"  # what is below a task: its summary, and its parts from it
 # A part of each shared statement that no other read of a list has.
 SHARED = {
     "requesters": "min(nullif(organization",
@@ -143,7 +143,7 @@ def test_a_view_told_there_are_no_sub_tasks_counts_none(api):
         shown, seen = _view_one(api, dict(parent), has_children=known)
         assert _count(seen, PARTS) == 1 and shown["parts"] == {"total": 2, "done": 1}
     asked, seen = _view_one(api, dict(alone))
-    assert _count(seen, PARTS) == 1 and asked["parts"] == {"total": 0, "done": 0}
+    assert _count(seen, PARTS) == 0 and asked["parts"] == {"total": 0, "done": 0}  # the view finds it has none
     told, seen = _view_one(api, dict(alone), has_children=False)
     assert _count(seen, PARTS) == 0 and told == asked
 

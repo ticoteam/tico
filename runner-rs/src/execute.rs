@@ -22,6 +22,7 @@ use crate::redact::{self, Redactor};
 use crate::runner::Runner;
 use crate::util::{log, text_of, truthy};
 
+mod after;
 mod conversation;
 mod history;
 mod launch;
@@ -30,6 +31,7 @@ mod start;
 mod stream;
 mod turn;
 mod voice;
+use conversation::postable;
 pub use conversation::{
     adopted_key, clear_epoch, first_turn_key, input_text, reply_parent, scrub_reply, session_key,
     stateless_chat,
@@ -390,6 +392,24 @@ impl Flags {
     }
 }
 
+/// A turn's lease renewals and uploads. Dropping it ends them, at the turn's end or as a panic unwinds the turn: a lease
+/// renewed after that would hold its work from every computer. A second panic during an unwind ends the runner, so
+/// nothing here may panic.
+struct Beside {
+    flags: Arc<Flags>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        self.flags.done.store(true, Ordering::SeqCst);
+        self.flags.done_notify.notify_waiters();
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
 pub(crate) struct Drove {
     pub(crate) outcome: String,
     pub(crate) reply: String,
@@ -480,14 +500,13 @@ fn mask(aid: &str, redactor: &mut Option<Arc<Redactor>>, vault: &mut Vault, secr
     if secrets.is_empty() {
         return;
     }
-    match redactor {
-        Some(r) => r.add(&secrets),
-        None => {
-            let r = Arc::new(Redactor::new(&secrets));
-            redact::register(aid, r.clone());
-            *redactor = Some(r);
-        }
-    }
+    let r = redactor.get_or_insert_with(|| {
+        let r = Arc::new(Redactor::new(&[]));
+        redact::register(aid, r.clone());
+        r
+    });
+    r.runs_on(vault.subscriptions.iter().map(|d| &d.id));
+    r.add(&secrets);
     vault.values.extend(secrets);
 }
 
@@ -524,15 +543,24 @@ impl Runner {
     }
 
     async fn stop_host(&self, host: &Host, aid: &str) {
-        if let Host::Codex(codex) = host {
-            for report in codex.finish_turn().await {
-                let _ = self
-                    .state
-                    .append_off(aid, "diagnostic", report.clone())
-                    .await;
+        let reports = match host {
+            Host::Codex(codex) => codex.finish_turn().await,
+            Host::Pi(pi) => {
+                pi.stop().await;
+                pi.take_reports()
             }
-        } else {
-            host.stop().await;
+            _ => {
+                host.stop().await;
+                vec![]
+            }
+        };
+        self.leftovers(aid, reports).await;
+    }
+
+    /// Keeps what a harness says of the commands it left running with the run (crate::turn_sweep).
+    async fn leftovers(&self, aid: &str, reports: Vec<Value>) {
+        for report in reports {
+            let _ = self.state.append_off(aid, "diagnostic", report).await;
         }
     }
 
@@ -1013,7 +1041,7 @@ impl Runner {
             values.push(token.to_string());
             Arc::new(Redactor::new(&values))
         });
-        let masked = redact::scrub_credentials(&scrub.scrub_text(&e.text), &[]);
+        let masked = redact::scrub_credentials_with(&e.text, &[&*scrub]);
         let cause: String = masked.chars().take(300).collect();
         let detail = if cause.is_empty() {
             String::new()

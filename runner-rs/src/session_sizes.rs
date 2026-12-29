@@ -1,8 +1,8 @@
 //! Each bot's session worktrees on this computer (`sessions/bot-<bot>/<task>`, crate::sessions) and their size, for
 //! the readiness report (`session_worktrees`, backend/models.py SessionWorktreesReadiness). Health shows them per
 //! computer and warns about a pile-up before the disk fills (one QA bot held 68 of them, 102 GB, and nothing said so).
-//! Measuring walks every file, so it runs on a blocking thread at most once per MEASURE_EVERY and the last result is
-//! reported until the next.
+//! Measuring walks every file, so it runs on a blocking thread at most once per MEASURE_EVERY, sooner only after a
+//! sweep removed some (`invalidate`), and the last result is reported until the next.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
@@ -141,6 +141,12 @@ impl SessionSizes {
     /// The last measurement, for readiness `session_worktrees`; None until one finished.
     pub fn report(&self) -> Option<Value> {
         self.report.lock().unwrap().clone()
+    }
+
+    /// Worktrees went: the next `check` measures again instead of waiting out MEASURE_EVERY. One still running may have
+    /// counted them, so the check after it does.
+    pub fn invalidate(&self) {
+        *self.last.lock().unwrap() = None;
     }
 
     /// Start a measurement of `projects`/sessions unless one is still running or one started within MEASURE_EVERY.
@@ -283,6 +289,28 @@ mod tests {
             assert!(measured.is_err(), "{measured:?}");
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    #[tokio::test]
+    async fn removed_worktrees_are_measured_again_at_the_next_check() {
+        let root = temp();
+        file(&root.join("sessions/bot-qa/t1/a"), 10);
+        file(&root.join("sessions/bot-qa/t2/a"), 10);
+        let sizes = Arc::new(SessionSizes::new());
+        let count = || async {
+            sizes.check(&root);
+            let task = sizes.task.lock().unwrap().take();
+            if let Some(task) = task {
+                task.await.unwrap();
+            }
+            sizes.report().unwrap()["bots"]["qa"]["count"].clone()
+        };
+        assert_eq!(count().await, 2);
+        std::fs::remove_dir_all(root.join("sessions/bot-qa/t1")).unwrap();
+        assert_eq!(count().await, 2);
+        sizes.invalidate();
+        assert_eq!(count().await, 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

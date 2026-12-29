@@ -1,7 +1,8 @@
 :root { color-scheme: light dark; --line: #8884; --accent: #2b6cb0; font: 16px/1.45 system-ui, sans-serif; }
 body { margin: 0; }
 header { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
-header #who { margin-left: auto; opacity: .7; }
+header #live { margin-left: auto; font-size: .85em; opacity: .7; }
+header #who { opacity: .7; }
 nav button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 main { max-width: 60rem; margin: 0 auto; padding: 1rem; }
 button, input { font: inherit; padding: .35rem .7rem; border: 1px solid var(--line); border-radius: 6px; }

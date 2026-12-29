@@ -35,6 +35,7 @@ task's own route would show it to, and a bot the viewer may not See or Read is n
 import hashlib
 import json
 import re
+import sqlite3
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
@@ -42,7 +43,7 @@ from typing import Any, Literal, NamedTuple
 from fastapi import Request
 from pydantic import Field
 
-from . import api_routing, org_rules, stage_rules
+from . import api_routing, org_rules, read_cache, stage_rules
 from . import models as M
 from . import models_team as MT
 from .api_answers import improve as answers
@@ -209,30 +210,32 @@ def _bot_name(c: Any, bot_id: str) -> str:
     return row[0] if row and row[0] else bot_id
 
 
-def _chart(c: Any, seen: set[str]) -> list[dict[str, Any]]:
+def _chart(c: Any, seen: set[str], roster: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Company, then each shared pipeline with its work stages, each stage's bot, and a quiet Bots group under Company
     for the active bots no stage names. A bot on several stages is one node (one id) listed under each. Only the bots
     in `seen` (the viewer may See them) are nodes."""
     nodes: list[dict[str, Any]] = [{"kind": "company", "id": "", "name": "Company", "parents": []}]
     placed: dict[str, list[str]] = {}
-    for p in shared_pipelines(c):
-        nodes.append({"kind": "pipeline", "id": p["id"], "name": p["name"], "parents": ["company:"]})
-        for s in c.execute(
-            "SELECT id, name, owner FROM stages WHERE pipeline_id=? AND kind='work' AND retired_at IS NULL "
-            "ORDER BY position, id",
-            (p["id"],),
+    pipelines = shared_pipelines(c)
+    stages: dict[str, list[Any]] = {}
+    for part in H.chunks(p["id"] for p in pipelines):
+        for stage in c.execute(
+            f"SELECT pipeline_id, id, name, owner FROM stages WHERE pipeline_id IN ({','.join('?' * len(part))}) "
+            "AND kind='work' AND retired_at IS NULL ORDER BY pipeline_id, position, id",
+            part,
         ):
+            stages.setdefault(stage["pipeline_id"], []).append(stage)
+    for p in pipelines:
+        nodes.append({"kind": "pipeline", "id": p["id"], "name": p["name"], "parents": ["company:"]})
+        for s in stages.get(p["id"], []):
             nodes.append({"kind": "stage", "id": s["id"], "name": s["name"], "parents": ["pipeline:" + p["id"]]})
             owner = str(s["owner"] or "")
             if owner.startswith("bot:") and owner[4:] in seen:
                 placed.setdefault(owner[4:], []).append("stage:" + s["id"])
-    bots = [
-        b
-        for b in c.execute(
-            "SELECT id, display_name FROM bots WHERE state NOT IN ('archived','planned') ORDER BY display_name, id"
-        )
-        if b["id"] in seen
-    ]
+    bots = sorted(
+        (b for b in roster if b["id"] in seen),
+        key=lambda b: (b["display_name"] is not None, b["display_name"], b["id"]),
+    )
     loose = [b for b in bots if b["id"] not in placed]
     if loose:
         nodes.append({"kind": "group", "id": "bots", "name": "Agents", "parents": ["company:"]})
@@ -271,7 +274,12 @@ def _node_for(
 def _ref_task(c: Any, ref: str) -> Any:
     if not ref.startswith("task:"):
         return None
-    return H.task_untagged(c, ref[5:])  # the row auth.task_row checks, as the task route reads it
+    # The same whole row as H.task_untagged. Each source is read only once, and dict(sqlite3.Row)
+    # searches the wide task row by name for every column. Pairing names with values walks it once.
+    row = read_cache.one(c, H.TASK_SQL, (ref[5:],))
+    if isinstance(row, sqlite3.Row):
+        return dict(zip(row.keys(), row, strict=True))
+    return dict(row) if row is not None else None
 
 
 def _readable(c: Any, auth: Any, who: Any, row: Any) -> bool:
@@ -299,20 +307,56 @@ def _sources(c: Any, auth: Any, who: Any, refs: list[str], memo: dict[str, Any])
     return out
 
 
-def _now_value(c: Any, sa: Any, item: dict[str, Any]) -> Any:
+_Targets = dict[tuple[str, str], Any]
+
+
+def _prefetch_targets(c: Any, rows: list[dict[str, Any]], sa: Any) -> _Targets:
+    """Only pending items need live values. Settings share a config even when they change different fields."""
+    targets: dict[str, set[str]] = {}
+    for item in rows:
+        if item["status"] == "pending" and (target := item["change"].get("target")):
+            targets.setdefault(item["object"], set()).add(target)
+    found: _Targets = {}
+    for part in H.chunks(targets.get("org_rule", ())):
+        for key, text in c.execute(f"SELECT id, text FROM org_rules WHERE id IN ({','.join('?' * len(part))})", part):
+            found["org_rule", key] = text
+    if targets.get("stage_rule") and stage_rules.has_table(c):
+        for part in H.chunks(targets["stage_rule"]):
+            for row in c.execute(f"SELECT * FROM stage_rules WHERE id IN ({','.join('?' * len(part))})", part):
+                found["stage_rule", row["id"]] = stage_rules.view(row)
+    for part in H.chunks(targets.get("doc", ())):
+        for key, body in c.execute(
+            f"SELECT id, substr(body, 1, ?) FROM docs WHERE id IN ({','.join('?' * len(part))})",
+            (DIFF_CHARS + 1, *part),
+        ):
+            found["doc", key] = body
+    if sa is not None and targets.get("setting"):
+        for config in read_cache.configs(c, targets["setting"]):
+            found["setting", config["bot"]] = config
+    return found
+
+
+def _now_value(c: Any, sa: Any, item: dict[str, Any], prefetched: _Targets | None = None) -> Any:
     """What the item's target holds now, for its diff: a rule's text, a doc's body, a setting's value."""
     change, target = item["change"], item["change"].get("target")
+    if not target:
+        return None
+    obj = item["object"]
+    value = prefetched.get((obj, target)) if prefetched is not None else None
     try:
-        if item["object"] == "org_rule" and target:
-            return org_rules._get(c, target)["text"]
-        if item["object"] == "stage_rule" and target:
-            rule = stage_rules.get(c, target)
+        if obj == "org_rule":
+            return value if prefetched is not None else org_rules._get(c, target)["text"]
+        if obj == "stage_rule":
+            rule = value if prefetched is not None else stage_rules.get(c, target)
             return _stage_text(rule) if rule and not rule.get("target_id") else None
-        if item["object"] == "doc" and target:
+        if obj == "doc":
+            if prefetched is not None:
+                return value
             row = c.execute("SELECT substr(body, 1, ?) FROM docs WHERE id=?", (DIFF_CHARS + 1, target)).fetchone()
             return row[0] if row else None
-        if item["object"] == "setting" and target and sa is not None:
-            return _setting(c, sa, target, change.get("field"))[0]
+        if obj == "setting" and sa is not None:
+            config = value if prefetched is not None else sa._config(c, target)
+            return _setting_value(config, change.get("field")) if config is not None else None
     except Problem:
         return None
     return None
@@ -360,8 +404,35 @@ def _cap(value: Any) -> Any:
     return value
 
 
-def item_view(c: Any, auth: Any, who: Any, sa: Any, item: dict[str, Any], memo: dict[str, Any]) -> dict[str, Any]:
-    before = _now_value(c, sa, item) if item["status"] == "pending" else item["undo"].get("before")
+class _Names(NamedTuple):
+    bots: dict[str, str]
+    humans: dict[str, str]
+
+
+def _actor_name(c: Any, actor: Any, names: _Names | None) -> str | None:
+    """Match H.actor_name, including bare ids, a bot missing from the roster and Tico's legacy actor."""
+    if not actor:
+        return None
+    if names is None or actor in (H.TICO_ACTOR, "bot:" + H.TICO_ACTOR) or H.actor_kind(actor) == "integration":
+        return H.actor_name(c, actor)
+    key = H.actor_id(actor)
+    if not actor.startswith("human:") and key in names.bots:
+        return names.bots[key]
+    return names.humans.get(key) or key
+
+
+def item_view(
+    c: Any,
+    auth: Any,
+    who: Any,
+    sa: Any,
+    item: dict[str, Any],
+    memo: dict[str, Any],
+    *,
+    prefetched: _Targets | None = None,
+    names: _Names | None = None,
+) -> dict[str, Any]:
+    before = _now_value(c, sa, item, prefetched) if item["status"] == "pending" else item["undo"].get("before")
     return {
         "id": item["id"],
         "scope_kind": item["scope_kind"],
@@ -383,14 +454,14 @@ def item_view(c: Any, auth: Any, who: Any, sa: Any, item: dict[str, Any], memo: 
         "task_id": item["task_id"],
         "created_at": item["created_at"],
         "decided_by": item["decided_by"],
-        "decided_by_name": H.actor_name(c, item["decided_by"]) if item["decided_by"] else None,
+        "decided_by_name": _actor_name(c, item["decided_by"], names),
         "decided_at": item["decided_at"],
     }
 
 
-def _bot_levels(c: Any, auth: Any, who: Any) -> dict[str, dict[str, Any]]:
+def _bot_levels(c: Any, auth: Any, who: Any, roster: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """{bot id: {see, read, ...}} for the viewer, for every active bot (auth.bot_accesses)."""
-    ids = [r[0] for r in c.execute("SELECT id FROM bots WHERE state NOT IN ('archived','planned')")]
+    ids = [b["id"] for b in roster if b["state"] not in (None, "archived", "planned")]
     return auth.bot_accesses(c, who, ids) if ids else {}
 
 
@@ -407,8 +478,7 @@ def _shown(item: dict[str, Any], levels: dict[str, dict[str, Any]]) -> bool:
     return all(levels.get(b, {"read": False}).get("read") for b in _item_bots(item))
 
 
-def _visible_rows(c: Any, auth: Any, who: Any) -> tuple[list[dict[str, Any]], Any]:
-    levels = _bot_levels(c, auth, who)
+def _visible_rows(c: Any, levels: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     since = H.shift(H.now(), days=-DECIDED_DAYS)
     rows = c.execute(
         "SELECT * FROM improve_items WHERE status='pending' OR (status IN ('applied','undone') AND decided_at>=?) "
@@ -416,20 +486,32 @@ def _visible_rows(c: Any, auth: Any, who: Any) -> tuple[list[dict[str, Any]], An
         "ORDER BY status='pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
         (since, SHOWN_ITEMS),
     ).fetchall()
-    return [i for i in (_row(r) for r in rows) if _shown(i, levels)], levels
+    return [i for i in (_row(r) for r in rows) if _shown(i, levels)]
 
 
 def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
     """GET /api/v2/improve: the chart, each node's own pending and applied counts, and the items (pending first). A bot
     the viewer may not See is no node, and an item about a bot they may not Read is left out."""
     auth.domain(who)
-    rows, levels = _visible_rows(c, auth, who)
+    roster = H.bot_roster(c)
+    levels = _bot_levels(c, auth, who, roster)
+    rows = _visible_rows(c, levels)
     admin = bool(auth.bot_admin(who))
-    nodes = _chart(c, {b for b, level in levels.items() if level.get("see")})
+    nodes = _chart(c, {b for b, level in levels.items() if level.get("see")}, roster)
+    ref_task_ids = {ref[5:] for item in rows for ref in item["source_refs"] if ref.startswith("task:")}
+    H.prime_tasks(c, ref_task_ids, with_tags=False)
+    prefetched = _prefetch_targets(c, rows, sa)
+    names = _Names(
+        {b["id"]: b["display_name"] or b["slug"] or b["id"] for b in roster},
+        {h["id"]: h["name"] for h in H.humans(c)},
+    )
     memo: dict[str, Any] = {}
     briefs = _visible_briefs(c, levels)
     owner = {i: b["id"] for b in reversed(briefs) for i in b["item_ids"]}  # the newest brief an item was in
-    items = [{**item_view(c, auth, who, sa, r, memo), "brief_id": owner.get(r["id"])} for r in rows]
+    items = [
+        {**item_view(c, auth, who, sa, r, memo, prefetched=prefetched, names=names), "brief_id": owner.get(r["id"])}
+        for r in rows
+    ]
     counts: dict[str, dict[str, int]] = {}
     for item in items:
         key = f"{item['node_kind']}:{item['node_id']}"
@@ -444,8 +526,8 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
         "pending": sum(1 for i in items if i["status"] == "pending"),
         "applied": sum(1 for i in items if i["status"] == "applied"),
         "can_decide": _is_person(who),
-        "briefs": [brief_view(c, b, notes=admin or who.actor == b["asked_to"]) for b in briefs],
-        **settings_view(c),
+        "briefs": [brief_view(c, b, notes=admin or who.actor == b["asked_to"], names=names) for b in briefs],
+        **settings_view(c, names=names),
     }
 
 
@@ -461,6 +543,8 @@ def _visible_briefs(c: Any, levels: dict[str, dict[str, Any]]) -> list[dict[str,
         )
     ]
     ids = sorted({i for b in briefs for i in b["item_ids"]})
+    if not ids:
+        return briefs
     found = {
         r["id"]: _row(r)
         for r in c.execute(f"SELECT * FROM improve_items WHERE id IN ({','.join('?' * len(ids))})", ids)
@@ -775,13 +859,16 @@ def _doc_edit(docs: Any, c: Any, who: Any, doc_id: str, **fields: Any) -> dict[s
     return docs.edit(_as(who), doc_id, DocEdit(note="Improve", **fields))(c)["doc"]
 
 
-def _setting(c: Any, sa: Any, bot: str, field: Any) -> tuple[Any, int]:
+def _setting_value(config: Any, field: Any) -> Any:
     from . import start_places
 
-    config = sa._config(c, bot)
     declared = _loads(config["config"], {}) or {}
-    value = start_places.bot_limit(declared) if field == "turns_at_once" else declared.get(field)
-    return value, config["revision"]
+    return start_places.bot_limit(declared) if field == "turns_at_once" else declared.get(field)
+
+
+def _setting(c: Any, sa: Any, bot: str, field: Any) -> tuple[Any, int]:
+    config = sa._config(c, bot)
+    return _setting_value(config, field), config["revision"]
 
 
 def _setting_body(field: Any, value: Any, revision: int) -> Any:
@@ -1194,9 +1281,9 @@ def approver_refusal(c: Any) -> Problem | None:
     return None
 
 
-def settings_view(c: Any) -> dict[str, Any]:
+def settings_view(c: Any, *, names: _Names | None = None) -> dict[str, Any]:
     person = ask_to(c)
-    return {"ask_to": person, "ask_to_name": H.actor_name(c, person) if person else None}
+    return {"ask_to": person, "ask_to_name": _actor_name(c, person, names)}
 
 
 def set_ask_to(c: Any, auth: Any, who: Any, body: Settings) -> dict[str, Any]:
@@ -1248,7 +1335,7 @@ def briefed_ids(c: Any) -> set[str]:
     }
 
 
-def brief_view(c: Any, b: dict[str, Any], *, notes: bool = True) -> dict[str, Any]:
+def brief_view(c: Any, b: dict[str, Any], *, notes: bool = True, names: _Names | None = None) -> dict[str, Any]:
     """`notes` False leaves out how it ended in words: a send back's note is the OK's parties' own."""
     return {
         "id": b["id"],
@@ -1260,12 +1347,12 @@ def brief_view(c: Any, b: dict[str, Any], *, notes: bool = True) -> dict[str, An
         "task_id": b["task_id"],
         "status": b["status"],
         "asked_to": b["asked_to"] or None,
-        "asked_to_name": H.actor_name(c, b["asked_to"]) if b["asked_to"] else None,
+        "asked_to_name": _actor_name(c, b["asked_to"], names),
         "notes": b["notes"] if notes else None,
         "created_at": b["created_at"],
         "decided_at": b["decided_at"],
         "decided_by": b["decided_by"],
-        "decided_by_name": H.actor_name(c, b["decided_by"]) if b["decided_by"] else None,
+        "decided_by_name": _actor_name(c, b["decided_by"], names),
         "expires_at": b["expires_at"],
     }
 
@@ -2035,7 +2122,7 @@ router = api_routing.router()
 )
 def improve_graph(request: Request, deps: Injected):
     """The chart and its items. Any signed-in teammate reads it; a source they may not read is only a ref."""
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         return graph(c, deps.auth, request.state.identity, _sa(request))
 
 

@@ -21,12 +21,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore};
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError, Message};
 
 use crate::client::{bearer, Client, CLIENT_VERSION};
 use crate::util::{log, text_of};
@@ -1497,11 +1497,21 @@ async fn open_granted(
     let mut ws = connect(client, &path, false)
         .await
         .map_err(|e| format!("{exit} is unreachable: {e}"))?;
-    match tokio::time::timeout(ANSWER, ws.next()).await {
-        Ok(Some(Ok(Message::Text(text)))) => {
+    reached(&mut ws, &exit, host).await?;
+    Ok(ws)
+}
+
+/// Waits for the exit to say it reached `host`. The relay sends a tunnel no Pings, but a proxy in front of the hub may.
+async fn reached(
+    ws: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
+    exit: &str,
+    host: &str,
+) -> Result<(), String> {
+    match tokio::time::timeout(ANSWER, crate::model_exit::next_data(ws)).await {
+        Ok(Some(Message::Text(text))) => {
             let status: Value = serde_json::from_str(&text).unwrap_or_default();
             if status["ok"] == true {
-                Ok(ws)
+                Ok(())
             } else {
                 Err(format!(
                     "{exit} refused {host}: {}",
@@ -1509,8 +1519,8 @@ async fn open_granted(
                 ))
             }
         }
-        Ok(Some(Ok(Message::Close(Some(frame))))) => Err(closed_words(&exit, &frame.reason)),
-        Ok(_) => Err(closed_words(&exit, "")),
+        Ok(Some(Message::Close(Some(frame)))) => Err(closed_words(exit, &frame.reason)),
+        Ok(_) => Err(closed_words(exit, "")),
         Err(_) => Err(format!("{exit} did not answer")),
     }
 }
@@ -1785,6 +1795,26 @@ mod tests {
             ),
             "{answer}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_ping_before_the_exits_answer_does_not_end_the_tunnel() {
+        for (answer, reached_it) in [
+            (r#"{"ok":true}"#, Ok(())),
+            (
+                r#"{"ok":false,"error":"this computer is busy"}"#,
+                Err("Cara's MacBook refused www.acme.example: this computer is busy".to_string()),
+            ),
+        ] {
+            let mut ws = futures_util::stream::iter([
+                Ok(Message::Ping(tokio_tungstenite::tungstenite::Bytes::new())),
+                Ok(Message::Text(answer.into())),
+            ]);
+            assert_eq!(
+                reached(&mut ws, "Cara's MacBook", "www.acme.example").await,
+                reached_it
+            );
+        }
     }
 
     #[test]

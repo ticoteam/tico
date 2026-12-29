@@ -6,6 +6,8 @@ Tico coordinates a Team of humans and bots. A small server stores the app and te
 model subscriptions. The server runs no bots or model CLIs; it may call your configured Decision provider.
 [Privacy](../PRIVACY.md) lists what an install sends to Tico and how to turn each part off.
 
+Start with **[About Tico](about.md)** for a high-level overview of the project (a company harness built for go-to-market and company operations, running in production across 7 companies representing over $100M in revenue).
+
 ## New owner: get one bot working
 
 Run it on your own computer: a Mac with Docker Desktop running, or Linux. No Tico account or credit card:

@@ -764,23 +764,92 @@ def read_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[dict[str,
     """Re-verify live viewer permission, live item version, and non-structured eligibility, then extract bounded
     grounded source text strictly from what `who` may read. Returns `(source_dict, source_digest)` or None."""
     if cand.lane == "threads":
-        return _read_thread_source(c, auth, who, cand)
+        return _thread_sources(c, auth, who, [cand]).get(cand)
     if cand.lane == "tasks":
         return _read_task_ask_source(c, auth, who, cand)
     return None
 
 
-def _focus_sender_name(c: Any, auth: Any, who: Any, sender: str, root_id: str) -> str:
-    """The focus sender's short display name, or "" when the reader may not see it or it is unsafe to send.
+def _thread_sources(
+    c: Any, auth: Any, who: Any, candidates: list[Candidate]
+) -> dict[Candidate, tuple[dict[str, Any], str]]:
+    """Verify roots and reply locations together, then read the last twelve messages and any older focus per item."""
+    from . import inbox_threads, teammate_access
+    from . import thread_rail as R
+    from . import threads as T
 
-    Only a human's own name is sent, never their id or email: the prompt grounds a first-person ask in it.
-    """
-    from . import teammate_access
+    roots = {cand: cand.item_ref.partition(":")[2] for cand in candidates}
+    versions = inbox_threads.readable_versions(c, auth, who, roots.values())
+    places = {
+        cand: cand.reply_thread_id or rid
+        for cand, rid in roots.items()
+        if rid and versions.get(rid) == cand.item_version
+    }
+    if not places:
+        return {}
+    v = T.viewer(auth, who)
+    rooms, _ = T.read_threads(c, v, list(places.values()))
+    valid = [
+        cand
+        for cand, tid in places.items()
+        if (room := rooms.get(tid)) and (room.get("root_id") or room["id"]) == roots[cand]
+    ]
+    if not valid:
+        return {}
+    # A separate index seek per conversation keeps a busy room from consuming another room's limit. The focus
+    # must belong to that same conversation. IN de-duplicates it when it is already among the twelve.
+    # Unary + keeps the outer lookup on those ids. Otherwise SQLite can rescan the whole conversation for each list.
+    requests = [(places[cand], cand.focus_message_id) for cand in valid]
+    rows = [
+        dict(r)
+        for r in c.execute(
+            f"SELECT q.key AS slot, m.id, m.conversation_id, m.sender_id, m.body, m.seq, {R.PLAIN} AS plain "
+            "FROM json_each(?) q CROSS JOIN messages m ON m.id IN ("
+            "SELECT id FROM (SELECT id FROM messages WHERE conversation_id=json_extract(q.value,'$[0]') "
+            "AND deleted_at IS NULL AND superseded_at IS NULL ORDER BY seq DESC LIMIT 12) "
+            "UNION ALL SELECT json_extract(q.value,'$[1]') WHERE json_extract(q.value,'$[1]')<>'') "
+            "WHERE +m.conversation_id=json_extract(q.value,'$[0]') AND m.deleted_at IS NULL AND m.superseded_at IS NULL",
+            (json.dumps(requests),),
+        )
+    ]
+    grouped: dict[Candidate, list[dict[str, Any]]] = {}
+    known = teammate_access.Known(c, who, auth)
+    if known.people:
+        known._prime_members(set(roots.values()))
+    focus_senders: dict[Candidate, str] = {}
+    for msg in R._readable_rows(c, v, rows, {}):
+        cand = valid[msg["slot"]]
+        grouped.setdefault(cand, []).append(msg)
+        sender = str(msg["sender_id"] or "")
+        if (
+            msg["id"] == cand.focus_message_id
+            and sender.startswith("human:")
+            and known.name(sender, roots[cand]) == sender
+        ):
+            focus_senders[cand] = sender
+    people = {H.actor_id(sender) for sender in focus_senders.values()}
+    names = (
+        {
+            "human:" + r["id"]: str(r["name"] or "")
+            for r in c.execute(
+                "SELECT id, name FROM humans WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(people)),),
+            )
+        }
+        if people
+        else {}
+    )
+    out: dict[Candidate, tuple[dict[str, Any], str]] = {}
+    for cand, messages in grouped.items():
+        name = names.get(focus_senders.get(cand, ""), "")
+        if extracted := _thread_source(who, cand, messages, name):
+            out[cand] = extracted
+    return out
 
-    if not sender.startswith("human:") or teammate_access.Known(c, who, auth).name(sender, root_id) != sender:
-        return ""
-    row = c.execute("SELECT name FROM humans WHERE id=?", (H.actor_id(sender),)).fetchone()
-    name = " ".join(str(row["name"] or "").split()) if row else ""
+
+def _focus_sender_name(raw: str) -> str:
+    """Only a human's short display name may be sent, never an id, email or secret."""
+    name = " ".join(raw.split())
     if (
         not name
         or "@" in name
@@ -792,45 +861,10 @@ def _focus_sender_name(c: Any, auth: Any, who: Any, sender: str, root_id: str) -
     return name
 
 
-def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[dict[str, Any], str] | None:
-    from . import inbox_threads
-    from . import thread_rail as R
-    from . import threads as T
-
-    root_id = cand.item_ref.partition(":")[2]
-    if not root_id:
-        return None
-    live_version = inbox_threads.readable_version(c, auth, who, root_id)
-    if live_version is None or str(live_version) != cand.item_version:
-        return None
-    v = T.viewer(auth, who)
-    conv_id = cand.reply_thread_id or root_id
-    conv_row = T.thread_row(c, conv_id)
-    if conv_row is None or str(conv_row.get("root_id") or conv_row["id"]) != root_id or not T.readable(c, v, conv_row):
-        return None
-    rows = [
-        dict(r)
-        for r in c.execute(
-            f"SELECT m.id, m.conversation_id, m.sender_id, m.body, m.seq, {R.PLAIN} AS plain "
-            "FROM messages m WHERE m.conversation_id=? AND m.deleted_at IS NULL AND m.superseded_at IS NULL "
-            "ORDER BY m.seq DESC LIMIT 12",
-            (conv_id,),
-        )
-    ]
+def _thread_source(
+    who: Any, cand: Candidate, readable: list[dict[str, Any]], focus_name: str
+) -> tuple[dict[str, Any], str] | None:
     focus_id = cand.focus_message_id
-    if focus_id and not any(str(r["id"]) == focus_id for r in rows):
-        focus = c.execute(
-            f"SELECT m.id, m.conversation_id, m.sender_id, m.body, m.seq, {R.PLAIN} AS plain "
-            "FROM messages m WHERE m.id=? AND m.conversation_id=? "
-            "AND m.deleted_at IS NULL AND m.superseded_at IS NULL",
-            (focus_id, conv_id),
-        ).fetchone()
-        if focus is None:
-            return None
-        rows.append(dict(focus))
-    readable = R._readable_rows(c, v, rows, {})
-    if not readable:
-        return None
     readable.sort(key=lambda r: (int(r.get("seq") or 0), str(r.get("id") or "")))
     entries: list[tuple[dict[str, Any], str, bool, str]] = []
     for msg in readable:
@@ -898,7 +932,7 @@ def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[d
         if focus_id and str(msg.get("id") or "") == focus_id:
             item["focus"] = True
             if role == "teammate":
-                name = _focus_sender_name(c, auth, who, sender, root_id)
+                name = _focus_sender_name(focus_name)
                 if name:
                     item["name"] = name
         if truncated:
@@ -916,7 +950,9 @@ def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[d
     return source, _digest(source)
 
 
-def _read_task_ask_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[dict[str, Any], str] | None:
+def _read_task_ask_source(
+    c: Any, auth: Any, who: Any, cand: Candidate, *, task_items: dict[str, dict[str, Any]] | None = None
+) -> tuple[dict[str, Any], str] | None:
     from . import inbox as inbox_mod
     from . import task_calls
 
@@ -929,7 +965,9 @@ def _read_task_ask_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple
     if not task_row or task_row.get("status") != "open":
         return None
     # Verify this exact ask is still open and waiting on the viewer at the exact same version.
-    live_item = inbox_mod.task_item(c, auth, who, cand.item_ref)
+    live_item = (
+        inbox_mod.task_item(c, auth, who, cand.item_ref) if task_items is None else task_items.get(cand.item_ref)
+    )
     if live_item is None or live_item.get("kind") != "ask":
         return None
     if inbox_mod.task_version(c, live_item) != cand.item_version:
@@ -1586,6 +1624,7 @@ def attach_and_schedule(
     candidates: list[Candidate],
     *,
     ask: bool = True,
+    task_items: dict[str, dict[str, Any]] | None = None,
     vault: Any = None,
 ) -> dict[str, dict[str, str]]:
     """Return persisted `{item_ref: {ask, context?}}` for eligible candidates on the page and asynchronously enqueue
@@ -1604,12 +1643,18 @@ def attach_and_schedule(
     cfg_sig = config_digest(norm)
     can_ask = ask and not store.settings.demo and not store.settings.rehearsal
     prepared: list[tuple[Candidate, dict[str, Any], RewriteKey]] = []
-    reads = 0
-    for cand in candidates:
-        if reads >= SUMMARY_MAX_CANDIDATES:
-            break
-        reads += 1
-        extracted = read_source(c, auth, who, cand)
+    page = candidates[:SUMMARY_MAX_CANDIDATES]
+    threads = _thread_sources(c, auth, who, [cand for cand in page if cand.lane == "threads"])
+    if task_items is None and any(cand.lane == "tasks" for cand in page):
+        from . import inbox
+
+        task_items = {item["item_ref"]: item for item in inbox.tasks_lane(c, auth, who, count_only=True)}
+    for cand in page:
+        extracted = (
+            _read_task_ask_source(c, auth, who, cand, task_items=task_items)
+            if cand.lane == "tasks"
+            else threads.get(cand)
+        )
         if extracted is None:
             continue
         source, src_digest = extracted

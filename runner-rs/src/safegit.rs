@@ -35,6 +35,10 @@ pub fn program(env: &Env) -> PathBuf {
         .unwrap_or_else(|| "git".into())
 }
 
+/// Files never added are listed whatever the checkout's own config says: a bot can turn that off there, and its tree
+/// would then read as clean, and `git worktree remove` would delete them unasked.
+const LIST_UNTRACKED: &str = "status.showUntrackedFiles=normal";
+
 /// What every runner git command starts with (safe_git.PREFIX), for git outside a checkout.
 pub fn prefix() -> Vec<String> {
     vec![
@@ -43,6 +47,8 @@ pub fn prefix() -> Vec<String> {
         format!("core.hooksPath={}", hooks().display()),
         "-c".into(),
         "core.fsmonitor=false".into(),
+        "-c".into(),
+        LIST_UNTRACKED.into(),
     ]
 }
 
@@ -54,6 +60,8 @@ pub fn args(path: &Path) -> Vec<String> {
         format!("core.hooksPath={}", hooks().display()),
         "-c".into(),
         "core.fsmonitor=false".into(),
+        "-c".into(),
+        LIST_UNTRACKED.into(),
         "-c".into(),
         format!("safe.directory={}", path.display()),
         "-C".into(),

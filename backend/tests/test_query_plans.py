@@ -1177,7 +1177,7 @@ class TestDecideSpend:
         found = retention_plans(c, lambda: (judge.spent_this_month(c), org_rule_check.stats(c, settings)))
         sums = {sql: plan for sql, plan in found.items() if "sum(json_extract(detail,'$.cost_usd'))" in sql}
         assert sorted(sums.values()) == [
-            "SEARCH events USING COVERING INDEX events_judge_call_cost (actor=? AND action=? AND created_at>?)",
+            "SEARCH events USING COVERING INDEX events_judge_call_cost_people (actor=? AND created_at>?)",
             "SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)",
         ], found
 

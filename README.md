@@ -1,16 +1,38 @@
 # Tico
 
-**The open-source operating system for a team of humans and AI agents.** Free forever under Apache-2.0, on your own computers, with your own AI subscriptions or keys.
+**Tico runs your agents and keeps the shared record of work. Build just the screen you need, or plug in your own runner.**
+
+The open-source operating system for a team of humans and AI agents. Free forever under Apache-2.0, on your own computers, with your own AI subscriptions or keys.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/ticoteam/tico)](https://github.com/ticoteam/tico/releases/latest)
 [![Discussions](https://img.shields.io/github/discussions/ticoteam/tico)](https://github.com/ticoteam/tico/discussions)
 
-[Website](https://tico.dev) · [Download](https://tico.dev/download) · [Docs](docs/README.md) · [Tico Cloud](https://tico.dev) · [Discussions](https://github.com/ticoteam/tico/discussions)
+[Website](https://tico.dev) · [Download](https://tico.dev/download) · [Docs](docs/README.md) · [llms.txt](llms.txt) · [Tico Cloud](https://tico.dev) · [Discussions](https://github.com/ticoteam/tico/discussions)
 
 ![Tico Company overview in the Acme Lights demo](docs/images/company-overview.png)
 
 *(The app refers to AI teammates as agents; older docs and the [glossary](docs/glossary.md) also call them bots.)*
+
+## About Tico
+
+Tico is not an agent harness — it is a **company harness**.
+
+I built Tico to run AI agents across several real companies where we use them every day. It includes features for building software factories, but its primary focus is **go-to-market and the rest of the business** — sales, marketing, support, operations, inbox, meetings, finance, and research.
+
+Today, Tico runs in production across **7 companies representing over $100M in combined revenue**. We are sharing it under Apache-2.0 to see what is helpful to the community. Everything is free to self-host; the same team running Tico in production also offers optional services to make implementation easier, including Tico Cloud, Support, Advisory, and full implementation services ([read more](docs/about.md) · [pricing](https://tico.dev/pricing)).
+
+## A backend with two open edges
+
+Tico is a server that holds tasks, threads, docs, approvals and files, and decides who may see and do what. Both sides of it are open:
+
+- **Your screen.** Every screen talks to the server over HTTP and a live event stream. The app in `web/` is the console that comes with it, and a reference for your own. To build just the view you need, copy the no-build starter in [`examples/custom-frontend/`](examples/custom-frontend/), open it in your coding agent, and say what you want to see ([guide](docs/custom-frontend.md)):
+
+  ```bash
+  npx degit ticoteam/tico/examples/custom-frontend my-tico-view
+  ```
+
+- **Your runner.** Agents run on computers you join. Use the runner in `runner-rs/`, or write your own: the [runner wire contract](docs/runner-wire-contract.md) covers the core path of a turn.
 
 ## What Tico does
 
@@ -105,7 +127,7 @@ The full threat model, including what is *not* isolated, is in [SECURITY.md](SEC
 - **`tico` CLI:** the commands agents use, from your own terminal ([docs/cli.md](docs/cli.md)).
 - **Built-in MCP server:** connect Claude, Cursor, Codex or any MCP client at `/api/v2/mcp` ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
 - **Agents are git repositories:** instructions, memory and skills are files you can edit, branch and review ([docs/creating-bots.md](docs/creating-bots.md), [docs/skills.md](docs/skills.md)).
-- **Your own frontend or integrations:** [custom frontend](docs/custom-frontend.md), [webhooks](docs/webhooks.md), [service keys](docs/service-keys.md).
+- **Your own frontend or integrations:** [custom frontend](docs/custom-frontend.md) and its [starter](examples/custom-frontend/), [webhooks](docs/webhooks.md), [service keys](docs/service-keys.md).
 - **Configuration is one file:** [`.env.example`](.env.example) is commented, and [docs/configuration.md](docs/configuration.md) explains each server variable.
 
 ## Who's running Tico today
