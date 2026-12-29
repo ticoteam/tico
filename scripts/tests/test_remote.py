@@ -552,7 +552,7 @@ def test_tico_starts_a_builders_run_so_its_gh_never_does(monkeypatch, tmp_path):
     assert not sent
 
 
-@pytest.mark.parametrize('answer', [refusal(404, 'not_found'), refusal(409, 'ci_start_unavailable')])
+@pytest.mark.parametrize('answer', [refusal(404, 'x'), refusal(405, 'x'), refusal(409, 'ci_start_unavailable')])
 def test_a_tico_that_cannot_start_runs_leaves_it_to_gh(monkeypatch, tmp_path, answer):
     sent = stub_remote(monkeypatch, tmp_path, artifact='0', conclusion='success')
     builder_turn(monkeypatch, answer)

@@ -51,8 +51,9 @@ merge, it cuts nothing, the task moves on, and `tico task release` answers with 
 
 ### Letting a bot run workflows
 
-A test run needs none of this. When a bot runs `scripts/remote.py` in the repository Tico is released from, Tico checks
-its CI permit and starts `remote-run.yml` on `main` itself, with a token the bot never sees.
+A test run needs none of this. When a bot with write access to the repository Tico is released from runs
+`scripts/remote.py`, Tico checks its CI permit and starts `remote-run.yml` on `main` itself, with a token the bot never
+sees.
 
 A bot that must start a workflow (`gh workflow run`, `gh api .../dispatches`), rerun or cancel one needs Actions:
 write, which Tico never puts in an ordinary run token. To allow it for one repository:

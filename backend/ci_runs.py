@@ -13,7 +13,7 @@ manager (the nudge in backend/stranded_resume.py). Release, PR, queue and other 
 dispatched without a permit is recorded as unpermitted and counted, not blocked.
 
 A bot's token cannot start a workflow, so Tico starts its permitted run (`ci_start`): remote-run.yml on main and nothing
-else, once per permit, at the size and time limit the permit was given.
+else, once per permit, at the size and time limit the permit was given, for a bot that may write to the repository.
 
 Today's share is the CI budget's amount in the window of today (Finance's in_window); no amount means no daily gate.
 Its spend is what posted to 6150 today plus the holds placed on it (source "ci") that have not posted yet.
@@ -357,26 +357,34 @@ def claim(c: sqlite3.Connection, who: str, remote_id: str, at: str) -> tuple[int
     if row is None or row["bot"] != who or row["status"] != "permitted":
         raise Problem("ci_permit", "You have no permit for this run id", 409)
     if row["reason"] == STARTED or row["seen_at"]:
-        raise Problem("ci_permit", "This permit has already started its run", 409)
+        raise Problem("ci_permit", "This permit has already been used", 409)
     if row["created_at"] < _shift(at, hours=-RESERVE_HOURS):
         raise Problem("ci_permit", "This permit has expired; ask for a new one", 409)
     c.execute("UPDATE ci_runs SET reason=? WHERE id=?", (STARTED, row["id"]))
     return int(row["cpus"]), int(row["requested_minutes"])
 
 
-def start_token(github_app: "GitHubApp | None", repo: str) -> str:
+def may_write(c: sqlite3.Connection, who: Any, repo: str) -> bool:
+    """Whether the asker is a bot with write access to `repo` now: none has it while the repository is off for bots."""
+    if who.role != "bot":
+        return False
+    from . import repositories
+
+    R = cast(Any, repositories)
+    grants: list[dict[str, Any]] = R.access(c, _actor_id(who.actor), R._org(c))["effective"]
+    return any(g["access"] == "write" and g["full_name"].lower() == repo.lower() for g in grants)
+
+
+def start_token(github_app: "GitHubApp", repo: str) -> str:
     """A token that may start workflows on `repo`. It stays on the server: the asker never gets it."""
-    unavailable = Problem("ci_start_unavailable", "Tico cannot start test runs on this repository", 409)
-    if not repo or github_app is None:
-        raise unavailable
-    app = cast(Any, github_app)
-    live = app.live_permissions()
-    if live is not None and live.get("actions") != "write":
-        raise unavailable
     try:
-        return cast(str, app.mint([repo], {"actions": "write", "metadata": "read"})[0])
+        return cast(str, cast(Any, github_app).mint([repo], {"actions": "write", "metadata": "read"})[0])
     except Problem as problem:
-        raise unavailable from problem
+        raise _unavailable() from problem
+
+
+def _unavailable() -> Problem:
+    return Problem("ci_start_unavailable", "Tico cannot start this bot's test runs on this repository", 409)
 
 
 def dispatch(github_app: "GitHubApp", repo: str, token: str, body: Start, cpus: int, minutes: int) -> None:
@@ -646,17 +654,21 @@ def ci_start(request: Request, body: Start, deps: Injected) -> Any:
     cast(Any, deps.auth).domain(who)
     github_app = request.app.state.github_app
     repo = _current_settings(deps.store).release_repo
+    with _read(deps.store) as c:
+        if not repo or github_app is None or not may_write(c, who, repo):
+            raise _unavailable()
     token = start_token(github_app, repo)
     claimed: list[tuple[int, int]] = []
 
     def work(c: sqlite3.Connection) -> dict[str, Any]:
         claimed[:] = [claim(c, who.actor, body.remote_id, _now())]
-        return {"started": True}
+        return {"claimed": True}
 
-    answer = deps.mutate(request, body, work)
-    if claimed:  # a replayed key claims nothing, so it starts no second run
-        dispatch(github_app, repo, token, body, *claimed[0])
-    return answer
+    deps.mutate(request, body, work)
+    if not claimed:  # a replayed key: whether its run started is not known here, and it starts no second one
+        raise Problem("ci_permit", "This permit has already been used", 409)
+    dispatch(github_app, repo, token, body, *claimed[0])
+    return {"started": True}
 
 
 @router.post("/api/v2/ci/extensions")

@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend.store import H
+from backend import bot_settings as BS
+from backend.store import H, Problem
 from backend.tests.helpers.api import assign, claim, headers, ready, runner  # noqa: F401
 
 _ids = itertools.count(0xC1000000)
@@ -150,13 +151,12 @@ def test_the_managers_nudge_on_a_private_ticket_names_no_title(api, monkeypatch)
 class GitHub:
     """The company's GitHub App: the dispatches it was sent, and what the installation lets it do."""
 
-    def __init__(self, actions="write", status=204):
-        self.actions, self.status, self.sent, self.minted = actions, status, [], []
-
-    def live_permissions(self):
-        return {"actions": self.actions}
+    def __init__(self):
+        self.accepted, self.status, self.sent, self.minted = True, 204, [], []
 
     def mint(self, repos, permissions):
+        if not self.accepted:
+            raise Problem("github_app_permissions", "Not granted", 409)
         self.minted.append((repos, permissions))
         return "server-token", "2027-01-01T00:00:00Z"
 
@@ -170,7 +170,25 @@ def github(api, monkeypatch):
     app = GitHub()
     monkeypatch.setattr(api.app.state, "github_app", app)
     monkeypatch.setattr(api.app.state.store.settings, "release_repo", "ticoteam/tico")
+    let(api, "write")
     return app
+
+
+def let(api, access):
+    """Every bot's access to the repository: write, read, or off (the repository is off for bots)."""
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO github_app(id,app_id,slug,client_id,org,administration,ciphertext,nonce,created_at,"
+            "created_by) VALUES('app',1,'tico','c','ticoteam',0,x'00',x'00',?,'human:ben')",
+            (H.now(),),
+        )
+        c.execute(
+            "INSERT INTO repositories(id,full_name,enabled,reachable,updated_at) VALUES('r-tico','ticoteam/tico',1,1,?) "
+            "ON CONFLICT(full_name) DO UPDATE SET enabled=?",
+            (H.now(), access != "off"),
+        )
+        for bot in ("ops", "cpo"):
+            BS.write(c, bot, {**BS.read(c, bot), "repo_access_mode": "all", "repo_all_access": access})
 
 
 def permitted(api, token, task_id, cpus=4, minutes=10):
@@ -196,7 +214,7 @@ def test_a_permit_starts_one_test_run_from_main_at_the_size_it_was_given(api, gi
     inputs = {"id": remote_id, "ref": "a" * 40, "command": "true", "setup": "python", "cpus": "8", "minutes": "20"}
     path = "/repos/ticoteam/tico/actions/workflows/remote-run.yml/dispatches"
     assert github.sent == [("POST", path, {"ref": "main", "inputs": inputs})]
-    assert start(api, token, remote_id, key).status_code == 200  # the same write, replayed
+    assert start(api, token, remote_id, key).status_code == 409  # the same write, replayed
     assert start(api, token, remote_id).status_code == 409  # a second run on one permit
     assert len(github.sent) == 1
 
@@ -221,11 +239,22 @@ def test_an_app_that_may_not_start_workflows_says_so_and_leaves_the_permit(api, 
     row = ticket(api)
     token = run_on(api, row)["token"]
     remote_id = permitted(api, token, row["id"])
-    github.actions = "read"
+    github.accepted = False
     r = start(api, token, remote_id)
     assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_start_unavailable")
-    github.actions = "write"
+    github.accepted = True
     assert start(api, token, remote_id).status_code == 200
+
+
+@pytest.mark.parametrize("access", ["read", "off"])
+def test_a_bot_that_may_not_write_to_the_repository_starts_nothing(api, github, access):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    remote_id = permitted(api, token, row["id"])
+    let(api, access)
+    r = start(api, token, remote_id)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_start_unavailable")
+    assert github.minted == github.sent == []
 
 
 def test_a_start_github_refuses_is_not_reported_as_started(api, github):

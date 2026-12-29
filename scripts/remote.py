@@ -378,7 +378,7 @@ def start(run_id, ref, line, setup, environ=os.environ):
             code, detail = problem['code'], problem['detail']
         except (OSError, ValueError, KeyError, TypeError):
             code = detail = ''
-        if error.code == 404 or code == 'ci_start_unavailable':
+        if error.code in (404, 405) or code == 'ci_start_unavailable':  # an older Tico has no such route
             return False
         known = error.code < 500 or code == 'ci_start_failed'
         fail(
