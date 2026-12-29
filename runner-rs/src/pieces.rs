@@ -120,11 +120,18 @@ mod tests {
             redactor: Some(&redactor),
             held: None,
         };
+        // Another turn's secrets, which this text could be the start of, hold nothing back.
+        crate::redact::register("a-turn-in-pieces", redactor.clone());
+        crate::redact::hide_everywhere("Fridays-login-of-another", false);
+        crate::redact::hide_everywhere("300417", true);
+        crate::redact::release("a-turn-in-pieces");
         for (piece, written) in [
             ("Acme's", "Acme's"),
             (" renewal", " renewal"),
             (" is due", " is due"),
             (" on Friday", " on Friday"),
+            (". It is 3004", ". It is 3004"),
+            (" ", " "),
             // Its last letter may begin the secret, so that alone waits, and only until the next piece.
             (", paying", ", payin"),
             (" Ana", "g Ana"),

@@ -103,7 +103,7 @@ pub fn rewrite(id: &str, revision: i64, value: &str) -> bool {
     let Some(plan) = plans.get_mut(id) else {
         return false;
     };
-    crate::redact::hide_everywhere(access, false);
+    crate::redact::hide_plan(id, &[access.to_string()]);
     if revision > plan.revision {
         plan.revision = revision;
         plan.tokens = tokens.clone();
