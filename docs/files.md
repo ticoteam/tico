@@ -53,7 +53,9 @@ or changed file, never later than now. Before it uploads anything, the runner da
 bytes: `POST /api/v2/files/dates` with `{bot, attempt, files: [{path, digest, modified}]}` (the runner's own call, not
 part of the stable API). Only a file of that bot at
 that path whose current version has that digest moves, only back, and only while its time is still the copy's (nothing
-has happened to it since); the answer's `known` paths are not uploaded. A whole checkout copied before times were sent
+has happened to it since); the answer's `known` paths are not uploaded. A file put back to an earlier version is sent
+again as a new version. One that ran out of tries while the server was unreachable is queued again after the next turn;
+one the server refused is not. A whole checkout copied before times were sent
 settles in one turn; only the rest is uploaded, 40 a turn. An unchanged upload with an earlier time moves a copy's time
 back the same way. Migration
 `20261113201012_bot_files_activity_from_content` put rows whose time was only such a re-send back to their last real

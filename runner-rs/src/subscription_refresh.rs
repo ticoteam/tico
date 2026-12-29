@@ -14,7 +14,7 @@ use crate::runner::Runner;
 use crate::util::{iso, parse_iso, text_of};
 
 pub const POLL_SECONDS: f64 = 15.0;
-const TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 
 fn now_iso_micros() -> String {
     let now = std::time::SystemTime::now()
@@ -31,6 +31,18 @@ pub(crate) async fn rpc(
     id: u64,
     method: &str,
     params: Value,
+) -> Result<Value, ()> {
+    rpc_within(stdin, lines, id, method, params, TIMEOUT).await
+}
+
+/// `rpc`, its answer waited for up to `limit`.
+pub(crate) async fn rpc_within(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut crate::lines::Lines<tokio::process::ChildStdout>,
+    id: u64,
+    method: &str,
+    params: Value,
+    limit: Duration,
 ) -> Result<Value, ()> {
     let msg =
         json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string() + "\n";
@@ -50,7 +62,7 @@ pub(crate) async fn rpc(
         }
         Err(())
     };
-    tokio::time::timeout(TIMEOUT, read).await.map_err(|_| ())?
+    tokio::time::timeout(limit, read).await.map_err(|_| ())?
 }
 
 /// The weekly window from a `account/rateLimits/read` reply, as the report's fields.
