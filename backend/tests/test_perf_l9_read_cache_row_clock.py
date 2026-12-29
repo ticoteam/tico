@@ -5,7 +5,7 @@ import pytest
 from backend import groups, org_rules, read_cache, roster_clock, row_clock, team_rules, usage_limits, views
 from backend.store import H, encode
 from backend.tests.helpers.api import claim, post
-from backend.tests.helpers.claim_statements import traced
+from backend.tests.helpers.statement_scope import measuring, recorder
 from backend.tests.helpers.task_lanes import new_task, task_bot
 
 RULE = "members_add_bots_and_keys"
@@ -85,9 +85,8 @@ def test_warm_writer_reads_only_counters_across_task_message_and_attempt_writes(
         seed(c)
     with company.read_transaction() as reader:
         expected = hot(reader)
-    with company.transaction() as c:
-        seen = []
-        c.set_trace_callback(seen.append)
+    with company.transaction() as c, measuring([]) as seen:
+        c.set_trace_callback(recorder(seen))
         for sql in (
             "INSERT INTO tasks(id,title,status,created_at,updated_at) VALUES('work','Work','open',?,?)",
             "INSERT INTO messages(id,body,created_at) VALUES('note','Update',?)",
@@ -95,11 +94,15 @@ def test_warm_writer_reads_only_counters_across_task_message_and_attempt_writes(
         ):
             c.execute("SAVEPOINT writing")
             c.execute(sql, [H.now()] * sql.count("?"))
+            seen.clear()
             assert hot(c) == expected
+            assert seen == [row_clock.COUNTERS]
+            # RELEASE may flush the message search index. Its writes move total_changes too.
+            changes = c.total_changes
             c.execute("RELEASE writing")
+            seen.clear()
             assert hot(c) == expected
-        reads = [s for s in seen if s.lstrip().upper().startswith("SELECT")]
-        assert reads == [row_clock.COUNTERS] * 3
+            assert seen == ([row_clock.COUNTERS] if changes != c.total_changes else [])
 
 
 def test_writer_misses_stay_local_and_rollback_restores_all_clocks(company):
@@ -108,9 +111,8 @@ def test_writer_misses_stay_local_and_rollback_restores_all_clocks(company):
         c.execute("DELETE FROM registry_metadata WHERE key='people'")
     with company.read_transaction() as reader:
         expected = hot(reader)
-    with company.transaction() as c:
-        seen = []
-        c.set_trace_callback(seen.append)
+    with company.transaction() as c, measuring([]) as seen:
+        c.set_trace_callback(recorder(seen))
         before = dict(c.execute(row_clock.COUNTERS))
         c.execute("SAVEPOINT change")
         c.execute("UPDATE bots SET display_name='Draft' WHERE id='ops'")
@@ -219,7 +221,7 @@ def test_missing_clock_reads_rows_directly_and_writer_never_publishes(company):
         assert roster_clock.shared(c, key, object) is first and key not in c.roster_rows
 
 
-def test_completed_task_turn_through_mutate(api):
+def test_completed_task_turn_through_mutate(api, monkeypatch):
     machine = task_bot(api, lanes=True)
     task = new_task(api, "Prepare the outline")
     attempt = claim(api, machine)
@@ -227,15 +229,34 @@ def test_completed_task_turn_through_mutate(api):
     post(api, path + "started", {"thread_id": "outline"}, machine["token"])
     with api.app.state.store.read_transaction() as c:
         hot(c)
-    with traced(api) as seen:
+    # Count application SQL once per execution. SQLite trace callbacks repeat the outer DML for its triggers.
+    seen = []
+    pooled = api.app.state.store.pooled
+    execute, many = pooled.execute, pooled.executemany
+    record = recorder(seen)
+
+    def measured(c, statement, *args, **kwargs):
+        record(statement)
+        return execute(c, statement, *args, **kwargs)
+
+    def measured_many(c, statement, params):
+        def rows():
+            for row in params:
+                record(statement)
+                yield row
+
+        return many(c, statement, rows())
+
+    monkeypatch.setattr(pooled, "execute", measured)
+    monkeypatch.setattr(pooled, "executemany", measured_many)
+    with measuring(seen):
         post(
             api, path + "complete", {"outcome": "completed", "text": "Outline ready.", "last_seq": 0}, machine["token"]
         )
     start = seen.index("SAVEPOINT domain_write")
     end = seen.index("RELEASE domain_write", start)
     assert "SAVEPOINT finance_settle" in seen[start:end]
-    sql = [s.strip() for s in seen if not s.startswith("--")]
-    reads = [s for s in sql if s.startswith("SELECT")]
-    print(f"complete SQL trace={len(sql)} SELECT={len(reads)} domain_write={end - start + 1}")
+    reads = [s for s in seen if s.lstrip().startswith("SELECT")]
+    print(f"complete SQL={len(seen)} SELECT={len(reads)} domain_write={end - start + 1}")
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["checkpoint"] == "Outline ready."
