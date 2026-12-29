@@ -532,7 +532,18 @@ async fn codex_refresh(work: &Path, job: &Value, old: &Value) -> Result<Value, &
     }
     keep(&work.join("job.json"), &job.to_string()).map_err(|_| "failed")?;
     keep(&work.join("auth.json"), &old.to_string()).map_err(|_| "failed")?;
-    let result = codex_rpc(work, None, "account/read", json!({"refreshToken": true})).await;
+    // As long as Claude's refresh gets, and within the server's lease: stopping Codex after it sent the single-use
+    // refresh token and before it wrote the answer loses the login.
+    let result = codex_session(
+        work,
+        None,
+        "account/read",
+        json!({"refreshToken": true}),
+        false,
+        REFRESH_TIMEOUT,
+    )
+    .await
+    .map(|(reply, _)| reply);
     codex_refreshed(work, old, result.is_ok_and(|v| v["account"].is_null()))
 }
 
@@ -549,6 +560,7 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
             "account/rateLimits/read",
             json!({}),
             list,
+            crate::subscription_refresh::TIMEOUT,
         )
         .await
     } else {
@@ -623,27 +635,17 @@ async fn plan_models(sid: &str, token: &str) -> Option<Vec<Value>> {
     (!rows.is_empty()).then_some(rows)
 }
 
-async fn codex_rpc(
-    home: &Path,
-    login: Option<Value>,
-    method: &str,
-    params: Value,
-) -> Result<Value, ()> {
-    codex_session(home, login, method, params, false)
-        .await
-        .map(|(reply, _)| reply)
-}
-
-/// `method` on a fresh app-server in `home`, signed in with `login`, and with `list_models` the login's models after
-/// it (hosts::codex_models, None when listing failed; it never fails the call).
+/// `method` on a fresh app-server in `home`, signed in with `login` and answered within `limit`, and with `list_models`
+/// the login's models after it (hosts::codex_models, None when listing failed; it never fails the call).
 async fn codex_session(
     home: &Path,
     login: Option<Value>,
     method: &str,
     params: Value,
     list_models: bool,
+    limit: Duration,
 ) -> Result<(Value, Option<Vec<Value>>), ()> {
-    use crate::subscription_refresh::rpc;
+    use crate::subscription_refresh::{rpc, rpc_within};
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
 
@@ -702,7 +704,7 @@ async fn codex_session(
                 return Err(());
             }
         }
-        let reply = rpc(&mut stdin, &mut lines, 3, method, params).await?;
+        let reply = rpc_within(&mut stdin, &mut lines, 3, method, params, limit).await?;
         let mut id = 3;
         let models = if !list_models {
             None
@@ -1610,6 +1612,57 @@ done
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             got.map(|v| v["claudeAiOauth"]["refreshToken"].clone()),
+            Ok(json!("r2"))
+        );
+    }
+
+    /// A Codex refresh slower than an ordinary app-server call still lands: Codex writes the login only at its end.
+    #[tokio::test]
+    async fn a_slow_codex_refresh_is_waited_for() {
+        let guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let auth = |access: &str, refresh: &str| json!({"tokens": {"access_token": access, "refresh_token": refresh, "account_id": "acct-1"}});
+        std::fs::write(dir.join("new.json"), auth("new-access", "r2").to_string()).unwrap();
+        crate::util::write_script(
+            &bin.join("codex"),
+            &format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"id":1,"result":{{}}}}';;
+    *'"account/read"'*)
+      : > '{dir}/asked'
+      sleep 17
+      cat '{dir}/new.json' > "$CODEX_HOME/auth.json"
+      echo '{{"id":3,"result":{{"account":{{"type":"chatgpt"}}}}}}';;
+  esac
+done
+"#,
+                dir = dir.display()
+            ),
+        );
+        let old = auth("old-access", "r1");
+        let job = json!({"lease": "lease-c", "subscription": "sub-1", "provider": "codex", "revision": 2, "value": old.to_string()});
+        let work = work_path(&dir, &job).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let refresh = tokio::spawn(async move { codex_refresh(&work, &job, &old).await });
+        let asked = dir.join("asked");
+        for _ in 0..400 {
+            if asked.exists() || refresh.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Codex runs already: the other tests that set PATH need not wait for it.
+        std::env::set_var("PATH", before);
+        drop(guard);
+        let got = refresh.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            got.map(|v| v["tokens"]["refresh_token"].clone()),
             Ok(json!("r2"))
         );
     }
