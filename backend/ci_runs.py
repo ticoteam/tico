@@ -12,6 +12,9 @@ when today's share of the CI budget has no room for its estimate. A refusal of t
 manager (the nudge in backend/stranded_resume.py). Release, PR, queue and other runs are never refused. A remote run
 dispatched without a permit is recorded as unpermitted and counted, not blocked.
 
+A bot's token cannot start a workflow, so Tico starts its permitted run (`ci_start`): remote-run.yml on main and nothing
+else, once per permit, at the size and time limit the permit was given.
+
 Today's share is the CI budget's amount in the window of today (Finance's in_window); no amount means no daily gate.
 Its spend is what posted to 6150 today plus the holds placed on it (source "ci") that have not posted yet.
 """
@@ -23,7 +26,8 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import quote
 
 from fastapi import Request
 from pydantic import Field
@@ -50,6 +54,8 @@ SWEEP_HOURS = 6  # the runs created this far back are listed each sweep
 PAGES = 5  # 100 runs a page
 SWEEP_SECONDS = 30.0  # a pass reads jobs no longer than this; the rest wait for the next pass
 SWEEP_FAILURES = 3  # after this many failed job reads GitHub is in trouble: the rest wait for the next pass
+WORKFLOW = "remote-run.yml"  # the one workflow Tico starts for a bot; it holds no secrets
+STARTED = "started by Tico"  # the reason of a permitted run Tico has started, so one permit starts one run
 REMOTE_TITLE = re.compile(r"Remote run ([0-9a-f]{12})")
 REMOTE_ID = re.compile(r"[0-9a-f]{12}")
 CPU_LABEL = re.compile(r"(\d+)cpu")
@@ -73,6 +79,16 @@ class Permit(Contract):
     remote_id: str
     cpus: int
     minutes: int
+
+
+class Start(Contract):
+    """A permitted run to start: the pushed commit, the command, and what the VM installs first. Its size and time limit
+    are the permit's."""
+
+    remote_id: str
+    ref: str = Field(pattern=r"^[0-9a-f]{40}$")
+    command: str = Field(min_length=1, max_length=20_000)
+    setup: Literal["python", "browser", "rust", "all"]
 
 
 class Extension(Contract):
@@ -335,6 +351,47 @@ def permit(
     return {"allowed": True, "message": "", "cap": cap, "used": used + body.minutes}
 
 
+def claim(c: sqlite3.Connection, who: str, remote_id: str, at: str) -> tuple[int, int]:
+    """Take the asker's permit to start its run: (vCPUs, minutes). A permit starts one run, while its reserve holds."""
+    row = c.execute("SELECT * FROM ci_runs WHERE remote_id=? AND kind='builder'", (remote_id,)).fetchone()
+    if row is None or row["bot"] != who or row["status"] != "permitted":
+        raise Problem("ci_permit", "You have no permit for this run id", 409)
+    if row["reason"] == STARTED or row["seen_at"]:
+        raise Problem("ci_permit", "This permit has already started its run", 409)
+    if row["created_at"] < _shift(at, hours=-RESERVE_HOURS):
+        raise Problem("ci_permit", "This permit has expired; ask for a new one", 409)
+    c.execute("UPDATE ci_runs SET reason=? WHERE id=?", (STARTED, row["id"]))
+    return int(row["cpus"]), int(row["requested_minutes"])
+
+
+def start_token(github_app: "GitHubApp | None", repo: str) -> str:
+    """A token that may start workflows on `repo`. It stays on the server: the asker never gets it."""
+    unavailable = Problem("ci_start_unavailable", "Tico cannot start test runs on this repository", 409)
+    if not repo or github_app is None:
+        raise unavailable
+    app = cast(Any, github_app)
+    live = app.live_permissions()
+    if live is not None and live.get("actions") != "write":
+        raise unavailable
+    try:
+        return cast(str, app.mint([repo], {"actions": "write", "metadata": "read"})[0])
+    except Problem as problem:
+        raise unavailable from problem
+
+
+def dispatch(github_app: "GitHubApp", repo: str, token: str, body: Start, cpus: int, minutes: int) -> None:
+    """Start the run. The workflow comes from main, so a branch can't change what a remote run may do."""
+    inputs = {"id": body.remote_id, "ref": body.ref, "command": body.command, "setup": body.setup}
+    response = cast(Any, github_app)._call(
+        "POST",
+        f"/repos/{quote(repo, safe='/')}/actions/workflows/{WORKFLOW}/dispatches",
+        headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"},
+        json={"ref": "main", "inputs": {**inputs, "cpus": str(cpus), "minutes": str(minutes)}},
+    )
+    if response.status_code not in (200, 204):
+        raise Problem("ci_start_failed", f"GitHub did not start the run (HTTP {response.status_code})", 502)
+
+
 def extend(c: sqlite3.Connection, who: str, task_id: str, minutes_per_ticket: int, at: str) -> dict[str, Any]:
     """One extension of the ticket's minutes, granted by a manager above the builder that ran the ticket."""
     task = _task(c, task_id)
@@ -580,6 +637,26 @@ def ci_permit(request: Request, body: Permit, deps: Injected) -> Any:
         return permit(c, who.actor, body, settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket, _now())
 
     return mutate(request, body, work, check=asker)
+
+
+@router.post("/api/v2/ci/runs")
+def ci_start(request: Request, body: Start, deps: Injected) -> Any:
+    """Start a permitted remote run for its asker (scripts/remote.py), so no bot needs a token that can start workflows."""
+    who = request.state.identity
+    cast(Any, deps.auth).domain(who)
+    github_app = request.app.state.github_app
+    repo = _current_settings(deps.store).release_repo
+    token = start_token(github_app, repo)
+    claimed: list[tuple[int, int]] = []
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        claimed[:] = [claim(c, who.actor, body.remote_id, _now())]
+        return {"started": True}
+
+    answer = deps.mutate(request, body, work)
+    if claimed:  # a replayed key claims nothing, so it starts no second run
+        dispatch(github_app, repo, token, body, *claimed[0])
+    return answer
 
 
 @router.post("/api/v2/ci/extensions")

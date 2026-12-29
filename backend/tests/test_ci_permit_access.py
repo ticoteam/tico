@@ -1,9 +1,11 @@
 """Who may ask for a CI permit on a ticket (POST /api/v2/ci/permits, backend/ci_runs.py): a bot working the ticket (its
 owner, or a run that carries it) or a person who can read it. Another bot is refused, so it can neither spend the ticket's
 minutes nor become the builder whose manager grants the ticket's one extension. A run on a private ticket asks for its
-own ticket like any other run. Fictional people only: ben (requester), ana (company)."""
+own ticket like any other run. A permit then starts one run of remote-run.yml (POST /api/v2/ci/runs) with a token the bot
+never sees. Fictional people only: ben (requester), ana (company)."""
 
 import itertools
+from types import SimpleNamespace
 
 import pytest
 
@@ -143,3 +145,92 @@ def test_the_managers_nudge_on_a_private_ticket_names_no_title(api, monkeypatch)
         ).fetchone()
     assert made is not None
     assert "Secret acquisition" not in made["title"] and "Secret acquisition" not in made["body"]
+
+
+class GitHub:
+    """The company's GitHub App: the dispatches it was sent, and what the installation lets it do."""
+
+    def __init__(self, actions="write", status=204):
+        self.actions, self.status, self.sent, self.minted = actions, status, [], []
+
+    def live_permissions(self):
+        return {"actions": self.actions}
+
+    def mint(self, repos, permissions):
+        self.minted.append((repos, permissions))
+        return "server-token", "2027-01-01T00:00:00Z"
+
+    def _call(self, method, path, headers, json):
+        self.sent.append((method, path, json))
+        return SimpleNamespace(status_code=self.status)
+
+
+@pytest.fixture
+def github(api, monkeypatch):
+    app = GitHub()
+    monkeypatch.setattr(api.app.state, "github_app", app)
+    monkeypatch.setattr(api.app.state.store.settings, "release_repo", "ticoteam/tico")
+    return app
+
+
+def permitted(api, token, task_id, cpus=4, minutes=10):
+    body = {"task_id": task_id, "remote_id": f"{next(_ids):012x}", "cpus": cpus, "minutes": minutes}
+    r = api.post("/api/v2/ci/permits", json=body, headers=headers(token))
+    assert r.json()["allowed"] is True, r.text
+    return body["remote_id"]
+
+
+def start(api, token, remote_id, key=None):
+    body = {"remote_id": remote_id, "ref": "a" * 40, "command": "true", "setup": "python"}
+    return api.post("/api/v2/ci/runs", json=body, headers=key or headers(token))
+
+
+def test_a_permit_starts_one_test_run_from_main_at_the_size_it_was_given(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    remote_id, key = permitted(api, token, row["id"], cpus=8, minutes=20), headers(token)
+    r = start(api, token, remote_id, key)
+    assert r.status_code == 200, r.text
+    assert "server-token" not in r.text
+    assert github.minted == [(["ticoteam/tico"], {"actions": "write", "metadata": "read"})]
+    inputs = {"id": remote_id, "ref": "a" * 40, "command": "true", "setup": "python", "cpus": "8", "minutes": "20"}
+    path = "/repos/ticoteam/tico/actions/workflows/remote-run.yml/dispatches"
+    assert github.sent == [("POST", path, {"ref": "main", "inputs": inputs})]
+    assert start(api, token, remote_id, key).status_code == 200  # the same write, replayed
+    assert start(api, token, remote_id).status_code == 409  # a second run on one permit
+    assert len(github.sent) == 1
+
+
+def test_a_run_without_a_live_permit_of_the_askers_own_starts_nothing(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    other = run_on(api, ticket(api, owner="bot:cpo", title="Its own work"), bot="cpo")["token"]
+    remote_id = permitted(api, token, row["id"])
+    assert start(api, token, "0" * 12).status_code == 409  # never asked for
+    assert start(api, other, remote_id).status_code == 409  # another bot's
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE ci_runs SET created_at='2020-01-01T00:00:00Z' WHERE remote_id=?", (remote_id,))
+    assert start(api, token, remote_id).status_code == 409  # its reserve is long gone
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE ci_runs SET status='refused', created_at=? WHERE remote_id=?", (H.now(), remote_id))
+    assert start(api, token, remote_id).status_code == 409  # refused by the cap
+    assert github.sent == []
+
+
+def test_an_app_that_may_not_start_workflows_says_so_and_leaves_the_permit(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    remote_id = permitted(api, token, row["id"])
+    github.actions = "read"
+    r = start(api, token, remote_id)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_start_unavailable")
+    github.actions = "write"
+    assert start(api, token, remote_id).status_code == 200
+
+
+def test_a_start_github_refuses_is_not_reported_as_started(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    github.status = 422
+    r = start(api, token, permitted(api, token, row["id"]))
+    assert (r.status_code, r.json()["error"]["code"]) == (502, "ci_start_failed")
