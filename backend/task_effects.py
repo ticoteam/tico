@@ -513,6 +513,20 @@ def assistant_reply_readable(conn: "sqlite3.Connection", person: str, message: R
     )
 
 
+def _open_watch(message: Row, actor: str) -> bool:
+    """Whether a message already read is an Assistant's watch `actor` may answer that no reply has: the conditions
+    `relay_assistant_reply` asks of the stored rows. JSON's true and 1 both count as watching, as json_extract reads."""
+    refs = message.get("refs") or {}
+    return bool(
+        refs.get("watch") == 1
+        and refs.get("via") == "assistant"
+        and refs.get("assistant_thread") is not None
+        and refs.get("watch_answered") is None
+        and message.get("sender_id") not in (None, actor)
+        and not (message.get("deleted_at") or message.get("hidden_at") or message.get("superseded_at"))
+    )
+
+
 def relay_assistant_reply(conn: "sqlite3.Connection", reply: Row, room: Row) -> None:
     """A specialist answers the message it was given. A watch hears the first readable reply on its task or chat."""
     H = _h()
@@ -560,32 +574,38 @@ def relay_assistant_reply(conn: "sqlite3.Connection", reply: Row, room: Row) -> 
             callbacks[(parent["sender_id"], saved["assistant_thread"])] = []
     # Task watches match only that task, even in a chat that hosts many tasks. Chat watches match the
     # addressed reply or an unthreaded response from the recipient back to the person who sent the watch.
+    scope = None
     if task:
-        scope = "(json_extract(m.refs,'$.task')=:task AND json_extract(m.refs,'$.comment')=1 OR m.id=:parent)"
+        scope = "(+json_extract(m.refs,'$.task')=:task AND json_extract(m.refs,'$.comment')=1 OR m.id=:parent)"
     elif parent_matches:
-        scope = "m.id=:parent"
+        # The one message it can answer is already read, and was written before its reply.
+        if _open_watch(parent, actor):
+            callbacks.setdefault((parent["sender_id"], parent["refs"]["assistant_thread"]), []).append(parent["id"])
     elif not (parent or parent_id) and H.is_human(target):
         scope = "m.conversation_id=:room AND m.recipient_id=:actor AND m.sender_id=:target"
-    else:
-        scope = "0"
-    watches = conn.execute(
-        "SELECT m.id,m.sender_id,json_extract(m.refs,'$.assistant_thread') AS thread FROM messages m "
-        "WHERE json_extract(m.refs,'$.watch')=1 AND json_extract(m.refs,'$.via')='assistant' "
-        "AND json_extract(m.refs,'$.assistant_thread') IS NOT NULL AND "
-        "json_extract(m.refs,'$.watch_answered') IS NULL AND m.sender_id<>:actor AND m.deleted_at IS NULL "
-        "AND m.hidden_at IS NULL AND m.superseded_at IS NULL AND m.rowid<(SELECT rowid FROM messages WHERE id=:reply) "
-        f"AND {scope}",
-        {
-            "task": task,
-            "room": room["id"],
-            "actor": actor,
-            "target": target,
-            "reply": reply["id"],
-            "parent": parent["id"] if parent_matches else None,
-        },
-    )
-    for watch in watches:
-        callbacks.setdefault((watch["sender_id"], watch["thread"]), []).append(watch["id"])
+    if scope:
+        # The conditions of the partial index messages_assistant_watch, word for word, so only open watches are read.
+        # Each unary + keeps SQLite from choosing the task or the rowid instead, which reads every message of the task
+        # or the chat.
+        watches = conn.execute(
+            "SELECT m.id,m.sender_id,json_extract(m.refs,'$.assistant_thread') AS thread FROM messages m "
+            "WHERE json_extract(m.refs,'$.watch')=1 AND json_extract(m.refs,'$.via')='assistant' "
+            "AND json_extract(m.refs,'$.assistant_thread') IS NOT NULL AND "
+            "json_extract(m.refs,'$.watch_answered') IS NULL AND m.sender_id<>:actor AND m.deleted_at IS NULL "
+            "AND m.hidden_at IS NULL AND m.superseded_at IS NULL "
+            "AND +m.rowid<(SELECT rowid FROM messages WHERE id=:reply) "
+            f"AND {scope}",
+            {
+                "task": task,
+                "room": room["id"],
+                "actor": actor,
+                "target": target,
+                "reply": reply["id"],
+                "parent": parent["id"] if parent_matches else None,
+            },
+        )
+        for watch in watches:
+            callbacks.setdefault((watch["sender_id"], watch["thread"]), []).append(watch["id"])
     if callbacks:
         from . import batch_work
 

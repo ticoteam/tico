@@ -809,18 +809,13 @@ def deliver(
             # lets it reach them (a bot's post in a task's thread, hubdb.delivery_counts_sql).
             if H.counts_for_person(c, message, "addressed", thread["id"]):  # pyright: ignore[reportUnknownMemberType]
                 reason = "addressed"
-        c.execute(
+        delivered = c.execute(
             "UPDATE message_deliveries SET reason=? WHERE message_id=? AND recipient=?",
             (reason if reason in T.REASONS else "addressed", message["id"], primary),
-        )
+        ).rowcount
         # The trigger wrote no row for a bot's post in a task's thread to a person (hubdb.delivery_counts_sql): one that
         # reaches them for a reason that counts gets it here.
-        if (
-            has(primary, "startswith").startswith("human:")
-            and not c.execute(
-                "SELECT 1 FROM message_deliveries WHERE message_id=? AND recipient=?", (message["id"], primary)
-            ).fetchone()
-        ):
+        if has(primary, "startswith").startswith("human:") and delivered == 0:
             sent = T._deliver_person(c, thread, root, message, primary, reason, replay, warnings)  # pyright: ignore[reportPrivateUsage]
             if sent:
                 out.append(sent)
@@ -985,11 +980,15 @@ def named_way(refs: dict[str, Any] | str | None) -> str | None:
 
 def _judged(message: Any) -> dict[str, Any]:
     """The message as a recipient other than its primary one is judged: without the marks the primary's way or hold
-    left (a bot_to_bot hold, a rule's hold, a named way's quiet). A message quiet by its writer stays quiet."""
+    left (a bot_to_bot hold, a rule's hold, a named way's quiet), and without a reply's own stamp, which no rule judges.
+    A message quiet by its writer stays quiet."""
+    from .hubdb_messages import without_reply_stamp
+
     T = _T()
-    refs: dict[str, Any] = message.get("refs") or {}
+    given: dict[str, Any] = message.get("refs") or {}
+    refs: dict[str, Any] = without_reply_stamp(given)
     if not any(refs.get(k) for k in ("send_way", "can_wait", "held_by")):
-        return message
+        return message if refs is given else {**message, "refs": refs}
     return {**message, "refs": {k: v for k, v in refs.items() if k not in T.PRIMARY_MARKS}}
 
 
@@ -1094,8 +1093,13 @@ def solicited(
     audience = T.audience_of(root)
     direct = audience in ("personal", "participants")
     if direct or (addressed and audience not in T.HOME_AUDIENCES):
-        stored = c.execute("SELECT owner_id FROM conversations WHERE id=?", (got(root)["id"],)).fetchone()
-        if (stored and stored[0] == person) or H._opener(c, got(root)["id"]) == person:  # pyright: ignore[reportPrivateUsage]
+        top = got(root)
+        if "owner_id" in top:
+            owner = top["owner_id"]
+        else:  # a caller's partial row
+            stored = c.execute("SELECT owner_id FROM conversations WHERE id=?", (top["id"],)).fetchone()
+            owner = stored[0] if stored else None
+        if owner == person or H._opener(c, top["id"]) == person:  # pyright: ignore[reportPrivateUsage]
             return True
     return T._answers(c, row["id"], bot, person, before, direct or T.home_owner(root) == bot)  # pyright: ignore[reportPrivateUsage]
 
@@ -1205,7 +1209,7 @@ def _insert_delivery(
         return None
     did = T._new_id()  # pyright: ignore[reportPrivateUsage]
     now = T._now()  # pyright: ignore[reportPrivateUsage]
-    c.execute(
+    made = c.execute(
         "INSERT OR IGNORE INTO message_deliveries(id,message_id,recipient,thread_id,root_id,mode,reason,cause,"
         "state,revision,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
@@ -1224,6 +1228,8 @@ def _insert_delivery(
             now,
         ),
     )
+    if made.rowcount == 1:
+        return did
     row = c.execute(
         "SELECT id FROM message_deliveries WHERE message_id=? AND recipient=?", (message["id"], recipient)
     ).fetchone()
