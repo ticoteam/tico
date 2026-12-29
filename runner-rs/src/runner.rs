@@ -2392,7 +2392,7 @@ pub(crate) mod tests {
         let done = json!({"outcome": "completed", "text": "Done."});
         runner
             .state
-            .finish("a1", done.as_object().unwrap())
+            .finish("a1", done.as_object().unwrap(), None)
             .unwrap();
         let checked_in = runner.maintain(false, true).await;
         assert!(checked_in.is_err(), "the heartbeat was refused");

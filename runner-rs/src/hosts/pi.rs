@@ -3907,6 +3907,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(leased.clone(), Some((10100, 10002)), STOP_GRACE),
             identity: Some((10100, 10002)),
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::default(),
         };
         host.inner().procs.insert(thread.clone(), Arc::new(proc));
@@ -3994,6 +3995,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(home.clone(), None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::default(),
         };
         drop(proc);
@@ -4042,6 +4044,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(dir, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
@@ -4241,6 +4244,7 @@ while True:
             lease: crate::warm::LeaseToken::new(home, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            sweep: Mutex::default(),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
