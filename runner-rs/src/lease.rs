@@ -13,6 +13,7 @@ use serde_json::json;
 use tokio::runtime::Handle;
 
 use crate::client::Client;
+use crate::events::Renewals;
 use crate::execute::Flags;
 use crate::wire::{decode, RenewAnswer};
 
@@ -36,21 +37,31 @@ pub(crate) fn handle() -> &'static Handle {
     })
 }
 
-/// Renew `aid` every `every` on the lease thread until the turn is done; abort the handle to stop it sooner.
+/// Renew `aid` every `every`, and whenever the server asks (`hints`), on the lease thread until the turn is done; abort
+/// the handle to stop it sooner. A Stop comes only in a renewal's answer: a hint makes that renewal happen now, and one
+/// that never arrives leaves it to the clock.
 pub(crate) fn spawn(
     client: &Client,
     aid: String,
     flags: Arc<Flags>,
     every: Duration,
+    hints: Renewals,
 ) -> tokio::task::JoinHandle<()> {
-    handle().spawn(renew_loop(client.detached(), aid, flags, every))
+    handle().spawn(renew_loop(client.detached(), aid, flags, every, hints))
 }
 
 /// A definite answer about the attempt ends the turn; an unreachable hub does not.
-async fn renew_loop(client: Client, aid: String, flags: Arc<Flags>, every: Duration) {
+async fn renew_loop(
+    client: Client,
+    aid: String,
+    flags: Arc<Flags>,
+    every: Duration,
+    mut hints: Renewals,
+) {
     loop {
         tokio::select! {
             _ = tokio::time::sleep(every) => {}
+            _ = hints.asked() => {}
             _ = flags.done_notify.notified() => return,
         }
         if flags.done.load(Ordering::SeqCst) {
@@ -139,6 +150,7 @@ mod tests {
                 "a3".into(),
                 flags.clone(),
                 Duration::from_millis(20),
+                crate::events::Events::new().renewals("ops"),
             );
             tokio::time::timeout(Duration::from_secs(2), async {
                 while !flags.stopped.load(Ordering::SeqCst) {
@@ -154,6 +166,56 @@ mod tests {
             flags.stop_reason.lock().unwrap().as_deref(),
             Some("Quarantined: 10 refusals today, resumes about 10:05 UTC")
         );
+    }
+
+    #[test]
+    fn a_stop_is_acted_on_when_the_server_hints_and_on_the_clock_when_no_hint_can_come() {
+        let stop = r#"{"lease_until":"x","lease_seconds":90,"stop":true}"#;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // (the stream is up, the next renewal by the clock)
+        for (up, every) in [
+            (true, Duration::from_secs(600)),
+            (false, Duration::from_secs(2)),
+        ] {
+            let (url, seen) = hub(vec![(200, stop); 4]);
+            let client = Client::new(&url, "runner-token", 5, 0).unwrap();
+            let (events, flags) = (crate::events::Events::new(), flags());
+            rt.block_on(async {
+                let renewer = spawn(
+                    &client,
+                    "a5".into(),
+                    flags.clone(),
+                    every,
+                    events.renewals("ops"),
+                );
+                let hint = |bot| {
+                    let frame = json!({"seq": 7, "kind": "renew", "bots": [bot]});
+                    events.dispatch("runner", Some("7".into()), &frame, false);
+                };
+                if up {
+                    events.dispatch("ready", None, &json!({"seq": 1}), false);
+                    hint("finance");
+                }
+                // Neither another bot's hint nor a stream that is down renews before the clock.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(seen.lock().unwrap().is_empty(), "stream up: {up}");
+                assert!(!flags.stopped.load(Ordering::SeqCst));
+                if up {
+                    hint("ops");
+                }
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while !flags.stopped.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("the turn was not stopped (stream up: {up})"));
+                renewer.abort();
+            });
+        }
     }
 
     #[test]
@@ -174,6 +236,7 @@ mod tests {
                 "a2".into(),
                 flags.clone(),
                 Duration::from_millis(20),
+                crate::events::Events::new().renewals("ops"),
             );
             tokio::time::timeout(Duration::from_secs(5), renewer)
                 .await
@@ -204,6 +267,7 @@ mod tests {
                 "a4".into(),
                 flags.clone(),
                 Duration::from_millis(20),
+                crate::events::Events::new().renewals("ops"),
             );
             tokio::time::timeout(Duration::from_secs(5), async {
                 while *flags.deadline.lock().unwrap() == before {

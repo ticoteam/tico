@@ -290,6 +290,11 @@ def put(
         ),
     ).fetchall()
     _switch(c, kind, holdable_type, holdable_id, True)
+    if kind == QUARANTINE and was is None and held:
+        # The bot's running turns are stopped by their next renewal (Execution.attempt), so it is asked for now.
+        from . import events
+
+        cast(Any, events).ask_renewals(c, held)
     # New, or a failed-run hold crossing from its back-off (an until_at) to a stop (none), or back.
     if was is None or (was[0] is None) != (until_at is None):
         _shown(c, found[0])

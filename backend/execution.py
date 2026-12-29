@@ -840,8 +840,11 @@ def suppress_notice(c, job, task_id, reason):
 
 def request_stop(c, actor, aid, bot, detail):
     """Record a Stop on a live attempt as a person's Stop records it (Execution.stop): the stop names who asked, the
-    runner learns of it on its next renewal (Execution.renew), and an attempt.stop event says why."""
+    runner learns of it on its next renewal (Execution.renew), asked for now, and an attempt.stop event says why."""
+    from . import events
+
     c.execute("UPDATE attempts SET stop_requested_at=? WHERE id=?", (actor, aid))
+    events.ask_renewals(c, bot)
     H.event(c, actor, "attempt.stop", aid, {"bot": bot, **detail})
 
 
@@ -2813,7 +2816,8 @@ class Execution:
             run_diagnostics.touch(c, aid)
             until = H.shift(now, seconds=seconds)
             c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (until, aid))
-        # The runner renews every few seconds, so a person's Stop rides on the answer it already reads. A turn whose
+        # The runner renews every few seconds, and at once when a Stop is recorded (events.ask_renewals), so a person's
+        # Stop rides on the answer it already reads. A turn whose
         # task ended meanwhile, or that the engine holds now, is stopped while it waits before starting; one preparing
         # or under way runs on.
         benched = quarantine_stops.stopped_by(c, row)
@@ -2847,7 +2851,7 @@ class Execution:
 
     def stop(self, c, who, bot, attempt_id=None, redirect=None):
         """A person who manages the bot asks its running turn to stop. The runner interrupts the turn
-        when it next renews the lease, and `complete` settles it as stopped rather than held for review.
+        when it next renews the lease, which it is asked to do now (events.ask_renewals), and `complete` settles it as stopped rather than held for review.
         A turn whose lease already lapsed can be stopped by its id too: its late answer is then filed, not
         posted, and its job ends stopped rather than resumed. A turn that ended but left a command running on its
         computer has that ended (backend/kept_sessions.py).

@@ -125,6 +125,8 @@ from .events_runner_triggers import (
     _bot_runner as _bot_runner,
     ALL_RUNNERS as ALL_RUNNERS,
     HINTED_RUNNERS as HINTED_RUNNERS,
+    RENEW_HINTS as RENEW_HINTS,
+    _RENEWING as _RENEWING,
     _VOICE_HOLDER as _VOICE_HOLDER,
     _VOICE_HELD as _VOICE_HELD,
     _QUEUE_VOICE_INPUTS as _QUEUE_VOICE_INPUTS,
@@ -277,6 +279,12 @@ def tell_runners(c, kind, runners, params=()):
     the statement the change-log triggers run (`_tell`), written by the code that made the change, in its transaction.
     A request's commit rings the computers' streams; a write outside one is found within RUNNER_FALLBACK_SECONDS."""
     c.execute(_tell(kind, runners), params)
+
+
+def ask_renewals(c, bot):
+    """A turn of `bot` was asked to stop, or `bot` or its work was quarantined: the computers running its turns renew
+    them now. The row is no order to stop, the renewal's answer is, so one lost or sent for nothing costs a renewal."""
+    c.execute(_tell("renew", _RENEWING, "?1"), (bot,))
 
 
 def queue_voice_inputs(c, store, call_id, bot):
@@ -3541,7 +3549,7 @@ RUNNER_EVENTS = "/api/v2/runners/me/events"
 def runner_read(c, runner_id, actor, after, limit=BATCH):
     """What a computer is told after change `after`: (events, cursor, reset, more), each event
     (seq, data), one per kind (per attempt for voice inputs). Its own writes (a report,
-    a heartbeat) only tell it about queued work or voice inputs it still needs to fetch. One indexed read,
+    a heartbeat) only tell it about queued work, voice inputs it still needs to fetch or turns to renew. One indexed read,
     no per-row lookups."""
     c.execute("BEGIN")  # one snapshot: the bounds and the rows agree
     try:
@@ -3557,7 +3565,7 @@ def runner_read(c, runner_id, actor, after, limit=BATCH):
         # bot moved away is skipped, and the cursor passes it like any other row.
         rows = c.execute(
             "SELECT seq,kind,bot,ref FROM changes ch WHERE topic='runner' AND seq>? AND subject_id=? "
-            "AND (actor IS NOT ? OR kind IN ('work','voice_inputs')) "
+            "AND (actor IS NOT ? OR kind IN ('work','voice_inputs','renew')) "
             f"AND (kind!='voice_inputs' OR {_VOICE_STILL_HELD}) ORDER BY seq LIMIT ?",
             (after, runner_id, actor, limit),
         ).fetchall()

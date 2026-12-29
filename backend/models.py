@@ -953,6 +953,7 @@ class Heartbeat(Contract):
             "browser_v1",  # website tools' browser commands (backend/browser_commands.py)
             "plan_switch_resume_v1",  # a Claude thread resumes on the plan a set moves to (backend/model_subscriptions.py)
             "push_hints_v1",  # a push to a bot's repository is told to its computer at once (backend/github.py tell_pushed)
+            "renew_hints_v1",  # a Stop asks its computer to renew the turn at once (backend/events.py RENEW_HINTS)
             "relay_hints_v1",  # importer and Gateway changes are told to its computer (backend/events.py RELAY_HINTS)
             "antigravity_plan_v1",  # Antigravity plans on a runner that ran agy headless (0.6.250 to 0.6.253)
             "antigravity_acp_v1",  # Antigravity plans: Connect, install and turns over ACP (backend/model_subscriptions.py)

@@ -125,7 +125,13 @@ impl Runner {
         let renew_every = RENEW_INTERVAL;
         #[cfg(test)]
         let renew_every = tests::RENEW_EVERY.with(|v| v.borrow().unwrap_or(renew_every));
-        let renewer = crate::lease::spawn(&self.client, aid.clone(), flags.clone(), renew_every);
+        let renewer = crate::lease::spawn(
+            &self.client,
+            aid.clone(),
+            flags.clone(),
+            renew_every,
+            self.events.renewals(&bot),
+        );
         let streamer = tokio::spawn(self.clone().stream_loop(
             aid.clone(),
             wake.clone(),

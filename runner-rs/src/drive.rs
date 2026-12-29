@@ -1908,6 +1908,7 @@ pub(crate) mod tests {
             "acme-late".into(),
             f.clone(),
             Duration::from_millis(20),
+            runner.events.renewals("ops"),
         );
         let began = Instant::now();
         let (drove, _, goal) = drive_with(

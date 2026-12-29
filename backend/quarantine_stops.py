@@ -14,6 +14,7 @@ run (backend/model_subscriptions.py), or a person restarted the computer without
 
 import json
 from sqlite3 import Connection, Row
+from typing import Any, cast
 
 from .store import H
 
@@ -66,10 +67,13 @@ def restart(c: Connection, row: Row, line: str) -> bool:
     ends and its work goes back in the queue (`requeues`). A Stop already recorded stands. Returns whether it was new."""
     if row["stop_requested_at"]:
         return False
+    from . import events
+
     c.execute(
         "UPDATE attempts SET stop_requested_at=? WHERE id=? AND stop_requested_at IS NULL", (H.TICO_ACTOR, row["id"])
     )
     H.event(c, H.TICO_ACTOR, "attempt.stop", row["id"], {"bot": row["bot_id"], "restart": line})
+    cast(Any, events).ask_renewals(c, row["bot_id"])
     return True
 
 

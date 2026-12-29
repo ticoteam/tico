@@ -122,7 +122,8 @@ pub fn channels(kind: &str) -> &'static [&'static str] {
         // A plan's usage read, or a full Claude login's new token or refresh (claude_login.rs).
         "subscription_refresh" => &["refresh", "claude_logins"],
         // Each wakes its own input reader: crate::screen polls its sessions at once, a voice session reads its inputs.
-        "screen_open" | "voice_inputs" => &[],
+        // `renew`: the turns of the bots it names renew their leases (lease.rs).
+        "screen_open" | "voice_inputs" | "renew" => &[],
         // crate::fetch_fresh fetches the bots' checkouts at once.
         "pushed" => &[],
         // The meeting importers assigned here (crate::sidejobs); only a server that took relay_hints_v1 sends it.
@@ -250,6 +251,27 @@ impl VoiceInputs {
     }
 }
 
+/// One turn's ear for `renew`: the server has something for the bot's running turns that only a renewal's answer
+/// carries, a Stop. A hint heard during a renewal waits here for the next one, so none is missed.
+pub(crate) struct Renewals {
+    bot: String,
+    hints: broadcast::Receiver<Vec<String>>,
+}
+
+impl Renewals {
+    /// Until the server asks for this turn's renewal.
+    pub async fn asked(&mut self) {
+        loop {
+            match self.hints.recv().await {
+                Ok(bots) if bots.contains(&self.bot) => return,
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => return,
+                Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+            }
+        }
+    }
+}
+
 pub struct Events {
     /// The channels the server asked for since each was last taken, one bit per channel (`index`).
     pending: AtomicU16,
@@ -276,6 +298,8 @@ pub struct Events {
     /// Notices for running turns: (for every bot, per bot). `heard` adds the two, so a turn sees either move.
     notices: Mutex<(u64, HashMap<String, u64>)>,
     voice: broadcast::Sender<VoiceWake>,
+    /// The bots each `renew` hint names (Renewals).
+    renewals: broadcast::Sender<Vec<String>>,
     /// Whether the server took voice_inputs_v1 on the last heartbeat, so it pushes voice hints to this computer.
     voice_push: AtomicBool,
     /// Whether the server took relay_hints_v1 on the last heartbeat: it tells this computer of a change to its
@@ -307,6 +331,7 @@ impl Events {
             stop: AtomicBool::new(false),
             notices: Mutex::new((0, HashMap::new())),
             voice: broadcast::channel(32).0,
+            renewals: broadcast::channel(32).0,
             voice_push: AtomicBool::new(false),
             relay_hints: AtomicBool::new(false),
             side: Notify::new(),
@@ -320,6 +345,14 @@ impl Events {
             events: self.clone(),
             wakes: self.voice.subscribe(),
             read_at: None,
+        }
+    }
+
+    /// The `renew` hints for a turn of `bot` from here on.
+    pub(crate) fn renewals(&self, bot: &str) -> Renewals {
+        Renewals {
+            bot: bot.to_string(),
+            hints: self.renewals.subscribe(),
         }
     }
 
@@ -815,6 +848,9 @@ impl Events {
                 }
                 if kind == "pushed" {
                     crate::fetch_fresh::heard(&frame.bots);
+                }
+                if kind == "renew" {
+                    let _ = self.renewals.send(frame.bots.clone());
                 }
                 if kind == "voice_inputs" {
                     if let (Some(attempt_id), Some(call_id)) = (frame.attempt_id, frame.call_id) {
