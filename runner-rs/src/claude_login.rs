@@ -354,7 +354,7 @@ async fn refresh(dir: &Path, job: &Value) {
     let outcome = if job["provider"] == "codex" {
         codex_refresh(&work, job, &old).await
     } else {
-        run_refresh(&work, job, &old).await
+        run_refresh(&work, job, &old, REFRESH_TIMEOUT).await
     };
     settle(&work, &pending, job, outcome);
 }
@@ -434,7 +434,12 @@ fn recover(dir: &Path) {
     }
 }
 
-async fn run_refresh(work: &Path, job: &Value, old: &Value) -> Result<Value, &'static str> {
+async fn run_refresh(
+    work: &Path,
+    job: &Value,
+    old: &Value,
+    limit: Duration,
+) -> Result<Value, &'static str> {
     use std::os::unix::fs::DirBuilderExt;
     let exe =
         crate::env::which("claude", &std::env::var("PATH").unwrap_or_default()).ok_or("failed")?;
@@ -485,11 +490,13 @@ async fn run_refresh(work: &Path, job: &Value, old: &Value) -> Result<Value, &'s
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(REFRESH_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| "failed")?
-        .map_err(|_| "failed")?;
-    let status: Option<Value> = serde_json::from_slice(&out.stdout).ok();
+    // Whatever became of the command, the files say whether the login rotated: one that hung, or left a child holding its
+    // output, may already have spent the old refresh token, and the copy here is then the only login there is.
+    let out = tokio::time::timeout(limit, cmd.output()).await;
+    let status: Option<Value> = out
+        .ok()
+        .and_then(|o| o.ok())
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok());
     let creds = std::fs::read_to_string(config.join(".credentials.json")).ok();
     let settings = std::fs::read_to_string(config.join(".claude.json")).ok();
     refreshed(old, creds.as_deref(), settings.as_deref(), status.as_ref())
@@ -1575,6 +1582,36 @@ done
         assert_eq!(read("lease-i")["state"], "failed");
         assert!(!rotated.exists() && !idle.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude Code spent the old refresh token, wrote the new login and then never ended: the login is still kept.
+    #[tokio::test]
+    async fn a_refresh_that_hangs_after_it_rotated_the_login_keeps_the_new_one() {
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let dir = scratch();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let new = login("sk-ant-oat01-new-synthetic", "r2");
+        std::fs::write(dir.join("new.json"), new.to_string()).unwrap();
+        crate::util::write_script(
+            &bin.join("claude"),
+            &format!(
+                "#!/bin/sh\ncat '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\nexec sleep 30\n",
+                dir.join("new.json").display()
+            ),
+        );
+        let old = login("sk-ant-oat01-old-synthetic", "r1");
+        let job = json!({"lease": "lease-h", "subscription": "sub-1", "revision": 2, "value": old.to_string()});
+        let work = work_path(&dir, &job).unwrap();
+        let before = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{before}", bin.display()));
+        let got = run_refresh(&work, &job, &old, Duration::from_secs(3)).await;
+        std::env::set_var("PATH", before);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            got.map(|v| v["claudeAiOauth"]["refreshToken"].clone()),
+            Ok(json!("r2"))
+        );
     }
 
     #[test]
