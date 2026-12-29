@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from backend import counsel, events, relationship_runs, waiting_on
+from backend import counsel, events, relationship_runs, row_clock, threads, waiting_on
 from backend import task_privacy as privacy
+from backend.auth import bot_identity
 from backend.store import H
 from backend.tests.helpers.api import setup_attempt, unrelated_task_managers
 from backend.tests.helpers.statement_scope import measuring, recorder
@@ -47,6 +48,21 @@ def test_noisy_references_and_privacy_checks_need_no_task_batches(api, tasks):
             counts.append(sum(s.startswith(TASK_BATCH) for s in seen))
     print(f"Task batches for references, private_tasks and readable: {counts}")
     assert counts == [0, 0, 0]
+
+
+def test_chat_link_to_a_public_task_needs_no_party_lookup(api, tasks):
+    public, _ = tasks
+    room = new_thread(api)["id"]
+    refs = {"link": f"#/task/{public}"}
+    message = {"conversation_id": room, "refs": refs}
+    with api.app.state.store.read_transaction() as c, measuring([]) as seen:
+        c.set_trace_callback(recorder(seen))
+        row_clock.refs(c)
+        row_clock.parties(c)
+        seen.clear()
+        privacy._prime_message_sources(c, [message], [refs])
+        assert privacy.references(c, refs) == {public}
+        assert not [sql for sql in seen if "FROM tasks " in sql or sql.endswith("FROM tasks")]
 
 
 def test_slim_rows_supply_real_public_parties_and_page_copies_still_deny(api, tasks, monkeypatch):
@@ -142,6 +158,34 @@ def test_round_reuses_stored_messages_but_each_viewer_gets_only_their_events(api
     singles = sum(s.startswith("SELECT * FROM messages WHERE id=") for s in seen)
     print(f"Round message batches and single reads: {batches}, {singles}")
     assert (batches, singles) == (1, 0)
+
+
+def test_messages_only_round_reuses_hydrated_ordinary_messages_without_rereading_them(api):
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.read_transaction() as c:
+        bot = bot_identity(c, H.bot_actor(H.resolve_bot(c, "inbox")["id"]))
+    room = new_thread(api, members=("human:ben", bot.actor))["id"]
+    after = cursor(api)
+    mid = say(api, room, "Shared notes")["id"]
+    shared = events.Hydrated()
+
+    def read_round(viewer):
+        def poll(c, snapshot, at):
+            return events.read_in(c, snapshot, auth, viewer, at, topics=("messages",), shared=shared)[0]
+
+        job = events._Poll(lambda: None, poll, after, ())
+        events.Rounds(store)._round([job])
+        return job.future.result()
+
+    member = who(api, "ben-test")
+    first = read_round(member)
+    assert [data["id"] for _, _, data in first] == [mid]
+    # Human viewers still check for migrated Home history once per snapshot.
+    for viewer, expected_reads in ((bot, []), (member, [threads.LEGACY_HOMES_SQL])):
+        second, seen = traced(api, lambda viewer=viewer: read_round(viewer))
+        assert second == first
+        reads = [sql for sql in seen if "FROM messages" in sql or "JOIN messages" in sql]
+        assert reads == expected_reads
 
 
 def test_hydrated_old_change_cannot_overwrite_current_message_privacy(api, tasks):

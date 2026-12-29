@@ -221,6 +221,7 @@ def prime_references(c, values, tasks=()):
 
     values = list(values)
     names = set(tasks)
+    has_tasks = any(names)
     for value in values:
         _candidates(value, names)
     names -= {None, ""}
@@ -228,7 +229,7 @@ def prime_references(c, values, tasks=()):
     if names and (task_ids := _task_ids(c)) is not None:
         names.intersection_update(task_ids)
     if names:
-        _task_rows(c, names, public_flags_only=not tasks, prefetch=bool(tasks))
+        _task_rows(c, names, public_flags_only=not has_tasks, prefetch=has_tasks)
     prime_page_references(c, values)  # and the pages they name (files.page_ref_denials)
 
 
@@ -665,10 +666,7 @@ def record_moved_input(c, from_attempt, to_attempt, message):
 
 def readable(c, actor, ids, who=None):
     principals = actor if isinstance(actor, tuple) else (actor,)
-    # A relationship run also checks the task's entity, even on public tasks. Every principal still
-    # goes through task_private_readable for run scope and the Rules Owner's page copies.
-    relationship = H.bot_actor(H.RELATIONSHIP_WORKER) in principals
-    rows = _task_rows(c, set(ids), public_flags_only=not relationship)
+    rows = _task_rows(c, set(ids), public_flags_only=True)
 
     if not rows:
         return True

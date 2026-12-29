@@ -1332,8 +1332,14 @@ def _stored_messages(c, rows, shared=None):
     # message lookups. A later viewer in this round already has both lookups, including deletions.
     if missing:
         H._prime_message_lookups(c, missing, {mid: pair[0] for mid, pair in read.items()})
-    if found:
-        H.prime_messages(c, [mid for mid, _ in found])
+    # Ordinary live messages need no stored-row lookup after the thread and legacy history checks.
+    recheck = [
+        mid
+        for (mid, _), pair in found.items()
+        if pair is None or pair[0].get("restricted") != 0 or pair[0].get("deleted_at")
+    ]
+    if recheck:
+        H.prime_messages(c, recheck)
     fresh = {(subject, seq): read.get(subject) for subject, seq in keys if (subject, seq) not in found}
     if shared is not None and fresh:
         shared.put(fresh)
