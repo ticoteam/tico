@@ -35,6 +35,7 @@ task's own route would show it to, and a bot the viewer may not See or Read is n
 import hashlib
 import json
 import re
+import sqlite3
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
@@ -273,7 +274,12 @@ def _node_for(
 def _ref_task(c: Any, ref: str) -> Any:
     if not ref.startswith("task:"):
         return None
-    return H.task_untagged(c, ref[5:])  # the row auth.task_row checks, as the task route reads it
+    # The same whole row as H.task_untagged. Each source is read only once, and dict(sqlite3.Row)
+    # searches the wide task row by name for every column. Pairing names with values walks it once.
+    row = read_cache.one(c, H.TASK_SQL, (ref[5:],))
+    if isinstance(row, sqlite3.Row):
+        return dict(zip(row.keys(), row, strict=True))
+    return dict(row) if row is not None else None
 
 
 def _readable(c: Any, auth: Any, who: Any, row: Any) -> bool:
