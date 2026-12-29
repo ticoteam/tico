@@ -2481,7 +2481,8 @@ pub async fn worktree_base(
     }
     // A clone found here without Tico's mark is a person's own. It is marked as theirs, so that Tico never deletes it.
     let mut theirs = false;
-    if path.exists() {
+    let cloned = !path.exists();
+    if !cloned {
         if !real_dir(&path.join(".git")) {
             return Err("Base clone folder is not a Git repository".into());
         }
@@ -2668,6 +2669,12 @@ pub async fn worktree_base(
         }
     }
     let mut branch = repo.get("default_branch").map(text_of).unwrap_or_default();
+    // Nobody has said which branch it is, and the base clone knows only which one it was at the last worktree.
+    if branch.is_empty() && mirror_url.is_empty() && !cloned {
+        if let Some(found) = origin_default(&path, &local_env, &extra).await {
+            branch = found;
+        }
+    }
     if branch.is_empty() {
         let out = g(
             s(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
@@ -2686,23 +2693,35 @@ pub async fn worktree_base(
     {
         return Err("Repository default branch is missing; refresh Repositories".into());
     }
-    let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let mut args = extra.clone();
-    args.extend(s(&[
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--",
-        &source,
-        &spec,
-    ]));
-    let fetched = g(
-        args,
-        local_env.clone(),
-        if mirror_url.is_empty() { 15 } else { 30 },
-    )
-    .await;
+    let fetch = |branch: &str| {
+        let mut args = extra.clone();
+        args.extend(s(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            &source,
+            &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+        ]));
+        g(
+            args,
+            local_env.clone(),
+            if mirror_url.is_empty() { 15 } else { 30 },
+        )
+    };
+    let mut fetched = fetch(&branch).await;
+    if mirror_url.is_empty() && fetched.as_ref().is_ok_and(|o| !o.ok()) {
+        // The server's name can be from before a rename. The old branch's last known commit is still here, and a
+        // worktree must not start from it while origin says another branch is the default.
+        if let Some(found) = origin_default(&path, &local_env, &extra)
+            .await
+            .filter(|found| *found != branch)
+        {
+            branch = found;
+            fetched = fetch(&branch).await;
+        }
+    }
     let (ok, fetch_error) = match fetched {
         Ok(o) if o.ok() => (true, String::new()),
         Ok(o) => (
@@ -2773,6 +2792,21 @@ pub async fn worktree_base(
         return Err("Could not record base default branch".into());
     }
     Ok((path, branch))
+}
+
+/// The default branch the base clone's origin names now. None when it does not answer or names none.
+async fn origin_default(path: &Path, env: &Env, settings: &[String]) -> Option<String> {
+    let mut args: Vec<&str> = settings.iter().map(String::as_str).collect();
+    args.extend(["ls-remote", "--symref", "--", "origin", "HEAD"]);
+    let head = gitrun::remote_ungated_as_bot(path, env, &args, 15)
+        .await
+        .ok()?;
+    let name = symref_branch(&head.stdout).filter(|name| head.ok() && !name.starts_with('-'))?;
+    // A name read from a remote goes into a refspec from here on.
+    gitrun::bare(env, &["check-ref-format", "--branch", &name], 15)
+        .await
+        .is_ok_and(|o| o.ok())
+        .then_some(name)
 }
 
 /// Clone into a new `path`: None, or why not (git's own reason). What a failed clone left is removed.
