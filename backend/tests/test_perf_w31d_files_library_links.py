@@ -1,5 +1,5 @@
 """The Library, Files, Pages and page links read a task without the tags none of them shows, decide each search result's
-write right once, and ask whether any of a file's tasks is private in one query, with every answer unchanged."""
+write right once, and check file privacy without a query per task, with every answer unchanged."""
 
 import sys
 from collections import Counter
@@ -105,20 +105,23 @@ def test_a_search_decides_each_results_write_right_once(api, shelf, monkeypatch)
     assert tag_reads(seen) == []
 
 
-def test_a_file_with_any_private_task_is_found_in_one_query(api):
+def test_file_privacy_reuses_task_indexes_across_snapshots(api):
     store = api.app.state.store
     with store.transaction() as c:
         first, second = tagged_task(c, "First plan"), tagged_task(c, "Second plan")
         secret = tagged_task(c, "Secret plan", private=True)
-    for tasks, private in (
-        ([first, None, second], False),
-        ([first, secret, second], True),
-        ([first, "no-such-task"], True),  # a task nobody can find is held private
-        ([None], False),
+    # Only the first snapshot may need to load task IDs and private parties. Three tasks exceed that budget.
+    for tasks, private, max_reads in (
+        ([first, secret, second], True, 2),
+        ([first, None, second], False, 0),
+        ([first, secret, second], True, 0),
+        ([first, "no-such-task"], True, 0),  # a task nobody can find is held private
+        ([None], False, 0),
     ):
         with store.read_transaction() as c, statements(c) as seen:
             assert Files.private_source(c, "no-such-file", tasks) is private, tasks
-        assert sum("FROM tasks" in s for s in seen) == any(tasks), tasks
+        task_reads = [s for s in seen if "FROM tasks" in s]
+        assert len(task_reads) <= max_reads, (tasks, task_reads)
         assert tag_reads(seen) == []
 
 
