@@ -869,17 +869,19 @@ SLIM_TASK_SQL = f"SELECT {SLIM_TASK_COLUMNS} FROM tasks WHERE id=?"
 
 # task_engine.task()'s reads, word for word, so `prime` can seed them.
 # visits_open and snoozes_open are unique partial indexes on task_id, so each task has at most one open row
-# and no ORDER BY rowid sort is needed.
+# and no ORDER BY rowid sort is needed. CROSS JOIN keeps the requested ids first even after ANALYZE.
 _TASK_READS = (
-    ("SELECT * FROM tasks WHERE id=?", "SELECT * FROM tasks WHERE id IN (%s)", "id"),
+    ("SELECT * FROM tasks WHERE id=?", "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?))", "id"),
     (
         "SELECT * FROM visits WHERE task_id=? AND left_at IS NULL",
-        "SELECT * FROM visits WHERE task_id IN (%s) AND left_at IS NULL",
+        "SELECT v.* FROM json_each(?) j CROSS JOIN "
+        "(SELECT * FROM visits INDEXED BY visits_open WHERE left_at IS NULL) v ON v.task_id=j.value",
         "task_id",
     ),
     (
         "SELECT * FROM snoozes WHERE task_id=? AND ended_at IS NULL",
-        "SELECT * FROM snoozes WHERE task_id IN (%s) AND ended_at IS NULL",
+        "SELECT s.* FROM json_each(?) j CROSS JOIN snoozes s INDEXED BY snoozes_open "
+        "ON s.task_id=j.value WHERE s.ended_at IS NULL",
         "task_id",
     ),
 )
@@ -912,9 +914,48 @@ def _prime_reads(conn: "sqlite3.Connection", values: dict[Any, Any], ids: list[s
         if unread:
             found: dict[str, Any] = {}
             listed = (json.dumps(unread),)
-            for row in conn.execute(many_sql % "SELECT value FROM json_each(?)", listed).fetchall():
+            for row in conn.execute(many_sql, listed).fetchall():
                 found.setdefault(str(row[column]), row)
             read_cache.prime(conn, one_sql, {(task_id,): found.get(task_id) for task_id in unread})
+
+
+def _prime_parts(
+    conn: "sqlite3.Connection",
+    values: dict[Any, Any],
+    ids: list[str],
+    stored: list[Any],
+    no_waits: set[str] | None = None,
+    *,
+    include_ended_visits: bool = False,
+) -> list[Any]:
+    """Prime the current visit, snooze, stage and pipeline for each engine task the caller needs."""
+    engine: list[Any] = []
+    no_visit: dict[tuple[str], None] = {}
+    no_snooze: dict[tuple[str], None] = {}
+    for task_id, row in zip(ids, stored, strict=True):
+        if row and row["pipeline_id"] and row["status"] == "open":
+            engine.append(row)
+            continue
+        # Moving ends a snooze, and snoozing an ended task reopens it first.
+        no_snooze[(task_id,)] = None
+        if no_waits is not None:
+            no_waits.add(task_id)
+        if not row or not row["pipeline_id"]:
+            no_visit[(task_id,)] = None
+        elif no_waits is None:
+            engine.append(row)
+    if no_visit:
+        read_cache.prime(conn, _TASK_READS[1][0], no_visit)
+    if no_snooze:
+        read_cache.prime(conn, _TASK_READS[2][0], no_snooze)
+    # Done and Closed still have a current visit. A displayed brief needs its stage_since even though it
+    # has no waits. The misses above keep non-engine visits and ended snoozes out of both batches.
+    if engine or include_ended_visits:
+        wanted = ids if include_ended_visits else [str(r["id"]) for r in engine]
+        _prime_reads(conn, values, wanted, _TASK_READS[1:])
+    if engine:
+        E.prime_parts(conn, (r["stage_id"] for r in engine), (r["pipeline_id"] for r in engine))
+    return engine
 
 
 def _prime_engine_rows(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
@@ -927,9 +968,8 @@ def _prime_engine_rows(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> N
     from . import hubdb as H
 
     H.prime_tasks(conn, ids, with_tags=False)  # TASK_SQL and TASK_ROW_SQL, which is _TASK_READS[0][0]
-    _prime_reads(conn, values, ids, _TASK_READS[1:])
     stored = [values.get(("one", _TASK_READS[0][0], (task_id,))) for task_id in ids]
-    E.prime_parts(conn, (r["stage_id"] for r in stored if r), (r["pipeline_id"] for r in stored if r))
+    _prime_parts(conn, values, ids, stored)
 
 
 _PRIMED = ("waiting_on.prime",)  # the tasks whose waits this snapshot has read already
@@ -937,12 +977,20 @@ _PRIMED_REVIEWS = ("waiting_on.prime.reviews",)  # those of them read with `revi
 
 
 def prime(
-    conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False, reviews: bool = False
+    conn: "sqlite3.Connection",
+    task_ids: Iterable[str],
+    *,
+    slim: bool = False,
+    reviews: bool = False,
+    no_waits: set[str] | None = None,
+    include_ended_visits: bool = False,
 ) -> dict[str, Row]:
     """Read many tasks as `task_engine.task()` and `task_requirements.standings` read each one, a few statements in
     all, for the reads of each task that follow in this snapshot: a list of waits costs what one task's does. Gives
     the tasks it read, by id (none where nothing is kept for the snapshot). `slim=True` reads only SLIM_TASK_COLUMNS
-    for unread tasks and reuses any already-primed full or slim row. `reviews`: task_requirements._prime_pages."""
+    for unread tasks and reuses any already-primed full or slim row. `reviews`: task_requirements._prime_pages.
+    With `no_waits`, return only open engine tasks and put the other ids in that set.
+    `include_ended_visits` also primes the current visits of ended tasks for task_reads.brief."""
     import sqlite3
 
     values = read_cache.cache(conn)
@@ -964,22 +1012,15 @@ def prime(
             ).fetchall():
                 found_tasks.setdefault(str(raw["id"]), raw)
             read_cache.prime(conn, SLIM_TASK_SQL, {(task_id,): found_tasks.get(task_id) for task_id in unread_tasks})
-        reads = _TASK_READS[1:]
-    else:
-        reads = _TASK_READS
-    _prime_reads(conn, values, ids, reads)
-    # Their stages and pipelines, which `task_engine.task()` reads by id: one statement a table.
-    if slim:
         stored = [
             values.get(("one", full_sql, (task_id,))) or values.get(("one", SLIM_TASK_SQL, (task_id,)))
             for task_id in ids
         ]
-        E.prime_parts(conn, (r["stage_id"] for r in stored if r), (r["pipeline_id"] for r in stored if r))
-        rows = [row for row in (_engine_task(conn, r) for r in stored) if row]
     else:
+        _prime_reads(conn, values, ids, _TASK_READS[:1])
         stored = [read_cache.one(conn, full_sql, (task_id,)) for task_id in ids]
-        E.prime_parts(conn, (r["stage_id"] for r in stored if r), (r["pipeline_id"] for r in stored if r))
-        rows = [row for row in (E.task(conn, task_id) for task_id in ids) if row]
+    engine = _prime_parts(conn, values, ids, stored, no_waits, include_ended_visits=include_ended_visits)
+    rows = [row for row in (_engine_task(conn, r) for r in engine) if row]
     # What follows reads for each task only once a snapshot: Needs you primes the whole list, then its briefs and the
     # reader's views prime parts of it again. The set lives in the read cache, so a write drops it with the rest.
     primed: set[str] = values.setdefault(_PRIMED, set())
@@ -1048,12 +1089,16 @@ def prime(
 def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str], shown: bool = False) -> dict[str, list[Wait]]:
     """`waiting_on` for each task of a list, by task id. `shown`: see `of`."""
     ids = list(task_ids)
-    read = prime(conn, ids, slim=True)
+    no_waits: set[str] = set()
+    read = prime(conn, ids, slim=True, no_waits=no_waits, include_ended_visits=shown)
     seen = _seen(conn)  # "can this bot run", once for the whole list
     if shown and len(ids) > 1:
         task_wakes.prime_shown(conn, {task_id: row for task_id, row in read.items() if row})
     out: dict[str, list[Wait]] = {}
     for task_id in ids:
+        if task_id in no_waits:
+            out[task_id] = []
+            continue
         row = read[task_id] if task_id in read else E.task(conn, task_id)
         out[task_id] = of(conn, row, seen, shown=shown) if row else []
     return out
