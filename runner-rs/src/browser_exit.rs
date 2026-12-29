@@ -1501,7 +1501,7 @@ async fn open_granted(
     Ok(ws)
 }
 
-/// Waits for the exit to say it reached `host`. The hub's Pings come every 20 seconds, so one may come before that.
+/// Waits for the exit to say it reached `host`. The relay sends a tunnel no Pings, but a proxy in front of the hub may.
 async fn reached(
     ws: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
     exit: &str,
